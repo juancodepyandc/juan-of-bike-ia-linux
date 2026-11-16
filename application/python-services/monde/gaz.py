@@ -66,7 +66,9 @@ class Milieu:
 
 MILIEUX: dict[str, Milieu] = {
     # brume de vaporisateur : gouttelettes de 10 à 50 µm qui s'évaporent en ~1 s ; diffusion de Mie vers l'avant
-    "brume": Milieu("brume de vaporisateur", 0.85, 0.7, 3.0, 0.004, 0.5, (0.93, 0.95, 1.0), 300.0, 0.55,
+    # brume de vaporisateur : depuis le 17/11, des GOUTTELETTES (monde.pulverisation) ; le champ simulé est
+    # directement leur coefficient d'extinction (m⁻¹), d'où une extinction unitaire ; Mie : diffusion vers l'avant
+    "brume": Milieu("brume de vaporisateur", 0.85, 0.7, 1.5, 0.004, 0.5, (0.95, 0.96, 1.0), 1.0, 0.6,
                     longueur_injection=1.5, freinage_s=0.22),
     # fumée : suie grise, se dilue lentement, monte tant qu'elle est chaude
     "fumee": Milieu("fumée", 7.0, 2.5, 2.8, 0.10, 0.14, (0.40, 0.41, 0.43), 16.0, 0.25),
@@ -235,6 +237,10 @@ def simuler(type_: str, *, direction=(0.0, 1.0, 0.0), graine: int = 0, resolutio
     servent au nuage, deux à trois fois plus fines à coût égal."""
     if type_ not in MILIEUX:
         raise KeyError(f"gaz hors vocabulaire : {type_!r}")
+    from monde import pulverisation
+    if type_ in pulverisation.PULVERISATIONS:                  # un vaporisateur projette des gouttes, pas un gaz
+        return pulverisation.simuler(type_, direction=direction, graine=graine, resolution=resolution, nom=nom,
+                                     duree_s=duree_s, boite=boite)
     loi, milieu = emetteurs.LOIS[type_], MILIEUX[type_]
     n_max = int(resolution or os.environ.get("AURORA_GAZ_RESOLUTION") or RESOLUTION_DEFAUT)
     rng = np.random.default_rng(graine)

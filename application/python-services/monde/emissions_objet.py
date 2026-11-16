@@ -56,7 +56,47 @@ def _sommets_monde(scene: trimesh.Scene) -> np.ndarray:
     return np.concatenate(morceaux) if morceaux else np.zeros((1, 3))
 
 
-def verifier_f3d(volume, glb: Path, dossier_apercus: Path, dossier_verifications: Path, indice: int) -> dict[str, Any]:
+def _appui_du_poussoir(scene: trimesh.Scene, origine: np.ndarray, direction: np.ndarray, echelle: float,
+                       spec) -> dict[str, Any] | None:
+    """Le pchit commence par l'appui : le poussoir sous la bouche descend de la course, synchronisé au jet.
+    Rend, par maillage, les déplacements dans SON repère (cible de morphing) et les clés de l'appui."""
+    from monde import poussoir
+    morceaux, geos = [], []
+    for nom_noeud in scene.graph.nodes_geometry:
+        matrice, nom_geo = scene.graph[nom_noeud]
+        geo = scene.geometry.get(nom_geo)
+        if isinstance(geo, trimesh.Trimesh) and len(geo.faces):
+            morceaux.append(geo.copy().apply_transform(matrice))
+            geos.append((nom_geo, geo, np.asarray(matrice)))
+    if not morceaux:
+        return None
+    monde_m = trimesh.util.concatenate(morceaux)
+    surface, _ = trimesh.sample.sample_surface(monde_m, 400000, seed=7)
+    sommets = np.asarray(monde_m.vertices)
+    trouve = poussoir.trouver(sommets, origine, direction, surface=np.asarray(surface))
+    if trouve is None:
+        return None
+    course = float(min(spec.course_m * echelle, 0.35 * trouve["hauteur"]))
+    deplace = poussoir.deplacements(trouve, len(sommets), course)
+    cibles, debut = {}, 0
+    for nom_geo, geo, matrice in geos:
+        n = len(geo.vertices)
+        local = deplace[debut:debut + n].astype(np.float64)
+        debut += n
+        if not np.any(local):
+            continue
+        # un déplacement du monde ramené dans le repère du maillage (partie linéaire inverse du nœud)
+        cibles[nom_geo] = (np.linalg.inv(matrice[:3, :3]) @ local.T).T.astype(np.float32)
+    temps, poids = poussoir.cles_appui(spec.debut_s, spec.duree_s, emetteurs.LOIS["brume"].duree_boucle)
+    return {"cibles": cibles, "temps": temps, "poids": poids, "course": course,
+            "rapport": {"rayon": round(trouve["rayon"], 5), "bas": round(trouve["bas"], 5), "haut": round(trouve["haut"], 5),
+                        "sommets_mobiles": trouve["sommets"], "course": round(course, 5)},
+            "vue": {"centre": [trouve["axe_xz"][0], 0.5 * (trouve["bas"] + trouve["haut"]), trouve["axe_xz"][1]],
+                    "hauteur": float(trouve["hauteur"]), "instant_appuye": float(spec.debut_s + 0.5 * spec.duree_s)}}
+
+
+def verifier_f3d(volume, glb: Path, dossier_apercus: Path, dossier_verifications: Path, indice: int,
+                 poussoir: dict[str, Any] | None = None) -> dict[str, Any]:
     """Le volume relu en VTK et rendu par f3d à trois instants, et le GLB livré rendu de face : jamais notre code."""
     import milieu_scene
     rendus = []
@@ -73,6 +113,16 @@ def verifier_f3d(volume, glb: Path, dossier_apercus: Path, dossier_verifications
     res = milieu_scene.rendre_f3d(glb, dossier_apercus / "emission_couleurs_face.png", 0.5, resolution=(900, 900),
                                   logiciel=True, options=("-a", "-t", "--camera-direction=0,0,-1"))
     rendus.append({"glb": str(glb), **{k: res.get(k) for k in ("ok", "png", "erreur")}})
+    if poussoir:
+        # l'appui vu de près par f3d, au repos puis enfoncé (la piste « pchit » du GLB, pas notre viewer)
+        cible = np.asarray(poussoir["centre"], dtype=np.float64)
+        recul = cible + np.array([1.0, 0.35, 1.0]) * 6.0 * poussoir["hauteur"]
+        for etat, instant in (("repos", 0.0), ("appuye", poussoir["instant_appuye"])):
+            res = milieu_scene.rendre_f3d(glb, dossier_apercus / f"emission_poussoir_{etat}.png", instant,
+                                          resolution=(700, 700), logiciel=True,
+                                          options=("-a", "-t", f"--camera-position={recul[0]},{recul[1]},{recul[2]}",
+                                                   f"--camera-focal-point={cible[0]},{cible[1]},{cible[2]}"))
+            rendus.append({"poussoir": etat, "instant_s": instant, **{k: res.get(k) for k in ("ok", "png", "erreur")}})
     return {"ok": all(r.get("ok") for r in rendus), "rendus": rendus}
 
 
@@ -86,7 +136,7 @@ def ajouter(glb_entree: str | Path, glb_sortie: str | Path, emissions: list[dict
     sommets = None
     pistes_toutes: dict[str, dict] = {}
     extras: dict[str, dict] = {}
-    volumes, rapport = [], []
+    volumes, rapport, appuis = [], [], []
     for k, emission in enumerate(emissions):
         type_ = emission["type"]
         point = emission.get("point") or POINT_PAR_DEFAUT.get(type_, "haut")
@@ -107,8 +157,15 @@ def ajouter(glb_entree: str | Path, glb_sortie: str | Path, emissions: list[dict
             volume = gaz.simuler(type_, direction=tuple(direction), graine=k + 1, resolution=resolution,
                                  nom=f"emission_{k}_{type_}")
             volumes.append(volume.place(origine, echelle))
+            mesures_reelles = {c: x for c, x in volume.mesures.items() if c != "suivi"}
             rapport.append({**entree, "rendu": "volume", "dims": list(volume.dims), "images": len(volume.images),
-                            "pas_reel_m": round(volume.pas, 5), "mesures_reelles": volume.mesures})
+                            "pas_reel_m": round(volume.pas, 5), "mesures_reelles": mesures_reelles})
+            from monde import pulverisation
+            if type_ in pulverisation.PULVERISATIONS and reperage:
+                appui = _appui_du_poussoir(scene, origine, direction, echelle, pulverisation.PULVERISATIONS[type_])
+                rapport[-1]["poussoir"] = appui["rapport"] if appui else "non trouvé sur le maillage"
+                if appui:
+                    appuis.append(appui)
             continue
         noeud, pistes, mesures = emetteurs.construire(emetteurs.Emission(
             type_, origine=tuple(origine), direction=tuple(direction), echelle=echelle, nom=f"emission_{k}_{type_}",
@@ -128,13 +185,19 @@ def ajouter(glb_entree: str | Path, glb_sortie: str | Path, emissions: list[dict
     if pistes_toutes:
         injection = animation_gltf.injecter(glb_sortie, pistes_toutes, nom="emission")
         sortie.update(ok=bool(injection["ok"]), canaux=injection["canaux"], absents=injection["absents"])
+    for appui in appuis:                                       # le poussoir s'enfonce : piste « pchit »
+        morph = animation_gltf.injecter_morph(glb_sortie, appui["cibles"], appui["temps"], appui["poids"], nom="pchit")
+        sortie["appui"] = {c: morph[c] for c in ("ok", "noeuds", "absents", "refuses")}
+        sortie["ok"] = sortie["ok"] and morph["ok"]
     if volumes:
         ecrit = volume_gltf.injecter(glb_sortie, volumes)
         relus = volume_gltf.lire(glb_sortie)                   # la preuve : le fichier contient bien les volumes
         sortie["volumes"] = ecrit["volumes"]
         sortie["ok"] = sortie["ok"] and ecrit["ok"] and len(relus) == len(volumes)
         if dossier_apercus and dossier_verifications:
-            sortie["verification_f3d"] = [verifier_f3d(v, glb_sortie, Path(dossier_apercus), Path(dossier_verifications), i)
+            vue = appuis[0]["vue"] if appuis else None
+            sortie["verification_f3d"] = [verifier_f3d(v, glb_sortie, Path(dossier_apercus), Path(dossier_verifications), i,
+                                                       poussoir=vue if i == 0 else None)
                                           for i, v in enumerate(volumes)]
     return sortie
 

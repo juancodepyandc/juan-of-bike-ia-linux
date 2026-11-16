@@ -7,6 +7,7 @@
 // - Eau sans écoulement déclaré (anciens GLB du moteur « monde », sans extras aurora_flow) : ses textures
 //   défilent. Une eau qui porte aurora_flow est animée par le shader d'écoulement de ModelView.
 import { useEffect, useRef } from 'react'
+import type { MutableRefObject } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { AdditiveBlending, CanvasTexture, Color, NormalBlending, RepeatWrapping, Sprite, SpriteMaterial } from 'three'
 import type { Material, Mesh, MeshStandardMaterial, Object3D, Texture } from 'three'
@@ -53,8 +54,10 @@ function ecoulementDeclare(mat: Material): boolean {
   return Boolean(extras.aurora_flow ?? ud.aurora_flow)
 }
 
-export function MatterAnimator({ modelRoot }: { modelRoot: Object3D | null }) {
-  const eaux = useRef<Texture[]>([])
+/** `horloge` : le temps de lecture partagé avec les clips du fichier (pause, vitesse, curseur) ; sans elle,
+ *  l'horloge du canevas. */
+export function MatterAnimator({ modelRoot, horloge }: { modelRoot: Object3D | null; horloge?: MutableRefObject<number> }) {
+  const eaux = useRef<Array<{ texture: Texture; x: number; y: number }>>([])
   const volumes = useRef<GasVolume[]>([])
 
   useEffect(() => {
@@ -123,7 +126,7 @@ export function MatterAnimator({ modelRoot }: { modelRoot: Object3D | null }) {
       objet.add(sprite)
       defaire.push(() => { objet.remove(sprite); (sprite.material as SpriteMaterial).dispose() })
     }
-    eaux.current = [...textures]
+    eaux.current = [...textures].map((texture) => ({ texture, x: texture.offset.x, y: texture.offset.y }))
     return () => {
       annule = true
       defaire.forEach((f) => f())
@@ -132,13 +135,13 @@ export function MatterAnimator({ modelRoot }: { modelRoot: Object3D | null }) {
     }
   }, [modelRoot])
 
-  useFrame((state, delta) => {
-    const pas = Math.min(delta, 0.05)
-    for (const t of eaux.current) {
-      t.offset.x += 0.11 * pas                             // ≈ 0,4 m/s pour une texture d'eau de 4 m
-      t.offset.y += 0.04 * pas
+  useFrame((state) => {
+    const temps = horloge ? horloge.current : state.clock.elapsedTime
+    for (const e of eaux.current) {
+      e.texture.offset.x = e.x + 0.11 * temps                 // ≈ 0,4 m/s pour une texture d'eau de 4 m
+      e.texture.offset.y = e.y + 0.04 * temps
     }
-    for (const v of volumes.current) v.update(state.clock.elapsedTime, state.camera)
+    for (const v of volumes.current) v.update(temps, state.camera)
   })
 
   return null

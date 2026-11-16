@@ -777,7 +777,8 @@ class HoloEngine {
     this.glitch += (glitchTarget - this.glitch) * (1 - Math.exp(-dt / 0.12))
     this.common.uGlitch.value = this.glitch
 
-    if (!this.dragging) this.root.rotation.y += dt * (p.done ? 0.16 : 0.3)
+    // le résultat fini ne tourne plus tout seul (17/11/2026) : seule la génération en cours garde l'effet
+    if (!this.dragging && !p.done) this.root.rotation.y += dt * 0.3
     const dist = this.camera.aspect < 0.85 ? 5.3 : 4.15
     const yaw = this.yaw
     this.camera.position.set(Math.sin(yaw) * dist * Math.cos(this.pitch), 0.35 + Math.sin(this.pitch) * dist, Math.cos(yaw) * dist * Math.cos(this.pitch))

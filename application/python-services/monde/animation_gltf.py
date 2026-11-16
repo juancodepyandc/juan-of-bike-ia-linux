@@ -97,3 +97,49 @@ def injecter(chemin: str | Path, pistes: dict[str, dict[str, Any]], *, nom: str 
     octets = _ecrire(Path(sortie) if sortie else chemin, gltf, binaire)
     return {"ok": not absents and bool(animation["channels"]), "canaux": len(animation["channels"]),
             "absents": absents, "duree_s": duree, "octets": octets}
+
+
+def injecter_morph(chemin: str | Path, cibles: dict[str, np.ndarray], temps: list[float], poids: list[float], *,
+                   nom: str = "appui", nom_cible: str = "appui", sortie: str | Path | None = None) -> dict[str, Any]:
+    """Ajoute une cible de morphing (déplacements des sommets, repère du maillage) aux maillages nommés et anime
+    son poids (canal `weights` des nœuds qui les portent). Un maillage absent ou dont le nombre de sommets ne
+    correspond pas est signalé, jamais ignoré."""
+    chemin = Path(chemin)
+    gltf, binaire = _lire(chemin)
+    t = np.asarray(temps, dtype=np.float32).reshape(-1)
+    w = np.asarray(poids, dtype=np.float32).reshape(-1)
+    if len(t) < 2 or np.any(np.diff(t) <= 0) or len(w) != len(t):
+        raise ValueError("instants non strictement croissants ou poids incohérents")
+    noms = {m.get("name"): i for i, m in enumerate(gltf.get("meshes", []))}
+    animation = {"name": nom, "samplers": [], "channels": []}
+    absents, refuses, animes = [], [], []
+    entree = None
+    for nom_maillage, deplacement in cibles.items():
+        i_m = noms.get(nom_maillage)
+        if i_m is None:
+            absents.append(nom_maillage)
+            continue
+        maillage = gltf["meshes"][i_m]
+        dep = np.asarray(deplacement, dtype=np.float32).reshape(-1, 3)
+        compte = gltf["accessors"][maillage["primitives"][0]["attributes"]["POSITION"]]["count"]
+        if compte != len(dep) or len(maillage["primitives"]) != 1:
+            refuses.append(nom_maillage)
+            continue
+        acc = _ajouter_accesseur(gltf, binaire, dep, "VEC3", True)      # min/max exigés pour une cible POSITION
+        maillage["primitives"][0]["targets"] = [{"POSITION": acc}]
+        maillage["weights"] = [0.0]
+        maillage.setdefault("extras", {})["targetNames"] = [nom_cible]
+        if entree is None:
+            entree = _ajouter_accesseur(gltf, binaire, t, "SCALAR", True)
+        sortie_acc = _ajouter_accesseur(gltf, binaire, w, "SCALAR", False)
+        for i_n, noeud in enumerate(gltf.get("nodes", [])):
+            if noeud.get("mesh") == i_m:
+                animation["samplers"].append({"input": entree, "output": sortie_acc, "interpolation": "LINEAR"})
+                animation["channels"].append({"sampler": len(animation["samplers"]) - 1,
+                                              "target": {"node": i_n, "path": "weights"}})
+                animes.append(noeud.get("name") or str(i_n))
+    if animation["channels"]:
+        gltf.setdefault("animations", []).append(animation)
+    octets = _ecrire(Path(sortie) if sortie else chemin, gltf, binaire)
+    return {"ok": bool(animation["channels"]) and not absents and not refuses, "noeuds": animes,
+            "absents": absents, "refuses": refuses, "duree_s": float(t[-1]), "octets": octets}

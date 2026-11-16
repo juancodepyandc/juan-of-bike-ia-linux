@@ -11,6 +11,7 @@ import { MatterAnimator } from '../components/MatterAnimator'
 import { readVolumeMeta, registerVolumeSources } from '../services/matterVolume'
 import { recoverModelDelivery } from '../utils/recoverModelDelivery.ts'
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MutableRefObject } from 'react'
 import { AlertCircle, BookOpen, Box, Check, Globe, Image as ImageIcon, Layers3, Loader2, Lock, Orbit, Palette, Sparkles, X } from 'lucide-react'
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { Center, OrbitControls } from '@react-three/drei'
@@ -1130,13 +1131,15 @@ function acceptanceKindForIntent(intent: ThreeDIntent): string {
 function resolveViewerConfig(intent: ThreeDIntent | null, motionPreset: ThreeDMotionPreset | null): ViewerConfig {
   const lockedByPreset = Boolean(motionPreset?.lockViewer)
 
+  // 17/11/2026 (« toutes les animations font juste tourner le décor ») : le viewer ne fait plus jamais
+  // tourner le modèle tout seul ; seul le mouvement contenu dans le fichier est joué.
   if (!intent) {
     return {
-      autoRotate: true,
+      autoRotate: false,
       lockView: false,
       cameraPosition: [0, 1.6, 4.6],
-      modeLabel: 'Rotation douce',
-      modeDetail: 'Orbite manuelle active',
+      modeLabel: 'Orbite manuelle',
+      modeDetail: 'Le modèle ne tourne jamais tout seul',
     }
   }
 
@@ -1181,11 +1184,11 @@ function resolveViewerConfig(intent: ThreeDIntent | null, motionPreset: ThreeDMo
   }
 
   return {
-    autoRotate: true,
+    autoRotate: false,
     lockView: false,
     cameraPosition: [0, 1.6, 4.6],
-    modeLabel: 'Rotation douce',
-    modeDetail: 'Orbite manuelle active',
+    modeLabel: 'Orbite manuelle',
+    modeDetail: 'Le modèle ne tourne jamais tout seul',
   }
 }
 
@@ -2583,6 +2586,22 @@ function _readFlowMeta(material: MeshStandardMaterial | MeshPhysicalMaterial): F
   }
 }
 
+/** Ce que le fichier anime lui-même en dehors des clips : gaz simulés (aurora.volume.v1) et eau qui coule
+ *  (matériaux aurora.flow.v1). Sert à jouer le mouvement par défaut et à ne jamais en inventer. */
+function _matiereAnimee(root: Object3D): { gaz: number; eau: number } {
+  let gaz = 0
+  const eaux = new Set<unknown>()
+  root.traverse((objet) => {
+    if (readVolumeMeta(objet)) gaz += 1
+    const mesh = objet as Mesh
+    if (!mesh.isMesh) return
+    for (const mat of (Array.isArray(mesh.material) ? mesh.material : [mesh.material])) {
+      if (mat && _readFlowMeta(mat as MeshStandardMaterial)) eaux.add(mat)
+    }
+  })
+  return { gaz, eau: eaux.size }
+}
+
 function _collectFlowBindings(root: Object3D): FlowBinding[] {
   const bindings: FlowBinding[] = []
   // Un matériau partagé par des centaines de maillages (l'eau vive des fontaines d'une ville et leurs gouttes,
@@ -2737,10 +2756,12 @@ function InteractiveModel({
   activeAnchorId = 'head',
   showAnchorOverlay = false,
   onSelectAnchorId,
+  horloge,
 }: {
   url: string
   localMeshPath?: string | null
   autoRotate: boolean
+  horloge?: MutableRefObject<number>
   onPartSelect?: (name: string | null) => void
   onPartInfo?: (info: PartInfo | null) => void
   selectAllToken?: number
@@ -3194,6 +3215,11 @@ function InteractiveModel({
     }
   }, [url, localMeshPath, onAnimationsLoaded])
 
+  // Le mélangeur naît avec le modèle et ses clips, jamais avec la lecture : recréé à chaque pause, il rendait
+  // la pose de repos du fichier (des gouttes de fontaine devenaient des sphères de 2 m). La pause met
+  // l'échelle de temps à 0 et garde la pose.
+  const lectureRef = useRef({ play: playAnimations, speed: animationSpeed })
+  lectureRef.current = { play: playAnimations, speed: animationSpeed }
   useEffect(() => {
     mixerRef.current?.stopAllAction()
     actionsRef.current = []
@@ -3204,21 +3230,22 @@ function InteractiveModel({
     }
     const mixer = new AnimationMixer(model)
     mixerRef.current = mixer
+    mixer.timeScale = lectureRef.current.play ? lectureRef.current.speed : 0
     const selected = activeClipIndex >= 0 && activeClipIndex < clips.length ? [clips[activeClipIndex]] : clips
     const actions = selected.map((clip) => {
       const action = mixer.clipAction(clip)
       action.setLoop(LoopRepeat, Infinity)
-      if (!playAnimations) action.paused = true
       action.play()
       return action
     })
     actionsRef.current = actions
+    mixer.update(0)
     const maxDuration = selected.reduce((max, clip) => Math.max(max, clip.duration), 0)
     onDurationChange?.(maxDuration)
     return () => {
       mixer.stopAllAction()
     }
-  }, [model, clips, playAnimations, activeClipIndex, onDurationChange])
+  }, [model, clips, activeClipIndex, onDurationChange])
 
   useEffect(() => {
     if (!mixerRef.current) return
@@ -3243,14 +3270,17 @@ function InteractiveModel({
       mixerRef.current.update(delta)
       onTimeChange?.(actionsRef.current[0]?.time ?? 0)
     }
-    if (autoRotate && groupRef.current && !(motionEnabled && playAnimations)) {
-      groupRef.current.rotation.y += delta * 0.2
+    // une seule horloge de lecture : celle des clips du fichier quand il en a, sinon un temps virtuel qui
+    // n'avance qu'en lecture (vitesse, pause et curseur s'appliquent aussi au gaz et à l'eau)
+    if (horloge) {
+      if (manualTime != null) horloge.current = manualTime
+      else if (mixerRef.current && actionsRef.current[0]) horloge.current = actionsRef.current[0].time
+      else if (playAnimations) horloge.current += delta * (animationSpeed ?? 1)
     }
 
     // Real-Time Physical & Kinematic Motion Engine when motionEnabled or clips are active
     if (model) {
       const hasBakedClips = clips.length > 0
-      const shouldRunLiveKinematics = !hasBakedClips && motionEnabled && playAnimations
       if (hasBakedClips && playAnimations) {
         if (state.clock.elapsedTime - lastTelemetryEmitRef.current > 0.15) {
           lastTelemetryEmitRef.current = state.clock.elapsedTime
@@ -3283,162 +3313,10 @@ function InteractiveModel({
             equation: `Keyframes GLB (${clips.length} clip${clips.length > 1 ? 's' : ''}) · Δθ=${((maxAngularDispRad * 180) / Math.PI).toFixed(1)}° · Δx=${(maxLinearDispM * 1000).toFixed(1)}mm`,
           })
         }
-      } else if (shouldRunLiveKinematics) {
-        wasLiveKinematicActiveRef.current = true
-        kinematicVirtualTimeRef.current += delta * (animationSpeed ?? 1)
-        const t = manualTime ?? kinematicVirtualTimeRef.current
-        const meshes: Mesh[] = []
-        model.traverse((child) => {
-          if ((child as Mesh).isMesh) meshes.push(child as Mesh)
-        })
-        const bbox = new Box3().setFromObject(model)
-        const size = bbox.getSize(new Vector3())
-        const heightM = Math.max(0.12, size.y)
-        const targetMeshes =
-          transparencyScope === 'selected' && selectedPartName && selectedPartName !== 'all'
-            ? meshes.filter((m) => (m.name || m.parent?.name || 'unnamed_part') === selectedPartName)
-            : meshes
-        const activeList = targetMeshes.length > 0 ? targetMeshes : meshes
-
-        // Infer physical law when 'auto'
-        let resolvedLaw: Exclude<KinematicLawKind, 'auto'> = 'revolute'
-        if (kinematicLaw !== 'auto') {
-          resolvedLaw = kinematicLaw
-        } else {
-          const joinedNames = activeList.map((m) => `${m.name} ${m.parent?.name || ''}`.toLowerCase()).join(' ')
-          if (/pendul|chain|swing|balanc|lustre|corde/.test(joinedNames)) resolvedLaw = 'pendulum'
-          else if (/piston|slider|verin|rail|tiroir|linear|soupape/.test(joinedNames)) resolvedLaw = 'piston'
-          else if (/door|lid|hinge|porte|capot|bras|jaw|pince|clamp/.test(joinedNames)) resolvedLaw = 'hinge'
-          else if (/body|head|leg|arm|torso|char|creature|organ|heart/.test(joinedNames)) resolvedLaw = 'biomechanical'
-          else resolvedLaw = 'revolute'
-        }
-
-        let rpm = 0
-        let mmPerSec = 0
-        let amp = 0
-        let period = 0
-        let equation = ''
-
-        if (resolvedLaw === 'revolute') {
-          rpm = Number((24 * animationSpeed).toFixed(1))
-          const omega = (2 * Math.PI * 24) / 60 // rad/s at 1x
-          period = Number((60 / Math.max(0.1, rpm)).toFixed(2))
-          const radiusMm = Math.max(10, Math.max(size.x, size.z) * 500)
-          mmPerSec = Number((omega * animationSpeed * radiusMm).toFixed(1))
-          amp = 360
-          equation = `θ(t) = ω·t, ω = ${(omega * animationSpeed).toFixed(2)} rad/s (${rpm} RPM)`
-          activeList.forEach((m, idx) => {
-            const init = initialTransformsRef.current.get(m)
-            if (!init) return
-            const dir = activeList.length > 1 && idx % 2 === 1 ? -1 : 1
-            m.rotation.set(init.rot[0], init.rot[1] + dir * omega * t, init.rot[2])
-          })
-        } else if (resolvedLaw === 'pendulum') {
-          const g = 9.80665
-          const L = Math.max(0.15, heightM)
-          const omega0 = Math.sqrt(g / L)
-          const thetaMax = 0.42 // 24.1 deg
-          const theta = thetaMax * Math.sin(omega0 * t)
-          const thetaDot = thetaMax * omega0 * Math.cos(omega0 * t) * animationSpeed
-          period = Number(((2 * Math.PI) / (omega0 * Math.max(0.1, animationSpeed))).toFixed(2))
-          rpm = Number(((Math.abs(thetaDot) * 60) / (2 * Math.PI)).toFixed(1))
-          mmPerSec = Number((Math.abs(thetaDot) * L * 1000).toFixed(1))
-          amp = Number(((thetaMax * 180) / Math.PI).toFixed(1))
-          equation = `T = 2π√(L/g) = ${((2 * Math.PI) / omega0).toFixed(2)}s (L=${L.toFixed(2)}m, g=9.81m/s²)`
-          if (activeList.length <= 1 && groupRef.current) {
-            groupRef.current.rotation.z = theta
-          } else {
-            activeList.forEach((m, idx) => {
-              const init = initialTransformsRef.current.get(m)
-              if (!init) return
-              const phase = idx * 0.28
-              m.rotation.set(init.rot[0], init.rot[1], init.rot[2] + thetaMax * Math.sin(omega0 * t - phase))
-            })
-          }
-        } else if (resolvedLaw === 'piston') {
-          const strokeM = Math.max(0.02, heightM * 0.16)
-          const R = strokeM * 0.5
-          const rodRatio = 0.25 // R / L_rod
-          const freqHz = 0.85
-          const omega = 2 * Math.PI * freqHz
-          const disp = R * (Math.sin(omega * t) + (rodRatio * 0.5) * Math.sin(2 * omega * t))
-          const velMPerSec = R * omega * (Math.cos(omega * t) + rodRatio * Math.cos(2 * omega * t)) * animationSpeed
-          rpm = Number((freqHz * 60 * animationSpeed).toFixed(1))
-          mmPerSec = Number((Math.abs(velMPerSec) * 1000).toFixed(1))
-          amp = Number((strokeM * 1000).toFixed(1))
-          period = Number((1 / Math.max(0.05, freqHz * animationSpeed)).toFixed(2))
-          equation = `s(t) = R(sin ωt + λ/2 sin 2ωt), course = ${amp} mm`
-          activeList.forEach((m, idx) => {
-            const init = initialTransformsRef.current.get(m)
-            if (!init) return
-            const phase = idx % 2 === 0 ? 0 : Math.PI
-            const d = R * Math.sin(omega * t + phase)
-            m.position.set(init.pos.x, init.pos.y + d, init.pos.z)
-          })
-        } else if (resolvedLaw === 'hinge') {
-          const freqHz = 0.55
-          const omega = 2 * Math.PI * freqHz
-          const thetaMax = 0.61 // ~35 deg
-          const theta = thetaMax * Math.sin(omega * t)
-          const thetaDot = thetaMax * omega * Math.cos(omega * t) * animationSpeed
-          rpm = Number(((Math.abs(thetaDot) * 60) / (2 * Math.PI)).toFixed(1))
-          mmPerSec = Number((Math.abs(thetaDot) * Math.max(0.08, size.x * 0.5) * 1000).toFixed(1))
-          amp = Number(((thetaMax * 180) / Math.PI).toFixed(1))
-          period = Number((1 / Math.max(0.05, freqHz * animationSpeed)).toFixed(2))
-          equation = `θ(t) = ±${amp}°·sin(2π·${(freqHz * animationSpeed).toFixed(2)}Hz·t)`
-          activeList.forEach((m, idx) => {
-            const init = initialTransformsRef.current.get(m)
-            if (!init) return
-            const sign = idx % 2 === 0 ? 1 : -1
-            m.rotation.set(init.rot[0] + sign * theta, init.rot[1], init.rot[2])
-          })
-        } else {
-          // biomechanical: breathing + subtle postural sway
-          const freqHz = 0.35 // 21 breaths/min at 1x
-          const omega = 2 * Math.PI * freqHz
-          const breath = Math.sin(omega * t)
-          const sway = 0.06 * Math.sin(omega * 0.5 * t)
-          rpm = Number((freqHz * 60 * animationSpeed).toFixed(1))
-          mmPerSec = Number((Math.abs( Math.cos(omega * t) * omega * animationSpeed * heightM * 0.035) * 1000).toFixed(1))
-          amp = Number((heightM * 35).toFixed(1))
-          period = Number((1 / Math.max(0.05, freqHz * animationSpeed)).toFixed(2))
-          equation = `Respiration + posture: ΔV = ±3.5% · f = ${(freqHz * animationSpeed).toFixed(2)} Hz`
-          activeList.forEach((m, idx) => {
-            const init = initialTransformsRef.current.get(m)
-            if (!init) return
-            const s = 1 + 0.028 * breath
-            m.scale.set(init.scale.x * s, init.scale.y * (1 + 0.018 * breath), init.scale.z * s)
-            m.rotation.set(init.rot[0] + sway * 0.35, init.rot[1] + sway * (idx % 2 === 0 ? 1 : -1), init.rot[2])
-          })
-        }
-
-        if (state.clock.elapsedTime - lastTelemetryEmitRef.current > 0.12) {
-          lastTelemetryEmitRef.current = state.clock.elapsedTime
-          onKinematicTelemetry?.({
-            active: true,
-            law: resolvedLaw,
-            source: 'live_kinematics',
-            angularVelocityRpm: rpm,
-            linearVelocityMmPerSec: mmPerSec,
-            amplitudeDegOrMm: amp,
-            periodSec: period,
-            activePartsCount: activeList.length,
-            equation,
-          })
-        }
-      } else if (wasLiveKinematicActiveRef.current) {
-        wasLiveKinematicActiveRef.current = false
-        // Restore exact initial transforms when live motion is turned off
-        initialTransformsRef.current.forEach((init, obj) => {
-          obj.position.copy(init.pos)
-          obj.rotation.set(init.rot[0], init.rot[1], init.rot[2])
-          obj.scale.copy(init.scale)
-        })
-        if (groupRef.current) {
-          groupRef.current.rotation.z = 0
-        }
-        onKinematicTelemetry?.(null)
       }
+      // 17/11/2026 : plus aucune « loi cinématique » inventée côté viewer (lacet à 24 tr/min, charnière ±35°,
+      // pendule, piston, « respiration » choisis d'après les noms des maillages et posés sur le modèle entier) :
+      // un mouvement vient du fichier (clips, cibles de morphing, gaz simulé, écoulement) ou n'existe pas.
     }
 
     // iter6.A: animate OLED flipbook atlases by stepping UV offset.
@@ -4027,6 +3905,7 @@ function Scene3D({
 }) {
   const [modelLoaded, setModelLoaded] = useState(false)
   const [internalRoot, setInternalRoot] = useState<Object3D | null>(null)
+  const horlogeRef = useRef(0)
 
   // Detect model loaded via key change
   useEffect(() => {
@@ -4099,9 +3978,10 @@ function Scene3D({
           activeAnchorId={activeAnchorId}
           showAnchorOverlay={showAnchorOverlay}
           onSelectAnchorId={onSelectAnchorId}
+          horloge={horlogeRef}
         />
       </Suspense>
-      <MatterAnimator modelRoot={internalRoot} />
+      <MatterAnimator modelRoot={internalRoot} horloge={horlogeRef} />
       {walkMode
         ? <SceneWalkController modelRoot={internalRoot} onState={onWalkState} />
         : <CameraController viewer={viewer} modelLoaded={modelLoaded} modelRoot={internalRoot} />}
@@ -4227,6 +4107,8 @@ export default function ModelView() {
   const [animationClips, setAnimationClips] = useState<AnimationClip[]>([])
   const [activeClipIndex, setActiveClipIndex] = useState(-1)
   const [animationDuration, setAnimationDuration] = useState(0)
+  const [matiereAnimee, setMatiereAnimee] = useState<{ gaz: number; eau: number }>({ gaz: 0, eau: 0 })
+  const mouvementDuFichier = animationClips.length > 0 || matiereAnimee.gaz > 0 || matiereAnimee.eau > 0
   const [currentTime, setCurrentTime] = useState(0)
   const [scrubTime, setScrubTime] = useState<number | null>(null)
   const [assemblyMeta, setAssemblyMeta] = useState<AssemblyMeta | null>(null)
@@ -4278,7 +4160,7 @@ export default function ModelView() {
   const [anchorStatusMsg, setAnchorStatusMsg] = useState<string | null>(null)
   const handleAnimationsLoaded = useCallback((clips: AnimationClip[]) => {
     setAnimationClips(clips)
-    setPlayAnimations(clips.length > 0 || motionEnabledRef.current)
+    setPlayAnimations(true)          // le mouvement du fichier (clips, gaz, eau) se joue dès l'ouverture
     setAnimationSpeed(1)
     setActiveClipIndex(clips.length === 1 ? 0 : -1)
     setScrubTime(null)
@@ -4286,6 +4168,7 @@ export default function ModelView() {
   }, [])
   const handleModelLoaded = useCallback((model: Object3D) => {
     modelRootRef.current = model
+    setMatiereAnimee(_matiereAnimee(model))
     const medialAnchors = _computeMedialAnchorPointsFromModel(model)
     setAnchorPoints((prev) => prev ?? medialAnchors)
     let bones = 0
@@ -4919,18 +4802,10 @@ export default function ModelView() {
           return
         }
       }
-      // Fallback: activate live biomechanical kinematics immediately if bridge offline
-      setMotionEnabled(true)
-      motionEnabledRef.current = true
-      setPlayAnimations(true)
-      setKinematicLaw('biomechanical')
-      setAnchorStatusMsg('✅ Animation biomécanique sans déformation activée sur les points d’ancrage.')
-    } catch {
-      setMotionEnabled(true)
-      motionEnabledRef.current = true
-      setPlayAnimations(true)
-      setKinematicLaw('biomechanical')
-      setAnchorStatusMsg('✅ Animation biomécanique sans déformation activée sur les points d’ancrage.')
+      // échec dit tel quel : aucune « respiration » de substitution n'est jouée à la place du rig
+      setAnchorStatusMsg('❌ Animation par points d’ancrage non produite (le service n’a pas rendu de GLB animé). Aucun mouvement n’a été simulé à la place.')
+    } catch (exc) {
+      setAnchorStatusMsg(`❌ Animation par points d’ancrage impossible : ${exc instanceof Error ? exc.message : String(exc)}. Aucun mouvement n’a été simulé à la place.`)
     } finally {
       setAnchorBusy(false)
     }
@@ -7772,15 +7647,16 @@ export default function ModelView() {
                       🔬 Rayons-X {xrayMode ? 'ON' : `${Math.round(meshOpacity * 100)}%`}
                     </button>
                     <button
-                      onClick={toggleMotion}
-                      className={`pointer-events-auto rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors ${
-                        motionEnabled
+                      onClick={() => setPlayAnimations((v) => !v)}
+                      disabled={!mouvementDuFichier}
+                      className={`pointer-events-auto rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors disabled:opacity-40 ${
+                        mouvementDuFichier && playAnimations
                           ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
                           : 'border-aurora-border/60 bg-aurora-surface/80 text-aurora-text-dim hover:text-aurora-text'
                       }`}
-                      title="Activer / couper le mouvement cinématique réel sur le modèle 3D"
+                      title={mouvementDuFichier ? 'Lire / mettre en pause le mouvement contenu dans le fichier' : 'Ce fichier ne contient aucun mouvement : le viewer n’en invente pas'}
                     >
-                      🎬 Mouvement {motionEnabled ? 'ON' : 'OFF'}
+                      {!mouvementDuFichier ? '🧍 Fichier statique' : playAnimations ? '⏸ Pause' : '▶ Lecture'}
                     </button>
                     <button
                       onClick={() => {
@@ -8385,95 +8261,56 @@ export default function ModelView() {
                   </div>
                 </div>
               )}
-              {/* Live Real-Time Kinematics & Baked Animation Panel */}
+              {/* Mouvement du fichier (17/11/2026) : seul ce que le GLB contient est joué */}
               {modelUrl && (
                 <div className="rounded-[1.4rem] border border-emerald-500/30 bg-emerald-500/5 p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] uppercase tracking-[0.22em] text-emerald-300">Cinématique & Mouvement Réel</p>
+                    <p className="text-[11px] uppercase tracking-[0.22em] text-emerald-300">Mouvement du fichier</p>
                     <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[9px] font-mono text-emerald-200">
-                      {animationClips.length > 0 ? `${animationClips.length} clip(s) GLB` : motionEnabled ? 'Loi physique live' : 'Statique'}
+                      {mouvementDuFichier
+                        ? [animationClips.length > 0 ? `${animationClips.length} clip(s)` : '', matiereAnimee.gaz > 0 ? `${matiereAnimee.gaz} gaz simulé(s)` : '', matiereAnimee.eau > 0 ? 'eau qui coule' : ''].filter(Boolean).join(' · ')
+                        : 'Statique'}
                     </span>
                   </div>
                   <div className="mt-3 space-y-2.5 text-[11px]">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!motionEnabled && animationClips.length === 0) {
-                            toggleMotion()
-                          } else {
-                            setPlayAnimations((v) => !v)
-                          }
-                        }}
-                        className={`flex-1 rounded-xl px-3 py-2 text-[11px] font-medium transition-colors ${
-                          playAnimations && (motionEnabled || animationClips.length > 0)
-                            ? 'bg-emerald-500/25 border border-emerald-400/60 text-emerald-100'
-                            : 'border border-aurora-border bg-aurora-surface-2 text-aurora-text'
-                        }`}
-                      >
-                        {playAnimations && (motionEnabled || animationClips.length > 0) ? '⏸ Pause mouvement' : '▶ Activer mouvement réel'}
-                      </button>
-                      {animationClips.length === 0 && (
+                    {mouvementDuFichier ? (
+                      <>
                         <button
                           type="button"
-                          onClick={toggleMotion}
-                          className={`rounded-xl border px-2.5 py-2 text-[11px] font-medium transition-colors ${
-                            motionEnabled
-                              ? 'border-red-400/40 bg-red-500/15 text-red-200'
-                              : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                          onClick={() => setPlayAnimations((v) => !v)}
+                          className={`w-full rounded-xl px-3 py-2 text-[11px] font-medium transition-colors ${
+                            playAnimations
+                              ? 'bg-emerald-500/25 border border-emerald-400/60 text-emerald-100'
+                              : 'border border-aurora-border bg-aurora-surface-2 text-aurora-text'
                           }`}
-                          title="Activer ou réinitialiser la pose statique"
                         >
-                          {motionEnabled ? '⏹ Stop' : '🎬 ON'}
+                          {playAnimations ? '⏸ Pause' : '▶ Lecture'}
                         </button>
-                      )}
-                    </div>
-                    {animationClips.length === 0 && (
-                      <div>
-                        <label className="block text-aurora-text-dim mb-1">Loi cinématique appliquée</label>
-                        <select
-                          value={kinematicLaw}
-                          onChange={(e) => {
-                            setKinematicLaw(e.target.value as KinematicLawKind)
-                            if (!motionEnabled) toggleMotion()
-                          }}
-                          className="w-full rounded-xl border border-aurora-border/50 bg-aurora-surface-2 px-2.5 py-1.5 text-[11px] text-aurora-text outline-none"
-                        >
-                          <option value="auto">Auto (inférence géométrique)</option>
-                          <option value="revolute">Rotation continue (Revolute ω·t)</option>
-                          <option value="pendulum">Pendule gravitaire T = 2π√(L/g)</option>
-                          <option value="piston">Piston bielle-manivelle s(t)</option>
-                          <option value="hinge">Articulation charnière ±35°</option>
-                          <option value="biomechanical">Biomécanique (respiration & posture)</option>
-                        </select>
-                      </div>
-                    )}
-                    <div>
-                      <div className="flex justify-between text-aurora-text-dim">
-                        <span>Vitesse d&apos;exécution</span>
-                        <span className="font-mono text-aurora-text">×{animationSpeed.toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.1"
-                        max="3"
-                        step="0.05"
-                        value={animationSpeed}
-                        onChange={(event) => setAnimationSpeed(Number(event.target.value))}
-                        className="mt-1 w-full accent-emerald-400"
-                      />
-                    </div>
-                    {kinematicTelemetry ? (
-                      <div className="rounded-xl border border-emerald-500/25 bg-black/25 p-2.5 space-y-1 font-mono text-[10px]">
-                        <div className="text-emerald-300 truncate" title={kinematicTelemetry.equation}>{kinematicTelemetry.equation}</div>
-                        <div className="flex justify-between"><span className="text-aurora-text-dim">Vitesse angulaire</span><span className="text-aurora-text">{kinematicTelemetry.angularVelocityRpm} RPM</span></div>
-                        <div className="flex justify-between"><span className="text-aurora-text-dim">Vitesse linéaire</span><span className="text-aurora-text">{kinematicTelemetry.linearVelocityMmPerSec} mm/s</span></div>
-                        <div className="flex justify-between"><span className="text-aurora-text-dim">Période / Cycle</span><span className="text-aurora-text">{kinematicTelemetry.periodSec} s</span></div>
-                        <div className="flex justify-between"><span className="text-aurora-text-dim">Sous-ensembles actifs</span><span className="text-emerald-200">{kinematicTelemetry.activePartsCount}</span></div>
-                      </div>
+                        <div>
+                          <div className="flex justify-between text-aurora-text-dim">
+                            <span>Vitesse de lecture</span>
+                            <span className="font-mono text-aurora-text">×{animationSpeed.toFixed(2)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.1"
+                            max="3"
+                            step="0.05"
+                            value={animationSpeed}
+                            onChange={(event) => setAnimationSpeed(Number(event.target.value))}
+                            className="mt-1 w-full accent-emerald-400"
+                          />
+                        </div>
+                        {kinematicTelemetry && (
+                          <div className="rounded-xl border border-emerald-500/25 bg-black/25 p-2.5 space-y-1 font-mono text-[10px]">
+                            <div className="text-emerald-300 truncate" title={kinematicTelemetry.equation}>{kinematicTelemetry.equation}</div>
+                            <div className="flex justify-between"><span className="text-aurora-text-dim">Pièces qui bougent</span><span className="text-emerald-200">{kinematicTelemetry.activePartsCount}</span></div>
+                          </div>
+                        )}
+                      </>
                     ) : (
                       <p className="text-[10px] leading-relaxed text-aurora-text-muted">
-                        Clique sur « ▶ Activer mouvement réel » ou « 🎬 Mouvement ON » pour exécuter la loi physique mesurée en temps réel.
+                        Ce fichier ne contient aucun mouvement. Le viewer n’en invente pas (plus de rotation ni de balancement du modèle entier) : pour un vrai mouvement, relance une génération avec « Animation: ON ».
                       </p>
                     )}
                   </div>
@@ -8490,7 +8327,7 @@ export default function ModelView() {
                 <p className="mt-2 text-sm text-aurora-text">{viewerConfig.modeLabel}</p>
                 <p className="mt-1 text-xs leading-relaxed text-aurora-text-muted">{viewerConfig.modeDetail}</p>
                 {selectedPart && <p className="mt-2 text-xs text-aurora-accent-light">Composant selectionne: {selectedPart}</p>}
-                <p className="mt-3 text-xs leading-relaxed text-aurora-text-muted">{selectedMotionPreset ? 'La prochaine generation prendra ce preset comme contrainte forte pour la pose ou l etude mecanique.' : isCharacterLike(uiIntent) ? 'Les personnages restent stables par defaut pour mieux lire la pose.' : 'Sans preset, le viewer garde sa rotation douce pour l inspection generale.'}</p>
+                <p className="mt-3 text-xs leading-relaxed text-aurora-text-muted">{selectedMotionPreset ? 'La prochaine generation prendra ce preset comme contrainte forte pour la pose ou l etude mecanique.' : isCharacterLike(uiIntent) ? 'Les personnages restent stables par defaut pour mieux lire la pose.' : 'Le modèle ne tourne pas tout seul : orbite à la souris ; seul le mouvement contenu dans le fichier est joué.'}</p>
                 <p className="mt-2 text-[10px] text-aurora-text-dim">Clic = selectionner composant · Double-clic = reinitialiser la vue · Molette = zoom · Clic droit = deplacer</p>
               </div>
               {/* v82nu iter3 — Composant info (clic 3D) + Select All */}

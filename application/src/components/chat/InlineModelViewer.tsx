@@ -1,5 +1,8 @@
 /**
- * InlineModelViewer — un modèle 3D qui tourne dans la bulle de chat.
+ * InlineModelViewer — un modèle 3D dans la bulle de chat, qui joue le mouvement de son fichier.
+ *
+ * 17/11/2026 : il ne tourne plus tout seul (« toutes les animations font juste tourner le décor ») ; les
+ * clips du GLB sont joués, l'orbite reste à la souris.
  *
  * Écrit en Three.js nu plutôt qu'avec react-three-fiber : une conversation
  * peut contenir dix modèles, et un navigateur ne tolère qu'une quinzaine de
@@ -17,13 +20,13 @@ import { useEffect, useRef, useState } from 'react'
 type Props = {
   url: string
   height?: number
-  /** Rotation automatique lente tant que l'utilisateur ne touche à rien. */
+  /** Platine de caméra, désactivée par défaut et jamais quand le fichier porte un mouvement. */
   autoRotate?: boolean
 }
 
 type Status = 'idle' | 'loading' | 'ready' | 'error'
 
-export default function InlineModelViewer({ url, height = 260, autoRotate = true }: Props) {
+export default function InlineModelViewer({ url, height = 260, autoRotate = false }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const [visible, setVisible] = useState(false)
   const [status, setStatus] = useState<Status>('idle')
@@ -99,6 +102,11 @@ export default function InlineModelViewer({ url, height = 260, autoRotate = true
         const gltf = await loader.loadAsync(url)
         if (disposed) return
         const model = gltf.scene
+        // le mouvement du fichier (clips glTF) se joue ; la platine éventuelle se coupe alors
+        const mixer = gltf.animations.length ? new THREE.AnimationMixer(model) : null
+        for (const clip of gltf.animations) mixer?.clipAction(clip).play()
+        if (mixer) controls.autoRotate = false
+        const horloge = new THREE.Clock()
 
         // Recadrage : les GLB arrivent à toutes les échelles et à toutes les
         // origines. On normalise pour que le sujet remplisse le cadre.
@@ -123,7 +131,8 @@ export default function InlineModelViewer({ url, height = 260, autoRotate = true
 
         const tick = () => {
           frame = requestAnimationFrame(tick)
-          if (!running) return
+          if (!running) { horloge.getDelta(); return }
+          mixer?.update(Math.min(horloge.getDelta(), 0.1))
           controls.update()
           renderer.render(scene, camera)
         }
