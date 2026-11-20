@@ -45,6 +45,8 @@ CANDIDATS_PAR_LOT = 4_000_000     # pixels candidats traités d'un coup pendant 
 RASANT = 0.2                      # cosinus sous lequel un envers vu de profil n'est pas compté
 CONTACT_RELATIF = 0.005           # deux pièces plus proches que 0,5 % de la diagonale se touchent
 POINTS_DE_SURFACE = 200_000       # points répartis sur la surface pour mesurer l'écart entre morceaux
+ENFERME_PART_DES_RAYONS = 0.95    # part des rayons d'une direction qui trouvent le fragment entre deux surfaces
+ENFERME_DIRECTIONS_MANQUEES = 0   # un fragment inclus est enfermé sous TOUTES les directions examinées
 COQUE_CORRELATION = 0.8           # le dos suit la face
 COQUE_RELIEF_SUR_EPAISSEUR = 3.0  # le relief dépasse trois fois l'épaisseur
 COQUE_EPAISSEUR_SUR_LARGEUR = 0.15
@@ -224,7 +226,34 @@ def _morceaux(soude: lecture.Maillage, aretes: dict[str, Any], aire_faces: np.nd
     rapport = {"nombre": int(nombre_morceaux), "part_aire_du_principal": round(float(part[principal]), 6),
                "flottants": int(flottant.sum()), "part_aire_flottante": round(float(part[flottant].sum()), 6),
                "contact_relatif": round(contact / diagonale, 6), "secondaires": detail}
+    rapport["_morceau_face"], rapport["_flottant"] = morceau_face, flottant
     return rapport, flottant[morceau_face]
+
+
+def _voter_l_inclusion(face: np.ndarray, pixel: np.ndarray, profondeur: np.ndarray, morceau_face: np.ndarray,
+                       flottant: np.ndarray, enferme: np.ndarray, vu: np.ndarray, resolution: int,
+                       tolerance: float) -> None:
+    """Pour une direction : chaque fragment flottant est-il pris entre deux surfaces du corps ?
+
+    Le corps est l'ensemble des pièces attachées. Le long d'un rayon, un point est enfermé s'il se trouve
+    strictement entre la première et la dernière surface du corps. La mesure ne dépend pas du découpage en
+    triangles (elle ne compte pas les traversées, elle compare des profondeurs).
+    """
+    morceau = morceau_face[face]
+    du_corps = ~flottant[morceau]
+    if not du_corps.any() or du_corps.all():
+        return
+    premier = np.full(resolution * resolution, np.inf)
+    dernier = np.full(resolution * resolution, -np.inf)
+    np.minimum.at(premier, pixel[du_corps], profondeur[du_corps])
+    np.maximum.at(dernier, pixel[du_corps], profondeur[du_corps])
+    px, z, m = pixel[~du_corps], profondeur[~du_corps], morceau[~du_corps]
+    dedans = (z > premier[px] + tolerance) & (z < dernier[px] - tolerance)
+    total = np.bincount(m, minlength=len(flottant))
+    pris = np.bincount(m, weights=dedans, minlength=len(flottant))
+    presents = total > 0
+    vu[presents] += 1
+    enferme[presents & (pris >= ENFERME_PART_DES_RAYONS * total)] += 1
 
 
 def faces_flottantes(maillage: lecture.Maillage) -> np.ndarray:
@@ -232,6 +261,8 @@ def faces_flottantes(maillage: lecture.Maillage) -> np.ndarray:
     if len(maillage.faces) == 0:
         return np.zeros(0, dtype=bool)
     diagonale = float(np.linalg.norm(np.ptp(maillage.sommets, axis=0)))
+    # Toute pièce séparée du reste par du vide, inclusions comprises : pour nettoyer un sujet d'un seul tenant,
+    # un débris caché à l'intérieur reste un débris.
     return _morceaux(maillage, _aretes(maillage.faces, maillage.sommets), lecture.aires(maillage), diagonale)[1]
 
 
@@ -266,6 +297,10 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION)
                   "multiplicite": round(float(aretes["longueur"][multiple].sum() / np.sqrt(aire)), 6)},
         "morceaux": _morceaux(soude, aretes, aire_faces, diagonale)[0],
     })
+    morceau_face = rapport["morceaux"].pop("_morceau_face")
+    flottant = rapport["morceaux"].pop("_flottant")
+    enferme = np.zeros(len(flottant), dtype=np.int64)
+    vu = np.zeros(len(flottant), dtype=np.int64)
 
     triangles = soude.triangles
     normale = lecture.normales(soude)
@@ -277,6 +312,9 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION)
         face, pixel, profondeur = _tramer(triangles, d, centre, rayon, resolution)
         if len(face) == 0:
             continue
+        if rang < 13 and flottant.any():
+            _voter_l_inclusion(face, pixel, profondeur, morceau_face, flottant, enferme, vu, resolution,
+                               1.5 * pixel_monde)
         vue = _vue(pixel, profondeur, normale[face] @ d, rayon, resolution)
         n_couverts = len(vue["couverts"])
         n_interieur = int(vue["interieur"].sum())
@@ -304,6 +342,15 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION)
                          "relief_sur_epaisseur": relief / max(mediane, 1e-9 * rayon),
                          "relief_sur_largeur": relief / largeur,
                          "correlation_face_dos": suit})
+
+    # Un fragment enfermé dans le corps sous toutes les directions est une INCLUSION (un objet pris dans un
+    # volume transparent, une bulle), pas un débris flottant : il est compté à part.
+    inclus = flottant & (vu > 0) & (enferme >= vu - ENFERME_DIRECTIONS_MANQUEES)
+    aire_par_morceau = np.bincount(morceau_face, weights=aire_faces, minlength=len(flottant))
+    rapport["morceaux"]["inclus"] = int(inclus.sum())
+    rapport["morceaux"]["flottants"] = int((flottant & ~inclus).sum())
+    rapport["morceaux"]["part_aire_flottante"] = round(float(aire_par_morceau[flottant & ~inclus].sum() / aire), 6)
+    rapport["morceaux"]["part_aire_incluse"] = round(float(aire_par_morceau[inclus].sum() / aire), 6)
 
     rapport["interieur_visible"] = {
         "part": round(interieur_px / max(couvert_px, 1), 6),

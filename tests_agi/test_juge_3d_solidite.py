@@ -153,6 +153,30 @@ def test_un_fragment_separe_par_du_vide_est_flottant_une_piece_posee_ne_l_est_pa
     assert len(flottants) == 1 and flottants[0]["ecart_relatif"] > 0.1
 
 
+def test_un_fragment_enferme_dans_le_corps_est_une_inclusion_pas_un_debris():
+    corps_s, corps_f = _sphere(rayon=1.0)                                  # volume fermé (un bloc d'ambre)
+    dedans_s, dedans_f = _sphere(rayon=0.1, centre=(0.2, 0.1, -0.3))       # pris à l'intérieur
+    dehors_s, dehors_f = _sphere(rayon=0.1, centre=(0.0, 1.6, 0.0))        # dans le vide, à côté
+    sommets = np.concatenate([corps_s, dedans_s, dehors_s])
+    faces = np.concatenate([corps_f, dedans_f + len(corps_s), dehors_f + len(corps_s) + len(dedans_s)])
+    m = solidite.mesurer(_maillage(sommets, faces))["morceaux"]
+    assert m["nombre"] == 3 and m["inclus"] == 1 and m["flottants"] == 1
+    assert m["part_aire_incluse"] == pytest.approx(m["part_aire_flottante"], rel=0.05) and m["part_aire_incluse"] > 0
+    # Pour nettoyer un sujet d'un seul tenant, les deux restent des pièces séparées du corps.
+    soude = lecture.souder(_maillage(sommets, faces))
+    du_corps = len(lecture.souder(_maillage(corps_s, corps_f)).faces)
+    assert int(solidite.faces_flottantes(soude).sum()) == len(soude.faces) - du_corps > 0
+
+
+def test_un_fragment_dans_un_creux_ouvert_reste_un_debris_flottant():
+    cloche_s, cloche_f = _sphere(rayon=1.0, jusqu_a=0.5 * np.pi)           # demi-sphère ouverte vers le bas
+    eclat_s, eclat_f = _sphere(rayon=0.08, centre=(0.0, 0.45, 0.0))        # sous la cloche, visible par l'ouverture
+    sommets = np.concatenate([cloche_s, eclat_s])
+    faces = np.concatenate([cloche_f, eclat_f + len(cloche_s)])
+    m = solidite.mesurer(_maillage(sommets, faces))["morceaux"]
+    assert m["flottants"] == 1 and m["inclus"] == 0
+
+
 @pytest.mark.parametrize("paralleles,meridiens", [(8, 12), (64, 128)])
 def test_la_mesure_ne_depend_pas_du_decoupage(paralleles, meridiens):
     r = solidite.mesurer(_maillage(*_sphere(paralleles=paralleles, meridiens=meridiens)))
