@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -198,45 +199,47 @@ def _build_test_glb(path):
 
 def _selftest():
     tmp = tempfile.mkdtemp(prefix="aurora_emissive_selftest_")
-    glb = os.path.join(tmp, "test.glb")
-    _build_test_glb(glb)
-    out_png = os.path.join(tmp, "emissive.png")
-    out_glb = os.path.join(tmp, "test_emissive.glb")
-    a = argparse.Namespace(glb=glb, output=out_png, hues="", strength=5.0, sat_min=0.55, val_min=0.65, size=256, apply=out_glb)
-    res = _run(a)
-    g2 = GLTF2().load(glb)
-    blob = g2.binary_blob()
-    bv = g2.bufferViews[g2.images[0].bufferView]
-    albedo = _decode_rgb(bytes(blob[bv.byteOffset or 0: (bv.byteOffset or 0) + bv.byteLength]))
-    mask, components, _ = build_mask(albedo, 0.55, 0.65, [])
-    pink = (mask[100:156, 100:156] > 0).mean()
-    white = (mask[44:68, 184:216] > 0).mean()
-    outside = mask.copy()
-    outside[96:160, 96:160] = 0
-    outside[40:72, 180:220] = 0
-    checks = {
-        "pink_patch_detected": bool(pink > 0.7),
-        "white_patch_detected": bool(white > 0.7),
-        "background_clean": bool(float((outside > 0).mean()) < 0.005),
-        "two_components": bool(components == 2),
-    }
-    mask_pink, comp_pink, _ = build_mask(albedo, 0.55, 0.65, ["pink"])
-    checks["hues_pink_keeps_pink"] = bool((mask_pink[100:156, 100:156] > 0).mean() > 0.7)
-    checks["hues_pink_drops_white"] = bool((mask_pink[44:68, 184:216] > 0).mean() < 0.05)
-    mask_blue, comp_blue, _ = build_mask(albedo, 0.55, 0.65, ["blue"])
-    checks["hues_blue_drops_pink"] = bool((mask_blue > 0).mean() < 0.001)
-    ga = GLTF2().load(out_glb)
-    m = ga.materials[0]
-    checks["emissive_texture_attached"] = bool(m.emissiveTexture is not None)
-    checks["emissive_factor_white"] = bool(list(m.emissiveFactor or []) == [1.0, 1.0, 1.0])
-    ext = (m.extensions or {}).get("KHR_materials_emissive_strength", {})
-    checks["strength_set"] = bool(abs(float(ext.get("emissiveStrength", 0.0)) - 5.0) < 1e-6)
-    checks["extension_declared"] = bool("KHR_materials_emissive_strength" in (ga.extensionsUsed or []))
-    if not all(checks.values()):
-        raise RuntimeError("selftest failed: " + json.dumps(checks))
-    res["selftest"] = checks
-    res["tmpdir"] = tmp
-    return res
+    try:
+        glb = os.path.join(tmp, "test.glb")
+        _build_test_glb(glb)
+        out_png = os.path.join(tmp, "emissive.png")
+        out_glb = os.path.join(tmp, "test_emissive.glb")
+        a = argparse.Namespace(glb=glb, output=out_png, hues="", strength=5.0, sat_min=0.55, val_min=0.65, size=256, apply=out_glb)
+        res = _run(a)
+        g2 = GLTF2().load(glb)
+        blob = g2.binary_blob()
+        bv = g2.bufferViews[g2.images[0].bufferView]
+        albedo = _decode_rgb(bytes(blob[bv.byteOffset or 0: (bv.byteOffset or 0) + bv.byteLength]))
+        mask, components, _ = build_mask(albedo, 0.55, 0.65, [])
+        pink = (mask[100:156, 100:156] > 0).mean()
+        white = (mask[44:68, 184:216] > 0).mean()
+        outside = mask.copy()
+        outside[96:160, 96:160] = 0
+        outside[40:72, 180:220] = 0
+        checks = {
+            "pink_patch_detected": bool(pink > 0.7),
+            "white_patch_detected": bool(white > 0.7),
+            "background_clean": bool(float((outside > 0).mean()) < 0.005),
+            "two_components": bool(components == 2),
+        }
+        mask_pink, comp_pink, _ = build_mask(albedo, 0.55, 0.65, ["pink"])
+        checks["hues_pink_keeps_pink"] = bool((mask_pink[100:156, 100:156] > 0).mean() > 0.7)
+        checks["hues_pink_drops_white"] = bool((mask_pink[44:68, 184:216] > 0).mean() < 0.05)
+        mask_blue, comp_blue, _ = build_mask(albedo, 0.55, 0.65, ["blue"])
+        checks["hues_blue_drops_pink"] = bool((mask_blue > 0).mean() < 0.001)
+        ga = GLTF2().load(out_glb)
+        m = ga.materials[0]
+        checks["emissive_texture_attached"] = bool(m.emissiveTexture is not None)
+        checks["emissive_factor_white"] = bool(list(m.emissiveFactor or []) == [1.0, 1.0, 1.0])
+        ext = (m.extensions or {}).get("KHR_materials_emissive_strength", {})
+        checks["strength_set"] = bool(abs(float(ext.get("emissiveStrength", 0.0)) - 5.0) < 1e-6)
+        checks["extension_declared"] = bool("KHR_materials_emissive_strength" in (ga.extensionsUsed or []))
+        if not all(checks.values()):
+            raise RuntimeError("selftest failed: " + json.dumps(checks))
+        res["selftest"] = checks
+        return res
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main():

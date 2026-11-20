@@ -77,6 +77,28 @@ def runtime_inspect():
         "path": bridge.COMFYUI_PATH,
         "processId": process.pid if started_by_app else None,
     })
+    try:
+        services_dir = str(pathlib.Path(WORKSPACE) / "python-services")
+        if services_dir not in sys.path:
+            sys.path.insert(0, services_dir)
+        from dcc_bridge_manager import DCCBridgeManager
+        ws_root = pathlib.Path(WORKSPACE).expanduser().resolve()
+        repo_root = ws_root.parent if (ws_root.name == "application" and (ws_root.parent / "agi_core").is_dir()) else ws_root
+        dcc_summary = DCCBridgeManager(workspace=repo_root).runtime_summary(fast=True)
+        services.append({
+            "id": "dcc",
+            "label": "DCC & Moteurs 3D",
+            "available": bool(dcc_summary.get("available_count", 0) > 0),
+            "running": bool(dcc_summary.get("connected_count", 0) > 0),
+            "startedByApp": False,
+            "progress": 100 if dcc_summary.get("available_count", 0) > 0 else 0,
+            "detail": dcc_summary.get("detail", "Catalogue DCC pret"),
+            "path": dcc_summary.get("primary_path"),
+            "processId": None,
+            "dcc": dcc_summary,
+        })
+    except Exception:
+        pass
     return jsonify(services)
 
 

@@ -352,6 +352,39 @@ def construire_volume_liquide(centre_xz, empreinte_xz, fond_y: float, surface_y:
     vues.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(tampon.getvalue())})
     blob.extend(tampon.getvalue())
     i_image_vue = len(vues) - 1
+    samplers = [{"magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}]
+    textures_list = [{"source": 0, "sampler": 0}]
+    # Carte de normales haute définition à spectre de Gerstner 6 directions (brise les bandes 1D parallèles)
+    res_n = 512
+    u_g = np.linspace(0.0, lx, res_n, endpoint=False)
+    v_g = np.linspace(0.0, lz, res_n, endpoint=False)
+    Xg, Zg = np.meshgrid(u_g, v_g)
+    h_gerst = np.zeros((res_n, res_n), dtype=np.float64)
+    for m_i, (lam_r, amp_r, ang_r) in enumerate((
+        (0.95, 0.0065, 0.22),
+        (0.71, 0.0052, 0.92),
+        (0.52, 0.0044, -0.68),
+        (0.38, 0.0034, 1.54),
+        (0.28, 0.0024, -1.24),
+        (0.21, 0.0018, 2.16),
+    )):
+        kw = 2.0 * math.pi / max(lam_r * max(longueur_onde, 0.35), 4.5 * max(lx, lz) / res_n)
+        ph_r = kw * (Xg * math.cos(ang_r) + Zg * math.sin(ang_r)) + 1.13 * m_i
+        h_gerst += amp_r * (np.sin(ph_r) + 0.16 * np.sin(2.0 * ph_r))
+    dhu = np.gradient(h_gerst, max(lx / res_n, 1e-5), axis=1)
+    dhv = np.gradient(h_gerst, max(lz / res_n, 1e-5), axis=0)
+    nrm_g = np.stack([-dhu, dhv, np.ones_like(h_gerst)], axis=-1)
+    nrm_g /= np.linalg.norm(nrm_g, axis=-1, keepdims=True)
+    tampon_nrm = io.BytesIO()
+    Image.fromarray(np.round((nrm_g * 0.5 + 0.5) * 255.0).astype(np.uint8), "RGB").save(tampon_nrm, "PNG")
+    while len(blob) % 4:
+        blob.append(0)
+    vues.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(tampon_nrm.getvalue())})
+    blob.extend(tampon_nrm.getvalue())
+    i_img_nrm = 1
+    samplers.append({"magFilter": 9729, "minFilter": 9729, "wrapS": 10497, "wrapT": 10497})
+    textures_list.append({"source": i_img_nrm, "sampler": 1})
+
     epaisseur = min(profondeur, lx, lz)
     extras = {"matiere": "liquide", "surface_y": sy, "fond_y": fy, "centre_xz": [cx, cz],
               "empreinte_xz": [lx, lz], "amplitude": amplitude, "longueur_onde": longueur_onde,
@@ -366,11 +399,15 @@ def construire_volume_liquide(centre_xz, empreinte_xz, fond_y: float, surface_y:
         "meshes": [{"name": nom, "weights": [1.0, 0.0], "extras": {"targetNames": ["onde_sin", "onde_cos"]},
                     "primitives": [{"attributes": {"POSITION": i_pos, "NORMAL": i_nor, "TEXCOORD_0": i_uv},
                                     "indices": i_ind, "material": 0, "mode": 4, "targets": i_cibles}]}],
-        "images": [{"bufferView": i_image_vue, "mimeType": "image/png", "name": "alpha_milieu"}],
-        "samplers": [{"magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}],
-        "textures": [{"source": 0, "sampler": 0}],
+        "images": [
+            {"bufferView": i_image_vue, "mimeType": "image/png", "name": "alpha_milieu"},
+            {"bufferView": len(vues) - 1, "mimeType": "image/png", "name": "gerstner_normale"},
+        ],
+        "samplers": samplers,
+        "textures": textures_list,
         "materials": [{
             "name": f"{optique.get('nom', 'liquide')}", "alphaMode": "BLEND", "doubleSided": False,
+            "normalTexture": {"index": 1, "scale": 0.55},
             "pbrMetallicRoughness": {"baseColorFactor": [*(float(c) for c in couleur), 1.0],
                                      "baseColorTexture": {"index": 0},
                                      "metallicFactor": 0.0, "roughnessFactor": RUGOSITE_EAU},
@@ -997,19 +1034,21 @@ def porte_milieu(glb_path: str | Path, attentes: dict[str, Any] | None, *, seuil
 
 
 # ── Rendus f3d ─────────────────────────────────────────────────────────────────────────────────
-def commande_f3d(glb: str | Path, png: str | Path, instant: float, *, resolution=(600, 600),
+def commande_f3d(glb: str | Path, png: str | Path, instant: float | None = 0.0, *, resolution=(600, 600),
                  f3d: str | Path = F3D, options: Iterable[str] = ()) -> list[str]:
-    """Commande f3d d'un rendu à un instant : +Y en haut, translucidité (peeling) pour le liquide."""
+    """Commande f3d d'un rendu (statique si instant is None, sinon à un instant donné) : +Y en haut, translucidité."""
     largeur, hauteur = (int(v) for v in resolution)
-    return [str(f3d), str(glb), f"--output={png}", f"--resolution={largeur},{hauteur}", "--up=+Y",
-            f"--animation-time={float(instant):g}", "--translucency-support", "--filename=false",
-            "--axis=false", "--grid=false", *options]
+    cmd = [str(f3d), str(glb), f"--output={png}", f"--resolution={largeur},{hauteur}", "--up=+Y"]
+    if instant is not None:
+        cmd.append(f"--animation-time={float(instant):g}")
+    cmd.extend(["--translucency-support", "--filename=false", "--axis=false", "--grid=false", *options])
+    return cmd
 
 
-def rendre_f3d(glb: str | Path, png: str | Path, instant: float, *, resolution=(600, 600), logiciel: bool = True,
-               executer: Callable[..., Any] | None = None, f3d: str | Path = F3D, delai_s: float = 900.0,
-               options: Iterable[str] = ()) -> dict[str, Any]:
-    """Rend un instant ; mesure la part de pixels blanc pur (#FFFFFF), qui trahit une surexposition."""
+def rendre_f3d(glb: str | Path, png: str | Path, instant: float | None = 0.0, *, resolution=(600, 600),
+               logiciel: bool = True, executer: Callable[..., Any] | None = None, f3d: str | Path = F3D,
+               delai_s: float = 900.0, options: Iterable[str] = ()) -> dict[str, Any]:
+    """Rend un instant (ou l'état statique au repos si instant=None) ; mesure la part de pixels blanc pur (#FFFFFF)."""
     png = Path(png)
     png.parent.mkdir(parents=True, exist_ok=True)
     commande = commande_f3d(glb, png, instant, resolution=resolution, f3d=f3d, options=options)
@@ -1023,7 +1062,8 @@ def rendre_f3d(glb: str | Path, png: str | Path, instant: float, *, resolution=(
         code, erreur = int(getattr(res, "returncode", 1)), str(getattr(res, "stderr", "") or "")[-600:]
     except Exception as exc:  # noqa: BLE001 — rendu manqué : rapporté
         code, erreur = -1, f"{type(exc).__name__}: {exc}"[:600]
-    sortie = {"ok": code == 0 and png.is_file(), "png": str(png), "instant_s": float(instant), "code": code,
+    sortie = {"ok": code == 0 and png.is_file(), "png": str(png),
+              "instant_s": None if instant is None else float(instant), "code": code,
               "logiciel": logiciel, "duree_s": round(time.monotonic() - debut, 2), "commande": commande}
     if sortie["ok"]:
         from PIL import Image

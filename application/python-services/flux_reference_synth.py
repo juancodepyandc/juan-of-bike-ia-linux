@@ -266,7 +266,10 @@ def build_workflow(prompt: str, *, width: int = 1024, height: int = 1024,
                    reference_denoise: float = 0.08,
                    reference_comfy_names: list[str] | None = None,
                    reference_megapixels: float = REFERENCE_MEGAPIXELS,
-                   negative_prompt: str | None = None) -> dict:
+                   negative_prompt: str | None = None,
+                   use_source_latent: bool = False,
+                   cfg_scale: float | None = None,
+                   anchor_conditioning: bool = True) -> dict:
     """FLUX.2-dev workflow (encodeur Mistral-3, Flux2Scheduler + SamplerCustomAdvanced).
     Poids REELS presents (diffusion 33 Go + Mistral 16.8 Go + VAE 0.31 Go).
     Miroir du template officiel ComfyUI image_flux2_text_to_image, avec support
@@ -297,10 +300,13 @@ def build_workflow(prompt: str, *, width: int = 1024, height: int = 1024,
                              "(%.2f à %.1f) : %r" % (_MEGAPIXELS_MIN, _MEGAPIXELS_MAX, reference_megapixels))
     if seed is None:
         seed = randint(1, 2**32 - 1)
-    is_canonical_lock = bool(reference_comfy_name and reference_denoise < 0.30)
-    is_style_restyle = bool(reference_comfy_name and reference_denoise >= 0.30)
-    positive_cond_ref = ["53", 0] if reference_comfy_name else ["6", 0]
-    negative_cond_ref = ["54", 0] if is_canonical_lock else ["33", 0]
+    is_anchored_img2img = bool(use_source_latent and reference_comfy_name)
+    is_canonical_lock = bool(reference_comfy_name and reference_denoise < 0.30) and not is_anchored_img2img
+    is_style_restyle = bool(reference_comfy_name and reference_denoise >= 0.30) and not is_anchored_img2img
+    use_img_latent = bool(is_canonical_lock or is_anchored_img2img)
+    attach_ref_cond = bool(reference_comfy_name and (anchor_conditioning or not is_anchored_img2img))
+    positive_cond_ref = ["53", 0] if attach_ref_cond else ["6", 0]
+    negative_cond_ref = ["54", 0] if (attach_ref_cond and use_img_latent) else ["33", 0]
     workflow = {
         "11": {
             "class_type": "CLIPLoader",
@@ -340,7 +346,7 @@ def build_workflow(prompt: str, *, width: int = 1024, height: int = 1024,
                 "denoise": float(reference_denoise),
                 "model": ["12", 0],
             },
-        } if is_canonical_lock else {
+        } if use_img_latent else {
             "class_type": "Flux2Scheduler",
             "inputs": {"steps": steps, "width": width, "height": height},
         }),
@@ -352,7 +358,9 @@ def build_workflow(prompt: str, *, width: int = 1024, height: int = 1024,
             "class_type": "CFGGuider",
             "inputs": {"model": ["12", 0], "positive": positive_cond_ref,
                        "negative": negative_cond_ref,
-                       "cfg": 1.2 if is_canonical_lock else (3.5 if is_style_restyle else 5.0)},
+                       "cfg": float(cfg_scale) if cfg_scale is not None else (
+                           1.2 if is_canonical_lock else (2.8 if is_anchored_img2img else (3.5 if is_style_restyle else 5.0))
+                       )},
         },
         "42": {
             "class_type": "RandomNoise",
@@ -362,7 +370,7 @@ def build_workflow(prompt: str, *, width: int = 1024, height: int = 1024,
             "class_type": "SamplerCustomAdvanced",
             "inputs": {"noise": ["42", 0], "guider": ["26", 0],
                        "sampler": ["41", 0], "sigmas": ["40", 0],
-                       "latent_image": ["52", 0] if is_canonical_lock else ["27", 0]},
+                       "latent_image": ["52", 0] if use_img_latent else ["27", 0]},
         },
         "8": {
             "class_type": "VAEDecode",
@@ -384,24 +392,25 @@ def build_workflow(prompt: str, *, width: int = 1024, height: int = 1024,
             "inputs": {
                 "image": ["50", 0],
                 "upscale_method": "lanczos",
-                "width": width if is_canonical_lock else 320,
-                "height": height if is_canonical_lock else 320,
-                "crop": "disabled" if is_canonical_lock else "center",
+                "width": width if use_img_latent else 320,
+                "height": height if use_img_latent else 320,
+                "crop": "disabled" if use_img_latent else "center",
             },
         }
         workflow["52"] = {
             "class_type": "VAEEncode",
             "inputs": {"pixels": ["51", 0], "vae": ["10", 0]},
         }
-        workflow["53"] = {
-            "class_type": "ReferenceLatent",
-            "inputs": {"conditioning": ["6", 0], "latent": ["52", 0]},
-        }
-        if is_canonical_lock:
-            workflow["54"] = {
+        if attach_ref_cond:
+            workflow["53"] = {
                 "class_type": "ReferenceLatent",
-                "inputs": {"conditioning": ["33", 0], "latent": ["52", 0]},
+                "inputs": {"conditioning": ["6", 0], "latent": ["52", 0]},
             }
+            if use_img_latent:
+                workflow["54"] = {
+                    "class_type": "ReferenceLatent",
+                    "inputs": {"conditioning": ["33", 0], "latent": ["52", 0]},
+                }
 
     if multi:
         # Hors verrou et hors restyle (aucun reference_comfy_name) : le graphe de base est celui du
@@ -1480,7 +1489,10 @@ def synth(prompt: str, run_id: str, *,
           reference_denoise: float = 0.08,
           reference_images: list[str | Path] | None = None,
           reference_megapixels: float = REFERENCE_MEGAPIXELS,
-          negative_prompt: str | None = None) -> dict:
+          negative_prompt: str | None = None,
+          use_source_latent: bool = False,
+          cfg_scale: float | None = None,
+          anchor_conditioning: bool = True) -> dict:
     """Rend une image FLUX.2 et la copie en `<output_dir>/<run_id>_reference.png`.
 
     `reference_images` (15/11/2026) : images dont l'identité doit passer par les pixels, dans
@@ -1497,36 +1509,60 @@ def synth(prompt: str, run_id: str, *,
 
     started_at = time.time()
     references_envoyees: list[dict] | None = None
-    if reference_images is not None:
-        if reference_image:
-            return {"ok": False, "error": "reference_image et reference_images sont exclusifs"}
-        try:
-            # Les copies aplaties des ancres (images protégées d'une série) restent hors de l'arborescence
-            # servie par le pont et le tunnel (relecture du 15/11/2026) : dossier privé, ignoré par git.
-            references_envoyees = televerser_references(
-                list(reference_images), dossier=Path(__file__).resolve().parents[2] / ".aurora" / "identite" / "_envois",
-                prefixe=run_id, comfy_base=comfy_base)
-        except ReferenceIndisponible as exc:
-            return {"ok": False, "error": f"reference indisponible: {exc}", "references": exc.details}
-        try:
+    _staged_envois: list[Path] = []
+    try:
+        if reference_images is not None:
+            if reference_image:
+                return {"ok": False, "error": "reference_image et reference_images sont exclusifs"}
+            envois_dir = Path(__file__).resolve().parents[2] / ".aurora" / "identite" / "_envois"
+            try:
+                # Les copies aplaties des ancres (images protégées d'une série) restent hors de l'arborescence
+                # servie par le pont et le tunnel (relecture du 15/11/2026) : dossier privé, ignoré par git.
+                references_envoyees = televerser_references(
+                    list(reference_images), dossier=envois_dir,
+                    prefixe=run_id, comfy_base=comfy_base)
+            except ReferenceIndisponible as exc:
+                for entree in exc.details:
+                    if entree.get("envoyee"):
+                        _staged_envois.append(Path(str(entree["envoyee"])))
+                return {"ok": False, "error": f"reference indisponible: {exc}", "references": exc.details}
+            for entree in references_envoyees:
+                if entree.get("envoyee"):
+                    _staged_envois.append(Path(str(entree["envoyee"])))
+            try:
+                workflow = build_workflow(
+                    prompt, width=width, height=height, steps=steps,
+                    seed=seed, filename_prefix=f"aurora_{run_id}",
+                    reference_comfy_names=[entree["comfy_name"] for entree in references_envoyees],
+                    reference_megapixels=reference_megapixels,
+                    negative_prompt=negative_prompt,
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": f"workflow refused: {exc}", "references": references_envoyees}
+        else:
+            upload_src = reference_image
+            if reference_image and use_source_latent:
+                envois_dir = Path(__file__).resolve().parents[2] / ".aurora" / "identite" / "_envois"
+                prep = preparer_reference(reference_image, envois_dir / f"{run_id}_source_latent.png")
+                upload_src = Path(prep["envoyee"])
+                _staged_envois.append(upload_src)
+            ref_comfy_name = upload_reference_image(upload_src, comfy_base) if upload_src else None
             workflow = build_workflow(
                 prompt, width=width, height=height, steps=steps,
                 seed=seed, filename_prefix=f"aurora_{run_id}",
-                reference_comfy_names=[entree["comfy_name"] for entree in references_envoyees],
-                reference_megapixels=reference_megapixels,
+                reference_comfy_name=ref_comfy_name,
+                reference_denoise=reference_denoise,
                 negative_prompt=negative_prompt,
+                use_source_latent=use_source_latent,
+                cfg_scale=cfg_scale,
+                anchor_conditioning=anchor_conditioning,
             )
-        except ValueError as exc:
-            return {"ok": False, "error": f"workflow refused: {exc}", "references": references_envoyees}
-    else:
-        ref_comfy_name = upload_reference_image(reference_image, comfy_base) if reference_image else None
-        workflow = build_workflow(
-            prompt, width=width, height=height, steps=steps,
-            seed=seed, filename_prefix=f"aurora_{run_id}",
-            reference_comfy_name=ref_comfy_name,
-            reference_denoise=reference_denoise,
-            negative_prompt=negative_prompt,
-        )
+    finally:
+        for _staged in _staged_envois:
+            try:
+                _staged.unlink(missing_ok=True)
+            except OSError:
+                pass
     # FLUX.1: le seed vit dans le KSampler "31". (Sous FLUX.2 il vivait dans le
     # noeud RandomNoise "42"; on lit les deux pour rester robuste si le graphe change.)
     seed_used = (workflow.get("31", {}).get("inputs", {}).get("seed")

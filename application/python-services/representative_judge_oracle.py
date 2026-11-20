@@ -115,6 +115,211 @@ def advance_and_get_progressive_judge_ratchet(increment: bool = True) -> Dict[st
         "min_single_anchor_interiority": round(min(0.9845737265, 0.82 + 0.002 * steps), 10),
         "min_bilateral_limb_symmetry": round(min(0.9999994, 0.80 + 0.0018 * steps), 7),
         "min_stl_solid_volume_cm3": round(min(271.28003, 75.0 + 1.60 * steps), 5),
+        "min_identity_anchor_completeness_score": round(min(0.95000, 0.72 + 0.0025 * steps), 5),
+        "min_gltf_rig_vertex_coverage": 1.0,
+        "max_gltf_rig_weight_sum_drift": float(f"{max(1.0e-6, 1.0e-3 * (0.90 ** min(steps, 80))):.4e}"),
+        "max_gltf_rig_rest_pose_displacement_ratio": float(f"{max(1.0e-6, 5.0e-4 * (0.92 ** min(steps, 80))):.4e}"),
+        "max_f3d_morph_targets_per_primitive": 4,
+        "max_wheel_no_slip_rolling_error_m": float(f"{max(1.0e-7, 1.0e-5 * (0.92 ** min(steps, 60))):.4e}"),
+        "max_gear_pitch_ratio_relative_error": float(f"{max(1.0e-6, 1.0e-4 * (0.92 ** min(steps, 60))):.4e}"),
+        "max_curl_velocity_divergence": float(f"{max(1.0e-10, 1.0e-8 * (0.92 ** min(steps, 60))):.4e}"),
+        "max_sibling_wheel_detachment_m": 1.0e-5,
+        "min_choreography_entity_clearance_m": 0.0,
+        "min_mcp_3d_studio_live_tools": 9,
+        "require_dcc_audit_sha256_chain_integrity": True,
+        "require_prompt_appearance_delta_preservation": True,
+        "max_water_dry_vertex_ratio": 0.0,
+        "max_mist_below_terrain_ratio": 0.0,
+        "max_terrain_shared_normal_seam_diff": float(f"{max(1.0e-5, 1.0e-3 * (0.90 ** min(steps, 60))):.4e}"),
+        "max_cartoon_mesh_duplicate_faces": 0,
+        "max_cartoon_front_silhouette_spill": round(max(0.065, 0.095 - 0.0005 * min(steps, 60)), 5),
+        "max_rest_pose_particle_extent_m": round(max(0.022, 0.045 - 0.0005 * min(steps, 60)), 4),
+        "max_skinned_ground_clearance_drift_m": round(max(0.035, 0.080 - 0.001 * min(steps, 60)), 4),
+        "max_floating_plant_clearance_m": 0.005,
+        "max_building_degenerate_uv_tris": 0,
+        "min_trellis_tex_cfg": 3.0,
+        "max_reference_aspect_ratio_drift": round(max(0.015, 0.030 - 0.0002 * min(steps, 60)), 4),
+        "max_static_empty_motion_dirs": 0,
+        "max_duplicate_audit_dirs": 0,
+        "max_uv_seam_skin_weight_diff": 0.0,
+        "max_uv_seam_morph_crack_m": 0.0,
+        "max_cloth_internal_penetration_m": 0.0,
+        "require_normal_texture_on_pbr_glb": True,
+        "min_zoom400_tenengrad_gain_pct": round(min(20.0, 12.0 + 0.1 * min(steps, 80)), 2),
+        "min_2d_fidelity_silhouette_iou": round(min(0.88, 0.84 + 0.0005 * min(steps, 80)), 4),
+    }
+
+
+def verify_identity_rig_and_dcc_ratchet_invariants(
+    run_dir: Optional[Path] = None,
+    rigged_glb_path: Optional[Path] = None,
+    dcc_audit_jsonl_path: Optional[Path] = None,
+    animated_multiphysics_glb_path: Optional[Path] = None,
+    verify_mcp_studio: bool = False,
+    ratchet: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Vérifie par premiers principes les invariants durcis de planche d'identité,
+    d'extraction de référence propre, de rigging universel glTF 2.0, d'animation
+    multi-physique glTF 2.0 (`CUBICSPLINE`, `targets <= 4`), de MCP Studio et de chaîne SHA-256 DCC."""
+    import hashlib as _hl
+
+    r = ratchet or advance_and_get_progressive_judge_ratchet(increment=False)
+    issues: List[str] = []
+    checks: Dict[str, Any] = {}
+
+    if run_dir is not None and run_dir.is_dir():
+        ident_json = run_dir / "journal" / "identite.json"
+        planche_png = run_dir / "journal" / "planche_identite.png"
+        ref_dir = run_dir / "reference"
+        if ident_json.is_file():
+            try:
+                ident = json.loads(ident_json.read_text(encoding="utf-8"))
+                etablis = [s for s in (ident.get("sujets") or []) if s.get("etabli")]
+                checks["identity_established_count"] = len(etablis)
+                if etablis and not (planche_png.is_file() and planche_png.stat().st_size > 1024):
+                    issues.append("missing_or_empty_planche_identite_png")
+                for s in etablis:
+                    ancres = [Path(a) for a in (s.get("ancres") or []) if a]
+                    if not ancres or not all(a.is_file() for a in ancres):
+                        issues.append(f"missing_anchor_on_disk:{s.get('nom')}")
+            except Exception as exc:
+                issues.append(f"unreadable_identite_json:{exc}")
+        if ref_dir.is_dir():
+            polluted = [
+                p.name for p in ref_dir.iterdir()
+                if p.is_file() and ("_identite_" in p.name or "_ancre_" in p.name or "_juge_identite" in p.name)
+            ]
+            checks["reference_polluted_files"] = polluted
+            if polluted:
+                issues.append(f"rejected_identity_drafts_in_reference:{','.join(polluted)}")
+
+    if rigged_glb_path is not None and rigged_glb_path.is_file():
+        gltf_hdr = inspect_glb_json_chunk(rigged_glb_path)
+        skins = gltf_hdr.get("skins") or []
+        checks["rig_skin_count"] = len(skins)
+        if not skins:
+            issues.append("missing_gltf_skins_in_rigged_glb")
+        else:
+            joints = skins[0].get("joints") or []
+            checks["rig_joint_count"] = len(joints)
+            if len(joints) < 2:
+                issues.append(f"insufficient_rig_joints:{len(joints)}")
+            try:
+                import glb_io as _gio
+                doc, blob = _gio.load(rigged_glb_path)
+                max_drift = 0.0
+                total_v = 0
+                covered_v = 0
+                for m in doc.get("meshes") or []:
+                    for prim in m.get("primitives") or []:
+                        attrs = prim.get("attributes") or {}
+                        pos = _gio.accessor(doc, blob, attrs["POSITION"]) if "POSITION" in attrs else np.zeros((0, 3))
+                        total_v += len(pos)
+                        if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs:
+                            w = np.asarray(_gio.accessor(doc, blob, attrs["WEIGHTS_0"]), dtype=np.float64)
+                            w_sum = w.sum(axis=1)
+                            covered_v += int(np.sum(w_sum > 1e-5))
+                            if len(w_sum):
+                                max_drift = max(max_drift, float(np.max(np.abs(w_sum - 1.0))))
+                coverage = (covered_v / float(total_v)) if total_v > 0 else 0.0
+                checks["rig_vertex_coverage"] = round(coverage, 6)
+                checks["rig_max_weight_sum_drift"] = round(max_drift, 8)
+                if coverage < float(r.get("min_gltf_rig_vertex_coverage", 1.0)) - 1e-6:
+                    issues.append(f"incomplete_rig_vertex_coverage:{coverage:.6f}")
+                if max_drift > float(r.get("max_gltf_rig_weight_sum_drift", 1e-3)):
+                    issues.append(f"excessive_rig_weight_sum_drift:{max_drift:.6e}")
+            except Exception as exc:
+                issues.append(f"rig_binary_verification_failed:{exc}")
+
+    if dcc_audit_jsonl_path is not None and dcc_audit_jsonl_path.is_file():
+        prev_hash = "0" * 64
+        valid_entries = 0
+        for line_no, raw_line in enumerate(dcc_audit_jsonl_path.read_text(encoding="utf-8").splitlines(), start=1):
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                entry = json.loads(raw_line)
+                observed_prev = str(entry.get("prev_sha256") or "")
+                observed_sha = str(entry.get("entry_sha256") or "")
+                if observed_prev != prev_hash:
+                    issues.append(f"dcc_audit_broken_prev_hash_line_{line_no}")
+                    break
+                payload_copy = {k: v for k, v in entry.items() if k != "entry_sha256"}
+                canonical = json.dumps(payload_copy, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                expected_sha = _hl.sha256(canonical.encode("utf-8")).hexdigest()
+                if observed_sha and observed_sha != expected_sha:
+                    issues.append(f"dcc_audit_tampered_sha_line_{line_no}")
+                    break
+                prev_hash = observed_sha or expected_sha
+                valid_entries += 1
+            except Exception as exc:
+                issues.append(f"dcc_audit_parse_error_line_{line_no}:{exc}")
+                break
+        checks["dcc_audit_verified_entries"] = valid_entries
+
+    if animated_multiphysics_glb_path is not None and animated_multiphysics_glb_path.is_file():
+        try:
+            import glb_io as _gio_anim
+
+            adoc, ablob = _gio_anim.load(animated_multiphysics_glb_path)
+            anims = adoc.get("animations") or []
+            checks["multiphysics_animations_count"] = len(anims)
+            if not anims:
+                issues.append("missing_animations_in_multiphysics_glb")
+            max_targets = 0
+            for m_idx, m_item in enumerate(adoc.get("meshes") or []):
+                has_t = False
+                for prim in m_item.get("primitives") or []:
+                    t_list = prim.get("targets") or []
+                    if t_list:
+                        has_t = True
+                        max_targets = max(max_targets, len(t_list))
+                if has_t and not isinstance(m_item.get("weights"), list):
+                    issues.append(f"mesh_{m_idx}_missing_initial_morph_weights_for_f3d")
+            checks["multiphysics_max_morph_targets"] = max_targets
+            if max_targets > int(r.get("max_f3d_morph_targets_per_primitive", 4)):
+                issues.append(f"morph_targets_exceed_f3d_limit:{max_targets}")
+            for anim in anims:
+                samplers = anim.get("samplers") or []
+                for ch in anim.get("channels") or []:
+                    s_idx = ch.get("sampler")
+                    t_path = (ch.get("target") or {}).get("path")
+                    if s_idx is None or not (0 <= int(s_idx) < len(samplers)):
+                        continue
+                    samp = samplers[int(s_idx)]
+                    if t_path == "rotation" and samp.get("interpolation") == "CUBICSPLINE":
+                        raw_q = np.asarray(_gio_anim.accessor(adoc, ablob, int(samp["output"])), dtype=np.float64)
+                        vals_q = raw_q[1::3]
+                        q_norms = np.linalg.norm(vals_q, axis=1)
+                        if len(q_norms) and float(np.max(np.abs(q_norms - 1.0))) > 2e-3:
+                            issues.append("non_unit_cubicspline_quaternion_in_animation")
+                            break
+        except Exception as exc:
+            issues.append(f"multiphysics_glb_verification_failed:{exc}")
+
+    if verify_mcp_studio:
+        mcp_json = ROOT_DIR / ".mcp.json"
+        aurora_mcp = ROOT_DIR / ".aurora" / "mcp_config.json"
+        for tag_m, p_m in (("dot_mcp", mcp_json), ("aurora_mcp", aurora_mcp)):
+            if not p_m.is_file():
+                issues.append(f"missing_{tag_m}")
+                continue
+            try:
+                cfg_m = json.loads(p_m.read_text(encoding="utf-8"))
+                srv_m = (cfg_m.get("mcpServers") or {}).get("aurora-3d-studio") or {}
+                tools_m = srv_m.get("tools") or []
+                checks[f"{tag_m}_studio_tools"] = len(tools_m)
+                if len(tools_m) < int(r.get("min_mcp_3d_studio_live_tools", 9)):
+                    issues.append(f"insufficient_{tag_m}_studio_tools:{len(tools_m)}")
+            except Exception as exc:
+                issues.append(f"invalid_{tag_m}:{exc}")
+
+    return {
+        "passed": len(issues) == 0,
+        "ratchet_level": r.get("ratchet_level"),
+        "checks": checks,
+        "issues": issues,
     }
 
 

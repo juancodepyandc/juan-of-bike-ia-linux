@@ -1628,6 +1628,16 @@ if __name__ == "__main__":
     except Exception as e:
         print(f'Registration failed: {e}')
     try:
+        from routes.dcc_bp_routes import dcc_bp
+        app.register_blueprint(dcc_bp)
+    except Exception as e:
+        print(f'Registration failed: {e}')
+    try:
+        from routes.mcp_bp_routes import mcp_bp
+        app.register_blueprint(mcp_bp)
+    except Exception as e:
+        print(f'Registration failed: {e}')
+    try:
         from routes.status_bp_routes import status_bp
         app.register_blueprint(status_bp)
     except Exception as e:

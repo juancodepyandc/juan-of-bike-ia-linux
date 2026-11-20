@@ -178,6 +178,7 @@ output_glb = argv[1] if len(argv) > 1 else ""
 # rig via retarget_bvh (MakeWalk). When set, we SKIP the procedural
 # motion_baker path entirely and use the BVH as the sole source of motion.
 mocap_bvh = argv[5] if len(argv) > 5 else ""
+rig_only_mode = (argv[6] == "1") if len(argv) > 6 else False
 if not input_glb or not os.path.isfile(input_glb):
     print("RIGIFY_ERROR: input GLB missing: %s" % input_glb)
     sys.exit(2)
@@ -308,7 +309,7 @@ for mo in meshes:
     _mw = np.array(mo.matrix_world)
     _pts_pca.append(_co @ _mw[:3, :3].T + _mw[:3, 3])
 _pts_pca = np.concatenate(_pts_pca, axis=0) if _pts_pca else np.zeros((0, 3))
-if len(_pts_pca) > 50:
+if not rig_only_mode and len(_pts_pca) > 50:
     _c_pca = _pts_pca.mean(axis=0)
     _cov_pca = np.cov((_pts_pca - _c_pca).T)
     _evals_pca, _evecs_pca = np.linalg.eigh(_cov_pca)
@@ -477,11 +478,13 @@ if bpy.ops.object.mode_set.poll() is not False:
             # soupe TRELLIS (~78k ilots persistaient -> le mesh se dechirait a
             # l'animation). A 0.0008 elle fusionne les doublons -> 12 ilots, TEXTURE
             # INTACTE (les doublons partagent l'UV), mouvement propre. Verifie.
-            _weld_dist = max(max(_mo.dimensions) * 0.0008, 0.0006)
+            _weld_dist = max(max(_mo.dimensions) * 0.00025, 0.0001)
             import bmesh as _bm
             _bmm = _bm.new()
             _bmm.from_mesh(_mo.data)
-            _bm.ops.remove_doubles(_bmm, verts=_bmm.verts, dist=_weld_dist)
+            _bverts = [v for v in _bmm.verts if v.is_boundary]
+            if _bverts:
+                _bm.ops.remove_doubles(_bmm, verts=_bverts, dist=_weld_dist)
             _bmm.to_mesh(_mo.data)
             _bmm.free()
             _mo.data.update()
@@ -833,7 +836,7 @@ if metarig_kind == "human":
         import traceback as _tbc
         _tbc.print_exc()
 
-pose_mode = argv[4] if len(argv) > 4 else ""
+pose_mode = "" if rig_only_mode else (argv[4] if len(argv) > 4 else "")
 if pose_mode == "sit":
     try:
         feet = [rig.pose.bones.get(n) for n in ("foot_ik.L", "foot_ik.R")]
@@ -877,11 +880,11 @@ if pose_mode == "sit":
 # an NLA action on the freshly generated rig before exporting.
 # When --mocap-bvh is set, we take the MoMask/retarget_bvh path and SKIP the
 # procedural motion_baker (see application/python-services/mocap_pipeline.py).
-motion_path = argv[2] if len(argv) > 2 else ""
+motion_path = "" if rig_only_mode else (argv[2] if len(argv) > 2 else "")
 motion_report = None
 
 # ---- MoMask + retarget_bvh (MakeWalk) mocap chain ------------------------
-if mocap_bvh and os.path.isfile(mocap_bvh) and metarig_kind == "human":
+if not rig_only_mode and mocap_bvh and os.path.isfile(mocap_bvh) and metarig_kind == "human":
     print("MOCAP_INFO: retargeting BVH", mocap_bvh)
     # Pre-mocap mesh hardening: mocap-scale rotations expose the classic
     # TRELLIS.2 shirt-shard problem (thin double-shell garments tear at the
@@ -901,13 +904,16 @@ if mocap_bvh and os.path.isfile(mocap_bvh) and metarig_kind == "human":
             n_before = len(_mo.data.vertices)
             _dim = max(_mo.dimensions) if _mo.dimensions else 1.0
             _upper_z = mn.z + 0.55 * (mx.z - mn.z)  # roughly waist-up
-            _weld = max(_dim * 0.00075, 0.0007)
+            _weld = max(_dim * 0.00025, 0.0001)
             _bmm = _bm2.new()
             _bmm.from_mesh(_mo.data)
-            # collect verts above the upper_z threshold in world space
+            # collect boundary verts above the upper_z threshold in world space
+            # (never weld interior manifold vertices across thin 2-sided wings/capes/plates)
             _mw = _mo.matrix_world
             sel_verts = []
             for v in _bmm.verts:
+                if not v.is_boundary:
+                    continue
                 wz = (_mw @ v.co).z
                 if wz >= _upper_z:
                     sel_verts.append(v)
@@ -1076,7 +1082,7 @@ if mocap_bvh and os.path.isfile(mocap_bvh) and metarig_kind == "human":
         _tb.print_exc()
         # Fall through to procedural motion if the BVH path failed.
         pass
-elif motion_path and os.path.isfile(motion_path):
+elif not rig_only_mode and motion_path and os.path.isfile(motion_path):
     try:
         import json as _json
         here = os.environ.get("AURORA_PYTHON_SERVICES")
@@ -1396,6 +1402,13 @@ if len(_ms) > 1:
                 pass
 
 # Export rigged GLB
+if rig_only_mode:
+    for _anim_obj in [rig, *[o for o in bpy.context.scene.objects if o.type == "MESH"]]:
+        try:
+            if getattr(_anim_obj, "animation_data", None):
+                _anim_obj.animation_data_clear()
+        except Exception:
+            pass
 bpy.ops.object.select_all(action="DESELECT")
 rig.select_set(True)
 for o in bpy.context.scene.objects:
@@ -1410,14 +1423,15 @@ try:
         filepath=output_glb,
         export_format="GLB",
         export_skins=True,
-        export_animations=True,
+        export_animations=not rig_only_mode,
         use_selection=True,
     )
-    try:
-        # Blender 5.1+ accepts these knobs; older versions ignore unknown kw.
-        export_kwargs["export_animation_mode"] = "ACTIVE_ACTIONS"
-    except Exception:
-        pass
+    if not rig_only_mode:
+        try:
+            # Blender 5.1+ accepts these knobs; older versions ignore unknown kw.
+            export_kwargs["export_animation_mode"] = "ACTIVE_ACTIONS"
+        except Exception:
+            pass
     # Draco keeps files small, but the local acceptance/visual-audit path uses
     # trimesh and many UI viewers do not attach a DRACO loader by default. When
     # compressed, those readers see a zero-size mesh. Keep rigged exports plain
@@ -1430,7 +1444,8 @@ try:
         export_kwargs["export_draco_texcoord_quantization"] = 12
         export_kwargs["export_draco_color_quantization"] = 8
         export_kwargs["export_draco_generic_quantization"] = 12
-    export_kwargs["export_optimize_animation_size"] = True
+    if not rig_only_mode:
+        export_kwargs["export_optimize_animation_size"] = True
     try:
         bpy.ops.export_scene.gltf(**export_kwargs)
     except TypeError as draco_exc:
@@ -1663,6 +1678,7 @@ def main() -> int:
     ap.add_argument("--mia-root", default=MIA_ROOT_DEFAULT, help="MIA checkout dir")
     ap.add_argument("--mia-python", default=MIA_ENV_DEFAULT, help="Python interpreter for the mia conda env")
     ap.add_argument("--mia-rest-pose", default="A-pose", choices=("T-pose", "A-pose", "No"), help="rest pose hint for MIA")
+    ap.add_argument("--rig-only", action="store_true", help="Build armature and skinning only without baking or exporting animations (preserves input rest pose).")
     args = ap.parse_args()
 
     already_mia_rigged = os.path.isfile(args.input) and _has_mixamo_skin(os.path.abspath(args.input))
@@ -1712,7 +1728,7 @@ def main() -> int:
     # MIA importe args.input directement, sans jamais passer par le script
     # Blender/Rigify plus bas: une correction qui ne vivrait que dans ce
     # script-la serait du code mort pour --use-mia (constate).
-    if not already_mia_rigged and os.environ.get("AURORA_RIG_UPRIGHT", "1") == "1" and os.path.isfile(args.input):
+    if not args.rig_only and not already_mia_rigged and os.environ.get("AURORA_RIG_UPRIGHT", "1") == "1" and os.path.isfile(args.input):
         try:
             _upright_out = os.path.splitext(os.path.abspath(args.output))[0] + "_pre_upright.glb"
             _temp_cleanup_paths.append(_upright_out)
@@ -1777,7 +1793,7 @@ def main() -> int:
                 # MIA regenerait via MoMask et JETAIT ce BVH -> la danse etait
                 # produite, convertie... et le rig livre en pose figee (1 frame).
                 _mocap_pret = os.path.abspath(args.mocap_bvh) if getattr(args, "mocap_bvh", "") else ""
-                if _mocap_pret and os.path.isfile(_mocap_pret):
+                if not args.rig_only and _mocap_pret and os.path.isfile(_mocap_pret):
                     animated = os.path.join(os.path.dirname(output_abs), "mia_work", "mia_mocap.glb")
                     ok_m, mlog = _retarget_bvh_on_mia(produced, _mocap_pret, animated)
                     if ok_m:
@@ -1785,7 +1801,7 @@ def main() -> int:
                         walk_note = " + BVH genere (HY-Motion) retargete sur Mixamo"
                     else:
                         print("MIA_MOTION_INFO: retarget du BVH fourni echoue -> repli MoMask. " + mlog, file=sys.stderr)
-                if not walk_note and motion_text:
+                if not args.rig_only and not walk_note and motion_text:
                     animated = os.path.join(os.path.dirname(output_abs), "mia_work", "mia_motion.glb")
                     ok_m, mlog = _apply_mia_motion(produced, animated, motion_text)
                     if ok_m:
@@ -1793,7 +1809,7 @@ def main() -> int:
                         walk_note = " + mouvement MoMask (texte->mouvement) retargete sur Mixamo"
                     else:
                         print("MIA_MOTION_INFO: MoMask/retarget indispo -> fallback marche proc. " + mlog, file=sys.stderr)
-                if not walk_note:
+                if not args.rig_only and not walk_note:
                     _loco = _motion_is_locomotion(args.motion)
                     if _loco:
                         animated = os.path.join(os.path.dirname(output_abs), "mia_work", "mia_walk.glb")
@@ -1810,6 +1826,14 @@ def main() -> int:
                         transfer_pbr_from_source_glb(input_abs, output_abs)
                     except Exception:
                         pass
+                    if args.rig_only:
+                        try:
+                            import glb_io as _gio
+                            _mia_doc, _mia_blob = _gio.load(output_abs)
+                            if _mia_doc.pop("animations", None) is not None:
+                                _gio.save(output_abs, _mia_doc, _mia_blob)
+                        except Exception:
+                            pass
                 except Exception as e:
                     print(json.dumps({"ok": False, "error": f"MIA output copy failed: {e}"}))
                     return 16
@@ -1818,7 +1842,8 @@ def main() -> int:
                     "rigger": "make-it-animatable",
                     "path": output_abs,
                     "size_bytes": os.path.getsize(output_abs),
-                    "animated": bool(walk_note),
+                    "animated": False if args.rig_only else bool(walk_note),
+                    "rig_only": bool(args.rig_only),
                     "notes": "MIA anatomical skinning — no sleeve bleed on arm swing. skin='keep' recommended downstream (no re-bind, no Corrective Smooth)." + walk_note,
                 }, ensure_ascii=False))
                 return 0
@@ -1847,32 +1872,35 @@ def main() -> int:
         fp.write(BLENDER_SCRIPT)
         script_path = fp.name
 
-    motion_abs = ""
-    if args.motion:
-        motion_abs = os.path.abspath(args.motion)
-        if not os.path.isfile(motion_abs):
-            print(json.dumps({"ok": False, "error": f"motion JSON missing: {motion_abs}"}))
-            return 14
-
-    # Forward the python-services directory to the embedded Blender script so
-    # it can `import motion_baker` (Blender's bundled python has no notion of
-    # our project layout).
-    env = os.environ.copy()
-    env["AURORA_PYTHON_SERVICES"] = os.path.dirname(os.path.abspath(__file__))
-
-    mocap_abs = ""
-    if args.mocap_bvh:
-        mocap_abs = os.path.abspath(args.mocap_bvh)
-        if not os.path.isfile(mocap_abs):
-            print(json.dumps({"ok": False, "error": f"mocap BVH missing: {mocap_abs}"}))
-            return 15
-
-    cmd = [blender, "--background", "--python", script_path, "--", input_abs, output_abs, motion_abs, args.metarig, args.pose, mocap_abs]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
-    except subprocess.TimeoutExpired:
-        print(json.dumps({"ok": False, "error": "Blender timed out after 10 min"}))
-        return 12
+        motion_abs = ""
+        if args.motion and not args.rig_only:
+            motion_abs = os.path.abspath(args.motion)
+            if not os.path.isfile(motion_abs):
+                print(json.dumps({"ok": False, "error": f"motion JSON missing: {motion_abs}"}))
+                return 14
+
+        # Forward the python-services directory to the embedded Blender script so
+        # it can `import motion_baker` (Blender's bundled python has no notion of
+        # our project layout).
+        env = os.environ.copy()
+        env["AURORA_PYTHON_SERVICES"] = os.path.dirname(os.path.abspath(__file__))
+
+        mocap_abs = ""
+        if args.mocap_bvh and not args.rig_only:
+            mocap_abs = os.path.abspath(args.mocap_bvh)
+            if not os.path.isfile(mocap_abs):
+                print(json.dumps({"ok": False, "error": f"mocap BVH missing: {mocap_abs}"}))
+                return 15
+
+        pose_arg = "" if args.rig_only else args.pose
+        rig_only_arg = "1" if args.rig_only else "0"
+        cmd = [blender, "--background", "--python", script_path, "--", input_abs, output_abs, motion_abs, args.metarig, pose_arg, mocap_abs, rig_only_arg]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+        except subprocess.TimeoutExpired:
+            print(json.dumps({"ok": False, "error": "Blender timed out after 10 min"}))
+            return 12
     finally:
         try: os.unlink(script_path)
         except Exception: pass
@@ -1895,6 +1923,8 @@ def main() -> int:
             "path": output_abs,
             "url": url,
             "size_bytes": os.path.getsize(output_abs),
+            "animated": False if args.rig_only else bool(motion_abs or mocap_abs),
+            "rig_only": bool(args.rig_only),
         }, ensure_ascii=False))
         return 0
     err_line = next((l for l in out.splitlines() if "RIGIFY_ERROR" in l), None)

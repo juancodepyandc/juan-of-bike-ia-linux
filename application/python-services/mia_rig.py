@@ -157,15 +157,37 @@ def _install_ui_sentinels() -> None:
             setattr(app, name, object())
 
 
-def _sanitize_glb_pbr(glb_path: str) -> None:
+def _sanitize_glb_pbr(glb_path: str, ref_glb_path: str | None = None) -> None:
     """FBX2glTF sets metallicFactor=0.40, roughnessFactor=0.3746 and Armature.scale=0.01
     on FBX exports, causing shiny PVC materials and a 100x camera zoom/clipping bug in F3D.
-    Restore natural matte PBR, normalize scale=(1,1,1) and ground Z=0.0 while preserving
-    MIA's neural T-pose."""
+    Restore natural matte PBR, normalize scale=(1,1,1) and ground Z=0.0 (or match
+    ref_glb_path bounds when MIA_KEEP_ORIGIN=1) while preserving MIA's rest pose."""
     if not glb_path or not os.path.isfile(glb_path):
         return
     try:
         import bpy  # type: ignore
+        from mathutils import Vector  # type: ignore
+
+        ref_bounds = None
+        if ref_glb_path and os.path.isfile(ref_glb_path) and os.environ.get("MIA_KEEP_ORIGIN", "0") == "1":
+            try:
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+                bpy.ops.import_scene.gltf(filepath=ref_glb_path)
+                bpy.context.view_layer.update()
+                r_pts = [
+                    o.matrix_world @ v.co
+                    for o in bpy.context.scene.objects
+                    if o.type == "MESH"
+                    for v in o.data.vertices
+                ]
+                if r_pts:
+                    ref_bounds = (
+                        Vector((min(p.x for p in r_pts), min(p.y for p in r_pts), min(p.z for p in r_pts))),
+                        Vector((max(p.x for p in r_pts), max(p.y for p in r_pts), max(p.z for p in r_pts))),
+                    )
+            except Exception as _rexc:
+                print(f"[mia_rig] ref_bounds warning: {_rexc!r}", flush=True)
+
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.ops.import_scene.gltf(filepath=glb_path)
         for o in list(bpy.context.scene.objects):
@@ -211,20 +233,56 @@ def _sanitize_glb_pbr(glb_path: str) -> None:
             bpy.context.view_layer.objects.active = rig
             bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
             bpy.context.view_layer.update()
-            min_z = min(
-                ((m.matrix_world @ v.co).z for m in meshes for v in m.data.vertices),
-                default=0.0,
-            )
-            if abs(min_z) > 1e-5:
-                rig.location.z -= min_z
-                bpy.context.view_layer.update()
-                bpy.ops.object.select_all(action="DESELECT")
-                rig.select_set(True)
-                for m in meshes:
-                    m.select_set(True)
-                bpy.context.view_layer.objects.active = rig
-                bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
-                bpy.context.view_layer.update()
+            if ref_bounds is not None:
+                ref_min, ref_max = ref_bounds
+                c_pts = [m.matrix_world @ v.co for m in meshes for v in m.data.vertices]
+                if c_pts:
+                    cur_min = Vector((min(p.x for p in c_pts), min(p.y for p in c_pts), min(p.z for p in c_pts)))
+                    cur_max = Vector((max(p.x for p in c_pts), max(p.y for p in c_pts), max(p.z for p in c_pts)))
+                    s_fac = (ref_max - ref_min).length / max((cur_max - cur_min).length, 1e-8)
+                    rig.scale = (s_fac, s_fac, s_fac)
+                    for m in meshes:
+                        if m.parent != rig:
+                            m.scale = (s_fac, s_fac, s_fac)
+                    bpy.context.view_layer.update()
+                    bpy.ops.object.select_all(action="DESELECT")
+                    rig.select_set(True)
+                    for m in meshes:
+                        m.select_set(True)
+                    bpy.context.view_layer.objects.active = rig
+                    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+                    bpy.context.view_layer.update()
+                    c_pts2 = [m.matrix_world @ v.co for m in meshes for v in m.data.vertices]
+                    cur_min2 = Vector((min(p.x for p in c_pts2), min(p.y for p in c_pts2), min(p.z for p in c_pts2)))
+                    cur_max2 = Vector((max(p.x for p in c_pts2), max(p.y for p in c_pts2), max(p.z for p in c_pts2)))
+                    delta = 0.5 * (ref_min + ref_max) - 0.5 * (cur_min2 + cur_max2)
+                    rig.location += delta
+                    for m in meshes:
+                        if m.parent != rig:
+                            m.location += delta
+                    bpy.context.view_layer.update()
+                    bpy.ops.object.select_all(action="DESELECT")
+                    rig.select_set(True)
+                    for m in meshes:
+                        m.select_set(True)
+                    bpy.context.view_layer.objects.active = rig
+                    bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
+                    bpy.context.view_layer.update()
+            else:
+                min_z = min(
+                    ((m.matrix_world @ v.co).z for m in meshes for v in m.data.vertices),
+                    default=0.0,
+                )
+                if abs(min_z) > 1e-5 and os.environ.get("MIA_KEEP_ORIGIN", "0") != "1":
+                    rig.location.z -= min_z
+                    bpy.context.view_layer.update()
+                    bpy.ops.object.select_all(action="DESELECT")
+                    rig.select_set(True)
+                    for m in meshes:
+                        m.select_set(True)
+                    bpy.context.view_layer.objects.active = rig
+                    bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
+                    bpy.context.view_layer.update()
             rig.animation_data_create()
             act = bpy.data.actions.new(name="MIA_TPose")
             rig.animation_data.action = act
@@ -313,7 +371,7 @@ def main() -> int:
             shutil.copyfile(db.rest_vis_path, glb_path)
         except Exception:
             pass
-    _sanitize_glb_pbr(glb_path)
+    _sanitize_glb_pbr(glb_path, ref_glb_path=inp)
     try:
         _svc_dir = os.path.dirname(os.path.abspath(__file__))
         if _svc_dir not in sys.path:

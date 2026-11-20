@@ -6,7 +6,11 @@ import { execFileSync } from 'node:child_process'
 import { inflateSync } from 'node:zlib'
 
 import { buildNegativePrompt, parseImageIntent, resolveReferenceDenoise } from '../src/utils/imagePromptParser.ts'
-import { createFluxWorkflow } from '../src/utils/fluxWorkflow.ts'
+import {
+  computeAspectPreservingFluxDims,
+  createFluxWorkflow,
+  detectPromptExplicitAspectDims,
+} from '../src/utils/fluxWorkflow.ts'
 import {
   assembleKontextInstruction,
   buildStagedKontextEditPlan,
@@ -272,7 +276,133 @@ function extractJsonLoose(text) {
 // + crawl4ai, sans cle API. Echoue silencieusement -> renvoie {ok:true,candidates:[]}.
 function getPythonBin() {
   if (process.env.PYTHON) return process.env.PYTHON
+  const venvPy = resolve(SCRIPT_DIR, '..', '.venv', 'bin', 'python')
+  if (existsSync(venvPy)) return venvPy
   return process.platform === 'win32' ? 'python' : 'python3'
+}
+
+function readImageDimensionsFromBuffer(buf) {
+  if (!buf || buf.length < 16) return null
+  // PNG (IHDR)
+  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    const w = buf.readUInt32BE(16)
+    const h = buf.readUInt32BE(20)
+    if (w > 0 && h > 0) return { width: w, height: h }
+  }
+  // GIF
+  if (buf.length >= 10 && buf.toString('ascii', 0, 3) === 'GIF') {
+    const w = buf.readUInt16LE(6)
+    const h = buf.readUInt16LE(8)
+    if (w > 0 && h > 0) return { width: w, height: h }
+  }
+  // WebP
+  if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    const chunk = buf.toString('ascii', 12, 16)
+    if (chunk === 'VP8X' && buf.length >= 30) {
+      const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16))
+      const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
+      if (w > 0 && h > 0) return { width: w, height: h }
+    } else if (chunk === 'VP8 ' && buf.length >= 30) {
+      const w = buf.readUInt16LE(26) & 0x3fff
+      const h = buf.readUInt16LE(28) & 0x3fff
+      if (w > 0 && h > 0) return { width: w, height: h }
+    } else if (chunk === 'VP8L' && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21)
+      const w = (bits & 0x3fff) + 1
+      const h = ((bits >> 14) & 0x3fff) + 1
+      if (w > 0 && h > 0) return { width: w, height: h }
+    }
+  }
+  // JPEG
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) { i += 1; continue }
+      while (i < buf.length && buf[i] === 0xff) i += 1
+      if (i >= buf.length) break
+      const marker = buf[i]
+      i += 1
+      if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue
+      if (i + 2 > buf.length) break
+      const segLen = buf.readUInt16BE(i)
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc && i + 7 <= buf.length) {
+        const h = buf.readUInt16BE(i + 3)
+        const w = buf.readUInt16BE(i + 5)
+        if (w > 0 && h > 0) return { width: w, height: h }
+      }
+      if (segLen < 2) break
+      i += segLen
+    }
+  }
+  return null
+}
+
+export function readImageFileNaturalDims(refPathOrDataUrl) {
+  if (!refPathOrDataUrl) return null
+  try {
+    let buf
+    if (String(refPathOrDataUrl).startsWith('data:image/') && String(refPathOrDataUrl).includes(',')) {
+      buf = Buffer.from(String(refPathOrDataUrl).split(',', 2)[1], 'base64')
+    } else if (existsSync(String(refPathOrDataUrl))) {
+      buf = readFileSync(String(refPathOrDataUrl))
+    }
+    if (!buf) return null
+    const parsed = readImageDimensionsFromBuffer(buf)
+    if (parsed) return parsed
+    const pyCode = 'import io,sys; from PIL import Image; im=Image.open(io.BytesIO(sys.stdin.buffer.read())); print(f"{im.width}x{im.height}")'
+    const out = execFileSync(getPythonBin(), ['-c', pyCode], {
+      input: buf,
+      encoding: 'utf8',
+      timeout: 15000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim()
+    const m = out.match(/^(\d+)x(\d+)$/)
+    if (m) return { width: Number(m[1]), height: Number(m[2]) }
+  } catch {
+    // non bloquant
+  }
+  return null
+}
+
+function runCpuCutoutOnBuffer(pngBuffer) {
+  const pyServices = resolve(SCRIPT_DIR, '..', 'python-services')
+  const pyCode = [
+    'import io, os, sys',
+    `sys.path.insert(0, ${JSON.stringify(pyServices)})`,
+    'raw = sys.stdin.buffer.read()',
+    'out_bytes = None',
+    'try:',
+    '    import photo_rectifier',
+    '    fn = getattr(photo_rectifier, "detourer_sujet_intelligent", None)',
+    '    if callable(fn):',
+    '        from PIL import Image',
+    '        res = fn(Image.open(io.BytesIO(raw)).convert("RGB"), keep_accessories=True)',
+    '        if isinstance(res, tuple) and len(res) >= 1:',
+    '            res = res[0]',
+    '        if isinstance(res, (bytes, bytearray)): out_bytes = bytes(res)',
+    '        elif isinstance(res, Image.Image): b=io.BytesIO(); res.convert("RGBA").save(b, format="PNG"); out_bytes=b.getvalue()',
+    '        elif isinstance(res, dict) and isinstance(res.get("image"), Image.Image): b=io.BytesIO(); res["image"].convert("RGBA").save(b, format="PNG"); out_bytes=b.getvalue()',
+    'except Exception:',
+    '    out_bytes = None',
+    'if not out_bytes:',
+    '    import rembg',
+    '    from PIL import Image',
+    '    img = Image.open(io.BytesIO(raw)).convert("RGBA")',
+    '    sess = None',
+    '    for m in ("birefnet-general", "isnet-general-use", "u2net"):',
+    '        try: sess = rembg.new_session(m, providers=["CPUExecutionProvider"]); break',
+    '        except Exception: sess = None',
+    '    res = rembg.remove(img, session=sess) if sess is not None else rembg.remove(img)',
+    '    if isinstance(res, (bytes, bytearray)): out_bytes = bytes(res)',
+    '    else: b=io.BytesIO(); res.convert("RGBA").save(b, format="PNG"); out_bytes=b.getvalue()',
+    'sys.stdout.buffer.write(out_bytes)',
+  ].join('\n')
+  return execFileSync(getPythonBin(), ['-c', pyCode], {
+    input: pngBuffer,
+    timeout: 180000,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
 }
 
 function runRefSearchPy(args) {
@@ -544,8 +674,9 @@ async function main() {
   const comfyUrl = args.comfy || DEFAULT_COMFY
   const ollamaUrl = args.ollama || DEFAULT_OLLAMA
   const outDir = resolve(args.out || (process.cwd().endsWith('application') ? join('output', 'image', 'cli') : join('application', 'output', 'image', 'cli')))
-  const width = numberOpt(args.width, 1024)
-  const height = numberOpt(args.height, 1024)
+  const hasExplicitDims = args.width !== undefined || args.height !== undefined
+  let width = numberOpt(args.width, 1024)
+  let height = numberOpt(args.height, 1024)
   const steps = numberOpt(args.steps, 28)
   const seed = args.seed === undefined ? null : numberOpt(args.seed, null)
   const style = args.style || 'none'
@@ -567,6 +698,19 @@ async function main() {
   }
   const refPath = resolveInputRef(args.ref)
   const ref2Path = resolveInputRef(args.ref2)
+  const refNaturalDims = refPath ? readImageFileNaturalDims(refPath) : null
+  const promptExplicitDims = detectPromptExplicitAspectDims(prompt)
+  const forceTargetDimensions = Boolean(hasExplicitDims || promptExplicitDims)
+  if (!hasExplicitDims) {
+    if (promptExplicitDims) {
+      width = promptExplicitDims.width
+      height = promptExplicitDims.height
+    } else if (refNaturalDims) {
+      const aligned = computeAspectPreservingFluxDims(refNaturalDims.width, refNaturalDims.height, 1.048576)
+      width = aligned.width
+      height = aligned.height
+    }
+  }
   const stitchDirection = args['stitch-direction'] || 'right'
   if (!['right', 'down', 'left', 'up'].includes(stitchDirection)) {
     throw new Error(`--stitch-direction invalide: ${stitchDirection} (right|down|left|up)`)
@@ -622,8 +766,13 @@ async function main() {
   if (refPath) {
     const upload = await uploadReference(comfyUrl, refPath)
     const referenceFilename = upload.name
-    const isFullRestyle = intent.editMode === 'restyle' || cognitiveResult?.effective_render_mode === 'hybrid_real_to_stylized'
-    const wantsKontext = (intent.isEditIntent && !isFullRestyle) || Boolean(ref2Path)
+    const isPureReplicateOrGlobalRestyle = !ref2Path && (
+      intent.editMode === 'replicate' ||
+      intent.editMode === 'restyle' ||
+      cognitiveResult?.effective_render_mode === 'hybrid_real_to_stylized'
+    )
+    const isFullRestyle = intent.editMode !== 'replicate' && (intent.editMode === 'restyle' || cognitiveResult?.effective_render_mode === 'hybrid_real_to_stylized')
+    const wantsKontext = (intent.isEditIntent && !isPureReplicateOrGlobalRestyle) || Boolean(ref2Path)
     const kontextModel = wantsKontext ? await detectKontext(comfyUrl).catch(() => null) : null
 
     if (kontextModel && wantsKontext) {
@@ -735,6 +884,9 @@ async function main() {
         steps,
         width,
         height,
+        referenceNaturalWidth: refNaturalDims?.width ?? null,
+        referenceNaturalHeight: refNaturalDims?.height ?? null,
+        forceTargetDimensions,
       })
     } else {
       const directedPrompt = String(cognitiveResult?.directed_prompt_en || '').trim()
@@ -753,8 +905,14 @@ async function main() {
         steps,
         filenamePrefix: tag,
         seed,
-        referenceImage: { filename: referenceFilename, denoise },
+        referenceImage: {
+          filename: referenceFilename,
+          denoise,
+          naturalWidth: refNaturalDims?.width ?? null,
+          naturalHeight: refNaturalDims?.height ?? null,
+        },
         editIntent: intent,
+        lockOutputDimensions: forceTargetDimensions,
       })
     }
   } else {
@@ -874,6 +1032,9 @@ async function main() {
           steps,
           width,
           height,
+          referenceNaturalWidth: refNaturalDims?.width ?? null,
+          referenceNaturalHeight: refNaturalDims?.height ?? null,
+          forceTargetDimensions,
         })
         const filename = await queueAndWait(comfyUrl, stageWorkflow)
         imageBuffer = Buffer.from(await fetch(`${comfyUrl}/view?filename=${encodeURIComponent(filename)}&type=output`).then((r) => r.arrayBuffer()))
@@ -890,6 +1051,17 @@ async function main() {
       imageBuffer = Buffer.from(await fetch(`${comfyUrl}/view?filename=${encodeURIComponent(filename)}&type=output`).then((r) => r.arrayBuffer()))
     }
     if (!imageBuffer) throw new Error('Aucune image produite par ComfyUI')
+    if (intent.wantsCutout) {
+      try {
+        console.error('[cutout] detourage PNG fond transparent (CPU)…')
+        const cutBuf = runCpuCutoutOnBuffer(imageBuffer)
+        if (cutBuf && cutBuf.length > 64) {
+          imageBuffer = cutBuf
+        }
+      } catch (err) {
+        console.error(`[cutout] avertissement: ${err?.message || err}`)
+      }
+    }
     const targetSubdir = join(outDir, tag)
     mkdirSync(targetSubdir, { recursive: true })
     const destImage = join(targetSubdir, 'image.png')
@@ -935,6 +1107,9 @@ async function main() {
       effective_render_mode: cognitiveResult?.effective_render_mode || undefined,
       open_world_entity: cognitiveResult?.open_world_entity || undefined,
       mode: intent.editMode,
+      cutout: Boolean(intent.wantsCutout),
+      width,
+      height,
       folder: officialFolder,
       is_modification: isModification,
       engine,
@@ -963,7 +1138,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err?.message || err)
-  process.exit(1)
-})
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err?.message || err)
+    process.exit(1)
+  })
+}

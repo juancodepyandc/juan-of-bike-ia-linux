@@ -71,6 +71,15 @@ class Composition(unittest.TestCase):
         journal = json.loads(Path(res["journal"]).read_text(encoding="utf-8"))
         self.assertEqual(journal["type_scene"], "ville")
 
+    def test_un_programme_existant_ne_peut_pas_substituer_une_ville_au_perimetre(self):
+        cible = self.dossier / "perimetre"
+        res = composer.composer_depuis_demande("une tour entière", cible,
+                                               contrat={"lieu": {"type": "architecture"}},
+                                               programme=VILLE, rendre=False)
+        self.assertFalse(res["ok"])
+        self.assertIn("ville au lieu de architecture", res["error"])
+        self.assertFalse(cible.exists())
+
     def test_sans_rendu_f3d_la_porte_refuse_et_le_dit(self):
         res = composer.composer(NATURE, self.dossier / "nature", graine=1, rendre=False)
         self.assertFalse(res["ok"])

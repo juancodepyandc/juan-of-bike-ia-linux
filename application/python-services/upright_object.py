@@ -171,9 +171,14 @@ def _blender(script: str, args: list, tag: str) -> str:
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
         f.write(script)
         sp = f.name
-    r = subprocess.run([b, "-b", "--factory-startup", "-noaudio", "-P", sp, "--"] + args,
-                       capture_output=True, text=True, timeout=1800)
-    os.unlink(sp)
+    try:
+        r = subprocess.run([b, "-b", "--factory-startup", "-noaudio", "-P", sp, "--"] + args,
+                           capture_output=True, text=True, timeout=1800)
+    finally:
+        try:
+            os.unlink(sp)
+        except OSError:
+            pass
     log = (r.stdout or "") + (r.stderr or "")
     if tag not in log:
         raise RuntimeError("%s echoue: %s" % (tag, log[-300:]))
@@ -280,43 +285,48 @@ def _est_couche(ext) -> bool:
 
 def upright(glb: str, out_glb: str, desc: str = "", workdir: str | None = None) -> dict:
     wd = workdir or tempfile.mkdtemp(prefix="upright_")
+    own_wd = workdir is None
     os.makedirs(wd, exist_ok=True)
-    _blender(_BPY_RENDER, [glb, wd, json.dumps(_CANDIDATES)], "UPRIGHT_RENDER_OK")
-    cands = json.loads(open(os.path.join(wd, "cands.json")).read())
-
     try:
-        idx, why = _ask_vlm(cands, desc, os.path.join(wd, "planche.png"))
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "VLM indisponible: %r" % exc}
-    if idx < 0:
-        # NE PAS retomber silencieusement sur l'index 0: c'est precisement ce qui
-        # avait masque le bug (le module repondait "deja droit" sur un objet couche).
-        # Mieux vaut ne rien faire et le DIRE que de tourner l'objet au hasard.
-        return {"ok": False, "error": "le modele de vision n'a pas tranche (%s)" % why}
+        _blender(_BPY_RENDER, [glb, wd, json.dumps(_CANDIDATES)], "UPRIGHT_RENDER_OK")
+        cands = json.loads(open(os.path.join(wd, "cands.json")).read())
 
-    rot = cands[idx]["rot"]
-    # GARDE: ne redresser QUE ce qui est couche. Un objet deja debout n'a rien
-    # a gagner d'une bascule, et il a tout a perdre — mesure du 27/08 sur le
-    # studio VIZION: l'ecran sortait juste (1.90 large x 1.16 haut), le VLM a
-    # choisi une bascule de 90 deg et l'a livre en PORTRAIT (1.16 x 1.90),
-    # seul objet de la scene, tourne. Une bascule qui change l'axe VERTICAL
-    # d'un objet deja debout est donc refusee; on prefere ne rien faire et le
-    # dire, comme pour le VLM muet juste au-dessus.
-    _ext = _etendues(glb)
-    _bascule_verticale = any(abs(float(r)) > 1e-6 for r in (rot[0], rot[2]))
-    if _bascule_verticale and not _est_couche(_ext):
-        return {"ok": True, "already_upright": True, "choice": cands[idx]["name"],
-                "reason": ("bascule %s REFUSEE: l'objet est deja debout "
-                           "(etendues %s, hauteur non minimale) — %s"
-                           % (rot, [round(x, 2) for x in (_ext or [])], why)),
-                "output": glb}
-    if rot == [0, 0, 0] or tuple(rot) == (0, 0, 0):
-        # deja droit: on ne reexporte pas (un aller-retour GLB coute et peut degrader)
-        return {"ok": True, "already_upright": True, "choice": cands[idx]["name"],
-                "reason": why, "output": glb}
-    _blender(_BPY_APPLY, [glb, out_glb, json.dumps(rot)], "UPRIGHT_APPLY_OK")
-    return {"ok": True, "already_upright": False, "choice": cands[idx]["name"],
-            "rotation_deg": rot, "reason": why, "output": out_glb}
+        try:
+            idx, why = _ask_vlm(cands, desc, os.path.join(wd, "planche.png"))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "VLM indisponible: %r" % exc}
+        if idx < 0:
+            # NE PAS retomber silencieusement sur l'index 0: c'est precisement ce qui
+            # avait masque le bug (le module repondait "deja droit" sur un objet couche).
+            # Mieux vaut ne rien faire et le DIRE que de tourner l'objet au hasard.
+            return {"ok": False, "error": "le modele de vision n'a pas tranche (%s)" % why}
+
+        rot = cands[idx]["rot"]
+        # GARDE: ne redresser QUE ce qui est couche. Un objet deja debout n'a rien
+        # a gagner d'une bascule, et il a tout a perdre — mesure du 27/08 sur le
+        # studio VIZION: l'ecran sortait juste (1.90 large x 1.16 haut), le VLM a
+        # choisi une bascule de 90 deg et l'a livre en PORTRAIT (1.16 x 1.90),
+        # seul objet de la scene, tourne. Une bascule qui change l'axe VERTICAL
+        # d'un objet deja debout est donc refusee; on prefere ne rien faire et le
+        # dire, comme pour le VLM muet juste au-dessus.
+        _ext = _etendues(glb)
+        _bascule_verticale = any(abs(float(r)) > 1e-6 for r in (rot[0], rot[2]))
+        if _bascule_verticale and not _est_couche(_ext):
+            return {"ok": True, "already_upright": True, "choice": cands[idx]["name"],
+                    "reason": ("bascule %s REFUSEE: l'objet est deja debout "
+                               "(etendues %s, hauteur non minimale) — %s"
+                               % (rot, [round(x, 2) for x in (_ext or [])], why)),
+                    "output": glb}
+        if rot == [0, 0, 0] or tuple(rot) == (0, 0, 0):
+            # deja droit: on ne reexporte pas (un aller-retour GLB coute et peut degrader)
+            return {"ok": True, "already_upright": True, "choice": cands[idx]["name"],
+                    "reason": why, "output": glb}
+        _blender(_BPY_APPLY, [glb, out_glb, json.dumps(rot)], "UPRIGHT_APPLY_OK")
+        return {"ok": True, "already_upright": False, "choice": cands[idx]["name"],
+                "rotation_deg": rot, "reason": why, "output": out_glb}
+    finally:
+        if own_wd:
+            shutil.rmtree(wd, ignore_errors=True)
 
 
 def main() -> int:

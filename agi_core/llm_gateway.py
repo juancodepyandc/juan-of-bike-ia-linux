@@ -156,16 +156,17 @@ class LLMGateway:
             logger.debug('Running model context window unavailable',exc_info=True)
         return None
 
-    async def chat_chunks(self, messages, model=None, *, session=None, on_metrics=None, response_format=None, thinking=None):
+    async def chat_chunks(self, messages, model=None, *, session=None, on_metrics=None, response_format=None, thinking=None, options_override=None):
         if session is None:
             async with aiohttp.ClientSession(timeout=self.timeout()) as client:
                 async for chunk in self.chat_chunks(messages, model, session=client, on_metrics=on_metrics,
-                                                    response_format=response_format,thinking=thinking):
+                                                    response_format=response_format, thinking=thinking,
+                                                    options_override=options_override):
                     yield chunk
             return
         selected = await self.resolve_model(model)
         payload = {'model': selected, 'messages': messages, 'stream': True,
-                   'options': model_options(self.context_tokens)}
+                   'options': model_options(self.context_tokens, extra_options=options_override)}
         if response_format is not None:
             payload['format'] = response_format
         if thinking is not None:
@@ -221,16 +222,21 @@ class LLMGateway:
                                +f' (done_reason={done_reason!r}, thinking_chars={thinking_chars}, answer_chars={received_chars}). '
                                'Existing tool outputs are preserved; inspect the model context/output budget before resuming.')
 
-    async def generate_stream(self, system_prompt: str, user_prompt: str, on_token, model=None, *, response_format=None) -> str:
+    async def generate_stream(self, system_prompt: str, user_prompt: str, on_token, model=None, *, response_format=None, thinking=None, options_override=None) -> str:
         answer = ''
         async for chunk in self.chat_chunks([
             {'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': user_prompt}
-        ], model, response_format=response_format):
+        ], model, response_format=response_format, thinking=thinking, options_override=options_override):
             answer += chunk
             result = on_token(chunk)
             if inspect.isawaitable(result):
                 await result
         return answer.strip()
 
-    async def generate(self, system_prompt: str, user_prompt: str, model=None, *, response_format=None) -> str:
-        return await self.generate_stream(system_prompt, user_prompt, lambda _: None, model, response_format=response_format)
+    async def generate(self, system_prompt: str, user_prompt: str, model=None, *, response_format=None, thinking=None, options_override=None) -> str:
+        return await self.generate_stream(system_prompt, user_prompt, lambda _: None, model,
+                                          response_format=response_format, thinking=thinking,
+                                          options_override=options_override)
+
+
+OllamaGateway = LLMGateway

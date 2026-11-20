@@ -928,25 +928,152 @@ def _repere(o: Ouverture):
     return m
 
 
+def _boite_z_biseautee(lx: float, ly: float, lz: float, biseau: float,
+                        *, x: float = 0.0, y: float = 0.0, z: float = 0.0,
+                        sens_z: int = 1):
+    """Pavé (bas en y, centré en x et z) dont la face avant (±z) est chanfreinée par un retrait `biseau`."""
+    import numpy as np
+    import trimesh
+
+    hx, hy, hz = max(lx / 2.0, 1e-4), max(ly / 2.0, 1e-4), max(lz / 2.0, 1e-4)
+    bx = min(biseau, hx * 0.45)
+    by = min(biseau, hy * 0.45)
+    z0, z1 = z - hz, z + hz
+    if sens_z >= 0:
+        x0_ar, x1_ar, y0_ar, y1_ar = x - hx, x + hx, y, y + ly
+        x0_av, x1_av, y0_av, y1_av = x - hx + bx, x + hx - bx, y + by, y + ly - by
+    else:
+        x0_ar, x1_ar, y0_ar, y1_ar = x - hx + bx, x + hx - bx, y + by, y + ly - by
+        x0_av, x1_av, y0_av, y1_av = x - hx, x + hx, y, y + ly
+    sommets = np.array([
+        [x0_ar, y0_ar, z0], [x1_ar, y0_ar, z0], [x1_ar, y1_ar, z0], [x0_ar, y1_ar, z0],
+        [x0_av, y0_av, z1], [x1_av, y0_av, z1], [x1_av, y1_av, z1], [x0_av, y1_av, z1],
+    ], dtype=np.float64)
+    faces = np.array([
+        [0, 3, 2], [0, 2, 1],
+        [4, 5, 6], [4, 6, 7],
+        [0, 1, 5], [0, 5, 4],
+        [2, 3, 7], [2, 7, 6],
+        [3, 0, 4], [3, 4, 7],
+        [1, 2, 6], [1, 6, 5],
+    ], dtype=np.int64)
+    return g.finaliser(trimesh.Trimesh(vertices=sommets, faces=faces, process=False))
+
+
+def _cylindre_z(rayon: float, hauteur: float, *, x: float = 0.0, y: float = 0.0, z: float = 0.0,
+                sections: int = 10):
+    """Cylindre orienté selon Z, centré en (x, y, z)."""
+    import math as _math
+    c = g.cylindre(rayon, hauteur, y=-hauteur / 2.0, sections=sections)
+    import trimesh
+    rot = trimesh.transformations.rotation_matrix(_math.pi / 2.0, [1.0, 0.0, 0.0])
+    m = g.transformer(c, rot)
+    return g.translation(m, dx=x, dy=y, dz=z)
+
+
 def _huisserie(o: Ouverture) -> list[Partie]:
-    """Chambranle autour d'une porte, dépassant de 1,5 cm de chaque face du mur."""
-    w, h, t = o.largeur, o.hauteur, o.epaisseur + 0.03
-    p = 0.07
-    morceaux = [g.boite(p, h + p, t, x=-w / 2 - p / 2), g.boite(p, h + p, t, x=w / 2 + p / 2),
-                g.boite(w + 2 * p, p, t, y=h)]
+    """Chambranle mouluré biseauté à deux gradins avec socles bas et corniche de linteau sur chaque face."""
+    w, h, t = o.largeur, o.hauteur, o.epaisseur
+    p = 0.075
+    ep_cadre = t + 0.032
+    morceaux = [
+        # Bâti d'embrasure couvrant l'épaisseur du mur (en retrait hors du jeu du vantail)
+        g.boite(0.025, h + 0.025, ep_cadre, x=-w / 2.0 - 0.0125),
+        g.boite(0.025, h + 0.025, ep_cadre, x=w / 2.0 + 0.0125),
+        g.boite(w + 0.05, 0.025, ep_cadre, y=h),
+    ]
+    z_moul = t / 2.0 + 0.018
+    for s in (-1, 1):
+        # Premier gradin large et plat + socles d'angle en pied de montant
+        morceaux.extend([
+            g.boite(p, h + p, 0.018, x=-w / 2.0 - p / 2.0, z=s * (t / 2.0 + 0.009)),
+            g.boite(p, h + p, 0.018, x=w / 2.0 + p / 2.0, z=s * (t / 2.0 + 0.009)),
+            g.boite(w + 2.0 * p, p, 0.018, y=h, z=s * (t / 2.0 + 0.009)),
+            # Moulure biseautée intérieure en relief
+            _boite_z_biseautee(0.032, h + 0.03, 0.014, 0.008, x=-w / 2.0 - 0.020, z=s * z_moul, sens_z=s),
+            _boite_z_biseautee(0.032, h + 0.03, 0.014, 0.008, x=w / 2.0 + 0.020, z=s * z_moul, sens_z=s),
+            _boite_z_biseautee(w + 0.07, 0.032, 0.014, 0.008, y=h + 0.002, z=s * z_moul, sens_z=s),
+            # Socles moulurés en bas de chambranle et corniche de linteau
+            g.boite(p + 0.022, 0.14, 0.028, x=-w / 2.0 - p / 2.0 - 0.004, z=s * (t / 2.0 + 0.014)),
+            g.boite(p + 0.022, 0.14, 0.028, x=w / 2.0 + p / 2.0 + 0.004, z=s * (t / 2.0 + 0.014)),
+            _boite_z_biseautee(w + 2.0 * p + 0.08, 0.044, 0.026, 0.010, y=h + p - 0.005,
+                               z=s * (t / 2.0 + 0.022), sens_z=s),
+        ])
     m = g.transformer(g.fusionner(morceaux), _repere(o))
     return [Partie(m, MATERIAU_HUISSERIE, f"huisserie_{o.nom}")]
 
 
 def _vantail(o: Ouverture, hauteur_plafond: float, ouverture: float = 0.0) -> Instance:
-    """Vantail de porte : Objet dont l'origine est SUR LA CHARNIÈRE (rotation autour de +Y = ouverture)."""
+    """Vantail de porte à cadre, traverses, panneaux chanfreinés en relief et poignée béquille sur rosace."""
     entree = o.type == "porte_entree"
-    ep = 0.06 if entree else 0.04
+    ep = 0.06 if entree else 0.044
     w = o.largeur - 0.01
     h = o.hauteur - 0.01
-    parties = [Partie(g.boite(w, h, ep, x=w / 2, y=0.005), MATERIAU_VANTAIL_ENTREE if entree else MATERIAU_VANTAIL,
-                      "vantail")]
-    poignees = [g.boite(0.12, 0.025, 0.05, x=w - 0.1, y=1.0, z=s * (ep / 2 + 0.025)) for s in (-1, 1)]
+    mat_vantail = MATERIAU_VANTAIL_ENTREE if entree else MATERIAU_VANTAIL
+    mont = min(0.11, w * 0.14)
+    trav_bas = 0.18
+    trav_mid = 0.13
+    trav_haut = 0.11
+    y_mid = 0.86 if entree else 0.90
+
+    morceaux = [
+        # Âme centrale pleine + cadre périphérique + traverse intermédiaire
+        g.boite(w - 2.0 * mont + 0.01, h - 0.02, ep * 0.48, x=w / 2.0, y=0.015),
+        g.boite(mont, h, ep, x=mont / 2.0, y=0.005),
+        g.boite(mont, h, ep, x=w - mont / 2.0, y=0.005),
+        g.boite(w - 2.0 * mont, trav_bas, ep, x=w / 2.0, y=0.005),
+        g.boite(w - 2.0 * mont, trav_mid, ep, x=w / 2.0, y=y_mid),
+        g.boite(w - 2.0 * mont, trav_haut, ep, x=w / 2.0, y=0.005 + h - trav_haut),
+    ]
+    # Panneaux chanfreinés en relief sur chaque face (bas et haut)
+    pw_total = w - 2.0 * mont - 0.036
+    zones_y = [
+        (0.005 + trav_bas + 0.025, y_mid - 0.025),
+        (y_mid + trav_mid + 0.025, 0.005 + h - trav_haut - 0.025),
+    ]
+    if entree and pw_total > 0.48:
+        meneau_w = 0.055
+        morceaux.append(g.boite(meneau_w, (0.005 + h - trav_haut) - (y_mid + trav_mid), ep,
+                                x=w / 2.0, y=y_mid + trav_mid))
+        xs_panneaux_haut = [
+            (mont + 0.018 + (pw_total - meneau_w) / 4.0, (pw_total - meneau_w) / 2.0 - 0.012),
+            (w - mont - 0.018 - (pw_total - meneau_w) / 4.0, (pw_total - meneau_w) / 2.0 - 0.012),
+        ]
+    else:
+        xs_panneaux_haut = [(w / 2.0, pw_total)]
+
+    for z_idx, (ya, yb) in enumerate(zones_y):
+        ph = yb - ya
+        if ph < 0.14:
+            continue
+        p_liste = [(w / 2.0, pw_total)] if z_idx == 0 else xs_panneaux_haut
+        for px, pw in p_liste:
+            if pw < 0.12:
+                continue
+            for s in (-1, 1):
+                morceaux.append(
+                    _boite_z_biseautee(
+                        pw, ph, ep * 0.24, 0.024,
+                        x=px, y=ya, z=s * (ep * 0.34), sens_z=s,
+                    )
+                )
+
+    parties = [Partie(g.fusionner(morceaux), mat_vantail, "vantail")]
+
+    # Poignée béquille sur rosace ronde + rosace de serrure
+    x_poignee = w - 0.058
+    y_poignee = 1.02
+    poignees = []
+    for s in (-1, 1):
+        z_face = s * (ep / 2.0)
+        poignees.extend([
+            _cylindre_z(0.026, 0.008, x=x_poignee, y=y_poignee, z=z_face + s * 0.004, sections=10),
+            _cylindre_z(0.009, 0.036, x=x_poignee, y=y_poignee, z=z_face + s * 0.022, sections=8),
+            _boite_z_biseautee(0.115, 0.018, 0.016, 0.003,
+                               x=x_poignee - 0.045, y=y_poignee - 0.009,
+                               z=z_face + s * 0.044, sens_z=s),
+            _cylindre_z(0.018, 0.006, x=x_poignee, y=y_poignee - 0.085, z=z_face + s * 0.003, sections=10),
+        ])
     parties.append(Partie(g.fusionner(poignees), MATERIAU_POIGNEE, "poignee"))
     objet = Objet(o.nom, "porte", parties, largeur=w, profondeur=ep, hauteur=h,
                   meta={"type": o.type, "pieces": list(o.pieces), "ouvre_vers": o.ouvre_vers})
@@ -969,17 +1096,63 @@ def _vantail(o: Ouverture, hauteur_plafond: float, ouverture: float = 0.0) -> In
 
 
 def _fenetre(o: Ouverture) -> list[Partie]:
-    """Dormant + meneau (baie large) + vitrage + appui extérieur + tablette intérieure."""
+    """Dormant + ouvrants double battant + petits-bois/meneau central + vitrage + appuis moulurés int./ext."""
     w, h, a, t = o.largeur, o.hauteur, o.allege, o.epaisseur
-    p, prof = 0.06, 0.07
-    cadre = [g.boite(p, h, prof, x=-w / 2 + p / 2, y=a), g.boite(p, h, prof, x=w / 2 - p / 2, y=a),
-             g.boite(w, p, prof, y=a), g.boite(w, p, prof, y=a + h - p)]
-    if w > 1.1:
-        cadre.append(g.boite(p, h - 2 * p, prof, y=a + p))
-    vitre = g.boite(w - 2 * p, h - 2 * p, 0.012, y=a + p)
-    # normale vers l'extérieur (+z local) : appui dehors, tablette dedans
-    appui = g.boite(w + 0.1, 0.05, t / 2 + 0.05, y=a - 0.05, z=t / 4 + 0.025)
-    tablette = g.boite(w + 0.06, 0.025, t / 2 + 0.03, y=a - 0.025, z=-(t / 4 + 0.015))
+    p, prof = 0.052, 0.076
+    cadre = [
+        # Dormant extérieur
+        g.boite(p, h, prof, x=-w / 2.0 + p / 2.0, y=a),
+        g.boite(p, h, prof, x=w / 2.0 - p / 2.0, y=a),
+        g.boite(w - 2.0 * p, p, prof, y=a),
+        g.boite(w - 2.0 * p, p, prof, y=a + h - p),
+    ]
+    w_in = max(0.15, w - 2.0 * p)
+    h_in = max(0.15, h - 2.0 * p)
+    ob = 0.038      # largeur profilé d'ouvrant
+    ep_ob = 0.036
+
+    if w >= 0.78:
+        # Ouvrants double battant + battement/meneau central mouluré
+        w_bat = w_in / 2.0
+        cadre.append(_boite_z_biseautee(0.056, h_in, 0.048, 0.008, x=0.0, y=a + p, z=0.004, sens_z=1))
+        for side, z_off in ((-1.0, -0.004), (1.0, 0.004)):
+            cx = side * w_bat / 2.0
+            x_gauche = cx - w_bat / 2.0 + ob / 2.0
+            x_droite = cx + w_bat / 2.0 - ob / 2.0
+            cadre.extend([
+                g.boite(ob, h_in, ep_ob, x=x_gauche, y=a + p, z=z_off),
+                g.boite(ob, h_in, ep_ob, x=x_droite, y=a + p, z=z_off),
+                g.boite(w_bat, ob, ep_ob, x=cx, y=a + p, z=z_off),
+                g.boite(w_bat, ob, ep_ob, x=cx, y=a + p + h_in - ob, z=z_off),
+            ])
+            # Petits-bois horizontaux
+            pb_ratios = (0.34, 0.68) if h >= 1.1 else (0.5,)
+            for r_y in pb_ratios:
+                cadre.append(g.boite(max(0.05, w_bat - 2.0 * ob), 0.020, 0.022,
+                                     x=cx, y=a + p + h_in * r_y - 0.01, z=z_off))
+            if w_bat >= 0.48:
+                cadre.append(g.boite(0.020, max(0.05, h_in - 2.0 * ob), 0.022,
+                                     x=cx, y=a + p + ob, z=z_off))
+    else:
+        # Fenêtre haute simple ouvrant + petit-bois horizontal
+        cadre.extend([
+            g.boite(ob, h_in, ep_ob, x=-w_in / 2.0 + ob / 2.0, y=a + p),
+            g.boite(ob, h_in, ep_ob, x=w_in / 2.0 - ob / 2.0, y=a + p),
+            g.boite(w_in, ob, ep_ob, y=a + p),
+            g.boite(w_in, ob, ep_ob, y=a + p + h_in - ob),
+        ])
+        if h_in >= 0.42:
+            cadre.append(g.boite(max(0.04, w_in - 2.0 * ob), 0.018, 0.020, y=a + p + h_in * 0.5 - 0.009))
+
+    vitre = g.boite(w_in, h_in, 0.012, y=a + p)
+    # Appui extérieur mouluré à rejet d'eau (+z local) et tablette intérieure chanfreinée (-z local)
+    appui = g.fusionner([
+        _boite_z_biseautee(w + 0.14, 0.048, t / 2.0 + 0.072, 0.010,
+                           y=a - 0.048, z=t / 4.0 + 0.036, sens_z=1),
+        g.boite(w + 0.11, 0.020, 0.034, y=a - 0.068, z=t / 2.0 + 0.045),
+    ])
+    tablette = _boite_z_biseautee(w + 0.10, 0.028, t / 2.0 + 0.042, 0.008,
+                                  y=a - 0.028, z=-(t / 4.0 + 0.021), sens_z=-1)
     m = _repere(o)
     return [Partie(g.transformer(g.fusionner(cadre), m), MATERIAU_HUISSERIE, f"dormant_{o.nom}"),
             Partie(g.transformer(vitre, m), "verre", f"vitrage_{o.nom}"),

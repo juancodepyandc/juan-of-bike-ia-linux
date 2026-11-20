@@ -51,8 +51,8 @@ STYLE_PROFILES: dict[str, dict[str, Any]] = {
         "3d_env": {
             "AURORA_GALBE_2D": "1",
             "AURORA_MULTI_CHARACTER_3D": "1",
-            "AURORA_TRELLIS2_REMESH": "1",
-            "AURORA_TRELLIS2_REMESH_PROJECT": "0.5",
+            "AURORA_TRELLIS2_REMESH": "0",
+            "AURORA_TRELLIS2_REMESH_PROJECT": "1.0",
             "AURORA_ROUGHNESS_FLOOR": "0.68",
         },
         "pbr_profile": {
@@ -86,8 +86,8 @@ STYLE_PROFILES: dict[str, dict[str, Any]] = {
         ),
         "3d_env": {
             "AURORA_GALBE_2D": "1",
-            "AURORA_TRELLIS2_REMESH": "1",
-            "AURORA_TRELLIS2_REMESH_PROJECT": "0.5",
+            "AURORA_TRELLIS2_REMESH": "0",
+            "AURORA_TRELLIS2_REMESH_PROJECT": "1.0",
             "AURORA_ROUGHNESS_FLOOR": "0.64",
         },
         "pbr_profile": {
@@ -186,8 +186,8 @@ STYLE_PROFILES: dict[str, dict[str, Any]] = {
         ),
         "3d_env": {
             "AURORA_GALBE_2D": "1",
-            "AURORA_TRELLIS2_REMESH": "1",
-            "AURORA_TRELLIS2_REMESH_PROJECT": "0.5",
+            "AURORA_TRELLIS2_REMESH": "0",
+            "AURORA_TRELLIS2_REMESH_PROJECT": "1.0",
             "AURORA_ROUGHNESS_FLOOR": "0.66",
         },
         "pbr_profile": {

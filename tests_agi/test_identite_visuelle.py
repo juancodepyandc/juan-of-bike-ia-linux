@@ -638,5 +638,285 @@ class TestCli(unittest.TestCase):
         self.assertIn("erreur", json.loads(sortie.getvalue()))
 
 
+def _dessiner_buste_tronque(couleur: tuple[int, int, int], taille=(240, 190), pose: int = 0) -> Image.Image:
+    rng = random.Random(700 + pose)
+    im = Image.new("RGB", taille, (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    cx = taille[0] // 2 + rng.randint(-12, 12)
+    r = rng.randint(24, 34)
+    d.ellipse((cx - r, 16, cx + r, 16 + 2 * r), fill=couleur)
+    tw = rng.randint(52, 72)
+    y_top = 12 + 2 * r
+    y_bot = 158
+    d.rectangle((cx - tw, y_top, cx + tw, y_bot), fill=couleur)
+    # Bras asymétriques selon la pose pour éviter toute fusion en doublon perceptuel
+    cote = -1 if pose % 2 == 0 else 1
+    d.line((cx + cote * tw, y_top + 16, cx + cote * (tw + rng.randint(24, 42)), y_top - rng.randint(6, 26)),
+           fill=couleur, width=14)
+    sombre = tuple(int(c * 0.55) for c in couleur)
+    for k in range(2 + (pose % 3)):
+        sx = cx - tw + 16 + k * 24 + rng.randint(0, 8)
+        d.line((sx, y_top + 8, sx + rng.randint(-8, 8), y_bot - 8), fill=sombre, width=5)
+    return im
+
+
+def _dessiner_corps_entier(couleur: tuple[int, int, int], taille=(240, 240), pose: int = 0) -> Image.Image:
+    rng = random.Random(900 + pose)
+    im = Image.new("RGB", taille, (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    cx = taille[0] // 2 + rng.randint(-10, 10)
+    r = rng.randint(20, 28)
+    d.ellipse((cx - r, 16, cx + r, 16 + 2 * r), fill=couleur)
+    tw = rng.randint(36, 48)
+    y_top = 12 + 2 * r
+    y_waist = rng.randint(126, 144)
+    d.rectangle((cx - tw, y_top, cx + tw, y_waist), fill=couleur)
+    # Bras dans des directions variées selon la pose
+    d.line((cx - tw, y_top + 12, cx - tw - rng.randint(20, 44), y_top + rng.randint(-24, 28)),
+           fill=couleur, width=12)
+    d.line((cx + tw, y_top + 12, cx + tw + rng.randint(20, 44), y_top + rng.randint(-24, 28)),
+           fill=couleur, width=12)
+    # Deux jambes séparées
+    d.rectangle((cx - tw + 4, y_waist, cx - tw + 20, y_waist + rng.randint(52, 74)), fill=couleur)
+    d.rectangle((cx + tw - 20, y_waist, cx + tw - 4, y_waist + rng.randint(52, 74)), fill=couleur)
+    sombre = tuple(int(c * 0.55) for c in couleur)
+    for k in range(2 + (pose % 3)):
+        sx = cx - tw + 10 + k * 20 + rng.randint(0, 6)
+        d.line((sx, y_top + 8, sx + rng.randint(-6, 6), y_waist - 8), fill=sombre, width=4)
+    return im
+
+
+class TestCompletudeEtProvenance(unittest.TestCase):
+    def test_evaluer_completude_detecte_guillotine_banniere_et_epargne_petites_vignettes(self):
+        buste = faux_decouper(_dessiner_buste_tronque(NOUK.couleur, (220, 180)))
+        res_buste = iv.evaluer_completude_decoupe(buste, bord=False)
+        self.assertTrue(res_buste["guillotine_bas"])
+        self.assertFalse(res_buste["corps_entier"])
+        self.assertLess(res_buste["score_completude"], 0.8)
+
+        entier = faux_decouper(_dessiner_corps_entier(NOUK.couleur, (220, 220)))
+        res_entier = iv.evaluer_completude_decoupe(entier, bord=False)
+        self.assertFalse(res_entier["guillotine_bas"])
+        self.assertFalse(res_entier["guillotine_haut"])
+        self.assertFalse(res_entier["banniere_ou_logo"])
+        self.assertTrue(res_entier["corps_entier"])
+        self.assertGreaterEqual(res_entier["score_completude"], 0.95)
+
+        # Coupe en haut
+        haut = Image.new("RGBA", (200, 160), (0, 0, 0, 0))
+        ImageDraw.Draw(haut).polygon([(40, 20), (160, 20), (125, 140), (75, 140)], fill=NOUK.couleur + (255,))
+        res_haut = iv.evaluer_completude_decoupe(haut, bord=False)
+        self.assertTrue(res_haut["guillotine_haut"])
+        self.assertFalse(res_haut["corps_entier"])
+
+        # Bannière/logo fragmenté (ratio > 2.4, >= 96 px haut, > 6 composantes)
+        logo = Image.new("RGBA", (420, 110), (0, 0, 0, 0))
+        dl = ImageDraw.Draw(logo)
+        for k in range(9):
+            x0 = 20 + k * 42
+            dl.rectangle((x0, 20, x0 + 24, 90), fill=(20, 40, 200, 255))
+        res_logo = iv.evaluer_completude_decoupe(logo, bord=False)
+        self.assertTrue(res_logo["banniere_ou_logo"])
+        self.assertFalse(res_logo["corps_entier"])
+
+        # Petite vignette synthétique (< 96px) jamais pénalisée
+        petite = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+        ImageDraw.Draw(petite).rectangle((10, 10, 50, 50), fill=NOUK.couleur + (255,))
+        res_petite = iv.evaluer_completude_decoupe(petite, bord=False)
+        self.assertFalse(res_petite["guillotine_bas"])
+        self.assertTrue(res_petite["corps_entier"])
+
+    def test_ancre_1_prefere_le_corps_entier_sur_un_buste_plus_central(self):
+        monde = Monde()
+        bustes = [monde.publier(_dessiner_buste_tronque(NOUK.couleur, pose=k), d)
+                  for k, d in enumerate(["a-bust.com", "b-bust.org"])]
+        entiers = [monde.publier(_dessiner_corps_entier(NOUK.couleur, pose=k), d)
+                   for k, d in enumerate(["c-full.net", "d-full.org"])]
+        monde.publier(photo([INTRUS[0]], 41), "x-intrus.com")
+        publier_pilou(monde)
+
+        def embarquer_controle(images):
+            vecs = []
+            for idx, im in enumerate(images):
+                ident = identite_de(im)
+                if ident == NOUK:
+                    # Déterminer si l'image est buste ou entier via son bas actif
+                    arr = np.asarray(im.convert("RGB")).min(axis=2) < 245
+                    ys, _ = np.nonzero(arr)
+                    est_buste = (int(ys.max()) - int(ys.min())) < 150
+                    base = NOUK.base()
+                    ortho = _vecteur(f"nouk-pose-{idx}")
+                    ortho = ortho - (ortho @ base) * base
+                    ortho /= np.linalg.norm(ortho)
+                    # Buste encore plus proche du centroïde, entier sain mais légèrement décalé
+                    w = 0.08 if est_buste else 0.28
+                    v = base + w * ortho
+                    vecs.append(v / np.linalg.norm(v))
+                else:
+                    vecs.append(faux_embarquer([im])[0])
+            return np.array(vecs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "journal"
+            dossier = iv.etablir(
+                DEUX_SUJETS, Path(tmp) / "cache", journal,
+                chercher=monde.chercher, telecharger=monde.telecharger,
+                decouper=faux_decouper, embarquer=embarquer_controle, scorer_texte=faux_scorer,
+            )
+            n = sujet(dossier, "Nouk")
+            self.assertTrue(n["etabli"], n["raison"])
+            # ancre_1 doit provenir d'une découpe corps_entier=True (pas d'un buste !)
+            with Image.open(n["ancres"][0]) as a1:
+                self.assertTrue(iv.evaluer_completude_decoupe(a1, False)["corps_entier"])
+            self.assertTrue(any(r["source_url"] in entiers and r["corps_entier"] for r in n["retenues"]))
+            self.assertTrue(any(r["source_url"] in bustes and r["guillotine_bas"] for r in n["retenues"]))
+            self.assertTrue(all("taille" in r and len(r["taille"]) == 2 for r in n["retenues"]))
+            self.assertTrue((journal / "planche_identite.png").is_file())
+
+    def test_deux_sujets_meme_nature_departages_par_provenance_exclusive(self):
+        c = contrat(("Kori", "un hérisson", "hedgehog"), ("Luma", "un hérisson", "hedgehog"))
+        catalogue_par_req: dict[str, list[dict]] = {}
+        images: dict[str, Image.Image] = {}
+
+        def pub(req_key: str, url: str, im: Image.Image, page: str = ""):
+            images[url] = im
+            catalogue_par_req.setdefault(req_key, []).append(
+                {"imageUrl": url, "pageUrl": page or url, "engine": "faux"}
+            )
+
+        # Images trouvées uniquement par les requêtes propres de Kori
+        for k, d in enumerate(["k1.com", "k2.org", "k3.net", "k4.fr", "k1.com"]):
+            pub("Kori hedgehog", f"https://{d}/img_{k}.png", photo([NOUK], 10 + k))
+        # Images trouvées uniquement par les requêtes propres de Luma
+        for k, d in enumerate(["l1.com", "l2.org", "l3.net", "l4.fr", "l1.com"]):
+            pub("Luma hedgehog", f"https://{d}/img_{k}.png", photo([PILOU], 110 + k))
+        # Image issue d'une requête partagée mais avec un nom seul dans l'URL
+        shared_k = photo([NOUK], 19)
+        for req in ("Kori Luma", "Luma Kori"):
+            pub(req, "https://shared.org/kori_render.png", shared_k, "https://shared.org/wiki/Kori")
+
+        # Deux intrus différents pour former le fond
+        for k, d in enumerate(["x.org", "y.net"]):
+            pub("Kori hedgehog", f"https://{d}/intrus_{k}.png", photo([INTRUS[k]], 300 + k))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dossier = iv.etablir(
+                c, Path(tmp) / "cache", Path(tmp) / "journal",
+                chercher=lambda req, lim: catalogue_par_req.get(req, [])[:lim],
+                telecharger=lambda u: images[u].copy(),
+                decouper=faux_decouper, embarquer=faux_embarquer, scorer_texte=faux_scorer,
+            )
+            kori, luma = sujet(dossier, "Kori"), sujet(dossier, "Luma")
+            self.assertTrue(kori["etabli"], kori["raison"])
+            self.assertTrue(luma["etabli"], luma["raison"])
+            self.assertTrue(any("kori_render.png" in r["source_url"] for r in kori["retenues"]))
+
+    def test_anti_logo_clip_ecarte_banniere_et_distracteurs(self):
+        monde = Monde()
+        for k, d in enumerate(["a.com", "b.org", "c.net", "d.fr"]):
+            monde.publier(_dessiner_corps_entier(NOUK.couleur, pose=k), d)
+        # Bannière/logo : composante connexe >= 4% avec ratio > 2.4 et trous typographiques internes
+        logo = Image.new("RGB", (460, 140), (255, 255, 255))
+        dl = ImageDraw.Draw(logo)
+        dl.rectangle((20, 20, 440, 120), fill=NOUK.couleur)
+        for k in range(6):
+            x0 = 40 + k * 64
+            dl.rectangle((x0, 40, x0 + 36, 98), fill=(255, 255, 255))
+        url_logo = monde.publier(logo, "logo-site.com")
+        # Distracteur UI / bouton qui sera rejeté par le score CLIP distracteur
+        ui_card = Image.new("RGB", (240, 240), (255, 255, 255))
+        ImageDraw.Draw(ui_card).rectangle((40, 40, 200, 200), fill=(210, 40, 210))
+        url_ui = monde.publier(ui_card, "ui-site.com")
+        publier_pilou(monde)
+
+        def faux_clip_prod(imgs, textes):
+            # Retourne des logits pour natures + distracteurs
+            scores = np.full((len(imgs), len(textes)), 10.0)
+            for idx, im in enumerate(imgs):
+                arr_rgb = np.asarray(im.convert("RGB"))
+                # Le carré magenta UI obtient un score distracteur élevé
+                if int(((arr_rgb[..., 0] > 190) & (arr_rgb[..., 2] > 190) & (arr_rgb[..., 1] < 80)).sum()) > 500:
+                    for dt in iv._DISTRACTEURS_LOGO:
+                        if dt in textes:
+                            scores[idx, textes.index(dt)] = 28.0
+                    continue
+                ident = identite_de(im)
+                if ident == NOUK and "hyena" in textes:
+                    scores[idx, textes.index("hyena")] = 25.0
+                elif ident == PILOU and "shark" in textes:
+                    scores[idx, textes.index("shark")] = 25.0
+            return scores
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(iv, "scorer_texte_par_defaut", faux_clip_prod):
+            journal = Path(tmp) / "journal"
+            dossier = iv.etablir(
+                DEUX_SUJETS, Path(tmp) / "cache", journal,
+                chercher=monde.chercher, telecharger=monde.telecharger,
+                decouper=faux_decouper, embarquer=faux_embarquer, scorer_texte=None,
+            )
+            n = sujet(dossier, "Nouk")
+            self.assertTrue(n["etabli"], n["raison"])
+            urls_retenues = {r["source_url"] for r in n["retenues"]}
+            self.assertNotIn(url_logo, urls_retenues)
+            self.assertNotIn(url_ui, urls_retenues)
+            decs = json.loads((journal / "identite.json").read_text(encoding="utf-8"))["journal"]["decoupes"]
+            self.assertTrue(any(d["source_url"] == url_logo and "bannière" in d["decision"] for d in decs))
+            self.assertTrue(any(d["source_url"] == url_ui and "distracteur logo/interface CLIP" in d["decision"] for d in decs))
+
+    def test_ecrire_planche_utf8_et_decrire_par_defaut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            racine = Path(tmp)
+            im_entier = faux_decouper(_dessiner_corps_entier(NOUK.couleur, (220, 220)))
+            ancre = racine / "nouk" / "ancre_1_abcdef1234.png"
+            ancre.parent.mkdir(parents=True, exist_ok=True)
+            im_entier.save(ancre)
+            dossier = {
+                "schema": iv.SCHEMA, "demande": "Nouk",
+                "sujets": [{
+                    "index": 0, "nom": "Nouk", "nature_en": "hyena", "etabli": True, "raison": None,
+                    "ancres": [str(ancre)],
+                    "retenues": [{"chemin": str(ancre), "domaine": "a-fan.com", "source_url": "https://a-fan.com/1",
+                                  "score": 0.91, "corps_entier": True, "guillotine_bas": False, "taille": [220, 220]}],
+                    "attributs": iv._attributs_non_evalues(), "requetes": [], "domaines": ["a-fan.com"],
+                }],
+            }
+            planche = iv.ecrire_planche(dossier, racine / "planche_identite.png", journal={"decoupes": [], "votes": {}})
+            self.assertTrue(planche.is_file())
+            with Image.open(planche) as im_p:
+                self.assertGreater(im_p.width, 400)
+                self.assertGreater(im_p.height, 200)
+
+            # Test decrire_par_defaut + cache JSON sous _attributs
+            import vlm_judge
+            appels = []
+
+            def fake_ask(imgs, q, timeout=90):
+                appels.append((imgs, q, timeout))
+                return {"plan_du_corps": "biped", "vetements": "none", "couleurs": ["brown"], "style_origine": "cel_2d"}
+
+            with mock.patch.object(vlm_judge, "ask_vlm", fake_ask):
+                res1 = iv.decrire_par_defaut([str(ancre)], "hyena")
+                res2 = iv.decrire_par_defaut([str(ancre)], "hyena")
+            self.assertEqual(len(appels), 1)
+            self.assertEqual(res1["style_origine"], "cel_2d")
+            self.assertEqual(res1, res2)
+            self.assertTrue(any((racine / "_attributs").glob("*.json")))
+
+    def test_chercher_par_defaut_appoint_full_body_png(self):
+        import reference_visual_search as rvs
+        requetes_vues = []
+
+        def fake_bing(q, lim):
+            requetes_vues.append(q)
+            return [{"imageUrl": f"https://site.com/{len(requetes_vues)}_{i}.png", "pageUrl": "https://site.com/p"}
+                    for i in range(4)]
+
+        with mock.patch.object(rvs, "search_bing_images", fake_bing):
+            res = iv.chercher_par_defaut("Kori hedgehog", 10)
+        self.assertEqual(requetes_vues, ["Kori hedgehog", "Kori hedgehog full body png"])
+        self.assertTrue(any(r["engine"] == "bing-images:full-body" for r in res))
+
+
 if __name__ == "__main__":
     unittest.main()

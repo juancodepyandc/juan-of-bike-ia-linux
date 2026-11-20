@@ -32,8 +32,14 @@ import numpy as np
 from PIL import Image
 
 
-def detect_and_crop_characters(ref_png_path: str | Path, out_dir: str | Path, run_id: str) -> list[dict[str, Any]]:
-    """Retourne une liste de dicts (2 ou 3 personnages tries de gauche a droite)
+def detect_and_crop_characters(
+    ref_png_path: str | Path,
+    out_dir: str | Path,
+    run_id: str,
+    *,
+    max_characters: int = 6,
+) -> list[dict[str, Any]]:
+    """Retourne une liste de dicts (2 a `max_characters` personnages tries de gauche a droite)
     ou [] s'il s'agit d'un sujet unique."""
     ref_p = Path(ref_png_path)
     out_p = Path(out_dir)
@@ -47,10 +53,17 @@ def detect_and_crop_characters(ref_png_path: str | Path, out_dir: str | Path, ru
 
     H, W = rgba.shape[:2]
     alpha = rgba[:, :, 3]
-    if float((alpha < 128).mean()) > 0.05:
+    has_real_alpha = float((alpha < 128).mean()) > 0.05
+    if has_real_alpha:
         fg = (alpha > 96).astype(np.uint8)
     else:
-        fg = (rgba[:, :, :3].min(axis=2) < 240).astype(np.uint8)
+        rgb_f = rgba[:, :, :3].astype(np.float32)
+        sat = rgb_f.max(axis=2) - rgb_f.min(axis=2)
+        luma = 0.299 * rgb_f[:, :, 0] + 0.587 * rgb_f[:, :, 1] + 0.114 * rgb_f[:, :, 2]
+        yy, _ = np.mgrid[0:H, 0:W]
+        # Ignore les ombres portees grises tres claires au sol entre deux personnages cote a cote
+        soft_floor_shadow = (yy > int(0.84 * H)) & (sat < 22.0) & (luma > 188.0)
+        fg = ((rgba[:, :, :3].min(axis=2) < 240) & (~soft_floor_shadow)).astype(np.uint8)
 
     tot_fg = int(fg.sum())
     if tot_fg < 1500:
@@ -62,37 +75,41 @@ def detect_and_crop_characters(ref_png_path: str | Path, out_dir: str | Path, ru
     H_tot = max(1, y_max_all - y_min_all + 1)
     W_tot = max(1, x_max_all - x_min_all + 1)
 
+    min_area_frac = 0.08
+    min_height_frac = 0.40
+
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
     comp_masks: list[np.ndarray] = []
     for i in range(1, num_labels):
         area = int(stats[i, cv2.CC_STAT_AREA])
         hc = int(stats[i, cv2.CC_STAT_HEIGHT])
-        if area >= 0.12 * tot_fg and hc >= 0.45 * H_tot:
+        if area >= min_area_frac * tot_fg and hc >= min_height_frac * H_tot:
             comp_masks.append(labels == i)
 
     # Cas ou deux personnages cote a cote ont leurs socles ou pieds qui se
     # touchent legerement tout en bas, mais leurs corps sont separes par un
-    # couloir vertical vide sur les 82 % superieurs de la hauteur :
+    # couloir vertical quasi-vide sur les 82 % superieurs de la hauteur :
     if len(comp_masks) == 1 and W_tot >= 0.65 * H_tot:
         y_upper_end = y_min_all + int(0.82 * H_tot)
         upper_strip = fg[y_min_all:y_upper_end, x_min_all:x_max_all + 1]
         col_sums = upper_strip.sum(axis=0)
-        # Chercher une vallee quasi-vide dans le tiers central [25%, 75%]
-        c0 = int(0.25 * W_tot)
-        c1 = int(0.75 * W_tot)
+        # Chercher une vallee quasi-vide dans la bande centrale [22%, 78%]
+        c0 = int(0.22 * W_tot)
+        c1 = int(0.78 * W_tot)
         if c1 > c0 + 10:
             mid_cols = col_sums[c0:c1]
-            zero_cols = np.where(mid_cols <= 2)[0]
-            if len(zero_cols) >= 6:
+            valley_thresh = max(2, int(0.025 * H_tot))
+            zero_cols = np.where(mid_cols <= valley_thresh)[0]
+            if len(zero_cols) >= 4:
                 split_x = x_min_all + c0 + int(np.median(zero_cols))
                 m_left = (fg > 0).copy()
                 m_left[:, split_x:] = False
                 m_right = (fg > 0).copy()
                 m_right[:, :split_x] = False
-                if m_left.sum() >= 0.15 * tot_fg and m_right.sum() >= 0.15 * tot_fg:
+                if m_left.sum() >= 0.12 * tot_fg and m_right.sum() >= 0.12 * tot_fg:
                     comp_masks = [m_left, m_right]
 
-    if not (2 <= len(comp_masks) <= 3):
+    if not (2 <= len(comp_masks) <= max(2, int(max_characters))):
         return []
 
     # Calculer les boites et trier de gauche a droite
@@ -105,7 +122,7 @@ def detect_and_crop_characters(ref_png_path: str | Path, out_dir: str | Path, ru
         y0, y1 = int(ys.min()), int(ys.max())
         hc = y1 - y0 + 1
         wc = x1 - x0 + 1
-        if hc < 0.45 * H_tot or int(m.sum()) < 0.12 * tot_fg:
+        if hc < min_height_frac * H_tot or int(m.sum()) < min_area_frac * tot_fg:
             continue
         infos_raw.append({
             "mask": m,
@@ -114,7 +131,7 @@ def detect_and_crop_characters(ref_png_path: str | Path, out_dir: str | Path, ru
             "x_center": 0.5 * (x0 + x1),
         })
 
-    if not (2 <= len(infos_raw) <= 3):
+    if not (2 <= len(infos_raw) <= max(2, int(max_characters))):
         return []
 
     infos_raw.sort(key=lambda d: d["x_center"])
@@ -124,7 +141,7 @@ def detect_and_crop_characters(ref_png_path: str | Path, out_dir: str | Path, ru
         a = infos_raw[idx]
         b = infos_raw[idx + 1]
         overlap_x = min(a["x1"], b["x1"]) - max(a["x0"], b["x0"])
-        if overlap_x > 0.12 * min(a["wc"], b["wc"]):
+        if overlap_x > 0.18 * min(a["wc"], b["wc"]):
             return []
 
     out_p.mkdir(parents=True, exist_ok=True)
@@ -287,15 +304,15 @@ def merge_character_glbs(char_infos: list[dict[str, Any]], out_glb_path: str | P
         except Exception:
             pass
 
-        # 3) Orientation cohérente des normales vers l'extérieur
+        # 3) Orientation globale cohérente (ne jamais inverser face par face un corps non convexe !)
         if len(f) > 0:
             fc_all = v[f].mean(axis=1)
             c_cent = fc_all.mean(axis=0)
             v0, v1, v2 = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
             fn = np.cross(v1 - v0, v2 - v0)
             inward = ((fc_all - c_cent) * fn).sum(axis=1) < 0
-            if float(inward.mean()) > 0.25:
-                f[inward] = f[inward][:, [0, 2, 1]]
+            if float(inward.mean()) > 0.78:
+                f = f[:, [0, 2, 1]]
 
         # 4) Dilatation OpenCV des gouttières UV + despeckle médian par tuile 4096x4096
         if im_b_arr is not None and len(f) > 0:
@@ -421,6 +438,10 @@ def merge_character_glbs(char_infos: list[dict[str, Any]], out_glb_path: str | P
     mat_out = PBRMaterial(**pbr_kwargs)
     vis_out = TextureVisuals(uv=all_uv, material=mat_out)
     mesh_out = trimesh.Trimesh(vertices=all_v, faces=all_f, visual=vis_out, process=False)
+    try:
+        mesh_out._cache["vertex_normals"] = mesh_out.vertex_normals.copy()
+    except Exception:
+        pass
     _pbr_meta = None
     try:
         from pbr_cartography import enhance_mesh_and_pbr_cartography, inject_gltf_optical_extensions

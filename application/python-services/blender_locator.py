@@ -227,6 +227,33 @@ def _from_desktop(folder: Path) -> Path | None:
     return None
 
 
+def _aurora_dcc_apps() -> list[Path]:
+    base = Path.home() / ".local" / "share" / "auroraia" / "dcc_apps" / "blender"
+    if not base.is_dir():
+        return []
+    found: list[Path] = []
+    direct = _from_dir(base)
+    if direct:
+        found.append(direct)
+    for sub_parent in (base, base / "payload"):
+        if not sub_parent.is_dir():
+            continue
+        sub_direct = _from_dir(sub_parent)
+        if sub_direct:
+            found.append(sub_direct)
+        try:
+            subdirs = sorted((p for p in sub_parent.iterdir() if p.is_dir()), key=_version_key, reverse=True)
+            for sub in subdirs:
+                exe = _from_dir(sub)
+                if exe:
+                    found.append(exe)
+            appimages = sorted(sub_parent.glob("[Bb]lender*.AppImage"), key=_version_key, reverse=True)
+            found.extend(p for p in appimages if _is_exe(p))
+        except OSError:
+            pass
+    return [_normalize(p) for p in found if _is_exe(p)]
+
+
 def locate() -> tuple[str | None, str]:
     """(chemin, origine) du Blender retenu, sans cache."""
     for var in ENV_VARS:
@@ -247,6 +274,8 @@ def locate() -> tuple[str | None, str]:
         exe = _from_desktop(folder)
         if exe:
             return str(exe), f"bureau ({folder})"
+    for exe in _aurora_dcc_apps():
+        return str(exe), "aurora dcc_apps (~/.local/share/auroraia/dcc_apps/blender)"
     return None, "introuvable"
 
 

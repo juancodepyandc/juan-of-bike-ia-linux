@@ -72,16 +72,18 @@ def _titre(dossier_projet: str, identifiant: str) -> str:
                 return demande[-1][:160]
     except OSError:
         pass
-    # 2. la demande lue par le pipeline (journal d'audit)
-    try:
-        with open(os.path.join(dossier_projet, "journal", "audit.json"), encoding="utf-8") as fichier:
-            audit = json.load(fichier)
-        etapes = audit if isinstance(audit, list) else audit.get("audit", [])
-        for etape in etapes:
-            if isinstance(etape, dict) and etape.get("stage") == "lecture_demande" and etape.get("demande"):
-                return str(etape["demande"])[:160]
-    except (OSError, ValueError, AttributeError):
-        pass
+    # 2. la demande lue par le pipeline (journal unifié rapport.json ou audit.json)
+    for rel_j in ("rapport.json", "audit.json"):
+        try:
+            with open(os.path.join(dossier_projet, "journal", rel_j), encoding="utf-8") as fichier:
+                audit = json.load(fichier)
+            etapes = audit if isinstance(audit, list) else audit.get("audit", [])
+            if isinstance(etapes, list):
+                for etape in etapes:
+                    if isinstance(etape, dict) and etape.get("stage") == "lecture_demande" and etape.get("demande"):
+                        return str(etape["demande"])[:160]
+        except (OSError, ValueError, AttributeError):
+            pass
     # repli : le nom du dossier de conversation, sans l'identifiant de run
     parent = os.path.basename(os.path.dirname(dossier_projet)) if identifiant else ""
     base = parent or os.path.basename(dossier_projet)
@@ -96,7 +98,7 @@ def _titre(dossier_projet: str, identifiant: str) -> str:
 def _vignette(dossier_projet: str) -> str | None:
     """Premier aperçu existant, du plus parlant au plus brut."""
     candidats = []
-    for sous, motifs in (("apercus", (r"^f3d_.*t0", r"_mesh_vue000\.", r"front", r"\.(png|jpe?g|webp)$")),
+    for sous, motifs in (("apercus", (r"^vue_face\.", r"^f3d_.*t0", r"_mesh_vue000\.", r"front", r"\.(png|jpe?g|webp)$")),
                          ("reference", (r"^face\.", r"\.(png|jpe?g|webp)$")),
                          ("work", (r"_reference\.", r"_GEOMETRIE_front\."))):
         dossier = os.path.join(dossier_projet, sous)

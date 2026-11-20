@@ -405,6 +405,96 @@ def decoupes_par_composantes(rgba: Image.Image, part_min: float = PART_MIN_COMPO
     return decoupes
 
 
+def evaluer_completude_decoupe(rgba: Image.Image, bord: bool) -> dict[str, Any]:
+    """Évaluation géométrique universelle de complétude corporelle sur le canal alpha (> 127)."""
+    import cv2
+
+    arr = np.asarray(rgba.convert("RGBA"))
+    alpha = arr[..., 3] > 127
+    h_img, w_img = alpha.shape
+    ys, xs = np.nonzero(alpha)
+    if not len(ys):
+        return {
+            "corps_entier": False,
+            "guillotine_bas": False,
+            "guillotine_haut": False,
+            "banniere_ou_logo": False,
+            "score_completude": 0.0,
+        }
+    y_min, y_max = int(ys.min()), int(ys.max())
+    x_min, x_max = int(xs.min()), int(xs.max())
+    hauteur_active = max(1, y_max - y_min + 1)
+    largeur_active = max(1, x_max - x_min + 1)
+    sub = alpha[y_min:y_max + 1, x_min:x_max + 1]
+    largeur_max_silhouette = max(1, int(sub.sum(axis=1).max()))
+
+    guillotine_bas = False
+    guillotine_haut = False
+    banniere_ou_logo = False
+
+    if h_img >= 96 and w_img >= 64 and hauteur_active >= 24:
+        col_actives = sub.any(axis=0)
+        y_bas = np.where(col_actives, (hauteur_active - 1) - np.argmax(sub[::-1, :], axis=0), -1)
+        y_haut = np.where(col_actives, np.argmax(sub, axis=0), hauteur_active)
+
+        bande_bas_h = min(3, hauteur_active)
+        seuil_bande = max(6, int(round(0.08 * hauteur_active)))
+
+        largeur_bande_bas = int(sub[hauteur_active - bande_bas_h:hauteur_active, :].any(axis=0).sum())
+        cols_bas = np.where(col_actives & (y_bas >= hauteur_active - 1 - seuil_bande))[0]
+        if (
+            largeur_bande_bas > 0.52 * largeur_max_silhouette
+            and len(cols_bas) >= 0.50 * largeur_max_silhouette
+            and float(np.std(y_bas[cols_bas])) <= 0.025 * hauteur_active
+        ):
+            guillotine_bas = True
+
+        largeur_bande_haut = int(sub[:bande_bas_h, :].any(axis=0).sum())
+        cols_haut = np.where(col_actives & (y_haut <= seuil_bande))[0]
+        if (
+            largeur_bande_haut > 0.52 * largeur_max_silhouette
+            and len(cols_haut) >= 0.50 * largeur_max_silhouette
+            and float(np.std(y_haut[cols_haut])) <= 0.025 * hauteur_active
+        ):
+            guillotine_haut = True
+
+    if h_img >= 96 and (largeur_active / float(hauteur_active)) > 2.4:
+        nb_fg, _ = cv2.connectedComponents(sub.astype(np.uint8), connectivity=8)
+        sous_composantes = max(0, int(nb_fg) - 1)
+        padded = np.pad((~sub).astype(np.uint8), 1, constant_values=1)
+        nb_bg, _ = cv2.connectedComponents(padded, connectivity=4)
+        trous = max(0, int(nb_bg) - 2)
+        taux_remplissage = float(sub.mean())
+        if sous_composantes > 6 or trous >= 4 or (taux_remplissage < 0.55 and (sous_composantes + trous) >= 4):
+            banniere_ou_logo = True
+
+    corps_entier = bool((not bord) and (not guillotine_bas) and (not guillotine_haut) and (not banniere_ou_logo))
+    if banniere_ou_logo:
+        score = 0.05
+    else:
+        score = 1.0
+        if bord:
+            score -= 0.35
+        if guillotine_bas:
+            score -= 0.35
+        if guillotine_haut:
+            score -= 0.25
+        ratio = largeur_active / float(hauteur_active)
+        if ratio > 2.4 or ratio < 0.18:
+            score -= 0.20
+        if h_img >= 96 and not bord and (y_min < 2 or y_max > h_img - 3 or x_min < 2 or x_max > w_img - 3):
+            score -= 0.02
+        score = max(0.0, min(1.0, score))
+
+    return {
+        "corps_entier": corps_entier,
+        "guillotine_bas": guillotine_bas,
+        "guillotine_haut": guillotine_haut,
+        "banniere_ou_logo": banniere_ou_logo,
+        "score_completude": round(float(score), 4),
+    }
+
+
 # ---------------------------------------------------------------------------
 #  Accord : graphe des k plus proches voisins mutuels
 # ---------------------------------------------------------------------------
@@ -469,7 +559,7 @@ def _importer_voisin(nom: str):
 
 
 def chercher_par_defaut(requete: str, limite: int) -> list[dict]:
-    """Bing Images d'abord ; Wikimedia et Openverse (fournisseurs de crawl4ai_search) en complément."""
+    """Bing Images d'abord (avec appoint « full body png » sur requêtes courtes) ; Wikimedia et Openverse ensuite."""
     rvs = _importer_voisin("reference_visual_search")
     resultats: list[dict] = []
     vus: set[str] = set()
@@ -486,8 +576,33 @@ def chercher_par_defaut(requete: str, limite: int) -> list[dict]:
                 "engine": moteur,
             })
 
-    for candidat in rvs.search_bing_images(requete, limite) or []:
-        ajouter(candidat, "bing-images")
+    principaux = list(rvs.search_bing_images(requete, limite) or [])
+    mots = _texte(requete).split()
+    full_body: list[dict] = []
+    if 2 <= len(mots) < 4 and "full body" not in _normaliser(requete):
+        try:
+            full_body = list(rvs.search_bing_images(f"{requete} full body png", max(4, limite // 2)) or [])
+        except Exception:  # noqa: BLE001 — l'appoint full body est purement opportuniste
+            full_body = []
+
+    if full_body:
+        tete = min(3, len(principaux))
+        for candidat in principaux[:tete]:
+            ajouter(candidat, "bing-images")
+        reste_p = principaux[tete:]
+        idx_p, idx_f = 0, 0
+        while idx_p < len(reste_p) or idx_f < len(full_body):
+            for _ in range(2):
+                if idx_p < len(reste_p):
+                    ajouter(reste_p[idx_p], "bing-images")
+                    idx_p += 1
+            if idx_f < len(full_body):
+                ajouter(full_body[idx_f], "bing-images:full-body")
+                idx_f += 1
+    else:
+        for candidat in principaux:
+            ajouter(candidat, "bing-images")
+
     if len(resultats) < limite:
         try:
             c4 = _importer_voisin("crawl4ai_search")
@@ -502,7 +617,7 @@ def chercher_par_defaut(requete: str, limite: int) -> list[dict]:
                              "thumbUrl": ligne.get("thumb"), "title": ligne.get("alt")}, moteur)
         except Exception:  # noqa: BLE001
             pass
-    return resultats
+    return resultats[:limite] if limite > 0 else resultats
 
 
 def telecharger_par_defaut(url: str) -> Image.Image:
@@ -618,6 +733,78 @@ def scorer_texte_par_defaut(images: list, textes: list) -> np.ndarray:
     return _importer_voisin("modeles_locaux").clip_text_image_scores(images, textes)
 
 
+_STYLES_ORIGINE = {"cel_2d", "cgi_3d", "photo", "figurine"}
+
+
+def decrire_par_defaut(ancres: list[str], nature_en: str, *, cache_dir: Path | None = None) -> dict:
+    """Description factuelle des ancres par VLM local (`vlm_judge.ask_vlm`), avec cache JSON sous `_attributs`."""
+    valides = [str(Path(a).resolve()) for a in (ancres or []) if a and Path(a).is_file()][:4]
+    if not valides:
+        raise RuntimeError("aucune ancre lisible pour décrire le sujet")
+    racine_cache = Path(cache_dir) if cache_dir is not None else (
+        Path(valides[0]).parents[1] if len(Path(valides[0]).parents) >= 2 else CACHE_PAR_DEFAUT
+    )
+    attr_dir = racine_cache / "_attributs"
+    attr_dir.mkdir(parents=True, exist_ok=True)
+    h = hashlib.sha1()
+    h.update((nature_en or "").encode("utf-8"))
+    for p in valides:
+        st = Path(p).stat()
+        h.update(f"|{p}:{st.st_size}:{st.st_mtime_ns}".encode("utf-8"))
+    cle = h.hexdigest()[:20]
+    cache_json = attr_dir / f"{cle}.json"
+    if cache_json.is_file():
+        try:
+            lu = json.loads(cache_json.read_text(encoding="utf-8"))
+            if isinstance(lu, dict):
+                return lu
+        except Exception:  # noqa: BLE001 — cache corrompu : on recalcule
+            pass
+
+    images_vlm: list[str] = []
+    for idx, p in enumerate(valides):
+        try:
+            with Image.open(p) as im:
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    cible = attr_dir / f"{cle}_{idx}_blanc.png"
+                    if not cible.is_file():
+                        sur_blanc(im).save(cible, format="PNG")
+                    images_vlm.append(str(cible))
+                else:
+                    images_vlm.append(p)
+        except Exception:  # noqa: BLE001
+            images_vlm.append(p)
+
+    vlm_judge = _importer_voisin("vlm_judge")
+    question = (
+        f"Observe carefully these reference anchor image(s) of a subject ({nature_en or 'subject'}). "
+        "Reply STRICTLY in JSON with factual visual properties ONLY (never invent unseen details):\n"
+        '{"plan_du_corps": "...", "vetements": "...", "couleurs": ["..."], '
+        '"style_origine": "cel_2d"|"cgi_3d"|"photo"|"figurine"|null}\n'
+        "- plan_du_corps: short factual anatomy/body plan (e.g., bipedal anthropomorphic character, quadruped animal, tower)\n"
+        "- vetements: factual clothing/accessories visible on the anchors, or \"none\"\n"
+        "- couleurs: list of dominant visible colors\n"
+        "- style_origine: rendering medium of these anchor images: cel_2d (2D cartoon/drawn), cgi_3d (3D CGI render), "
+        "photo (real photograph), figurine (physical toy/figurine), or null if unclear."
+    )
+    brut = vlm_judge.ask_vlm(images_vlm, question, timeout=90)
+    if not isinstance(brut, dict):
+        raise RuntimeError("réponse VLM invalide pour les attributs")
+    style_val = brut.get("style_origine")
+    style_norm = style_val.strip() if isinstance(style_val, str) and style_val.strip() in _STYLES_ORIGINE else None
+    couleurs = brut.get("couleurs")
+    resultat = {
+        "plan_du_corps": brut["plan_du_corps"].strip() if isinstance(brut.get("plan_du_corps"), str) and brut["plan_du_corps"].strip() else None,
+        "vetements": brut["vetements"].strip() if isinstance(brut.get("vetements"), str) and brut["vetements"].strip() else None,
+        "couleurs": [str(c).strip() for c in couleurs if str(c).strip()] if isinstance(couleurs, list) else [],
+        "style_origine": style_norm,
+    }
+    tmp_json = cache_json.with_suffix(".tmp.json")
+    tmp_json.write_text(json.dumps(resultat, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_json, cache_json)
+    return resultat
+
+
 # ---------------------------------------------------------------------------
 #  Structures de travail
 # ---------------------------------------------------------------------------
@@ -642,6 +829,7 @@ class Copie:
     moteur: str
     via: str
     image: Image.Image
+    titre: str = ""
     requetes: set[str] = field(default_factory=set)
     sujets: set[int] = field(default_factory=set)
 
@@ -679,8 +867,14 @@ class Noeud:
     images: list[str] = field(default_factory=list)
     domaines_miroirs: list[str] = field(default_factory=list)
     sujet: int | None = None
+    candidats_partages: list[int] = field(default_factory=list)
     decision: str = ""
     scores_texte: dict[str, float] = field(default_factory=dict)
+    corps_entier: bool = True
+    guillotine_bas: bool = False
+    guillotine_haut: bool = False
+    banniere_ou_logo: bool = False
+    score_completude: float = 1.0
 
 
 def _attributs_non_evalues() -> dict:
@@ -772,7 +966,7 @@ def _telecharger(candidats: dict[int, list[Candidat]], telecharger: Telecharger,
                 with Image.open(chemin) as cache:
                     image = _normaliser_image(cache.copy())
                 return candidat, Copie(candidat.url, candidat.page, domaine(candidat.page or candidat.url),
-                                       candidat.moteur, "cache", image), True
+                                       candidat.moteur, "cache", image, titre=candidat.titre), True
             except Exception:  # noqa: BLE001 — cache illisible : on retélécharge
                 pass
         erreurs: list[str] = []
@@ -797,7 +991,7 @@ def _telecharger(candidats: dict[int, list[Candidat]], telecharger: Telecharger,
             except OSError:
                 pass
             return candidat, Copie(candidat.url, candidat.page, domaine(candidat.page or candidat.url),
-                                   candidat.moteur, via, image), False
+                                   candidat.moteur, via, image, titre=candidat.titre), False
         return candidat, " | ".join(erreurs) or "aucune adresse", False
 
     for index, liste in candidats.items():
@@ -873,11 +1067,17 @@ def _decouper_images(sources: list[ImageSource], decouper: Decouper, journal: di
     for groupe in regrouper_doublons(signatures):
         membres = sorted(groupe, key=lambda i: -(brutes[i][1]["rgba"].width * brutes[i][1]["rgba"].height))
         source, morceau = brutes[membres[0]]
+        comp = evaluer_completude_decoupe(morceau["rgba"], bool(morceau["bord"]))
         noeud = Noeud(id=_empreinte_pixels(morceau["rgba"]), rgba=morceau["rgba"], image_id=source.id,
                       bbox=morceau["bbox"], part=float(morceau["part"]), bord=bool(morceau["bord"]),
                       domaine=source.domaine, source_url=source.representant.url, page=source.representant.page,
                       images=sorted({brutes[i][0].id for i in membres}),
-                      domaines_miroirs=sorted({c.domaine for i in membres for c in brutes[i][0].copies}))
+                      domaines_miroirs=sorted({c.domaine for i in membres for c in brutes[i][0].copies}),
+                      corps_entier=bool(comp["corps_entier"]),
+                      guillotine_bas=bool(comp["guillotine_bas"]),
+                      guillotine_haut=bool(comp["guillotine_haut"]),
+                      banniere_ou_logo=bool(comp["banniere_ou_logo"]),
+                      score_completude=float(comp["score_completude"]))
         noeuds.append(noeud)
         if len(membres) > 1:
             journal["doublons_decoupes"].append({"decoupe": noeud.id, "images": noeud.images,
@@ -885,14 +1085,18 @@ def _decouper_images(sources: list[ImageSource], decouper: Decouper, journal: di
     return noeuds
 
 
+_DISTRACTEURS_LOGO = ("text logo title typography banner", "website user interface screenshot button")
+
+
 def _attribuer(noeuds: list[Noeud], carres: list[Image.Image], contrat: dict, nommes: list[int],
-               sources: dict[str, ImageSource], scorer_texte: ScorerTexte, journal: dict) -> None:
+               sources: dict[str, ImageSource], scorer_texte: ScorerTexte | None, journal: dict) -> None:
     """Qui est qui : chaque découpe va à la nature du contrat la plus probable, avec une marge.
 
     Les natures de TOUS les sujets du contrat (nommés ou non) sont candidates : une découpe de la
     nature d'un sujet non nommé n'entre dans le vote d'aucun sujet nommé. Si plusieurs sujets nommés
-    partagent la nature gagnante, seuls ceux dont les requêtes ont trouvé l'image restent candidats ;
-    s'il en reste plusieurs, la découpe est ambiguë et ne compte pour personne.
+    partagent la nature gagnante, seuls ceux dont les requêtes ont trouvé l'image restent candidats,
+    départagés par provenance exclusive (requête propre ou nom seul dans l'URL/page) ; s'il en reste
+    plusieurs, la découpe est ambiguë et ne compte pour personne.
     """
     sujets = contrat.get("sujets") or []
     natures: list[str] = []
@@ -908,6 +1112,9 @@ def _attribuer(noeuds: list[Noeud], carres: list[Image.Image], contrat: dict, no
         sujets_par_nature[cle].append(i)
     journal["natures"] = natures
     nommes_set = set(nommes)
+    filtre_logo = scorer_texte is None or scorer_texte is scorer_texte_par_defaut
+    scorer = scorer_texte or scorer_texte_par_defaut
+    seuil = math.log(RAPPORT_CLIP_MIN)
 
     def sujets_trouveurs(noeud: Noeud) -> set[int]:
         trouve: set[int] = set()
@@ -922,33 +1129,122 @@ def _attribuer(noeuds: list[Noeud], carres: list[Image.Image], contrat: dict, no
             noeud.decision = "nature d'un sujet non nommé"
             return
         if len(candidats) > 1:
-            candidats = [i for i in candidats if i in sujets_trouveurs(noeud)]
+            candidats_nature = list(candidats)
+            trouveurs = sujets_trouveurs(noeud)
+            reqs_norm = {
+                _normaliser(r)
+                for image_id in noeud.images
+                for copie in sources[image_id].copies
+                for r in copie.requetes
+            }
+            noms_cand = {i: _normaliser(_texte(sujets[i].get("nom"))) for i in candidats}
+            propres: list[int] = []
+            for i in candidats:
+                if i not in trouveurs:
+                    continue
+                nom_i = noms_cand[i]
+                if not nom_i:
+                    continue
+                reqs_propres_i = {
+                    _normaliser(r)
+                    for r in construire_requetes(contrat, i)
+                    if nom_i in _normaliser(r)
+                    and not any(
+                        noms_cand[j]
+                        and re.search(rf"(?<![a-z0-9]){re.escape(noms_cand[j])}(?![a-z0-9])", _normaliser(r))
+                        for j in candidats if j != i
+                    )
+                }
+                if reqs_norm & reqs_propres_i:
+                    propres.append(i)
+            textes_sources = [
+                _normaliser(f"{copie.url} {copie.page} {copie.titre}")
+                for image_id in noeud.images
+                for copie in sources[image_id].copies
+            ] or [_normaliser(f"{noeud.source_url} {noeud.page}")]
+            occ: dict[int, int] = {}
+            for i in candidats:
+                nom_i = noms_cand[i]
+                if not nom_i:
+                    occ[i] = 0
+                    continue
+                motif_i = re.compile(rf"(?<![a-z0-9]){re.escape(nom_i)}(?![a-z0-9])")
+                occ[i] = sum(len(motif_i.findall(t)) for t in textes_sources)
+            max_occ = max(occ.values(), default=0)
+            if max_occ > 0:
+                dominants = [i for i, c in occ.items() if c == max_occ]
+                if len(dominants) == 1 and (not propres or dominants[0] in propres):
+                    candidats = dominants
+                else:
+                    candidats = dominants if len(dominants) > 1 else []
+            else:
+                if len(propres) == 1:
+                    candidats = propres
+                else:
+                    candidats = [i for i in candidats if i in trouveurs]
+                    if len(candidats) == 1 and not propres:
+                        # Trouvée uniquement par une requête multi-noms (« Nom1 Nom2 ») sans mention propre :
+                        # image d'œuvre/groupe partagée, non attribuable à un seul sujet de même nature.
+                        candidats = []
         if len(candidats) == 1:
             noeud.sujet = candidats[0]
             noeud.decision = "attribuée"
         else:
+            partages = candidats if len(candidats) >= 2 else locals().get("candidats_nature", [])
+            if len(partages) >= 2:
+                noeud.candidats_partages = sorted(partages)
             noeud.decision = "ambiguë : plusieurs sujets nommés de même nature l'ont trouvée"
 
-    if len(natures) == 1:
-        journal["attribution"] = "une seule nature dans le contrat : CLIP sans objet, l'accord tranche seul"
-        for noeud in noeuds:
-            decider(noeud, _normaliser(natures[0]))
-        return
     if not natures:
         journal["attribution"] = "aucune nature_en dans le contrat : attribution impossible"
         for noeud in noeuds:
             noeud.decision = "aucune nature dans le contrat"
         return
-    scores = np.asarray(scorer_texte(carres, natures), dtype=np.float64)
-    if scores.shape != (len(noeuds), len(natures)):
-        raise RuntimeError(f"scores CLIP de forme {scores.shape}, attendu {(len(noeuds), len(natures))}")
-    seuil = math.log(RAPPORT_CLIP_MIN)
+
+    if len(natures) == 1:
+        journal["attribution"] = "une seule nature dans le contrat : CLIP sans objet, l'accord tranche seul"
+        scores_distr_1: np.ndarray | None = None
+        if filtre_logo and noeuds:
+            try:
+                tous_1 = np.asarray(scorer(carres, [natures[0], *_DISTRACTEURS_LOGO]), dtype=np.float64)
+                if tous_1.shape == (len(noeuds), 1 + len(_DISTRACTEURS_LOGO)):
+                    scores_distr_1 = tous_1
+            except Exception:  # noqa: BLE001 — sur 1 nature sans CLIP local, le filtre géométrique suffit
+                scores_distr_1 = None
+        for idx, noeud in enumerate(noeuds):
+            if filtre_logo and noeud.banniere_ou_logo:
+                noeud.decision = "bannière ou logo écarté"
+                continue
+            if scores_distr_1 is not None and float(scores_distr_1[idx, 1:].max() - scores_distr_1[idx, 0]) >= seuil:
+                noeud.decision = "distracteur logo/interface CLIP écarté"
+                continue
+            decider(noeud, _normaliser(natures[0]))
+        return
+
+    if filtre_logo:
+        textes_clip = [*natures, *_DISTRACTEURS_LOGO]
+        tous_scores = np.asarray(scorer(carres, textes_clip), dtype=np.float64)
+        if tous_scores.shape != (len(noeuds), len(textes_clip)):
+            raise RuntimeError(f"scores CLIP de forme {tous_scores.shape}, attendu {(len(noeuds), len(textes_clip))}")
+        scores = tous_scores[:, :len(natures)]
+        scores_distr = tous_scores[:, len(natures):]
+    else:
+        scores = np.asarray(scorer(carres, natures), dtype=np.float64)
+        if scores.shape != (len(noeuds), len(natures)):
+            raise RuntimeError(f"scores CLIP de forme {scores.shape}, attendu {(len(noeuds), len(natures))}")
+        scores_distr = None
     journal["attribution"] = f"CLIP sur {len(natures)} natures, rapport de probabilité minimal {RAPPORT_CLIP_MIN:g}"
-    for noeud, ligne in zip(noeuds, scores):
+    for idx, (noeud, ligne) in enumerate(zip(noeuds, scores)):
         ordre = np.argsort(-ligne)
         probabilites = np.exp(ligne - ligne.max())
         probabilites /= probabilites.sum()
         noeud.scores_texte = {natures[j]: round(float(probabilites[j]), 4) for j in range(len(natures))}
+        if filtre_logo and noeud.banniere_ou_logo:
+            noeud.decision = "bannière ou logo écarté"
+            continue
+        if scores_distr is not None and float(scores_distr[idx].max() - ligne.max()) >= seuil:
+            noeud.decision = "distracteur logo/interface CLIP écarté"
+            continue
         if ligne[ordre[0]] - ligne[ordre[1]] < seuil:
             noeud.decision = "marge CLIP insuffisante entre les natures"
             continue
@@ -1280,7 +1576,7 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             par_id = {s.id: s for s in sources}
             t = time.monotonic()
             try:
-                _attribuer(noeuds, carres, contrat, nommes, par_id, scorer_texte or scorer_texte_par_defaut, journal)
+                _attribuer(noeuds, carres, contrat, nommes, par_id, scorer_texte, journal)
             except Exception as exc:  # noqa: BLE001 — CLIP absent : qui-est-qui impossible, dit
                 echec_global("attribution CLIP", exc)
                 noeuds_attribues = False
@@ -1301,6 +1597,29 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
 
         if similarites.shape[0] == len(noeuds) and noeuds:
             t = time.monotonic()
+            # Départage visuel relatif des découpes issues de pages multi-sujets (même nature_en)
+            # contre les seules graines à provenance exclusive de chaque sujet (zéro hardcoding).
+            graines_exclusives: dict[int, list[int]] = {
+                i: [m for m, nd in enumerate(noeuds) if nd.sujet == i]
+                for i in nommes
+            }
+            paires_haut = similarites[np.triu_indices(len(noeuds), 1)] if len(noeuds) >= 2 else np.array([0.0])
+            mediane_globale = float(np.median(paires_haut)) if paires_haut.size else 0.0
+            for m, nd in enumerate(noeuds):
+                if nd.sujet is not None or len(nd.candidats_partages) < 2:
+                    continue
+                cands_av_graines = [i for i in nd.candidats_partages if graines_exclusives.get(i)]
+                if len(cands_av_graines) < 2:
+                    continue
+                prox = sorted(
+                    ((float(similarites[m, graines_exclusives[i]].mean()), i) for i in cands_av_graines),
+                    reverse=True,
+                )
+                s_best, i_best = prox[0]
+                s_second = prox[1][0]
+                if (s_best - s_second) >= 0.04 and s_best >= (mediane_globale + 0.06):
+                    nd.sujet = i_best
+                    nd.decision = "attribuée (ancrage visuel aux graines exclusives)"
             groupes: dict[int, list[int]] = {}
             votes = {i: choisir_tete([m for m, n in enumerate(noeuds) if n.sujet == i], noeuds, similarites)
                      for i in nommes}
@@ -1331,19 +1650,37 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
                               if (n.sujet is None or n.sujet == i) and m not in dans_groupe]
                 nettete = nettetes(groupe, centralite, exterieurs,
                                    [g for j, g in groupes.items() if j != i], similarites)
+                max_nettete = max(nettete[m] for m in groupe)
+                seuil_sain = max(0.05, 0.55 * max_nettete)
+
+                def _cle_ancre(m: int) -> tuple:
+                    sain = nettete[m] >= seuil_sain
+                    return (
+                        not sain,
+                        not (sain and noeuds[m].corps_entier),
+                        noeuds[m].bord,
+                        -nettete[m],
+                        -centralite[m],
+                    )
+
                 ordre = sorted(groupe, key=lambda m: (-nettete[m], -centralite[m]))
-                medoide = ordre[0]
-                autres = [m for m in ordre if noeuds[m].domaine != noeuds[medoide].domaine]
-                second = sorted(autres, key=lambda m: (noeuds[m].bord, -nettete[m]))[0]
+                medoide = sorted(groupe, key=_cle_ancre)[0]
+                autres = [m for m in groupe if noeuds[m].domaine != noeuds[medoide].domaine]
+                second = sorted(autres, key=_cle_ancre)[0]
                 dossier_sujet = cache_dir / _slug(nom)
                 if any(_slug(_texte(sujets_contrat[j].get("nom"))) == _slug(nom) for j in nommes if j != i):
                     dossier_sujet = cache_dir / f"{_slug(nom)}-{i}"
                 try:
                     ancres = [str(_ecrire_png(noeuds[m].rgba, dossier_sujet / f"ancre_{rang}_{noeuds[m].id[:10]}.png"))
                               for rang, m in enumerate((medoide, second), start=1)]
-                    retenues = [{"chemin": str(_ecrire_png(noeuds[m].rgba, dossier_sujet / "retenues" / f"{noeuds[m].id}.png")),
-                                 "domaine": noeuds[m].domaine, "source_url": noeuds[m].source_url,
-                                 "score": round(nettete[m], 4)} for m in ordre]
+                    retenues = [{
+                        "chemin": str(_ecrire_png(noeuds[m].rgba, dossier_sujet / "retenues" / f"{noeuds[m].id}.png")),
+                        "domaine": noeuds[m].domaine, "source_url": noeuds[m].source_url,
+                        "score": round(nettete[m], 4),
+                        "corps_entier": bool(noeuds[m].corps_entier),
+                        "guillotine_bas": bool(noeuds[m].guillotine_bas),
+                        "taille": [noeuds[m].rgba.width, noeuds[m].rgba.height],
+                    } for m in ordre]
                 except OSError as exc:
                     etats[i]["raison"] = f"écriture des ancres impossible : {exc}"
                     continue
@@ -1354,7 +1691,7 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
                                  "domaines": sorted(compte, key=lambda d: (-compte[d], d))})
                 journal["ancres"][nom] = [{"decoupe": noeuds[m].id, "chemin": chemin, "domaine": noeuds[m].domaine,
                                            "nettete": round(nettete[m], 4), "centralite": round(centralite[m], 4),
-                                           "corps_entier": not noeuds[m].bord}
+                                           "corps_entier": bool(noeuds[m].corps_entier)}
                                           for m, chemin in zip((medoide, second), ancres)]
                 journal["votes"][nom]["membres_finals"] = [
                     {"decoupe": noeuds[m].id, "nettete": round(nettete[m], 4), "centralite": round(centralite[m], 4)}
@@ -1384,7 +1721,8 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
         journal["decoupes"].append({
             "id": n.id, "chemin": str(chemin_decoupe) if chemin_decoupe else None, "image": n.image_id,
             "domaine": n.domaine, "source_url": n.source_url, "page": n.page,
-            "bbox": n.bbox, "part_image": round(n.part, 4), "corps_entier": not n.bord,
+            "bbox": n.bbox, "part_image": round(n.part, 4), "corps_entier": bool(n.corps_entier),
+            "guillotine_bas": bool(n.guillotine_bas), "banniere_ou_logo": bool(n.banniere_ou_logo),
             "sujet": _texte(sujets_contrat[n.sujet].get("nom")) if n.sujet is not None else None,
             "decision": n.decision, "scores_texte": n.scores_texte})
 
@@ -1434,11 +1772,43 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
 #  Planche de contact
 # ---------------------------------------------------------------------------
 
+_POLICES_TTF = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+)
+
+
 def _police(taille: int):
+    for chemin in _POLICES_TTF:
+        if Path(chemin).is_file():
+            try:
+                return ImageFont.truetype(chemin, taille)
+            except Exception:  # noqa: BLE001
+                pass
     try:
         return ImageFont.load_default(size=taille)
     except TypeError:  # Pillow ancien : police bitmap sans taille
         return ImageFont.load_default()
+
+
+def _tronquer_texte(dessin: ImageDraw.ImageDraw, texte: str, police, max_px: int) -> str:
+    if max_px <= 8 or not texte:
+        return texte
+    try:
+        if dessin.textlength(texte, font=police) <= max_px:
+            return texte
+    except Exception:  # noqa: BLE001
+        return texte[:max(1, max_px // 7)]
+    lo, hi = 0, len(texte)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if dessin.textlength(texte[:mid] + "…", font=police) <= max_px:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (texte[:lo] + "…") if lo < len(texte) else texte
 
 
 def _damier(taille: tuple[int, int], case: int = 10) -> Image.Image:
@@ -1480,31 +1850,55 @@ def ecrire_planche(dossier: dict, chemin: Path, journal: dict | None = None, vig
     for sujet in dossier.get("sujets", []):
         etat = "ÉTABLI" if sujet.get("etabli") else f"NON ÉTABLI — {sujet.get('raison')}"
         titre = f"{sujet.get('nom')} ({sujet.get('nature_en')}) : {etat}"
-        domaine_par_id = {Path(r["chemin"]).stem[:10]: r.get("domaine") for r in sujet.get("retenues", [])}
-        gardees = [(c, f"ancre {k} · {domaine_par_id.get(Path(c).stem.rsplit('_', 1)[-1], '?')}", "ancre")
-                   for k, c in enumerate(sujet.get("ancres", []), 1)]
-        gardees += [(r["chemin"], f"{r.get('domaine')} · {r.get('score')}", "retenue") for r in sujet.get("retenues", [])]
+        retenues_par_id = {Path(r["chemin"]).stem[:10]: r for r in sujet.get("retenues", [])}
+
+        def _tag_completude(info: dict | None, path_str: str) -> str:
+            if isinstance(info, dict) and isinstance(info.get("taille"), (list, tuple)) and len(info["taille"]) >= 2:
+                h_val = int(info["taille"][1])
+                ent = bool(info.get("corps_entier", True))
+                return (" · entier" if ent else " · tronqué") if h_val >= 96 else ""
+            try:
+                with Image.open(path_str) as im:
+                    if im.height >= 96:
+                        comp = evaluer_completude_decoupe(im, False)
+                        return " · entier" if comp["corps_entier"] else " · tronqué"
+            except Exception:  # noqa: BLE001
+                pass
+            return ""
+
+        gardees = []
+        for k, c in enumerate(sujet.get("ancres", []), 1):
+            cle_id = Path(c).stem.rsplit("_", 1)[-1]
+            info = retenues_par_id.get(cle_id) or {}
+            dom_lbl = info.get("domaine", "?")
+            gardees.append((c, f"ancre {k} · {dom_lbl}{_tag_completude(info, c)}", "ancre"))
+        for r in sujet.get("retenues", []):
+            gardees.append((r["chemin"], f"{r.get('domaine')} · {r.get('score')}{_tag_completude(r, r['chemin'])}",
+                            "retenue"))
         rangees = [gardees]
         if journal:
             rangees.append(_vues_ecartees(sujet, journal))
         blocs.append((titre, rangees))
-    hauteur_ligne = vignette + 22
+    hauteur_ligne = vignette + 28
 
     def lignes(vues: list) -> int:
         return max(1, math.ceil(len(vues) / par_ligne))
 
-    hauteur = 12 + sum(30 + sum(lignes(v) * hauteur_ligne + 16 for v in rangees) for _, rangees in blocs)
+    hauteur = 12 + sum(32 + sum(lignes(v) * hauteur_ligne + 20 for v in rangees) for _, rangees in blocs)
     largeur = 12 + par_ligne * (vignette + 8)
     planche = Image.new("RGB", (largeur, max(hauteur, 60)), (255, 255, 255))
     dessin = ImageDraw.Draw(planche)
     y = 12
     for titre, rangees in blocs:
-        dessin.text((12, y), titre[:170], fill=(20, 20, 20), font=police_titre)
-        y += 30
+        dessin.text((12, y), _tronquer_texte(dessin, titre, police_titre, largeur - 24),
+                    fill=(20, 20, 20), font=police_titre)
+        y += 32
         for numero, vues in enumerate(rangees):
-            dessin.text((12, y), ("gardées (ancres, retenues)" if numero == 0 else "attribuées, écartées par le vote")
-                        + ("" if vues else " : aucune"), fill=(90, 90, 90), font=police)
-            y += 16
+            entete = ("gardées (ancres, retenues)" if numero == 0 else "attribuées, écartées par le vote") + (
+                "" if vues else " : aucune"
+            )
+            dessin.text((12, y), _tronquer_texte(dessin, entete, police, largeur - 24), fill=(90, 90, 90), font=police)
+            y += 20
             for position, (fichier, legende, genre) in enumerate(vues):
                 x = 12 + (position % par_ligne) * (vignette + 8)
                 yy = y + (position // par_ligne) * hauteur_ligne
@@ -1519,7 +1913,8 @@ def ecrire_planche(dossier: dict, chemin: Path, journal: dict | None = None, vig
                 planche.paste(case, (x, yy))
                 dessin.rectangle((x - 2, yy - 2, x + vignette + 1, yy + vignette + 1), outline=couleurs[genre],
                                  width=1 if genre == "retenue" else 3)
-                dessin.text((x, yy + vignette + 4), legende[:34], fill=(40, 40, 40), font=police)
+                dessin.text((x, yy + vignette + 4), _tronquer_texte(dessin, legende, police, vignette),
+                            fill=(40, 40, 40), font=police)
             y += lignes(vues) * hauteur_ligne
     chemin = Path(chemin)
     chemin.parent.mkdir(parents=True, exist_ok=True)

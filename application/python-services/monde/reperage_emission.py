@@ -40,6 +40,55 @@ BOUCHE = {"brume": "the nozzle opening where the mist (spray) leaves the object"
           "gouttes": "the point where the drops fall from the object"}
 
 
+# la pièce qu'on actionne pour produire l'émission (vocabulaire fermé du contrat)
+ACTIONNEUR = {"brume": "the push button of the spray pump: the top cap a finger presses down to spray (not the collar below it)"}
+
+
+def _vision_json(reference: str | Path, question: str) -> dict | None:
+    import base64
+    import io
+    import json
+    import urllib.request
+    image = Image.open(reference).convert("RGB")
+    W, H = image.size
+    tampon = io.BytesIO()
+    image.resize((768, int(768 * H / W))).save(tampon, "PNG")
+    corps = {"model": POINTEUR, "prompt": question, "images": [base64.b64encode(tampon.getvalue()).decode()],
+             "stream": False, "format": "json", "options": {"temperature": 0}, "keep_alive": "30s"}
+    try:
+        requete = urllib.request.Request(f"{OLLAMA}/api/generate", json.dumps(corps).encode(),
+                                         {"Content-Type": "application/json"})
+        return json.loads(json.load(urllib.request.urlopen(requete, timeout=180)).get("response") or "{}")
+    except Exception:
+        return None
+
+
+def boite_actionneur(reference: str | Path, type_: str) -> dict[str, Any] | None:
+    """La pièce qu'on enfonce pour émettre (poussoir d'un vaporisateur) : boîte pointée par la vision, bord bas
+    affiné sur l'image (l'arête horizontale la plus nette sous son milieu : la frontière entre deux pièces est une
+    arête ; la vision la place à une douzaine de pixels près, trop pour séparer le poussoir de sa bague)."""
+    if type_ not in ACTIONNEUR or not POINTEUR:
+        return None
+    b = _vision_json(reference, f"Locate {ACTIONNEUR[type_]}. Answer only JSON: {{\"x1\": <0-1000>, \"y1\": <0-1000>, "
+                                "\"x2\": <0-1000>, \"y2\": <0-1000>}} — its bounding box, coordinates normalized to "
+                                "0-1000, (0,0) being the top-left corner.")
+    try:
+        image = Image.open(reference).convert("RGB")
+        W, H = image.size
+        x1, y1, x2, y2 = (float(b[k]) * (W if k[0] == "x" else H) / 1000.0 for k in ("x1", "y1", "x2", "y2"))
+    except Exception:
+        return None
+    if not (0 <= x1 < x2 <= W and 0 <= y1 < y2 <= H):
+        return None
+    lum = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
+    l, r = int(x1 + 0.2 * (x2 - x1)), int(x2 - 0.2 * (x2 - x1))
+    profil = ndimage.gaussian_filter1d(lum[:, max(0, l):max(l + 1, r)].mean(axis=1), 1.0)
+    haut_f, bas_f = int(y1 + 0.5 * (y2 - y1)), int(min(H - 2, y2 + 0.4 * (y2 - y1)))
+    gradient = np.abs(np.diff(profil))
+    bas = float(haut_f + int(np.argmax(gradient[haut_f:bas_f]))) if bas_f > haut_f else y2
+    return {"boite_px": [round(v, 1) for v in (x1, y1, x2, y2)], "bas_px": round(bas, 1)}
+
+
 def pointer_bouche(reference: str | Path, type_: str) -> tuple[float, float] | None:
     """La bouche de l'émission en pixels de l'image, pointée par le modèle de vision local ; None s'il ne répond pas."""
     import base64
@@ -201,15 +250,31 @@ def reperer(reference: str | Path, type_: str = "brume", *, masque: np.ndarray |
         en_amont = (np.array([pointe[0] * k, pointe[1] * k]) - centre) @ axe < 0
         if 0 <= py < proche.shape[0] and 0 <= px < proche.shape[1] and proche[py, px] and en_amont:
             bouche, source = np.asarray(pointe), "vision"
+    bx, by = int(round(float(bouche[0]))), int(round(float(bouche[1])))
+    fenetre = np.asarray(image, dtype=np.float32)[max(0, by - 2):by + 3, max(0, bx - 2):bx + 3] / 255.0
+    couleur = fenetre.reshape(-1, 3).mean(axis=0) if fenetre.size else np.zeros(3)
     return {"bouche_px": np.round(bouche, 1).tolist(), "source_bouche": source,
+            "couleur_bouche": [round(float(c), 4) for c in couleur],
             "direction_image": np.round(axe, 4).tolist(),
             "boite_objet_px": [round(float(v) / k, 1) for v in (x0, y0, x1, y1)],
             "part_image": round(float(comp.mean()), 4), "contraste": round(float(poids_m.mean()), 4),
             "taille_image": [W, H]}
 
 
-def vers_modele(reperage: dict[str, Any], sommets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Bouche et direction en coordonnées du modèle (vue de face : +X à droite, +Y en haut, +Z vers la caméra)."""
+def y_modele(reperage: dict[str, Any], sommets: np.ndarray, v_px: float) -> float:
+    """Hauteur du modèle correspondant à une ligne de la référence (vue de face, même boîte d'objet)."""
+    mn, mx = sommets.min(axis=0), sommets.max(axis=0)
+    _, y0, _, y1 = reperage["boite_objet_px"]
+    return float(mx[1] - (v_px - y0) * (mx[1] - mn[1]) / max(1e-6, y1 - y0))
+
+
+def vers_modele(reperage: dict[str, Any], sommets: np.ndarray,
+                couleurs: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Bouche et direction en coordonnées du modèle (vue de face : +X à droite, +Y en haut, +Z vers la caméra).
+
+    La profondeur est celle des sommets sous le point dont la COULEUR (texture reconstruite) concorde avec le
+    pixel de la bouche sur la référence (17/11/2026, flacon lapin : sous la buse noire, la médiane de tous les
+    sommets tombait sur le verre blanc de la tête, à 6 cm de la pompe)."""
     mn, mx = sommets.min(axis=0), sommets.max(axis=0)
     x0, y0, x1, y1 = reperage["boite_objet_px"]
     u, v = reperage["bouche_px"]
@@ -220,9 +285,15 @@ def vers_modele(reperage: dict[str, Any], sommets: np.ndarray) -> tuple[np.ndarr
     taille = float((mx - mn).max())
     pres = np.linalg.norm(sommets[:, :2] - np.array([x, y]), axis=1)
     rayon = 0.03 * taille
-    proches = sommets[pres < rayon]
-    if len(proches) < 3:                                       # la bouche est au bord : le plus proche sommet
-        proches = sommets[np.argsort(pres)[:32]]
+    choix = np.flatnonzero(pres < rayon)
+    if len(choix) < 3:                                         # la bouche est au bord : les plus proches sommets
+        choix = np.argsort(pres)[:32]
+    if couleurs is not None and reperage.get("couleur_bouche") is not None:
+        ecart = np.linalg.norm(np.asarray(couleurs)[choix] - np.asarray(reperage["couleur_bouche"]), axis=1)
+        concordants = choix[ecart <= max(0.12, float(np.quantile(ecart, 0.25)))]
+        if len(concordants) >= 3:
+            choix = concordants
+    proches = sommets[choix]
     z = float(np.median(proches[:, 2]))
     du, dv = reperage["direction_image"]
     direction = np.array([du * sx, -dv * sy, 0.0])

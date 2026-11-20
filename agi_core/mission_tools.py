@@ -661,6 +661,95 @@ class MissionTools:
             tl = args.get('tool') or args.get('tool_name', '')
             tl_args = args.get('arguments') if 'arguments' in args else args.get('args', {})
             return await asyncio.to_thread(invoke_mcp_tool, a.workspace, srv, tl, tl_args, timeout=args.get('timeout_seconds', 12))
+        if name == 'dcc_bridge':
+            a._require_tool(name)
+            action = str(args.get('action') or '').strip().lower()
+            if action in {'install', 'uninstall'} and a.permissions not in {'AUTONOMOUS', 'FULL'}:
+                raise PermissionError(f'dcc_bridge action={action} requires AUTONOMOUS or FULL permissions')
+            if str(self.services) not in sys.path:
+                sys.path.insert(0, str(self.services))
+            from dcc_bridge_manager import DCCBridgeManager
+            mgr = DCCBridgeManager(workspace=a.workspace)
+            app_id = str(args.get('app_id') or '').strip()
+            project_path = args.get('project_path')
+            if project_path:
+                project_path = str(a._file_path(str(project_path)))
+            payload = dict(args.get('payload') or {})
+            for key in ('input_path', 'output_path', 'archive_path', 'script_path'):
+                if isinstance(payload.get(key), str) and payload[key].strip():
+                    payload[key] = str(a._file_path(payload[key]))
+            ephemeral = bool(args.get('ephemeral', False))
+            mid = getattr(a, 'mission_id', None)
+
+            def _run_dcc():
+                if action == 'discover':
+                    app_ids = [app_id] if app_id else None
+                    res = {'ok': True, 'apps': mgr.discover_all(app_ids=app_ids, fast=bool(payload.get('fast', False)), record_audit=True, mission_id=mid)}
+                elif action == 'inspect':
+                    if not app_id:
+                        raise ValueError('dcc_bridge inspect requires app_id')
+                    res = {'ok': True, 'app': mgr.inspect_app(app_id, fast=bool(payload.get('fast', False)))}
+                elif action == 'connect':
+                    if not app_id:
+                        raise ValueError('dcc_bridge connect requires app_id')
+                    res = mgr.connect_app(
+                        app_id,
+                        project_path=project_path,
+                        port=payload.get('port'),
+                        launch_live=bool(payload.get('launch_live', False)),
+                        mission_id=mid,
+                    )
+                elif action == 'execute':
+                    if not app_id:
+                        raise ValueError('dcc_bridge execute requires app_id')
+                    task = str(payload.get('task') or payload.get('action') or 'health')
+                    res = mgr.execute_task(
+                        app_id,
+                        task,
+                        payload=payload,
+                        project_path=project_path,
+                        input_path=payload.get('input_path'),
+                        output_path=payload.get('output_path'),
+                        ephemeral=ephemeral,
+                        keep_installed=bool(payload.get('keep_installed', False)),
+                        install_kwargs=payload.get('install_kwargs') if isinstance(payload.get('install_kwargs'), dict) else None,
+                        mission_id=mid,
+                    )
+                elif action == 'install':
+                    if not app_id:
+                        raise ValueError('dcc_bridge install requires app_id')
+                    res = mgr.install_app(
+                        app_id,
+                        connector_only=bool(payload.get('connector_only', False)),
+                        project_path=project_path,
+                        archive_url=payload.get('archive_url'),
+                        archive_path=payload.get('archive_path'),
+                        expected_sha256=payload.get('sha256'),
+                        version=payload.get('version'),
+                        force=bool(payload.get('force', False)),
+                        mission_id=mid,
+                    )
+                elif action == 'uninstall':
+                    if not app_id:
+                        raise ValueError('dcc_bridge uninstall requires app_id')
+                    res = mgr.uninstall_app(
+                        app_id,
+                        purge_connector=bool(payload.get('purge_connector', True)),
+                        mission_id=mid,
+                    )
+                elif action == 'audit':
+                    res = {
+                        'ok': True,
+                        'chain': mgr.verify_audit_chain(),
+                        'entries': mgr.read_audit_entries(mission_id=mid, limit=50),
+                        'summary': mgr.format_user_traceability_summary(mission_id=mid),
+                    }
+                else:
+                    raise ValueError(f'Unsupported dcc_bridge action: {action}')
+                a.state['dcc_traceability'] = mgr.format_user_traceability_summary(mission_id=mid)
+                return res
+
+            return await asyncio.to_thread(_run_dcc)
         if name == 'fetch_url':
             return await self.fetch(args.get('url', ''))
         if name == 'search_web':

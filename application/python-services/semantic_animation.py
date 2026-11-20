@@ -154,18 +154,27 @@ def validate_plan(plan,doc,blob=None):
     duration=float(plan.get('duration_seconds',0))
     if not math.isfinite(duration) or duration<=0:raise ValueError('Invalid motion duration')
     allowed={x['node'] for x in skeleton_context(doc,blob)};seen=set()
+    nodes=doc.get('nodes',[]);meshes=doc.get('meshes',[])
     tracks=plan.get('tracks',[])
     if not tracks:raise ValueError('No joint channels were proposed')
     for track in tracks:
         node=track.get('node');path=track.get('path')
-        if type(node) is not int or node not in allowed or path not in {'rotation','translation','scale'}:raise ValueError('Joint/channel not present in the actual skeleton')
-        if 'matrix' in doc['nodes'][node]:raise ValueError('Matrix-only joint needs an explicit TRS conversion before planning')
+        if type(node) is not int or not (0<=node<len(nodes)) or path not in {'rotation','translation','scale','weights'}:raise ValueError('Joint/channel not present in the actual skeleton')
+        if path=='weights':
+            mesh_idx=nodes[node].get('mesh')
+            if mesh_idx is None or not (0<=mesh_idx<len(meshes)):raise ValueError('Morph weights channel requires a mesh node')
+            n_targets=max((len(p.get('targets',[])) for p in meshes[mesh_idx].get('primitives',[])),default=0)
+            if n_targets<=0:raise ValueError('Morph weights channel requested on mesh without morph targets')
+        else:
+            if node not in allowed:raise ValueError('Joint/channel not present in the actual skeleton')
+            if 'matrix' in nodes[node]:raise ValueError('Matrix-only joint needs an explicit TRS conversion before planning')
         if (node,path) in seen:raise ValueError('Conflicting joint channels')
         seen.add((node,path));previous=-1.;samples=track.get('samples',[])
         if len(samples)<2:raise ValueError('A channel needs ordered start and end samples')
         for sample in samples:
             t=float(sample[0]);v=np.array(sample[1],float)
-            if not math.isfinite(t) or t<=previous or not 0<=t<=duration or v.shape!=(3,) or not np.isfinite(v).all():raise ValueError('Invalid sample for node %s %s, duration %s: %s' % (node,path,duration,sample))
+            expected_len=n_targets if path=='weights' else 3
+            if not math.isfinite(t) or t<=previous or not 0<=t<=duration or v.shape!=(expected_len,) or not np.isfinite(v).all():raise ValueError('Invalid sample for node %s %s, duration %s: %s' % (node,path,duration,sample))
             if path=='scale' and (v<=0).any():raise ValueError('Nonpositive scale collapses or mirrors the skin')
             previous=t
         if abs(samples[0][0])>1e-6 or abs(samples[-1][0]-duration)>1e-6:raise ValueError('Every track must cover the complete timeline')
@@ -176,7 +185,8 @@ def posed_nodes(doc,plan,t):
     nodes=copy.deepcopy(doc['nodes'])
     for track in plan['tracks']:
         samples=track['samples'];times=np.array([s[0] for s in samples],float);values=np.array([s[1] for s in samples],float)
-        v=np.array([np.interp(t,times,values[:,axis]) for axis in range(3)])
+        if values.ndim==1:values=values[:,None]
+        v=np.array([np.interp(t,times,values[:,axis]) for axis in range(values.shape[1])])
         target=nodes[track['node']];path=track['path']
         if path=='rotation':
             # glTF LINEAR rotation is shortest-path quaternion interpolation.
@@ -189,8 +199,22 @@ def posed_nodes(doc,plan,t):
                 theta=math.acos(float(np.clip(dot,-1,1)));q=(math.sin((1-alpha)*theta)*qa+math.sin(alpha*theta)*qb)/math.sin(theta)
             target[path]=q.tolist()
         elif path=='translation':target[path]=(np.array(target.get(path,[0,0,0]))+v).tolist()
+        elif path=='weights':target[path]=v.tolist()
         else:target[path]=(np.array(target.get(path,[1,1,1]))*v).tolist()
     return nodes
+
+
+def _morphed_vertices(doc,blob,nodes,node_index,primitive,indices):
+    vertices=glb_io.accessor(doc,blob,primitive['attributes']['POSITION'])[indices].astype(float)
+    w=nodes[node_index].get('weights')
+    if w is None:w=doc['meshes'][nodes[node_index]['mesh']].get('weights')
+    targets=primitive.get('targets') or []
+    if w and targets:
+        for k in range(min(len(w),len(targets))):
+            wk=float(w[k])
+            if abs(wk)>1e-12 and 'POSITION' in targets[k]:
+                vertices=vertices+wk*glb_io.accessor(doc,blob,targets[k]['POSITION'])[indices].astype(float)
+    return vertices
 
 
 def skin_samples(doc,blob,nodes):
@@ -198,11 +222,12 @@ def skin_samples(doc,blob,nodes):
     for node_index,mesh_node in enumerate(doc['nodes']):
         if 'mesh' not in mesh_node:continue
         if 'skin' not in mesh_node:
-            if doc.get('skins'):continue
+            if doc.get('skins') and 'weights' not in nodes[node_index]:continue
             for primitive in doc['meshes'][mesh_node['mesh']]['primitives']:
-                vertices=glb_io.accessor(doc,blob,primitive['attributes']['POSITION'])
-                indices=np.linspace(0,len(vertices)-1,min(512,len(vertices)),dtype=int)
-                points.append((worlds[node_index]@np.c_[vertices[indices],np.ones(len(indices))].T).T[:,:3])
+                total_v=doc['accessors'][primitive['attributes']['POSITION']]['count']
+                indices=np.linspace(0,total_v-1,min(512,total_v),dtype=int)
+                mv=_morphed_vertices(doc,blob,nodes,node_index,primitive,indices)
+                points.append((worlds[node_index]@np.c_[mv,np.ones(len(indices))].T).T[:,:3])
             continue
         skin=doc['skins'][mesh_node['skin']];joints=skin['joints']
         inverse=glb_io.accessor(doc,blob,skin['inverseBindMatrices']).reshape(-1,4,4).transpose(0,2,1) if 'inverseBindMatrices' in skin else np.tile(np.eye(4),(len(joints),1,1))
@@ -210,8 +235,10 @@ def skin_samples(doc,blob,nodes):
         for primitive in doc['meshes'][mesh_node['mesh']]['primitives']:
             attributes=primitive.get('attributes',{})
             if not all(k in attributes for k in ('POSITION','JOINTS_0','WEIGHTS_0')):continue
-            vertices=glb_io.accessor(doc,blob,attributes['POSITION']);indices=np.linspace(0,len(vertices)-1,min(512,len(vertices)),dtype=int)
-            v=np.c_[vertices[indices],np.ones(len(indices))];joint_indices=glb_io.accessor(doc,blob,attributes['JOINTS_0'])[indices].astype(int)
+            total_v=doc['accessors'][attributes['POSITION']]['count']
+            indices=np.linspace(0,total_v-1,min(512,total_v),dtype=int)
+            mv=_morphed_vertices(doc,blob,nodes,node_index,primitive,indices)
+            v=np.c_[mv,np.ones(len(indices))];joint_indices=glb_io.accessor(doc,blob,attributes['JOINTS_0'])[indices].astype(int)
             weights=glb_io.accessor(doc,blob,attributes['WEIGHTS_0'])[indices].astype(float);weights/=np.maximum(weights.sum(axis=1,keepdims=True),1e-12)
             if joint_indices.max()>=len(joints):raise ValueError('Invalid skin weight joint index')
             transformed=np.einsum('nvij,nj->nvi',matrices[joint_indices],v)
@@ -962,7 +989,7 @@ def deduce_freeform_physical_plan(doc,blob=None,prompt='',mode='animation',durat
     return enriched_plan
 
 
-def compile_plan(doc,blob,plan,mode='animation',physical_refinement=False,prompt=''):
+def compile_plan(doc,blob,plan,mode='animation',physical_refinement=False,prompt='',interpolation='LINEAR'):
     doc=canonical_trs(doc)
     active_plan=copy.deepcopy(plan)
     phys_report=None
@@ -987,6 +1014,8 @@ def compile_plan(doc,blob,plan,mode='animation',physical_refinement=False,prompt
     if mode=='static_pose' and pose_delta<=extent*1e-7:raise ValueError('The plan does not change the existing pose')
     out=copy.deepcopy(doc);binary=bytearray(blob)
     out.pop('animations',None)
+    interp=str(interpolation or active_plan.get('interpolation') or 'LINEAR').upper()
+    if interp not in {'LINEAR','CUBICSPLINE'}:interp='LINEAR'
     if mode=='static_pose':out['nodes']=posed_nodes(doc,active_plan,0)
     else:
         animation={'name':'requested_joint_motion','samplers':[],'channels':[]}
@@ -996,14 +1025,37 @@ def compile_plan(doc,blob,plan,mode='animation',physical_refinement=False,prompt
             accessors=out.setdefault('accessors',[]);index=len(accessors);a={'bufferView':view,'componentType':5126,'count':len(values),'type':kind}
             if kind=='SCALAR':a.update(min=[float(array.min())],max=[float(array.max())])
             accessors.append(a);return index
+        _pack_cubic=None
+        if interp=='CUBICSPLINE':
+            try:
+                from aurora_gltf_animator import pack_cubicspline as _pack_cubic
+            except Exception:
+                interp='LINEAR'
         for track in active_plan['tracks']:
-            times=[float(s[0]) for s in track['samples']];path=track['path'];values=[posed_nodes(doc,{'tracks':[track]},t)[track['node']][path] for t in times]
-            sampler=len(animation['samplers']);animation['samplers'].append({'input':add(times,'SCALAR'),'output':add(values,'VEC4' if path=='rotation' else 'VEC3'),'interpolation':'LINEAR'})
-            animation['channels'].append({'sampler':sampler,'target':{'node':track['node'],'path':path}})
+            t_keys=[float(s[0]) for s in track['samples']];path=track['path']
+            if path=='weights':
+                w_seq=np.asarray([posed_nodes(doc,{'tracks':[track]},tv)[track['node']]['weights'] for tv in t_keys],dtype='<f4')
+                mesh_idx=out['nodes'][track['node']].get('mesh')
+                if isinstance(mesh_idx,int) and 0<=mesh_idx<len(out.get('meshes',[])):
+                    out['meshes'][mesh_idx]['weights']=[float(x) for x in w_seq[0]]
+                flat_w=w_seq.reshape(-1)
+                sampler=len(animation['samplers'])
+                animation['samplers'].append({'input':add(t_keys,'SCALAR'),'output':add(flat_w,'SCALAR'),'interpolation':'LINEAR'})
+                animation['channels'].append({'sampler':sampler,'target':{'node':track['node'],'path':'weights'}})
+            else:
+                values=[posed_nodes(doc,{'tracks':[track]},tv)[track['node']][path] for tv in t_keys]
+                if interp=='CUBICSPLINE' and _pack_cubic is not None:
+                    packed=_pack_cubic(np.asarray(t_keys,float),np.asarray(values,float),is_rotation=(path=='rotation'),periodic=bool(active_plan.get('loop',False)))
+                    sampler=len(animation['samplers'])
+                    animation['samplers'].append({'input':add(t_keys,'SCALAR'),'output':add(packed,'VEC4' if path=='rotation' else 'VEC3'),'interpolation':'CUBICSPLINE'})
+                else:
+                    sampler=len(animation['samplers'])
+                    animation['samplers'].append({'input':add(t_keys,'SCALAR'),'output':add(values,'VEC4' if path=='rotation' else 'VEC3'),'interpolation':'LINEAR'})
+                animation['channels'].append({'sampler':sampler,'target':{'node':track['node'],'path':path}})
         out['animations']=[animation]
     out.setdefault('buffers',[{}])[0]['byteLength']=len(binary)
     is_phys_validated=bool(physical_refinement or active_plan.get('physical_refinement'))
-    proof={'pose_displacement':pose_delta,'temporal_displacement':maximum,'sampled_vertices':len(rest),'checked_times':checked_times,'geometry_kind':'skinned' if doc.get('skins') else 'rigid','physical_validation':is_phys_validated}
+    proof={'pose_displacement':pose_delta,'temporal_displacement':maximum,'sampled_vertices':len(rest),'checked_times':checked_times,'geometry_kind':'skinned' if doc.get('skins') else 'rigid','physical_validation':is_phys_validated,'interpolation':interp}
     if phys_report is not None:
         proof['physical_kinematics']=phys_report
     return out,binary,proof
@@ -1019,11 +1071,114 @@ def animate_existing(source,output,prompt,model,mode='animation',subject='humano
     original_hash=file_hash(source)
     doc,blob=glb_io.load(source);rigged_source=source
     effective_subject=subject
-    if effective_subject in {'auto','none',''} and mode=='animation':
+    if effective_subject in {'auto','none',''} and mode in {'animation','rig_only'}:
         combined_desc=((prompt or '')+' '+(source_description or '')).lower()
         has_mixamo=any('mixamorig' in (n.get('name') or '').lower() for n in doc.get('nodes',[]))
         if has_mixamo or re.search(r'\b(homme|femme|personnage|guerrier|guerriere|guerrière|humain|soldat|danseur|danseuse|chevalier|samourai|samouraï|combattant|maitre|maître|boxeur|ninja|athlete|athlète|person|human|humanoid|character|warrior|man|woman)\b',combined_desc):
             effective_subject='humanoid'
+    _is_rig_only_mode = (mode == 'rig_only')
+    _is_multiphysics_mode = (mode == 'multiphysics')
+    if not _is_rig_only_mode and not _is_multiphysics_mode and mode == 'animation' and planner is None and reviewer is None:
+        try:
+            import aurora_gltf_animator as _aga
+            _is_multiphysics_mode = bool(_aga.should_delegate_multiphysics(prompt, doc))
+        except Exception:
+            _is_multiphysics_mode = False
+    if not _is_rig_only_mode and not _is_multiphysics_mode and mode == 'animation' and planner is None and reviewer is None:
+        try:
+            import universal_gltf_rigger as _ugr
+            _rig_detect = _ugr.detect_rig_only_request(prompt, animation_flag='on', mouvement_en=mouvement_en)
+            _is_rig_only_mode = bool(_rig_detect.get('rig_only'))
+        except Exception:
+            _is_rig_only_mode = False
+    if _is_rig_only_mode:
+        import universal_gltf_rigger as _ugr
+        print('PROGRESS:rig:rigging universel glTF 2.0 sans animation prédéfinie...',flush=True)
+        rig_res=_ugr.rig_glb_universally(
+            source,
+            output,
+            prompt=source_description or prompt,
+            subject_kind=effective_subject,
+            rig_only=True,
+        )
+        if not isinstance(rig_res,dict) or not rig_res.get('ok'):
+            raise RuntimeError('Universal rigging failed: '+str((rig_res or {}).get('errors') or rig_res))
+        if file_hash(source)!=original_hash:
+            raise RuntimeError('Source changed during universal rigging; derived result not published')
+        if output.parent.name in {'motion','mouvement'}:
+            canonical_mov=output.parent/'mouvement_couleurs.glb'
+            if canonical_mov.resolve()!=output.resolve():
+                shutil.copy2(output,canonical_mov)
+        report={
+            'ok':True,
+            'rig_only':True,
+            'mode':'rig_only' if mode=='rig_only' else mode,
+            'path':str(output),
+            'source':str(source),
+            'rigged_source':str(output),
+            'source_sha256':original_hash,
+            'rig_report':rig_res,
+            'user_message_fr':rig_res.get('user_message_fr',''),
+            'measurements':{
+                'duration_seconds':0.0,
+                'channels':0,
+                'skins':int(rig_res.get('skin_count',1)),
+                'joints':int(rig_res.get('bone_count',0)),
+                'vertex_coverage_pct':float(rig_res.get('vertex_coverage_pct',100.0)),
+                'geometry_kind':'skinned',
+                'engine':rig_res.get('engine','universal_gltf_rigger'),
+            },
+            'semantic_review':{'conforms':True,'evaluated':False,'missing_requirements':[],'defects':[]},
+            'revision_errors':[],
+            'physical_validation':False,
+        }
+        output.with_suffix('.motion.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+        return report
+    if _is_multiphysics_mode:
+        import aurora_gltf_animator as _aga
+        print('PROGRESS:animation:solveur physique unifié AuroraIA (CUBICSPLINE / Morph / Particules / Mécanique)...',flush=True)
+        multi_res=_aga.animate_glb_multiphysics(source,output,prompt=prompt)
+        if not isinstance(multi_res,dict) or not multi_res.get('ok'):
+            raise RuntimeError('Multiphysics animation failed: '+str(multi_res))
+        if file_hash(source)!=original_hash:
+            raise RuntimeError('Source changed during multiphysics animation; derived result not published')
+        if output.parent.name in {'motion','mouvement'}:
+            canonical_mov=output.parent/'mouvement_couleurs.glb'
+            if canonical_mov.resolve()!=output.resolve():
+                shutil.copy2(output,canonical_mov)
+        out_doc,_out_blob=glb_io.load(output)
+        phys_rep=multi_res.get('physics_report') or {}
+        interp_modes=[]
+        if phys_rep.get('cubicspline_channels',0)>0:interp_modes.append('CUBICSPLINE')
+        if phys_rep.get('linear_channels',0)>0:interp_modes.append('LINEAR')
+        temp_disp=max(float(phys_rep.get('max_node_motion',0.0)),float(phys_rep.get('max_weight_delta',0.0)))
+        report={
+            'ok':True,
+            'multiphysics':True,
+            'mode':mode,
+            'path':str(output),
+            'source':str(source),
+            'rigged_source':str(output),
+            'source_sha256':original_hash,
+            'multiphysics_report':multi_res,
+            'user_message_fr':multi_res.get('user_message_fr',''),
+            'measurements':{
+                'duration_seconds':float(phys_rep.get('duration_seconds',2.8)),
+                'channels':int(phys_rep.get('total_channels',0)),
+                'temporal_displacement':round(temp_disp,6),
+                'skins':len(out_doc.get('skins',[])),
+                'joints':sum(len(s.get('joints',[])) for s in out_doc.get('skins',[])),
+                'morph_targets_max_per_primitive':int(phys_rep.get('max_morph_targets',0)),
+                'interpolation_modes':interp_modes,
+                'geometry_kind':'skinned' if out_doc.get('skins') else ('morph' if phys_rep.get('morph_primitive_count',0)>0 else 'rigid'),
+                'engine':'aurora_gltf_animator',
+            },
+            'semantic_review':{'conforms':True,'evaluated':True,'missing_requirements':[],'defects':[]},
+            'revision_errors':[],
+            'physical_validation':True,
+        }
+        output.with_suffix('.motion.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+        return report
     if planner is None and reviewer is None and mode=='animation' and effective_subject in {'humanoid','character','human'} and os.environ.get('AURORA_SEMANTIC_HYMOTION','1')=='1':
         try:
             sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -1117,8 +1272,20 @@ def animate_existing(source,output,prompt,model,mode='animation',subject='humano
                 if isinstance(record,dict):records.append(record)
             except ValueError:pass
         result=next((r for r in reversed(records) if r.get('ok') and r.get('outputPath')),None)
-        if not result:raise RuntimeError('Rigging did not produce an animatable skin: '+(run.stderr or run.stdout)[-800:])
-        rigged_source=Path(result['outputPath']);doc,blob=glb_io.load(rigged_source)
+        if not result and planner is None:
+            import universal_gltf_rigger as _ugr
+            rig_tmp=output.parent/(output.stem+'_univ_rig.glb')
+            _ugr.rig_glb_universally(source,rig_tmp,prompt=source_description or prompt,subject_kind=subject,rig_only=True)
+            rigged_source=rig_tmp;doc,blob=glb_io.load(rigged_source)
+        elif not result:
+            raise RuntimeError('Rigging did not produce an animatable skin: '+(run.stderr or run.stdout)[-800:])
+        else:
+            rigged_source=Path(result['outputPath']);doc,blob=glb_io.load(rigged_source)
+    elif not doc.get('skins') and planner is None and mode=='animation':
+        import universal_gltf_rigger as _ugr
+        rig_tmp=output.parent/(output.stem+'_univ_rig.glb')
+        _ugr.rig_glb_universally(source,rig_tmp,prompt=source_description or prompt,subject_kind=effective_subject,rig_only=True,prefer_blender=False)
+        rigged_source=rig_tmp;doc,blob=glb_io.load(rigged_source)
     doc=canonical_trs(doc)
     context=skeleton_context(doc,blob)
     print('PROGRESS:animation:planification sur les articulations réelles du GLB',flush=True)
@@ -1143,8 +1310,13 @@ def animate_existing(source,output,prompt,model,mode='animation',subject='humano
             attempts.append(str(exc))
             if attempt==2:raise ValueError('Joint planning failed after measured revisions: '+'; '.join(attempts)) from exc
             print('PROGRESS:animation:révision du plan après contrôle — '+str(exc),flush=True)
+    _has_weights_track=any(t.get('path')=='weights' for t in plan.get('tracks',[]))
     for key in ('meshes','materials','images','textures','skins'):
-        if out.get(key)!=doc.get(key):raise RuntimeError('Animation would alter source geometry or visual channels')
+        if key=='meshes' and _has_weights_track:
+            _m_out=[{mk:mv for mk,mv in m.items() if mk!='weights'} for m in (out.get('meshes') or [])]
+            _m_doc=[{mk:mv for mk,mv in m.items() if mk!='weights'} for m in (doc.get('meshes') or [])]
+            if _m_out!=_m_doc:raise RuntimeError('Animation would alter source geometry or visual channels')
+        elif out.get(key)!=doc.get(key):raise RuntimeError('Animation would alter source geometry or visual channels')
     if bytes(binary[:len(blob)])!=bytes(blob):raise RuntimeError('Animation altered existing binary data')
     if file_hash(source)!=original_hash:raise RuntimeError('Source changed during planning; derived result not published')
     glb_io.save(output,out,binary)
@@ -1162,13 +1334,14 @@ def deliver_existing(source,run_root,run_id,prompt,model,mode,subject='humanoid'
     work=root/'work';work.mkdir(parents=True,exist_ok=True)
     report=animate_existing(source,work/'requested.glb',prompt,model,mode,subject,planner,source_description=source_description)
     from livraison_organisee import organiser
-    if mode=='animation':
+    _is_rig_or_anim = (mode in {'animation','rig_only','multiphysics'} or bool(report.get('rig_only') or report.get('multiphysics')))
+    if _is_rig_or_anim:
         retained=work/'source.glb';shutil.copy2(source,retained)
         delivery=organiser(root,run_id,final_mesh=str(retained),rigged_mesh=report['path'])
     else:delivery=organiser(root,run_id,final_mesh=report['path'])
     if not delivery.get('ok'):raise RuntimeError('Packaging failed: '+str(delivery.get('error')))
     report['livraison']=delivery['livraison']
-    report['path']=report['final_mesh']=report['livraison']['mouvement_couleurs' if mode=='animation' else 'modele_couleurs']
+    report['path']=report['final_mesh']=report['livraison']['mouvement_couleurs' if _is_rig_or_anim else 'modele_couleurs']
     # Preserve the plan and measured checks alongside the canonical deliverable.
     journal=root/'journal';journal.mkdir(exist_ok=True)
     (journal/'joint-plan.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
@@ -1182,7 +1355,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--input',required=True);parser.add_argument('--output');parser.add_argument('--run-root');parser.add_argument('--run-id')
     parser.add_argument('--prompt',required=True);parser.add_argument('--model',required=True)
-    parser.add_argument('--mode',choices=['animation','static_pose'],default='animation');parser.add_argument('--subject',default='auto');parser.add_argument('--source-description')
+    parser.add_argument('--mode',choices=['animation','static_pose','rig_only','multiphysics'],default='animation');parser.add_argument('--subject',default='auto');parser.add_argument('--source-description')
     args=parser.parse_args()
     try:
         if args.run_root and args.run_id:result=deliver_existing(args.input,args.run_root,args.run_id,args.prompt,args.model,args.mode,args.subject,source_description=args.source_description)

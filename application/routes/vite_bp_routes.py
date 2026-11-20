@@ -2038,7 +2038,11 @@ def agents_get(name: str):
         "can_create_subagents": agent.get("can_create_subagents", False),
         "workspace_agent_md": str(ws_md),
         "global_agent_md": str(gl_md),
-        "model": "auto",
+        "model": agent.get("preferred_model") or "auto",
+        "preferred_model": agent.get("preferred_model"),
+        "fallback_model": agent.get("fallback_model"),
+        "cognitive_phase": agent.get("cognitive_phase"),
+        "effort_level": agent.get("effort_level"),
         "color": "",
         "body": body,
     })
@@ -2743,12 +2747,16 @@ def three_d_auto_motion_bake():
     prompt = (data.get("prompt") or "").strip()
     input_glb = (data.get("input_glb") or "").strip()
     output_glb = (data.get("output_glb") or "").strip() or None
+    animation_enabled = bool(data.get("animation_enabled"))
+    explicit_rig_only = bool(data.get("rig_only"))
+    contract_path = (data.get("contract_path") or "").strip() or None
+    subject_kind = (data.get("subject_kind") or "auto").strip() or "auto"
     try:
         min_conf = float(data.get("min_confidence") or 0.75)
     except (TypeError, ValueError):
         min_conf = 0.75
 
-    if not prompt:
+    if not prompt and not explicit_rig_only:
         return jsonify({"ok": False, "error": "missing 'prompt'"}), 400
     if not input_glb or not os.path.isfile(input_glb):
         return jsonify({"ok": False, "error": "missing or invalid 'input_glb'"}), 400
@@ -2758,6 +2766,62 @@ def three_d_auto_motion_bake():
     if not output_glb:
         base, ext = os.path.splitext(input_glb)
         output_glb = f"{base}_anim{ext or '.glb'}"
+
+    def _run_universal_rig_only(reason_prefix: str = ""):
+        py_srv = os.path.join(os.path.realpath(WORKSPACE), "python-services")
+        if py_srv not in sys.path:
+            sys.path.insert(0, py_srv)
+        from universal_gltf_rigger import rig_glb_universally
+        os.makedirs(os.path.dirname(os.path.abspath(output_glb)), exist_ok=True)
+        rig_res = rig_glb_universally(
+            input_glb,
+            output_glb,
+            prompt=prompt,
+            subject_kind=subject_kind,
+            rig_only=True,
+            reference_static_glb=input_glb,
+        )
+        ok_rig = bool(rig_res.get("ok") and os.path.isfile(output_glb))
+        size_after = os.path.getsize(output_glb) if ok_rig else size_before
+        msg_fr = str(rig_res.get("user_message_fr") or reason_prefix or "Modèle bien riggé.")
+        return jsonify({
+            "ok": ok_rig,
+            "intent": {"category": "rig_only", "confidence": 1.0},
+            "decision": {
+                "category": str(rig_res.get("family") or "rig_only"),
+                "confidence": 1.0,
+                "min_confidence": min_conf,
+                "baked": ok_rig,
+                "rigged_only": True,
+                "reason": msg_fr,
+                "size_before": size_before,
+                "size_after": size_after,
+            },
+            "rig": rig_res,
+            "glb_path": output_glb if ok_rig else input_glb,
+            **({"error": rig_res.get("error")} if not ok_rig else {}),
+        }), (200 if ok_rig else 500)
+
+    if explicit_rig_only or animation_enabled:
+        try:
+            py_srv = os.path.join(os.path.realpath(WORKSPACE), "python-services")
+            if py_srv not in sys.path:
+                sys.path.insert(0, py_srv)
+            from universal_gltf_rigger import detect_rig_only_request
+            req_reading = None
+            if contract_path and os.path.isfile(contract_path):
+                with open(contract_path, "r", encoding="utf-8") as cf:
+                    req_reading = json.load(cf)
+            det = detect_rig_only_request(
+                prompt,
+                animation_flag="on",
+                request_reading=req_reading,
+            )
+            if explicit_rig_only or det.get("rig_only"):
+                return _run_universal_rig_only()
+        except Exception as rig_exc:
+            if explicit_rig_only:
+                return jsonify({"ok": False, "error": f"universal rig failed: {rig_exc}"}), 500
 
     # Step 1: classify (no custom-motion text — the prompt itself is the input)
     classifier = os.path.join(
@@ -2805,10 +2869,14 @@ def three_d_auto_motion_bake():
     }
 
     if category == "rigid_static":
+        if animation_enabled:
+            return _run_universal_rig_only("Animation ON sur sujet statique — rigging squelettique universel appliqué.")
         decision["reason"] = "rigid_static — no animation needed"
         return jsonify({"ok": True, "intent": intent, "decision": decision,
                         "glb_path": input_glb})
     if confidence < min_conf:
+        if animation_enabled:
+            return _run_universal_rig_only("Animation ON sans mouvement certain — rigging squelettique universel appliqué.")
         decision["reason"] = f"confidence {confidence:.2f} < min {min_conf:.2f}"
         return jsonify({"ok": True, "intent": intent, "decision": decision,
                         "glb_path": input_glb})
@@ -2904,6 +2972,163 @@ def three_d_auto_motion_bake():
         "bake": bake_result,
         "glb_path": glb_path,
     })
+
+
+@vite_bp.route("/api/3d/universal-rig", methods=["POST"])
+def three_d_universal_rig():
+    """Rig any 3D glTF 2.0 `.glb` (character, creature, tree, vehicle, object) with
+    a compliant glTF 2.0 skeleton (`skins`, `joints`, `JOINTS_0`, `WEIGHTS_0` sum=1.0)
+    ready for Blender, Unity, Unreal Engine, Godot, etc.
+    """
+    data = request.get_json(silent=True) or {}
+    input_glb = (data.get("input_glb") or "").strip()
+    output_glb = (data.get("output_glb") or "").strip() or None
+    prompt = (data.get("prompt") or "").strip()
+    subject_kind = (data.get("subject_kind") or "auto").strip() or "auto"
+    prefer_blender = bool(data.get("prefer_blender", True))
+
+    if not input_glb or not os.path.isfile(input_glb):
+        return jsonify({"ok": False, "error": "missing or invalid 'input_glb'"}), 400
+    if not output_glb:
+        base, ext = os.path.splitext(input_glb)
+        output_glb = f"{base}_rigged{ext or '.glb'}"
+
+    try:
+        py_srv = os.path.join(os.path.realpath(WORKSPACE), "python-services")
+        if py_srv not in sys.path:
+            sys.path.insert(0, py_srv)
+        from universal_gltf_rigger import rig_glb_universally
+        os.makedirs(os.path.dirname(os.path.abspath(output_glb)), exist_ok=True)
+        res = rig_glb_universally(
+            input_glb,
+            output_glb,
+            prompt=prompt,
+            subject_kind=subject_kind,
+            rig_only=True,
+            prefer_blender=prefer_blender,
+            reference_static_glb=input_glb,
+        )
+        return jsonify({
+            "ok": bool(res.get("ok")),
+            "rig": res,
+            "glb_path": output_glb if res.get("ok") else input_glb,
+            "message_fr": res.get("user_message_fr"),
+        }), (200 if res.get("ok") else 500)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"universal_rig failed: {exc}"}), 500
+
+
+@vite_bp.route("/api/3d/strategy-plan", methods=["POST"])
+def three_d_strategy_plan():
+    """Plan the optimal 3D generation strategy (`three_d_strategy_planner.plan_3d_strategy`)."""
+    import importlib
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "JSON object required"}), 400
+    prompt = str(data.get("prompt") or "").strip()
+    if not prompt:
+        return jsonify({"ok": False, "error": "missing 'prompt'"}), 400
+
+    try:
+        py_srv = os.path.join(os.path.realpath(WORKSPACE), "python-services")
+        if py_srv not in sys.path:
+            sys.path.insert(0, py_srv)
+        planner = importlib.import_module("three_d_strategy_planner")
+        plan_fn = getattr(planner, "plan_3d_strategy", None)
+        if plan_fn is None:
+            return jsonify({"ok": False, "error": "three_d_strategy_planner.plan_3d_strategy unavailable"}), 503
+    except (ImportError, ModuleNotFoundError, OSError, SyntaxError) as exc:
+        return jsonify({"ok": False, "error": f"three_d_strategy_planner unavailable: {exc}"}), 503
+
+    try:
+        opts = dict(data.get("options")) if isinstance(data.get("options"), dict) else {}
+        eff_anim_mode = str(data.get("animation_mode") or data.get("mode") or opts.get("animation_mode") or "auto")
+        raw_style = data.get("style")
+        eff_style_prof = (
+            data.get("style_profile")
+            or ({"style_id": raw_style.strip()} if isinstance(raw_style, str) and raw_style.strip() else None)
+            or opts.get("style_profile")
+        )
+        contrat = data.get("contrat") if data.get("contrat") is not None else opts.get("contrat")
+        reference_images = data.get("reference_images") if data.get("reference_images") is not None else opts.get("reference_images")
+        available_engines = data.get("available_engines") if data.get("available_engines") is not None else opts.get("available_engines")
+
+        res = plan_fn(
+            prompt,
+            contrat,
+            animation_mode=eff_anim_mode,
+            reference_images=reference_images,
+            style_profile=eff_style_prof,
+            available_engines=available_engines,
+        )
+        if isinstance(res, dict):
+            ok = bool(res.get("ok", True))
+            return jsonify({"ok": ok, "plan": res, **res}), (200 if ok else 500)
+        return jsonify({"ok": True, "plan": res}), 200
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"strategy_plan failed: {exc}"}), 500
+
+
+@vite_bp.route("/api/3d/animate-multiphysics", methods=["POST"])
+def three_d_animate_multiphysics():
+    """Apply multiphysics glTF 2.0 animation (`aurora_gltf_animator.animate_glb_multiphysics`)."""
+    import importlib
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "JSON object required"}), 400
+    input_glb = str(data.get("input_glb") or "").strip()
+    output_glb = str(data.get("output_glb") or "").strip() or None
+    if not input_glb or not os.path.isfile(input_glb):
+        return jsonify({"ok": False, "error": "missing or invalid 'input_glb'"}), 400
+    if not output_glb:
+        base, ext = os.path.splitext(input_glb)
+        output_glb = f"{base}_animated{ext or '.glb'}"
+
+    try:
+        py_srv = os.path.join(os.path.realpath(WORKSPACE), "python-services")
+        if py_srv not in sys.path:
+            sys.path.insert(0, py_srv)
+        animator = importlib.import_module("aurora_gltf_animator")
+        anim_fn = getattr(animator, "animate_glb_multiphysics", None)
+        if anim_fn is None:
+            return jsonify({"ok": False, "error": "aurora_gltf_animator.animate_glb_multiphysics unavailable"}), 503
+    except (ImportError, ModuleNotFoundError, OSError, SyntaxError) as exc:
+        return jsonify({"ok": False, "error": f"aurora_gltf_animator unavailable: {exc}"}), 503
+
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(output_glb)), exist_ok=True)
+        opts = dict(data.get("options")) if isinstance(data.get("options"), dict) else {}
+        eff_duration = float(data.get("duration") or data.get("duration_seconds") or opts.get("duration") or opts.get("duration_seconds") or 2.8)
+        eff_solvers = data.get("solvers") or ([data["motion_kind"]] if data.get("motion_kind") else None) or opts.get("solvers")
+        if isinstance(eff_solvers, str):
+            eff_solvers = [eff_solvers]
+        eff_fps = int(data.get("fps") or opts.get("fps") or 24)
+        eff_interp = str(data.get("interpolation") or opts.get("interpolation") or "CUBICSPLINE")
+        eff_choreo = str(data.get("choreography") or opts.get("choreography") or "auto")
+
+        res = anim_fn(
+            input_glb,
+            output_glb,
+            prompt=str(data.get("prompt") or "").strip(),
+            solvers=eff_solvers,
+            duration=eff_duration,
+            fps=eff_fps,
+            interpolation=eff_interp,
+            choreography=eff_choreo,
+        )
+        if isinstance(res, dict):
+            ok = bool(res.get("ok", True))
+            return jsonify({
+                "ok": ok,
+                "animation": res,
+                "glb_path": output_glb if ok else input_glb,
+                **{k: v for k, v in res.items() if k not in {"ok"}},
+            }), (200 if ok else 500)
+        return jsonify({"ok": True, "animation": res, "glb_path": output_glb}), 200
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"animate_multiphysics failed: {exc}"}), 500
 
 
 @vite_bp.route("/api/admin/git-pull", methods=["POST", "GET"])

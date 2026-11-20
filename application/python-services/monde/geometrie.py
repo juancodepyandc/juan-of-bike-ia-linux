@@ -100,14 +100,23 @@ def fusionner(maillages: Iterable[trimesh.Trimesh]) -> trimesh.Trimesh:
     uvs = [np.asarray(getattr(m.visual, "uv", None)) if getattr(m.visual, "uv", None) is not None
            else np.zeros((len(m.vertices), 2)) for m in liste]
     normales = [np.asarray(m.vertex_normals) for m in liste]
-    sommets, faces, decalage = [], [], 0
+    avec_couleur = any(getattr(m, "vertex_attributes", {}).get("COLOR_0") is not None for m in liste)
+    sommets, faces, couleurs, decalage = [], [], [], 0
     for m in liste:
         sommets.append(np.asarray(m.vertices))
         faces.append(np.asarray(m.faces) + decalage)
+        if avec_couleur:
+            c0 = getattr(m, "vertex_attributes", {}).get("COLOR_0")
+            if c0 is not None and len(c0) == len(m.vertices):
+                couleurs.append(np.asarray(c0, dtype=np.float32))
+            else:
+                couleurs.append(np.ones((len(m.vertices), 4), dtype=np.float32))
         decalage += len(m.vertices)
     sortie = trimesh.Trimesh(vertices=np.vstack(sommets), faces=np.vstack(faces),
                              vertex_normals=np.vstack(normales), process=False)
     sortie.visual = TextureVisuals(uv=np.vstack(uvs))
+    if avec_couleur and couleurs:
+        sortie.vertex_attributes["COLOR_0"] = np.vstack(couleurs)
     return sortie
 
 

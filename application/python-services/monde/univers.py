@@ -27,7 +27,7 @@ NOMBRE_VISITABLES = 4
 # Les végétaux dispersés par centaines sont allégés (décimation quadrique) : le feuillage pesait 1,2 M de
 # triangles sur 1,7 M dans le premier village visitable (15/11/2026), au point d'éclaircir la campagne.
 CATEGORIES_LEGERES = {"arbre", "buisson", "rocher"}
-FRACTION_LEGERE = 0.35
+FRACTION_LEGERE = 0.78
 PLAFOND_MAISON = 2.6
 MARGE_CAMPAGNE = 0.30            # la campagne déborde de 30 % de la ville de chaque côté
 PENTE_REPLAT_M = 45.0            # distance sur laquelle le terrain rejoint le replat de la ville
@@ -181,8 +181,9 @@ def maison_visitable(b, lot, plan_ville, *, graine: int, fabrique) -> dict[str, 
     return None
 
 
-def alleger(fabrique, *, categories=CATEGORIES_LEGERES, fraction: float = FRACTION_LEGERE, seuil: int = 1500):
-    """Fabrique dont les objets des `categories` gardent `fraction` de leurs triangles (UV et normales refaites)."""
+def alleger(fabrique, *, categories=CATEGORIES_LEGERES, fraction: float = FRACTION_LEGERE, seuil: int = 3800):
+    """Fabrique dont les objets très denses des `categories` gardent `fraction` de leurs triangles
+    (sans décimer les cartes UV découpées de feuillage)."""
     def fabriquer(categorie: str, graine: int, options: dict | None = None) -> Objet:
         objet = fabrique(categorie, graine, options or {})
         if categorie not in categories:
@@ -190,7 +191,7 @@ def alleger(fabrique, *, categories=CATEGORIES_LEGERES, fraction: float = FRACTI
         parties = []
         for p in objet.parties:
             m = p.maillage
-            if len(m.faces) > seuil:
+            if len(m.faces) > seuil and p.nom != "feuillage":
                 try:
                     simple = m.simplify_quadric_decimation(percent=1.0 - fraction)
                     if len(simple.faces) >= 0.2 * fraction * len(m.faces):

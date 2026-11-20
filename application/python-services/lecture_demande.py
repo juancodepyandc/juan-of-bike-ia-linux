@@ -33,7 +33,8 @@ _CONSIGNE = (
     '{"sujet": "...", "sujet_en": "...", "mouvement": "...", "exemplaires": 1, "corps_articule": false, '
     '"conception": false, "sujets": [{"nom": "...", "nomme": true, "nature": "...", "nature_en": "...", '
     '"clause": "...", "mouvement": "...", "mouvement_en": "...", "milieu": {"matiere": "solide", '
-    '"relation": "sur", "justification": "..."}, "emission": {"type": null, "point": null, "justification": ""}}], '
+    '"relation": "sur", "justification": "..."}, "emission": {"type": null, "point": null, "justification": ""}, '
+    '"contenu_liquide": null, "cadrage": null, "cadrage_justification": "", "modifications": null}], '
     '"style": {"texte": "...", "cible": null, '
     '"justification": "..."}, "lieu": {"type": null, "justification": "..."}}\n'
     "- sujet : ce qu'une photo de référence doit montrer — l'objet, l'être ou la scène, nommés avec les "
@@ -58,8 +59,10 @@ _CONSIGNE = (
     "cotes ou de fonctionnement mécanique ; false pour un personnage, un animal, une créature, une sculpture, une "
     "scène, ou un objet demandé seulement pour son apparence ou son animation.\n"
     "- sujets : UN élément par sujet distinct de la demande, dans l'ordre où elle les nomme.\n"
-    "  · nom : le nom propre du sujet tel qu'écrit dans la demande (« Zig », « Natsu Dragneel »), "
-    "null s'il n'a pas de nom propre ; nomme : true s'il a un nom propre.\n"
+    "  · nom : le nom propre du sujet, réel ou fictif, copié tel qu'écrit dans la demande, même tout "
+    "en minuscules ou mal orthographié. Cela vaut aussi pour un monument ou bâtiment précis : "
+    "dans « tour calydie entière », nom = « calydie », nature = « tour ». Le nom distingue le sujet "
+    "d'autres exemplaires du même type. null seulement si le sujet est générique ; nomme : true si nom.\n"
     "  · nature : ce qu'est le sujet en deux à quatre mots (espèce, type d'être ou d'objet), telle que la "
     "demande la dit, sinon ce que le nom désigne ; nature_en : la même chose en anglais.\n"
     "  · clause : le morceau EXACT de la demande qui parle de ce sujet (copié mot pour mot).\n"
@@ -78,14 +81,31 @@ _CONSIGNE = (
     "goutte. point ∈ haut|avant|bas|null : d'où part l'émission sur le sujet (le bec d'un vaporisateur : avant ; "
     "une cheminée, une bougie : haut). justification : les mots EXACTS de la demande qui l'impliquent ; "
     "type null et chaîne vide sinon.\n"
+    "  · contenu_liquide : null par défaut. Si ce sujet est un récipient transparent contenant un liquide "
+    "visible, explicitement ou par le fonctionnement demandé, donne {\"justification\": \"mots EXACTS de la "
+    "clause\", \"remplissage\": null}. Remplissage entre 0 et 1 uniquement si le niveau est donné par la "
+    "demande. Un récipient vide ou opaque, un liquide extérieur, une émission ou un lieu ne suffisent pas.\n"
+    "  · cadrage : null par défaut ; \"entier\" uniquement si la demande mentionne explicitement un cadrage "
+    "complet (« en entier », « en pied », « corps entier », « complet », « full body ») ; \"buste\" si un buste "
+    "est demandé. cadrage_justification : les mots EXACTS de la demande qui impliquent ce cadrage (chaîne vide "
+    "si cadrage est null).\n"
+    "  · modifications : null par défaut. Uniquement si la demande modifie explicitement l'apparence canonique "
+    "de ce sujet (vêtement ajouté/remplacé/retiré, accessoire, couleur inhabituelle, matière de corps, blessure, "
+    "armure, chapeau — ex: « Bowser en smoking blanc », « Zig avec un chapeau de pirate », « Sharko en armure "
+    "dorée »), donne {\"texte\": \"mots EXACTS de la clause décrivant la modification\", \"texte_en\": "
+    "\"traduction anglaise concise et purement visuelle de cette seule modification (ex: wearing a tailored white "
+    "tuxedo suit, wearing a pirate tricorne hat)\", \"remplace_tenue\": true|false}. N'invente jamais de mémoire "
+    "une modification absente de la demande.\n"
     "- style : le rendu demandé, séparé des sujets. texte : les mots EXACTS de la demande qui le "
     "décrivent (« en version réaliste »), chaîne vide sinon ; cible ∈ photo|cel_2d|cgi_3d|figurine|autre|"
     "null ; justification : ces mêmes mots. Le style n'apparaît jamais dans un nom ni dans une nature.\n"
-    "- lieu : la demande veut-elle un LIEU ENTIER à construire plutôt qu'un ou plusieurs objets ou êtres ? "
-    "type ∈ interieur|ville|nature|null : interieur pour une maison, un appartement, une pièce ou un intérieur "
-    "aménagés ; ville pour une ville, un village, un quartier, des rues ; nature pour un paysage, une forêt, une "
-    "plage, une montagne, une île. null quand la demande porte sur des objets, des personnages ou des créatures, "
-    "même placés quelque part (« un homme assis sur une chaise », « un requin qui nage » : null). "
+    "- lieu : quel est le périmètre spatial du sujet principal demandé ? type ∈ architecture|interieur|ville|"
+    "nature|null. architecture : un bâtiment, monument ou ensemble architectural qui forme un seul sujet "
+    "visuel, précis ou générique. Une construction demandée entière, avec ses ailes et dépendances, reste "
+    "une architecture. Un bâtiment nommé garde son nom dans sujets[].nom et dans sujet. interieur : une demande "
+    "centrée sur les espaces à l'intérieur, leur agencement ou leur aménagement. ville : un tissu urbain demandé "
+    "comme sujet (ville, village, quartier, rues). nature : un paysage, une forêt, une plage, une montagne, une "
+    "île comme sujet. null pour les autres objets, personnages et créatures, même situés dans un lieu. "
     "justification : les mots EXACTS de la demande qui désignent ce lieu, chaîne vide si null.\n"
     "N'ajoute rien que la demande ne dit pas. Pas de texte hors du JSON."
 )
@@ -96,10 +116,12 @@ RELATIONS = {"sur", "immerge", "a_la_surface", "dans_l_air"}
 CIBLES_STYLE = {"photo", "cel_2d", "cgi_3d", "figurine", "autre"}
 # Un lieu entier à construire (15/11/2026) : la demande part vers le moteur de scènes « monde » au lieu
 # d'être découpée en objets isolés (un « intérieur complet » donnait trois pièces-objets posées en ligne).
-LIEUX = {"interieur", "ville", "nature"}
+LIEUX_MONDE = {"interieur", "ville", "nature"}
+LIEUX = LIEUX_MONDE | {"architecture"}
 # Matière émise par un sujet (15/11/2026, « un coup de parfum ») : les lois de monde.emetteurs.LOIS.
 EMISSIONS = {"brume", "fumee", "vapeur", "flamme", "jet_liquide", "gouttes"}
 POINTS_EMISSION = {"haut", "avant", "bas"}
+CADRAGES = {"entier", "buste"}
 _MATIERE_DE_RELATION = {"sur": "solide", "immerge": "liquide", "a_la_surface": "liquide", "dans_l_air": "gaz"}
 MAX_SUJETS = 8
 
@@ -111,7 +133,7 @@ _cache: dict[tuple[str, str], dict[str, Any]] = {}
 DELAI_S = 240.0
 
 
-def _interroger_ollama(demande: str, modele: str, timeout_s: float = DELAI_S) -> str:
+def _interroger_ollama_brut(demande: str, modele: str, timeout_s: float = DELAI_S) -> str:
     corps = json.dumps({
         "model": modele,
         "stream": False,
@@ -126,7 +148,34 @@ def _interroger_ollama(demande: str, modele: str, timeout_s: float = DELAI_S) ->
     requete = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=corps,
                                      headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(requete, timeout=timeout_s) as reponse:
-        return str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
+        msg = json.loads(reponse.read().decode("utf-8")).get("message") or {}
+        return str(msg.get("content") or msg.get("thinking") or "")
+
+
+def _interroger_ollama(demande: str, modele: str, timeout_s: float = DELAI_S) -> str:
+    import urllib.error
+    try:
+        return _interroger_ollama_brut(demande, modele, timeout_s=timeout_s)
+    except urllib.error.HTTPError as exc:
+        if exc.code < 500:
+            raise
+        # Pression mémoire GPU sur le modèle 27B (ex. ComfyUI résident) : repli sur un modèle 8B instruct installé.
+        candidats_legers = ("qwen3-vl:8b-instruct", "qwen3-vl:8b", "qwen3:8b", "qwen3:14b")
+        try:
+            with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=5.0) as tags_rep:
+                installes = {
+                    str(m.get("name") or "")
+                    for m in (json.loads(tags_rep.read().decode("utf-8")).get("models") or [])
+                }
+        except Exception:  # noqa: BLE001
+            installes = set()
+        for repli in candidats_legers:
+            if repli != modele and (not installes or repli in installes):
+                try:
+                    return _interroger_ollama_brut(demande, repli, timeout_s=timeout_s)
+                except Exception:  # noqa: BLE001
+                    continue
+        raise
 
 
 def _extraire_json(texte: str) -> dict[str, Any] | None:
@@ -199,6 +248,41 @@ def _valider_sujets(brut: dict[str, Any], demande: str) -> tuple[list[dict[str, 
             return None, None, f"sujets[{i}].emission.point doit valoir haut, avant, bas ou null"
         if type_emission is not None and not (justification_emission and _dans(justification_emission, demande)):
             return None, None, f"sujets[{i}].emission.justification doit être un morceau exact de la demande"
+        contenu = s.get("contenu_liquide")
+        contenu_liquide = None
+        if isinstance(contenu, dict):
+            raison = " ".join(str(contenu.get("justification") or "").split())
+            niveau = contenu.get("remplissage")
+            niveau = float(niveau) if type(niveau) in (int, float) and 0 < niveau <= 1 else None
+            if _dans(raison, clause):
+                contenu_liquide = {"justification": raison, "remplissage": niveau}
+        cadrage_brut = s.get("cadrage")
+        cadrage = None if cadrage_brut in (None, "", "null", "aucun") else " ".join(str(cadrage_brut).split()).lower()
+        if cadrage is not None and cadrage not in CADRAGES:
+            return None, None, f"sujets[{i}].cadrage doit valoir entier, buste ou null"
+        cadrage_justification = " ".join(str(s.get("cadrage_justification") or "").split())
+        if cadrage_justification and not _dans(cadrage_justification, demande):
+            return None, None, f"sujets[{i}].cadrage_justification doit être un morceau exact de la demande"
+        if cadrage is None:
+            cadrage_justification = ""
+        mod_brut = s.get("modifications")
+        modifications = None
+        if mod_brut not in (None, "", "null", "aucun", "aucune"):
+            if not isinstance(mod_brut, dict):
+                return None, None, f"sujets[{i}].modifications doit être un objet ou null"
+            mod_texte = " ".join(str(mod_brut.get("texte") or "").split())
+            mod_texte_en = " ".join(str(mod_brut.get("texte_en") or "").split())
+            remplace_tenue = mod_brut.get("remplace_tenue") is True
+            if mod_texte or mod_texte_en or remplace_tenue:
+                if not mod_texte or not (_dans(mod_texte, clause) or _dans(mod_texte, demande)):
+                    return None, None, f"sujets[{i}].modifications.texte doit être un morceau exact de la demande"
+                if not mod_texte_en:
+                    return None, None, f"sujets[{i}].modifications.texte_en doit être non vide"
+                modifications = {
+                    "texte": mod_texte,
+                    "texte_en": mod_texte_en,
+                    "remplace_tenue": remplace_tenue,
+                }
         sujets.append({
             "nom": nom, "nomme": bool(nom) and s.get("nomme") is not False,
             "nature": nature, "nature_en": nature_en, "clause": clause,
@@ -208,6 +292,10 @@ def _valider_sujets(brut: dict[str, Any], demande: str) -> tuple[list[dict[str, 
                        "justification": " ".join(str(milieu_brut.get("justification") or "").split())},
             "emission": {"type": type_emission, "point": point if type_emission else None,
                          "justification": justification_emission if type_emission else ""},
+            **({"contenu_liquide": contenu_liquide} if contenu_liquide else {}),
+            "cadrage": cadrage,
+            **({"cadrage_justification": cadrage_justification} if cadrage_justification else {}),
+            "modifications": modifications,
         })
     style = {"texte": style_texte, "cible": cible,
              "justification": " ".join(str(style_brut.get("justification") or "").split())}
@@ -242,6 +330,10 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
     lieu, raison_lieu = _valider_lieu(brut.get("lieu"), demande)
     if lieu is None:
         return None, raison_lieu
+    if lieu["type"] == "architecture":
+        for i, s in enumerate(sujets):
+            if s["nom"] and not _dans(s["nom"], sujet):
+                return None, f"sujet doit conserver le nom propre architectural de sujets[{i}].nom"
     return {
         "schema": SCHEMA,
         "source": "llm",
@@ -270,8 +362,8 @@ def _valider_lieu(brut: Any, demande: str) -> tuple[dict[str, Any] | None, str]:
     type_ = brut.get("type")
     if type_ in ("", "null", "aucun"):
         type_ = None
-    if type_ is not None and type_ not in LIEUX:
-        return None, "lieu.type doit valoir interieur, ville, nature ou null"
+    if type_ is not None and (not isinstance(type_, str) or type_ not in LIEUX):
+        return None, "lieu.type doit valoir architecture, interieur, ville, nature ou null"
     justification = " ".join(str(brut.get("justification") or "").split())
     if type_ is not None and not (justification and _dans(justification, demande)):
         return None, "lieu.justification doit être un morceau exact de la demande qui désigne le lieu"

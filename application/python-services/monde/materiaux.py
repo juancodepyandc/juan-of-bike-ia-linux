@@ -645,51 +645,140 @@ def _livres(t: _Toile, s: _Couches) -> None:
     s.rugosite += 0.1 * (r2 - 0.5)
 
 
-def _feuilles(t: _Toile, s: _Couches, *, longueur: float, densite: float = 2.6) -> None:
-    """Feuillage : feuilles elliptiques pointues (nervure, ton propre, base plus sombre), superposées par
-    profondeur ; les vides sont l'ombre du feuillage."""
-    largeur = 0.42 * longueur
-    pts = _germes(t, math.sqrt(longueur * largeur / densite), "feuilles")
-    k = 5
-    d, idx, _ = _voronoi(t, pts, k=k)
+def _feuilles(t: _Toile, s: _Couches, *, longueur: float, densite: float = 2.9,
+              trous: bool = True, grappe: bool = False) -> None:
+    """Atlas botanique de vraies feuilles nervurées et dentelées ; `grappe=True` génère un rameau
+    détouré (`alpha=0` sur tout le pourtour UV + percées d'air) sans jamais couper les cartes 3D au carré."""
     T = t.T
-    q = np.stack([t.u, t.v], -1)
-    rng = np.random.default_rng(t.sel("angles"))
-    angles = rng.uniform(0, 2 * math.pi, len(pts)).astype(np.float32)
-    profondeur = rng.random(len(pts)).astype(np.float32)
-    echelle = (0.7 + 0.6 * rng.random(len(pts))).astype(np.float32)
+    rng = np.random.default_rng(t.sel("grappe_feuilles" if grappe else "angles"))
     meilleur = np.full((t.res, t.res), -1.0, np.float32)
     lx = np.zeros((t.res, t.res), np.float32)
     ly = np.zeros((t.res, t.res), np.float32)
     choisi = np.full((t.res, t.res), -1, np.int64)
-    for c in range(k):
-        i = idx[..., c]
-        vec = np.mod(q - pts[i] + T / 2, T) - T / 2
-        a = angles[i]
-        L = longueur * echelle[i]
-        x = (vec[..., 0] * np.cos(a) + vec[..., 1] * np.sin(a)) / L
-        y = (-vec[..., 0] * np.sin(a) + vec[..., 1] * np.cos(a)) / L
-        demi = (largeur / longueur) * 0.5 * np.power(np.clip(np.cos(math.pi * x), 0, 1), 0.7)
-        dedans = (np.abs(x) < 0.5) & (np.abs(y) < demi)
-        mieux = dedans & (profondeur[i] > meilleur)
-        meilleur = np.where(mieux, profondeur[i], meilleur)
-        lx = np.where(mieux, x, lx)
-        ly = np.where(mieux, y, ly)
-        choisi = np.where(mieux, i, choisi)
-    feuille = choisi >= 0
+    ratio_w = 0.50
+
+    if grappe:
+        # Sprig botanique détouré dans r <= 0.46*T : cœur fourni (~80%) + couronne de 44 petites feuilles rayonnantes
+        uu = t.u / max(T, 1e-6) - 0.5
+        vv = t.v / max(T, 1e-6) - 0.5
+        # Rameaux ligneux fins reliant les feuilles au pétiole central
+        tige_mask = np.zeros((t.res, t.res), dtype=bool)
+        for ang_t in (-0.55, 0.0, 0.58, -1.65, 1.72, 3.14):
+            ct, st = math.cos(ang_t), math.sin(ang_t)
+            proj = uu * ct + vv * st
+            perp = np.abs(-uu * st + vv * ct)
+            tige_mask |= (proj >= 0.0) & (proj <= 0.34) & (perp <= 0.004)
+
+        n_core = 90
+        n_outer = 48
+        angle_or = 2.399963229728653
+        ratio_w = 0.62
+        idx_leaf = 0
+        # 1) Cœur dense + 2) couronne extérieure de feuilles naturelles (~10 cm) finissant en pointes libres
+        centres_angles_scales: list[tuple[float, float, float, float, float]] = []
+        for kc in range(n_core):
+            rr = 0.305 * math.sqrt((kc + 0.3) / n_core)
+            th = kc * angle_or + float(rng.uniform(-0.35, 0.35))
+            ang_l = th + float(rng.uniform(-1.1, 1.1))
+            ech_l = float(rng.uniform(0.88, 1.24))
+            centres_angles_scales.append((0.5 + rr * math.cos(th), 0.5 + rr * math.sin(th), ang_l, ech_l, float(rng.random())))
+        for ko in range(n_outer):
+            rr = float(rng.uniform(0.28, 0.385))
+            th = ko * (2.0 * math.pi / n_outer) + float(rng.uniform(-0.07, 0.07))
+            ang_l = th + float(rng.uniform(-0.55, 0.55))
+            ech_l = float(rng.uniform(0.74, 1.12))
+            centres_angles_scales.append((0.5 + rr * math.cos(th), 0.5 + rr * math.sin(th), ang_l, ech_l, float(rng.random())))
+
+        u_norm = t.u / max(T, 1e-6)
+        v_norm = t.v / max(T, 1e-6)
+        for cx, cy, ang_l, ech_l, prof in centres_angles_scales:
+            r_pos = math.hypot(cx - 0.5, cy - 0.5)
+            L_u = (longueur / max(T, 1e-6)) * ech_l
+            L_u = min(L_u, max(0.04, 1.85 * (0.465 - r_pos)))
+            rad_u = 0.60 * L_u
+            x0 = max(3, int(math.floor((cx - rad_u) * t.res)))
+            x1 = min(t.res - 3, int(math.ceil((cx + rad_u) * t.res)))
+            y0 = max(3, int(math.floor((cy - rad_u) * t.res)))
+            y1 = min(t.res - 3, int(math.ceil((cy + rad_u) * t.res)))
+            if x1 <= x0 or y1 <= y0:
+                idx_leaf += 1
+                continue
+            dx = u_norm[y0:y1, x0:x1] - cx
+            dy = v_norm[y0:y1, x0:x1] - cy
+            ca, sa = math.cos(ang_l), math.sin(ang_l)
+            x = (dx * ca + dy * sa) / L_u
+            y = (-dx * sa + dy * ca) / L_u
+            u01 = np.clip(x + 0.5, 0.0, 1.0)
+            dents = 1.0 + 0.11 * np.sin(18.0 * math.pi * u01) * np.sin(math.pi * u01)
+            demi = ratio_w * 0.54 * (np.maximum(0.0, np.sin(math.pi * np.power(u01, 0.78))) ** 0.85) * (1.0 + 0.14 * (1.0 - u01)) * dents
+            petiole = (x >= -0.57) & (x < -0.45) & (np.abs(y) < 0.025)
+            dedans = ((np.abs(x) < 0.5) & (np.abs(y) < demi)) | petiole
+            mieux = dedans & (prof > meilleur[y0:y1, x0:x1])
+            meilleur[y0:y1, x0:x1] = np.where(mieux, prof, meilleur[y0:y1, x0:x1])
+            lx[y0:y1, x0:x1] = np.where(mieux, x, lx[y0:y1, x0:x1])
+            ly[y0:y1, x0:x1] = np.where(mieux, y, ly[y0:y1, x0:x1])
+            choisi[y0:y1, x0:x1] = np.where(mieux, idx_leaf, choisi[y0:y1, x0:x1])
+            idx_leaf += 1
+
+        feuille = choisi >= 0
+    else:
+        largeur = 0.48 * longueur
+        pts = _germes(t, math.sqrt(longueur * largeur / densite), "feuilles")
+        k = 6
+        _, idx, _ = _voronoi(t, pts, k=k)
+        q = np.stack([t.u, t.v], -1)
+        angles = rng.uniform(0, 2 * math.pi, len(pts)).astype(np.float32)
+        profondeur = rng.random(len(pts)).astype(np.float32)
+        echelle = (0.72 + 0.56 * rng.random(len(pts))).astype(np.float32)
+        ratio_w = largeur / max(longueur, 1e-6)
+        for c in range(k):
+            i = idx[..., c]
+            vec = np.mod(q - pts[i] + T / 2, T) - T / 2
+            a = angles[i]
+            L = longueur * echelle[i]
+            x = (vec[..., 0] * np.cos(a) + vec[..., 1] * np.sin(a)) / L
+            y = (-vec[..., 0] * np.sin(a) + vec[..., 1] * np.cos(a)) / L
+            u01 = np.clip(x + 0.5, 0.0, 1.0)
+            dents = 1.0 + 0.095 * np.sin(24.0 * math.pi * u01) * np.sin(math.pi * u01)
+            demi = ratio_w * 0.52 * (np.sin(math.pi * np.power(u01, 0.78)) ** 0.85) * (1.0 + 0.14 * (1.0 - u01)) * dents
+            petiole = (x >= -0.56) & (x < -0.45) & (np.abs(y) < 0.022)
+            dedans = ((np.abs(x) < 0.5) & (np.abs(y) < demi)) | petiole
+            mieux = dedans & (profondeur[i] > meilleur)
+            meilleur = np.where(mieux, profondeur[i], meilleur)
+            lx = np.where(mieux, x, lx)
+            ly = np.where(mieux, y, ly)
+            choisi = np.where(mieux, i, choisi)
+        feuille = choisi >= 0
+        tige_mask = np.zeros_like(feuille)
+
+    u_sel = np.clip(lx + 0.5, 0.0, 1.0)
     r = _hache(np.maximum(choisi, 0), graine=t.sel("ton"))
-    lum = (0.75 + 0.5 * r) * (0.8 + 0.4 * (lx + 0.5)) * (0.75 + 0.45 * meilleur)
-    nervure = _bande(ly * longueur, 0.0012, t.px)
-    lum = lum * (1 + 0.25 * nervure)
+    nerv_centrale = _bande(ly * longueur, 0.0012, t.px * 1.1)
+    coord_pennee = (u_sel - 1.25 * np.abs(ly) / max(ratio_w, 1e-4)) * 7.5
+    nerv_sec = (1.0 - _lisse(0.05, 0.18, np.abs(np.mod(coord_pennee, 1.0) - 0.5))) * (u_sel > 0.08) * (u_sel < 0.94)
+    nervure = np.maximum(nerv_centrale, 0.55 * nerv_sec)
+    lum = (0.76 + 0.44 * r) * (0.82 + 0.36 * u_sel) * (0.72 + 0.48 * np.maximum(meilleur, 0.0))
+    lum = lum * (1.0 + 0.22 * nerv_centrale + 0.09 * nerv_sec)
     base = s.couleur
-    teinte = np.stack([1.0 + 0.5 * (r - 0.5), np.ones_like(r), 1.0 - 0.6 * (r - 0.5)], -1)
+    teinte = np.stack([1.0 + 0.48 * (r - 0.5) + 0.08 * u_sel, 1.0 + 0.05 * u_sel, 1.0 - 0.55 * (r - 0.5)], -1)
     vif = base * teinte * lum[..., None]
-    ombre = base * 0.22
-    s.couleur = np.where(feuille[..., None], vif, ombre).astype(np.float32)
-    bombe = np.sqrt(np.clip(1 - (2 * lx) ** 2, 0, 1)) * (1 - np.abs(ly) * 4)
-    s.hauteur += np.where(feuille, 0.004 * meilleur + 0.0015 * bombe - 0.0004 * nervure, -0.004)
-    s.occlusion = np.where(feuille, 0.6 + 0.4 * meilleur, 0.3)
-    s.rugosite += np.where(feuille, -0.05, 0.2)
+    tige_col = base * np.asarray([0.65, 0.42, 0.22], np.float32) * 0.65
+    ombre = base * 0.24
+    s.couleur = np.where(feuille[..., None], vif, np.where(tige_mask[..., None], tige_col, ombre)).astype(np.float32)
+    bombe = np.sqrt(np.clip(1.0 - (2.0 * lx) ** 2, 0.0, 1.0)) * np.clip(1.0 - np.abs(ly) * 3.5, 0.0, 1.0)
+    s.hauteur += np.where(feuille, 0.0024 * np.maximum(meilleur, 0.0) + 0.0012 * bombe + 0.0004 * nervure, -0.002)
+    s.occlusion = np.where(feuille, 0.78 + 0.22 * np.maximum(meilleur, 0.0), 0.72)
+    s.rugosite += np.where(feuille, -0.05 + 0.08 * nerv_centrale, 0.14)
+    s.moyenne = feuille if feuille.mean() > 0.32 else np.ones_like(feuille)
+    if trous:
+        op_mask = np.where(feuille | tige_mask, 1.0, 0.0).astype(np.float32)
+        s.alpha = t.flou(op_mask, t.px * 0.45)
+        if grappe:
+            # Préserver strictement alpha = 0 sur tout le bord extérieur (zéro fuite de carré UV)
+            s.alpha[:2, :] = 0.0
+            s.alpha[-2:, :] = 0.0
+            s.alpha[:, :2] = 0.0
+            s.alpha[:, -2:] = 0.0
 
 
 def _herbe(t: _Toile, s: _Couches) -> None:
@@ -764,20 +853,23 @@ def _sable(t: _Toile, s: _Couches) -> None:
 
 
 def _roche(t: _Toile, s: _Couches, *, strates: bool = True) -> None:
-    n = t.bruit(0.6, sel="masse", octaves=5, persistance=0.55)
-    s.couleur = _ton(s.couleur, 1.0 + 0.16 * n, (1.0, 1.03, 1.06))
-    s.hauteur += 0.02 * n
-    pts = _germes(t, 0.5, "fractures")
+    n = t.bruit(0.55, sel="masse", octaves=5, persistance=0.56)
+    grain = t.bruit(t.px * 1.9, sel="grain_roche", octaves=2)
+    s.couleur = _ton(s.couleur, 1.0 + 0.16 * n + 0.07 * grain, (1.0, 1.03, 1.06))
+    s.hauteur += 0.022 * n + 0.0015 * grain
+    pts = _germes(t, 0.45, "fractures")
     d, _, _ = _voronoi(t, pts)
-    fracture = (1 - _lisse(0.0, 0.004 + t.px, d[..., 1] - d[..., 0])) * _lisse(-0.3, 0.6, t.bruit(0.6, sel="ouv"))
-    s.couleur = s.couleur * (1 - 0.3 * fracture)[..., None]
-    s.hauteur -= 0.015 * fracture
+    crevasse = (1 - _lisse(0.0, 0.006 + t.px * 1.2, d[..., 1] - d[..., 0])) * _lisse(-0.25, 0.65, t.bruit(0.55, sel="ouv"))
+    s.couleur = s.couleur * (1 - 0.38 * crevasse)[..., None]
+    s.hauteur -= 0.018 * crevasse
+    s.occlusion = 1.0 - 0.48 * crevasse
     if strates:
-        lit = np.sin(2 * math.pi * t.v / t.T * _diviseur(t.T, 0.25) + 2 * t.bruit(0.8, sel="ondul"))
-        s.couleur = _ton(s.couleur, 1.0 + 0.06 * lit)
-    lichen = _lisse(1.2, 1.8, t.bruit(0.3, sel="lichen", octaves=2))
-    s.couleur = s.couleur * (1 - lichen[..., None]) + s.couleur * np.asarray([1.15, 1.2, 0.85], np.float32) * lichen[..., None]
-    s.rugosite += 0.05 * n
+        lit = np.sin(2 * math.pi * t.v / t.T * _diviseur(t.T, 0.22) + 2.2 * t.bruit(0.7, sel="ondul"))
+        s.couleur = _ton(s.couleur, 1.0 + 0.07 * lit)
+        s.hauteur += 0.005 * lit
+    mousse = _lisse(1.05, 1.75, t.bruit(0.28, sel="lichen", octaves=3) + 0.25 * n)
+    s.couleur = s.couleur * (1 - mousse[..., None]) + s.couleur * np.asarray([0.85, 1.18, 0.72], np.float32) * mousse[..., None]
+    s.rugosite += 0.06 * n + 0.05 * grain + 0.06 * crevasse
 
 
 def _neige(t: _Toile, s: _Couches) -> None:
@@ -807,13 +899,14 @@ def _eau_vive(t: _Toile, s: _Couches) -> None:
 
 
 def _ecorce(t: _Toile, s: _Couches) -> None:
-    sillons = t.bruit(0.02, 0.25, sel="sillons", octaves=3)
-    cretes = np.abs(sillons)
-    plaques = _lisse(-0.2, 0.6, sillons)
-    s.couleur = _ton(s.couleur, 0.62 + 0.55 * plaques + 0.08 * t.bruit(t.px * 2, sel="g"), (1.0, 1.05, 1.1))
-    s.hauteur += 0.008 * plaques - 0.003 * cretes
-    s.occlusion = 0.55 + 0.45 * plaques
-    s.rugosite += 0.05 * (1 - plaques)
+    sillons = t.bruit(0.018, 0.28, sel="sillons", octaves=4, persistance=0.58)
+    fibres = t.bruit(0.007, 0.14, sel="fibres", octaves=2)
+    fissure = (1.0 - _lisse(0.0, 0.38, np.abs(sillons + 0.25 * fibres)))
+    cretes = _lisse(-0.15, 0.55, sillons)
+    s.couleur = _ton(s.couleur, 0.56 + 0.58 * cretes + 0.09 * fibres - 0.16 * fissure, (1.0, 1.04, 1.08))
+    s.hauteur += 0.010 * cretes - 0.006 * fissure + 0.0012 * fibres
+    s.occlusion = np.clip(0.68 + 0.32 * cretes - 0.12 * fissure, 0.48, 1.0)
+    s.rugosite += 0.06 * (1 - cretes) + 0.04 * fissure
 
 
 def _tuiles(t: _Toile, s: _Couches) -> None:
@@ -1145,7 +1238,7 @@ RECETTES: dict[str, Callable[[_Toile, _Couches, dict], None]] = {
     "plastique": lambda t, s, spec: _uni(t, s, force=0.01, peau=0.00002),
     "ecran": lambda t, s, spec: _uni(t, s, force=0.02, peau=0.0),
     "lumiere": lambda t, s, spec: _tissage(t, s, fil=0.0015, force=0.05, relief=0.0001, flamme=0.03),
-    "plante": lambda t, s, spec: _feuilles(t, s, longueur=0.09),
+    "plante": lambda t, s, spec: _feuilles(t, s, longueur=0.09, trous=False),
     "terre_cuite": lambda t, s, spec: (_nuages(t, s, echelle=0.08, force=0.08, fin=0.04, relief=0.0001,
                                                teinte=(1.0, 1.2, 1.3))),
     "papier": lambda t, s, spec: _livres(t, s),
@@ -1162,7 +1255,7 @@ RECETTES: dict[str, Callable[[_Toile, _Couches, dict], None]] = {
     "eau": lambda t, s, spec: _eau(t, s),
     "eau_vive": lambda t, s, spec: _eau_vive(t, s),
     "ecorce": lambda t, s, spec: _ecorce(t, s),
-    "feuillage": lambda t, s, spec: _feuilles(t, s, longueur=0.07),
+    "feuillage": lambda t, s, spec: _feuilles(t, s, longueur=0.145, trous=True, grappe=True),
     "facade_enduit": lambda t, s, spec: (_enduit(t, s), _fenetre(t, s, menuiserie="claire")),
     "facade_brique": lambda t, s, spec: (_brique(t, s), _fenetre(t, s, menuiserie="claire", linteau=True)),
     "facade_pierre": lambda t, s, spec: (_pierre_taille(t, s, assise=0.5, l_min=0.7, l_max=1.3, joint=0.006,
@@ -1192,7 +1285,7 @@ RECETTES_FAMILLE: dict[str, Callable[[_Toile, _Couches, dict], None]] = {
     "verre": lambda t, s, spec: _uni(t, s, force=0.004, peau=0.0),
     "plastique": lambda t, s, spec: _uni(t, s),
     "lumiere": lambda t, s, spec: _uni(t, s),
-    "vegetal": lambda t, s, spec: _feuilles(t, s, longueur=0.08),
+    "vegetal": lambda t, s, spec: _feuilles(t, s, longueur=0.18, trous=True, grappe=True),
     "sol_ext": lambda t, s, spec: _terre(t, s),
     "eau": lambda t, s, spec: _eau(t, s),
     "eau_vive": lambda t, s, spec: _eau_vive(t, s),
@@ -1270,10 +1363,8 @@ def _calculer(cle: str, resolution: int) -> dict[str, np.ndarray]:
         "moyenne": zone,
     }
     alpha = float(spec.get("alpha", 1.0))
-    if alpha < 0.999:
-        a = np.full(rug.shape, alpha, np.float32)
-        if s.alpha is not None:
-            a = np.clip(s.alpha, 0, 1)
+    if alpha < 0.999 or s.alpha is not None:
+        a = np.full(rug.shape, alpha, np.float32) if s.alpha is None else np.clip(s.alpha, 0, 1)
         sortie["alpha"] = np.round(a * 255.0).astype(np.uint8)
     return sortie
 
@@ -1373,14 +1464,22 @@ def materiau_trimesh(cle: str, resolution: int = 512, rendu: str = "realiste") -
         alpha = 1.0
     famille = spec["famille"]
     double = famille in {"verre", "vegetal", "eau", "lumiere"}
+    masque_alpha = (
+        float(spec.get("alpha", 1.0)) >= 0.999
+        and "couleur" in images
+        and images["couleur"].mode == "RGBA"
+    )
+    mode_alpha = "BLEND" if float(spec.get("alpha", 1.0)) < 0.999 else ("MASK" if masque_alpha else "OPAQUE")
     options: dict[str, Any] = {
         "name": cle.replace(":", "_"),
         "baseColorFactor": [r, g, b, alpha] if "couleur" not in images else [1.0, 1.0, 1.0, alpha],
         "metallicFactor": float(spec["metal"]) if "orm" not in images else 1.0,
         "roughnessFactor": float(spec["rugosite"]) if "orm" not in images else 1.0,
-        "doubleSided": double,
-        "alphaMode": "BLEND" if float(spec.get("alpha", 1.0)) < 0.999 else "OPAQUE",
+        "doubleSided": double or masque_alpha,
+        "alphaMode": mode_alpha,
     }
+    if masque_alpha:
+        options["alphaCutoff"] = 0.42
     if "couleur" in images:
         options["baseColorTexture"] = images["couleur"]
     if "orm" in images:

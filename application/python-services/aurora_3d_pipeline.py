@@ -269,10 +269,80 @@ REST_POSE_CUES = (
     "sharp detailed face, clear detailed eyes")
 
 
+def resolve_photo_framing_and_identity(
+    rectify_meta: dict[str, Any] | None = None,
+    semantique: dict[str, Any] | None = None,
+    prompt: str = "",
+) -> tuple[str | None, bool]:
+    """Résout de façon générale `framing_type` (`bust_portrait`, `head_closeup`, `three_quarter`, `full_body`)
+    et `is_real_human` depuis les métadonnées de `photo_rectifier` et de l'analyse sémantique."""
+    rm = rectify_meta if isinstance(rectify_meta, dict) else {}
+    sem = semantique if isinstance(semantique, dict) else {}
+    sem_in_rm = rm.get("semantique") if isinstance(rm.get("semantique"), dict) else {}
+    merged_sem = {**sem_in_rm, **sem}
+
+    raw_framing = (
+        rm.get("framing_type")
+        or (rm.get("cadrage") or {}).get("framing_type")
+        or rm.get("plan_cadrage")
+        or merged_sem.get("framing_type")
+        or merged_sem.get("plan_cadrage")
+    )
+    framing_norm: str | None = None
+    if raw_framing:
+        ft = str(raw_framing).strip().lower().replace("-", "_").replace(" ", "_")
+        alias_map = {
+            "bust_portrait": "bust_portrait",
+            "bust": "bust_portrait",
+            "buste": "bust_portrait",
+            "portrait_buste": "bust_portrait",
+            "upper_body": "bust_portrait",
+            "head_closeup": "head_closeup",
+            "closeup": "head_closeup",
+            "close_up": "head_closeup",
+            "gros_plan": "head_closeup",
+            "tete": "head_closeup",
+            "head": "head_closeup",
+            "headshot": "head_closeup",
+            "three_quarter": "three_quarter",
+            "trois_quarts": "three_quarter",
+            "mi_corps": "three_quarter",
+            "half_body": "three_quarter",
+            "full_body": "full_body",
+            "corps_entier": "full_body",
+            "plein_pied": "full_body",
+        }
+        framing_norm = alias_map.get(ft, ft if ft in {"bust_portrait", "head_closeup", "three_quarter", "full_body"} else None)
+
+    restyle_re = bool(
+        re.search(
+            r"\b(cartoon|anime|manga|chibi|figurine|cel[- ]?shad|voxel|clay|pixar|peluche)\b",
+            prompt or "",
+            re.I,
+        )
+    )
+    nat = str(merged_sem.get("nature_sujet") or "").strip().lower()
+    med = str(merged_sem.get("medium_origine") or "").strip().lower()
+    is_real_human = bool(
+        rm.get("is_real_human") is True
+        or merged_sem.get("is_real_human") is True
+        or (nat == "personne_reelle" and med != "dessin_2d_plat")
+        or (
+            bool(rm.get("visage_detecte"))
+            and med == "photo_reelle"
+            and nat not in {"personnage_cartoon_2d", "animal_creature", "objet"}
+        )
+    )
+    if restyle_re and nat != "personne_reelle" and rm.get("is_real_human") is not True and merged_sem.get("is_real_human") is not True:
+        is_real_human = False
+    return framing_norm, is_real_human
+
+
 def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                         subject_kind: str | None = None,
                         objet_isole: bool = False,
-                        corps_articule: bool | None = None) -> str:
+                        corps_articule: bool | None = None,
+                        framing_type: str | None = None) -> str:
     """Build the faithful FLUX prompt for the CLI/tunnel/extension path.
 
     Three layers, keeping the user's verbatim intent at the front:
@@ -343,10 +413,16 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
         or (_creature_re.search(out) and _kind_l not in _non_organic_kinds and not is_hardware)
         or (_ontology_decision and _ontology_decision.get("subject_ontology") in {"anime_manga_character", "real_human_subject", "game_character_or_asset", "game_3d_character"} and not is_hardware))
     if _est_corps:
-        if motion_prompt:
+        if motion_prompt and framing_type not in {"bust_portrait", "head_closeup"}:
             # Le mouvement a déjà été retiré du sujet par la lecture de la demande ; une liste de
             # verbes ne le retirait que pour les tournures prévues (« qui cours » passait).
             _base_cues = REST_POSE_CUES
+        elif framing_type == "head_closeup":
+            _base_cues = ("close-up head and shoulders portrait framing matching reference, front view, "
+                          "isolated on clean white studio background, sharp detailed face, clear detailed eyes")
+        elif framing_type == "bust_portrait":
+            _base_cues = ("bust portrait framing from head to upper torso matching reference, without inventing legs, "
+                          "front view, isolated on clean white studio background, sharp detailed face, clear detailed eyes")
         else:
             _base_cues = ("full body entirely visible from head to feet, front view, isolated on clean white studio background, "
                           "sharp detailed face, clear detailed eyes")
@@ -379,7 +455,10 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                 _pose_cues = _base_cues + ", tail fully visible, highly detailed natural fur"
         else:
             _pose_cues = _base_cues + ", detailed realistic skin, detailed hands"
-        if "full body entirely visible" not in out:
+        if framing_type in {"bust_portrait", "head_closeup"}:
+            if _base_cues[:24] not in out:
+                out = out.rstrip(",.") + ", " + _pose_cues
+        elif "full body entirely visible" not in out:
             out = out.rstrip(",.") + ", " + _pose_cues
     if _ontology_decision:
         _mandatory = _ontology_decision.get("mandatory_attributes_en") or []
@@ -967,6 +1046,12 @@ def _free_gpu_before_shape(audit: list | None = None) -> None:
     Best-effort: aucun echec ne bloque la generation.
     """
     freed = []
+    try:
+        import photo_rectifier as _pr_vram
+        _rel_pr = _pr_vram.release_rectifier_vram()
+        freed.extend(_rel_pr.get("freed") or [])
+    except Exception:
+        pass
     base = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
     # 1) Ollama: decharge tous les modeles residents
     try:
@@ -1006,9 +1091,11 @@ def _free_gpu_before_shape(audit: list | None = None) -> None:
     # A 20 s on repartait en paint VRAM pleine et FLUX expirait 1800 s plus tard
     # (run Natsu_dragneel, models/fusil vide, scene repliee en objet unique).
     _vram_wait = float(os.environ.get("AURORA_VRAM_WAIT_S", "90"))
-    _vram_floor = int(os.environ.get("AURORA_VRAM_FREE_MB", "3000"))
+    _vram_floor = int(os.environ.get("AURORA_VRAM_FREE_MB", "3600"))
     _t0 = time.time()
     _used = -1
+    _prev_used = -1
+    _stable_since = _t0
     while time.time() - _t0 < _vram_wait:
         try:
             _q = subprocess.run(["nvidia-smi", "--query-gpu=memory.used",
@@ -1017,6 +1104,12 @@ def _free_gpu_before_shape(audit: list | None = None) -> None:
             _used = int((_q.stdout or "0").strip().splitlines()[0])
             if _used <= _vram_floor:
                 break
+            if _prev_used >= 0 and abs(_used - _prev_used) <= 64:
+                if _used <= _vram_floor + 600 and (time.time() - _stable_since) >= 8.0:
+                    break
+            else:
+                _stable_since = time.time()
+            _prev_used = _used
         except Exception:  # noqa: BLE001
             break
         time.sleep(2)
@@ -1967,11 +2060,29 @@ def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
 
 
 def run_final_acceptance(mesh_path: str | Path, prompt: str, kind: str,
-                         motion_prompt: str | None = None) -> dict:
-    """Final deterministic gate: texture/silhouette/motion acceptance."""
+                         motion_prompt: str | None = None,
+                         rig_only: bool | None = None) -> dict:
+    """Final deterministic gate: texture/silhouette/motion/rig acceptance."""
     try:
         from mesh_acceptance_gate import evaluate_acceptance  # noqa: WPS433
         _require_motion = False if os.environ.get("AURORA_MOTION_LOCALE") == "0" else None
+        if rig_only:
+            _rig_cand = next(iter(sorted(
+                list(Path(mesh_path).parent.glob("*_rigged.glb"))
+                + list(Path(mesh_path).parent.glob("*_RIGGED.glb"))
+            )), None)
+            if _rig_cand is not None and _rig_cand.is_file() and _rig_cand.resolve() != Path(mesh_path).resolve():
+                _stat = evaluate_acceptance(mesh_path, prompt, kind, None, require_motion=False)
+                _rig_ev = evaluate_acceptance(_rig_cand, prompt, kind, None, require_motion=True, rig_only=True)
+                _hf_rig = [h for h in (_rig_ev.get("hard_failures") or [])
+                           if any(k in h.lower() for k in ("rig", "skin", "joint", "motion", "anim"))]
+                verdict = dict(_stat)
+                verdict["rig_du_fichier_rigge"] = str(_rig_cand.name)
+                if _hf_rig:
+                    verdict["acceptance_ok"] = False
+                    verdict["hard_failures"] = list(_stat.get("hard_failures") or []) + _hf_rig
+                return verdict
+            return evaluate_acceptance(mesh_path, prompt, kind, None, require_motion=True, rig_only=True)
         # STATIQUE-ONLY (26/07): le livrable statique ne danse pas — le volet
         # MOUVEMENT se juge sur le fichier ANIME voisin (*_RIGGED.glb) quand
         # il existe. Sans cela, le statique etait condamne pour "no animation
@@ -2548,6 +2659,16 @@ def run_procedural_dispatch(template: str, prompt: str, run_id: str,
                 "template": template, "params": params,
                 "elapsed_s": elapsed,
                 "stdout_tail": stdout_tail, "stderr_tail": stderr_tail}
+    try:
+        import dcc_bridge_manager as _dcc_proc
+        _dcc_proc.record_dcc_usage(
+            "blender", "procedural_modeling",
+            details={"template": template, "output": str(glb_path)},
+            mission_id=run_id,
+            workspace=REPO_ROOT,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True,
             "glb_path": str(glb_path),
             "template": template,
@@ -3506,6 +3627,62 @@ def _conception_assemblage(demande: str, run_id: str, output_dir: Path, audit: l
 
 
 _ATTRIBUTION_IDENTITE: dict[str, list[int]] = {}
+_ANATOMIE_MULTIVUES_PAR_RUN: dict[str, dict[int, dict]] = {}
+
+
+def _collecter_ancres_dossier(dossier: dict) -> list[str]:
+    chemins: list[str] = []
+    for entree in dossier.get("sujets") or []:
+        if not isinstance(entree, dict) or not entree.get("etabli"):
+            continue
+        ancs = [str(a) for a in (entree.get("ancres") or []) if a and Path(str(a)).is_file()]
+        if not ancs:
+            ancs = [
+                str(r.get("chemin"))
+                for r in (entree.get("retenues") or [])
+                if isinstance(r, dict) and r.get("chemin") and Path(str(r["chemin"])).is_file()
+            ]
+        chemins.extend(ancs[:2])
+    return chemins
+
+
+def _doit_normaliser_anatomie_3d(chemins: list[str], *, galbe_2d: bool = False) -> bool:
+    """Décide de manière déterministe si `anatomie_vues_3d` doit inspecter et normaliser les vues."""
+    _anat_flag = os.environ.get("AURORA_ANATOMIE_3D", "1").strip().lower()
+    if _anat_flag not in ("1", "always"):
+        return False
+    if os.environ.get("AURORA_IDENTITE_MULTI_TOILE", "0") == "1":
+        return False
+    if _anat_flag == "always" or galbe_2d:
+        return True
+    try:
+        from cartoon_2d_volumizer import detecter_aplat_cartoon_2d as _det_ap
+        from PIL import Image as _PilAn
+    except Exception:
+        _det_ap = None
+        _PilAn = None
+    try:
+        from pose_analyse import analyser as _pa_an
+    except Exception:
+        _pa_an = None
+    for ap in chemins:
+        if not ap or not Path(ap).is_file():
+            continue
+        if _det_ap is not None and _PilAn is not None:
+            try:
+                with _PilAn.open(ap) as _ima:
+                    if _det_ap(_ima.convert("RGBA")).get("is_cartoon_2d"):
+                        return True
+            except Exception:
+                pass
+        if _pa_an is not None:
+            try:
+                _res_pa = _pa_an(ap)
+                if _res_pa.get("ok") and not _res_pa.get("pose_canonique", True):
+                    return True
+            except Exception:
+                pass
+    return False
 
 
 def _assurer_comfyui(delai_s: float = 240.0) -> bool:
@@ -3548,70 +3725,512 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
         import flux_reference_synth
     except ImportError as exc:
         return {"ok": False, "error": f"modules d'identité absents de cette version ({exc})"}
-    _assurer_comfyui()
     run_root = output_dir.parent if output_dir.name in {"models", "work"} and output_dir.parent.name == run_id else output_dir
     journal = run_root / "journal"
     journal.mkdir(parents=True, exist_ok=True)
     print("PROGRESS:reference:identité — recherche de vraies images de chaque sujet nommé...", flush=True)
-    dossier = identite_visuelle.etablir(contrat, REPO_ROOT / ".aurora" / "identite", journal)
+    _style_c = contrat.get("style") if isinstance(contrat.get("style"), dict) else {}
+    _veut_decrire = os.environ.get("AURORA_IDENTITE_DECRIRE", "1") != "0" and (
+        bool(str(_style_c.get("cible") or "").strip() or str(_style_c.get("texte") or "").strip())
+        or os.environ.get("AURORA_IDENTITE_DECRIRE") == "always"
+    )
+    _fn_decrire = getattr(identite_visuelle, "decrire_par_defaut", None) if _veut_decrire else None
+    dossier = (identite_visuelle.etablir(contrat, REPO_ROOT / ".aurora" / "identite", journal, decrire=_fn_decrire)
+               if _fn_decrire is not None
+               else identite_visuelle.etablir(contrat, REPO_ROOT / ".aurora" / "identite", journal))
+    planche_path = journal / "planche_identite.png"
+    if planche_path.is_file():
+        print(f"PROGRESS:reference:planche_identite:{planche_path}", flush=True)
     nommes = [s for s in dossier.get("sujets") or [] if s.get("nom")]
     manquants = [s for s in nommes if not s.get("etabli")]
     audit.append({"stage": "identite_visuelle", "ok": not manquants,
+                  "planche_identite": str(planche_path) if planche_path.is_file() else None,
                   "sujets": [{k: s.get(k) for k in ("nom", "etabli", "raison", "domaines")} for s in nommes]})
     if manquants:
         raisons = "; ".join(f"{s.get('nom')} : {s.get('raison')}" for s in manquants)
         print("PROGRESS:reference:identité non établie — " + raisons[:200], flush=True)
         return {"ok": False, "identite_non_etablie": True, "identite": str(journal / "identite.json"),
+                "planche_identite": str(planche_path) if planche_path.is_file() else None,
                 "error": "identite_non_etablie : " + raisons[:300]}
-    animer = animation == "on" or (animation == "auto" and any(s.get("mouvement") for s in contrat.get("sujets") or []))
+    architecture = (contrat.get("lieu") or {}).get("type") == "architecture"
+    animer = not architecture and (animation == "on" or (
+        animation == "auto" and any(s.get("mouvement") for s in contrat.get("sujets") or [])))
+    _galbe_2d = os.environ.get("AURORA_GALBE_2D", "0") == "1"
+    _toutes_ancres = _collecter_ancres_dossier(dossier)
+    if (
+        not architecture
+        and _toutes_ancres
+        and not any(k in str(contrat.get("demande") or "").lower() for k in ("relief", "bas-relief", "plaque", "medaillon"))
+        and _doit_normaliser_anatomie_3d(_toutes_ancres, galbe_2d=_galbe_2d)
+    ):
+        try:
+            import anatomie_vues_3d as _av3d
+            _composeur_anat = getattr(reference_identite, "composer_reference_depuis_decoupes", None)
+            _trouver_entree = getattr(reference_identite, "_entree_du_dossier", None)
+            _sujets_c = list(contrat.get("sujets") or [])
+            _entrees_d = [e for e in (dossier.get("sujets") or []) if isinstance(e, dict)]
+            _per_sujet: dict[int, dict] = {}
+            _decoupes_anat: dict[int, str] = {}
+            _any_norm = False
+            for _idx_m, _suj_m in enumerate(_sujets_c):
+                _ent_m = (
+                    _trouver_entree(_idx_m, _suj_m, _entrees_d)
+                    if callable(_trouver_entree)
+                    else next((e for e in _entrees_d if e.get("index") == _idx_m), None)
+                )
+                if _ent_m is None:
+                    continue
+                _ancs_m = [str(a) for a in (_ent_m.get("ancres") or []) if a and Path(str(a)).is_file()]
+                if not _ancs_m:
+                    _ancs_m = [
+                        str(r.get("chemin"))
+                        for r in (_ent_m.get("retenues") or [])
+                        if isinstance(r, dict) and r.get("chemin") and Path(str(r["chemin"])).is_file()
+                    ]
+                if not _ancs_m:
+                    continue
+                _nom_m = str(_suj_m.get("nom") or "")
+                _nat_m = str(_suj_m.get("nature_en") or _suj_m.get("nature") or "")
+                print(f"PROGRESS:reference:anatomie 3D VLM de {_nom_m or f'sujet {_idx_m + 1}'}...", flush=True)
+                _anat_m = _av3d.analyser_anatomie_et_vue_sujet(
+                    _ancs_m, nom=_nom_m, nature=_nat_m, work_dir=journal,
+                )
+                if _av3d.necessite_normalisation_3d(_anat_m):
+                    _any_norm = True
+                    print(f"PROGRESS:reference:synthèse face 3D canonique A-pose ({_nom_m or f'sujet {_idx_m + 1}'})...", flush=True)
+                    _f3d = _av3d.synthetiser_face_3d_canonique(
+                        _ancs_m, _anat_m, output_dir, f"{run_id}_sujet_{_idx_m}",
+                    )
+                    _f3d_png = _f3d.get("face_3d_png")
+                    if _f3d_png and Path(str(_f3d_png)).is_file():
+                        print(f"PROGRESS:reference:multi-vues 360° anatomiques ({_nom_m or f'sujet {_idx_m + 1}'})...", flush=True)
+                        _mv3d = _av3d.generer_multivues_anatomiques_3d(
+                            str(_f3d_png),
+                            _ancs_m,
+                            _anat_m,
+                            output_dir,
+                            f"{run_id}_sujet_{_idx_m}",
+                            face_y_range=tuple(_f3d["y_range"]) if _f3d.get("y_range") else None,
+                        )
+                        _per_sujet[_idx_m] = {
+                            "face_3d": str(_f3d_png),
+                            "extra_views": list(_mv3d.get("extra_views") or []),
+                            "anatomie": _anat_m,
+                            "face_verdict": _f3d.get("verdict"),
+                            "mv_verdicts": _mv3d.get("verdicts"),
+                        }
+                        _decoupes_anat[_idx_m] = str(_f3d_png)
+                else:
+                    _canon_p = output_dir / f"{run_id}_sujet_{_idx_m}_face_3d.png"
+                    _av3d.detourer_et_centrer_rgba(_ancs_m[0], _canon_p, canvas_size=1024, marge_ratio=0.08)
+                    _per_sujet[_idx_m] = {
+                        "face_3d": str(_canon_p),
+                        "extra_views": [],
+                        "anatomie": _anat_m,
+                    }
+                    _decoupes_anat[_idx_m] = str(_canon_p)
+
+            if _any_norm and len(_decoupes_anat) == len(_sujets_c) and len(_sujets_c) >= 1:
+                _front_cible = output_dir / f"{run_id}_reference.png"
+                if callable(_composeur_anat):
+                    _comp_a = _composeur_anat(
+                        [_decoupes_anat[i] for i in range(len(_sujets_c))],
+                        _front_cible,
+                    )
+                    _front_ok = bool(_comp_a.get("ok") and _comp_a.get("reference_path") and Path(_comp_a["reference_path"]).is_file())
+                    _front_res_path = str(_comp_a.get("reference_path") or _front_cible)
+                else:
+                    shutil.copyfile(_decoupes_anat[0], _front_cible)
+                    _front_ok = _front_cible.is_file()
+                    _front_res_path = str(_front_cible)
+                if _front_ok:
+                    _ANATOMIE_MULTIVUES_PAR_RUN[run_id] = _per_sujet
+                    try:
+                        (output_dir / f"{run_id}_anatomie_multivues.json").write_text(
+                            json.dumps(_per_sujet, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                    except Exception:
+                        pass
+                    _ATTRIBUTION_IDENTITE[run_id] = list(range(len(_sujets_c)))
+                    (journal / "identite_verdicts.json").write_text(
+                        json.dumps([{
+                            "essai": 0,
+                            "mode": "anatomie_vues_3d",
+                            "verdict": "accepte",
+                            "image": _front_res_path,
+                            "sujets": _per_sujet,
+                        }], ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    audit.append({
+                        "stage": "anatomie_vues_3d",
+                        "ok": True,
+                        "sujets": {
+                            str(k): {
+                                "face_3d": v.get("face_3d"),
+                                "extra_views": v.get("extra_views"),
+                                "angle_vue_ancre": (v.get("anatomie") or {}).get("angle_vue_ancre"),
+                                "est_cartoon_2d_plat": (v.get("anatomie") or {}).get("est_cartoon_2d_plat"),
+                            }
+                            for k, v in _per_sujet.items()
+                        },
+                    })
+                    audit.append({"stage": "reference_identite", "ok": True, "essais": 1, "mode": "anatomie_vues_3d"})
+                    return {
+                        "ok": True,
+                        "front_ref": _front_res_path,
+                        "attribution": _ATTRIBUTION_IDENTITE[run_id],
+                        "dossier": dossier,
+                        "planche_identite": str(planche_path) if planche_path.is_file() else None,
+                        "mode_reference": "anatomie_vues_3d",
+                        "anatomie_par_sujet": _per_sujet,
+                    }
+        except Exception as _anat_exc:  # noqa: BLE001
+            audit.append({"stage": "anatomie_vues_3d", "ok": False, "error": repr(_anat_exc)})
+    # Extraction directe depuis la planche d'identité quand un asset complet (>=160px RGBA) est disponible
+    # et qu'aucun transfert de style, galbe 2D->3D ni modification d'apparence n'exige une re-synthèse FLUX.
+    _extracteur_planche = getattr(reference_identite, "extraire_reference_depuis_planche", None)
+    if (callable(_extracteur_planche)
+            and not _galbe_2d
+            and os.environ.get("AURORA_IDENTITE_DIRECT_PLANCHE", "1") != "0"):
+        direct = _extracteur_planche(
+            contrat, dossier, output_dir / f"{run_id}_reference.png",
+            animation=animer, forcer_repli=False,
+        )
+        if direct.get("ok") and direct.get("reference_path") and Path(direct["reference_path"]).is_file():
+            print("PROGRESS:reference:identité — asset complet extrait directement depuis la planche d'identité", flush=True)
+            _ATTRIBUTION_IDENTITE[run_id] = list(range(len(contrat.get("sujets") or [])))
+            (journal / "identite_verdicts.json").write_text(
+                json.dumps([{
+                    "essai": 0,
+                    "mode": "direct_planche",
+                    "verdict": "accepte",
+                    "image": direct["reference_path"],
+                    "assets_utilises": direct.get("assets_utilises", []),
+                }], ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            audit.append({
+                "stage": "reference_identite",
+                "ok": True,
+                "essais": 0,
+                "mode": "direct_planche",
+                "assets_utilises": direct.get("assets_utilises", []),
+            })
+            return {
+                "ok": True,
+                "front_ref": str(direct["reference_path"]),
+                "attribution": _ATTRIBUTION_IDENTITE[run_id],
+                "dossier": dossier,
+                "planche_identite": str(planche_path) if planche_path.is_file() else None,
+                "mode_reference": "direct_planche",
+            }
+    if not _assurer_comfyui():
+        return {"ok": False, "error": "moteur d'images indisponible pour le rendu d'identité",
+                "identite": str(journal / "identite.json"),
+                "planche_identite": str(planche_path) if planche_path.is_file() else None}
     consigne = reference_identite.prompt_reference_identite(contrat, dossier, animation=animer,
                                                             rest_pose_cues=REST_POSE_CUES)
     essais = max(1, int(os.environ.get("AURORA_IDENTITE_ESSAIS", "3")))
+    n_sujets = max(1, len(contrat.get("sujets") or []))
     verdicts = []
     corrections: list[str] = []
     renforces: list[int] = []
-    for essai in range(1, essais + 1):
-        if renforces:
-            # Identité refusée au rendu précédent : plus de pixels pour les sujets refusés (seconde ancre,
-            # références à 1 MP), jamais plus de texte (15/11/2026, Zig sorti en hyène générique).
-            consigne = reference_identite.prompt_reference_identite(contrat, dossier, animation=animer,
-                                                                    rest_pose_cues=REST_POSE_CUES,
-                                                                    renforces=renforces)
-        positif = consigne["positif"] + ("" if not corrections else ". CORRECTIONS: " + " ".join(corrections))
-        print(f"PROGRESS:reference:identité — rendu conditionné par {len(consigne['references'])} image(s) réelle(s), "
-              f"essai {essai}/{essais}...", flush=True)
-        # N sujets côte à côte, séparés par un écart net : une toile plus large qu'un portrait, pour que
-        # chaque sujet garde sa résolution et que la découpe multi-personnages les retrouve un par un.
-        n_sujets = max(1, len(contrat.get("sujets") or []))
-        res = flux_reference_synth.synth(positif, f"{run_id}_identite_{essai}", output_dir=output_dir, steps=20,
-                                         width=min(2048, 1024 + 512 * (n_sujets - 1)), height=1024,
-                                         seed=1 + 7919 * essai, reference_images=consigne["references"],
-                                         reference_megapixels=1.0 if renforces else flux_reference_synth.REFERENCE_MEGAPIXELS,
-                                         negative_prompt=consigne.get("negatif") or None)
-        if not res.get("ok"):
-            verdicts.append({"essai": essai, "rendu": False, "erreur": res.get("error")})
-            continue
-        image = res.get("reference_path") or str(output_dir / f"{run_id}_identite_{essai}_reference.png")
-        verdict = juge_identite.juger_reference(image, dossier, contrat)
-        verdicts.append({"essai": essai, "image": image, **verdict})
-        print(f"PROGRESS:reference:identité — juge : {verdict.get('verdict')} "
-              f"{'; '.join(r for s in verdict.get('sujets') or [] for r in s.get('raisons') or [])[:160]}", flush=True)
-        if verdict.get("verdict") == "accepte":
-            front = output_dir / f"{run_id}_reference.png"
-            shutil.copyfile(image, front)
-            _ATTRIBUTION_IDENTITE[run_id] = list((verdict.get("attribution") or {}).get("permutation") or [])
+    decoupes_acceptees: dict[int, dict] = {}
+    _composeur_decoupes = getattr(reference_identite, "composer_reference_depuis_decoupes", None)
+
+    def _enregistrer_decoupes_acceptees(verdict_courant: dict, tag_essai) -> None:
+        for s_item in verdict_courant.get("sujets") or []:
+            if not isinstance(s_item, dict) or s_item.get("statut") != "accepte":
+                continue
+            idx_s = s_item.get("index")
+            dec_s = s_item.get("decoupe")
+            if idx_s is None or int(idx_s) in decoupes_acceptees or not dec_s or not Path(str(dec_s)).is_file():
+                continue
+            cible_s = output_dir / f"{run_id}_sujet_{int(idx_s)}_accepte.png"
+            shutil.copyfile(str(dec_s), str(cible_s))
+            decoupes_acceptees[int(idx_s)] = {
+                "path": str(cible_s),
+                "essai": tag_essai,
+                "nom": s_item.get("nom"),
+            }
+
+    def _ancres_reelles_suffisantes(dossier_courant: dict) -> bool:
+        try:
+            from PIL import Image as _PilImg
+        except Exception:  # noqa: BLE001
+            return False
+        for entree in dossier_courant.get("sujets") or []:
+            if not isinstance(entree, dict) or not entree.get("etabli"):
+                continue
+            for cle in ("ancres", "retenues"):
+                for item in entree.get(cle) or []:
+                    p_str = (item.get("chemin") or item.get("path")) if isinstance(item, dict) else item
+                    if not p_str:
+                        continue
+                    p_ancre = Path(str(p_str))
+                    if not p_ancre.is_file():
+                        continue
+                    try:
+                        with _PilImg.open(p_ancre) as _im:
+                            if max(_im.size) >= 64:
+                                return True
+                    except Exception:  # noqa: BLE001
+                        continue
+        return False
+
+    def _synthetiser_sujets_solo(essais_solo: int, mode_final: str) -> dict | None:
+        sujets_contrat = list(contrat.get("sujets") or [])
+        entrees_dossier = [e for e in (dossier.get("sujets") or []) if isinstance(e, dict)]
+        _trouver_entree = getattr(reference_identite, "_entree_du_dossier", None)
+        for idx_m in range(n_sujets):
+            if idx_m in decoupes_acceptees or idx_m >= len(sujets_contrat):
+                continue
+            sujet_m = sujets_contrat[idx_m]
+            entree_m = (
+                _trouver_entree(idx_m, sujet_m, entrees_dossier)
+                if callable(_trouver_entree)
+                else next((e for e in entrees_dossier if e.get("index") == idx_m), None)
+            )
+            if entree_m is None and sujet_m.get("nom"):
+                continue
+            sub_contrat = {**contrat, "sujets": [{**sujet_m}]}
+            sub_dossier = {**dossier, "sujets": ([{**entree_m, "index": 0}] if entree_m is not None else [])}
+            sub_consigne = reference_identite.prompt_reference_identite(
+                sub_contrat, sub_dossier, animation=animer, rest_pose_cues=REST_POSE_CUES, renforces=[0],
+            )
+            sub_corr: list[str] = []
+            nom_aff = str(sujet_m.get("nom") or f"sujet {idx_m + 1}")
+            for essai_s in range(1, essais_solo + 1):
+                pos_s = sub_consigne["positif"] + ("" if not sub_corr else ". CORRECTIONS: " + " ".join(sub_corr))
+                print(f"PROGRESS:reference:identité — synthèse dédiée de {nom_aff} ({essai_s}/{essais_solo})...", flush=True)
+                res_s = flux_reference_synth.synth(
+                    pos_s,
+                    f"{run_id}_identite_solo_{idx_m}_{essai_s}",
+                    output_dir=output_dir,
+                    steps=20,
+                    width=1024,
+                    height=1280,
+                    seed=1009 + 7919 * essai_s + 997 * idx_m,
+                    reference_images=sub_consigne["references"],
+                    reference_megapixels=1.0,
+                    negative_prompt=sub_consigne.get("negatif") or None,
+                )
+                if not res_s.get("ok"):
+                    verdicts.append({"essai": f"solo_{idx_m}_{essai_s}", "sujet": idx_m, "rendu": False, "erreur": res_s.get("error")})
+                    continue
+                img_s = res_s.get("reference_path") or str(output_dir / f"{run_id}_identite_solo_{idx_m}_{essai_s}_reference.png")
+                verd_s = juge_identite.juger_reference(img_s, sub_dossier, sub_contrat)
+                verdicts.append({"essai": f"solo_{idx_m}_{essai_s}", "sujet": idx_m, "image": img_s, **verd_s})
+                print(f"PROGRESS:reference:identité — juge solo ({nom_aff}) : {verd_s.get('verdict')}", flush=True)
+                if verd_s.get("verdict") == "accepte":
+                    s0 = (verd_s.get("sujets") or [{}])[0]
+                    src_dec = str(s0.get("decoupe") or img_s)
+                    if Path(src_dec).is_file():
+                        cible_s = output_dir / f"{run_id}_sujet_{idx_m}_accepte.png"
+                        shutil.copyfile(src_dec, str(cible_s))
+                        decoupes_acceptees[idx_m] = {
+                            "path": str(cible_s),
+                            "essai": f"solo_{idx_m}_{essai_s}",
+                            "nom": sujet_m.get("nom"),
+                        }
+                        break
+                sub_corr = [r for s in verd_s.get("sujets") or [] for r in s.get("raisons") or []][:4]
+
+        if len(decoupes_acceptees) == n_sujets and callable(_composeur_decoupes):
+            comp = _composeur_decoupes(
+                [decoupes_acceptees[i]["path"] for i in range(n_sujets)],
+                output_dir / f"{run_id}_reference.png",
+            )
+            if comp.get("ok") and comp.get("reference_path") and Path(comp["reference_path"]).is_file():
+                print("PROGRESS:reference:identité — référence multi-personnages composée depuis les sujets validés", flush=True)
+                _ATTRIBUTION_IDENTITE[run_id] = list(range(n_sujets))
+                verdicts.append({
+                    "essai": "composition_finale",
+                    "mode": mode_final,
+                    "verdict": "accepte",
+                    "image": comp["reference_path"],
+                    "sujets_retenus": decoupes_acceptees,
+                })
+                (journal / "identite_verdicts.json").write_text(json.dumps(verdicts, ensure_ascii=False, indent=2), encoding="utf-8")
+                audit.append({"stage": "reference_identite", "ok": True, "essais": len(verdicts), "mode": mode_final})
+                return {"ok": True, "front_ref": str(comp["reference_path"]), "attribution": _ATTRIBUTION_IDENTITE[run_id],
+                        "dossier": dossier, "planche_identite": str(planche_path) if planche_path.is_file() else None,
+                        "mode_reference": mode_final}
+        return None
+
+    _multi_toile_force = os.environ.get("AURORA_IDENTITE_MULTI_TOILE", "0") == "1"
+    _solo_first_env = os.environ.get("AURORA_IDENTITE_SOLO_FIRST")
+    _solo_first = (
+        n_sujets >= 2
+        and not architecture
+        and callable(_composeur_decoupes)
+        and not _multi_toile_force
+        and (_solo_first_env == "1" or (_solo_first_env != "0" and _ancres_reelles_suffisantes(dossier)))
+    )
+    if _solo_first:
+        _res_solo_first = _synthetiser_sujets_solo(essais, "flux_juge_solo_compose")
+        if _res_solo_first is not None:
+            return _res_solo_first
+    else:
+        for essai in range(1, essais + 1):
+            if renforces:
+                # Identité ou plan du corps refusé au rendu précédent : plus de pixels pour les sujets refusés
+                # (seconde ancre, références à 1 MP), jamais plus de texte (15/11/2026).
+                consigne = reference_identite.prompt_reference_identite(contrat, dossier, animation=animer,
+                                                                        rest_pose_cues=REST_POSE_CUES,
+                                                                        renforces=renforces)
+            positif = consigne["positif"] + ("" if not corrections else ". CORRECTIONS: " + " ".join(corrections))
+            print(f"PROGRESS:reference:identité — rendu conditionné par {len(consigne['references'])} image(s) réelle(s), "
+                  f"essai {essai}/{essais}...", flush=True)
+            # N sujets côte à côte, séparés par un écart net : une toile plus large qu'un portrait, pour que
+            # chaque sujet garde sa résolution et que la découpe multi-personnages les retrouve un par un.
+            _h_synth = 1280 if (n_sujets == 1 and not architecture) else 1024
+            res = flux_reference_synth.synth(positif, f"{run_id}_identite_{essai}", output_dir=output_dir, steps=20,
+                                             width=min(2048, 1024 + 512 * (n_sujets - 1)), height=_h_synth,
+                                             seed=1 + 7919 * essai, reference_images=consigne["references"],
+                                             reference_megapixels=1.0 if renforces else flux_reference_synth.REFERENCE_MEGAPIXELS,
+                                             negative_prompt=consigne.get("negatif") or None)
+            if not res.get("ok"):
+                verdicts.append({"essai": essai, "rendu": False, "erreur": res.get("error")})
+                continue
+            image = res.get("reference_path") or str(output_dir / f"{run_id}_identite_{essai}_reference.png")
+            verdict = juge_identite.juger_reference(image, dossier, contrat)
+            verdicts.append({"essai": essai, "image": image, **verdict})
+            print(f"PROGRESS:reference:identité — juge : {verdict.get('verdict')} "
+                  f"{'; '.join(r for s in verdict.get('sujets') or [] for r in s.get('raisons') or [])[:160]}", flush=True)
+            if verdict.get("verdict") == "accepte":
+                front = output_dir / f"{run_id}_reference.png"
+                shutil.copyfile(image, front)
+                _ATTRIBUTION_IDENTITE[run_id] = list((verdict.get("attribution") or {}).get("permutation") or [])
+                (journal / "identite_verdicts.json").write_text(json.dumps(verdicts, ensure_ascii=False, indent=2), encoding="utf-8")
+                audit.append({"stage": "reference_identite", "ok": True, "essais": essai, "mode": "flux_juge"})
+                return {"ok": True, "front_ref": str(front), "attribution": _ATTRIBUTION_IDENTITE[run_id],
+                        "dossier": dossier, "planche_identite": str(planche_path) if planche_path.is_file() else None,
+                        "mode_reference": "flux_juge"}
+            if n_sujets >= 2 and not architecture and callable(_composeur_decoupes):
+                _enregistrer_decoupes_acceptees(verdict, essai)
+                if len(decoupes_acceptees) == n_sujets:
+                    comp = _composeur_decoupes(
+                        [decoupes_acceptees[i]["path"] for i in range(n_sujets)],
+                        output_dir / f"{run_id}_reference.png",
+                    )
+                    if comp.get("ok") and comp.get("reference_path") and Path(comp["reference_path"]).is_file():
+                        print("PROGRESS:reference:identité — tous les sujets ont été validés individuellement, composition studio...", flush=True)
+                        _ATTRIBUTION_IDENTITE[run_id] = list(range(n_sujets))
+                        verdicts.append({
+                            "essai": essai,
+                            "mode": "flux_juge_cumule",
+                            "verdict": "accepte",
+                            "image": comp["reference_path"],
+                            "sujets_retenus": decoupes_acceptees,
+                        })
+                        (journal / "identite_verdicts.json").write_text(json.dumps(verdicts, ensure_ascii=False, indent=2), encoding="utf-8")
+                        audit.append({"stage": "reference_identite", "ok": True, "essais": essai, "mode": "flux_juge_cumule"})
+                        return {"ok": True, "front_ref": str(comp["reference_path"]), "attribution": _ATTRIBUTION_IDENTITE[run_id],
+                                "dossier": dossier, "planche_identite": str(planche_path) if planche_path.is_file() else None,
+                                "mode_reference": "flux_juge_cumule"}
+                # Dès qu'une partie des sujets est déjà validée à l'unanimité, ne plus rejouer ceux qui sont acquis :
+                # synthétiser uniquement le(s) sujet(s) manquant(s) en portrait solo dédié (2 ancres à 1 MP).
+                if 1 <= len(decoupes_acceptees) < n_sujets:
+                    break
+            corrections = [r for s in verdict.get("sujets") or [] for r in s.get("raisons") or []][:6]
+            renforces = sorted({
+                int(s["index"]) for s in verdict.get("sujets") or []
+                if ("identite" in (s.get("axes_refuses") or []) or "plan_du_corps" in (s.get("axes_refuses") or []))
+                and s.get("index") is not None
+            })
+
+        # Synthèse ciblée solo des sujets restants en mode multi-personnages (zéro perte des sujets déjà acceptés
+        # et zéro interférence inter-personnages pour les sujets restants).
+        if (n_sujets >= 2
+                and not architecture
+                and callable(_composeur_decoupes)
+                and len(decoupes_acceptees) < n_sujets):
+            _res_cumule = _synthetiser_sujets_solo(
+                max(1, min(essais, 2 if not decoupes_acceptees else essais)),
+                "flux_juge_cumule",
+            )
+            if _res_cumule is not None:
+                return _res_cumule
+
+    # Repli de sécurité sur l'asset vérifié de la planche d'identité (sans modifications d'apparence
+    # et uniquement si l'asset n'est pas un aplat 2D encré qui donnerait une carte plate en 3D).
+    if (callable(_extracteur_planche)
+            and not architecture
+            and not any(bool(s.get("modifications")) for s in (contrat.get("sujets") or []))
+            and os.environ.get("AURORA_IDENTITE_REPLI_PLANCHE", "1") != "0"):
+        repli = _extracteur_planche(
+            contrat, dossier, output_dir / f"{run_id}_reference.png",
+            animation=animer, forcer_repli=True,
+        )
+        autoriser_aplat = os.environ.get("AURORA_IDENTITE_AUTORISER_APLAT_2D", "0") == "1"
+        if (repli.get("ok")
+                and (not repli.get("aplat_2d_present") or autoriser_aplat)
+                and repli.get("reference_path")
+                and Path(repli["reference_path"]).is_file()):
+            print("PROGRESS:reference:identité — repli propre sur l'asset vérifié de la planche d'identité", flush=True)
+            _ATTRIBUTION_IDENTITE[run_id] = list(range(len(contrat.get("sujets") or [])))
+            verdicts.append({
+                "essai": essais + 1,
+                "mode": "repli_planche",
+                "verdict": "accepte",
+                "image": repli["reference_path"],
+                "assets_utilises": repli.get("assets_utilises", []),
+            })
             (journal / "identite_verdicts.json").write_text(json.dumps(verdicts, ensure_ascii=False, indent=2), encoding="utf-8")
-            audit.append({"stage": "reference_identite", "ok": True, "essais": essai})
-            return {"ok": True, "front_ref": str(front), "attribution": _ATTRIBUTION_IDENTITE[run_id]}
-        corrections = [r for s in verdict.get("sujets") or [] for r in s.get("raisons") or []][:6]
-        renforces = sorted({int(s["index"]) for s in verdict.get("sujets") or []
-                            if "identite" in (s.get("axes_refuses") or []) and s.get("index") is not None})
+            audit.append({
+                "stage": "reference_identite",
+                "ok": True,
+                "essais": essais,
+                "mode": "repli_planche",
+                "assets_utilises": repli.get("assets_utilises", []),
+            })
+            return {
+                "ok": True,
+                "front_ref": str(repli["reference_path"]),
+                "attribution": _ATTRIBUTION_IDENTITE[run_id],
+                "dossier": dossier,
+                "planche_identite": str(planche_path) if planche_path.is_file() else None,
+                "mode_reference": "repli_planche",
+            }
+        if repli.get("ok") and repli.get("aplat_2d_present") and not autoriser_aplat:
+            try:
+                Path(str(repli["reference_path"])).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
     (journal / "identite_verdicts.json").write_text(json.dumps(verdicts, ensure_ascii=False, indent=2), encoding="utf-8")
     audit.append({"stage": "reference_identite", "ok": False, "essais": essais})
     dernier = next((v for v in reversed(verdicts) if v.get("verdict")), {})
     return {"ok": False, "identite": str(journal / "identite.json"),
+            "planche_identite": str(planche_path) if planche_path.is_file() else None,
             "error": f"identité refusée après {essais} essai(s) : "
                      + ("; ".join(r for s in dernier.get("sujets") or [] for r in s.get("raisons") or []) or str(dernier.get("raison") or "rendu impossible"))[:300]}
+
+
+def _verifier_architecture(mesh: Path, run_root: Path, contrat: dict, dossier: dict | None) -> dict:
+    from monde.rendu import rendre_vues
+
+    rendus = rendre_vues(mesh, run_root / "apercus", prefixe="architecture",
+                         vues=("rasante", "aerienne_sud_est", "aerienne_nord_ouest"))
+    verification = {"rendus": rendus}
+    if not rendus["ok"]:
+        verification["error"] = "contrôle f3d architectural incomplet"
+    elif dossier and len(contrat.get("sujets") or []) == 1:
+        from juge_identite import juger_modele
+
+        verdict = juger_modele({0: [vue["png"] for vue in rendus["rendus"]]}, dossier, contrat)
+        verification["identite"] = verdict
+        if verdict.get("verdict") != "accepte":
+            raisons = [r for s in verdict.get("sujets") or [] for r in s.get("raisons") or []]
+            verification["error"] = "identité du modèle architectural : " + (
+                "; ".join(raisons) or str(verdict.get("raison") or verdict.get("verdict")))[:300]
+    journal = run_root / "journal" / "architecture.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps(verification, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": "error" not in verification, "journal": str(journal), "planche": rendus["planche"],
+            "error": verification.get("error")}
 
 
 _CORPS_PAR_GENRE = {"character", "creature", "humanoid", "quadruped"}
@@ -3642,8 +4261,25 @@ def _livrer_personnages(run_root: Path, places: list[dict], audit: list) -> list
         if ref.is_file():
             ref_cible = dossier / f"personnage_{int(p.get('index', len(livres))) + 1}_reference{ref.suffix}"
             _sh.copy2(ref, ref_cible)
+            try:
+                # Évite que livraison_organisee (`*_reference.png` -> `reference/face.png`) n'écrase
+                # la référence multi-personnages de la scène par la découpe du personnage 1.
+                if (
+                    ref.parent.resolve() == Path(run_root).resolve()
+                    and ref.name != f"{_run_id_de(run_root)}_reference.png"
+                ):
+                    ref.unlink(missing_ok=True)
+            except Exception:
+                pass
         entree = {"index": int(p.get("index", len(livres))), "glb": str(cible),
                   "reference": str(ref_cible) if ref_cible else None}
+        rig_src = Path(str(p.get("rigged_glb") or ""))
+        if rig_src.is_file():
+            dossier_mouv_p = Path(run_root) / "mouvement" / "personnages"
+            dossier_mouv_p.mkdir(parents=True, exist_ok=True)
+            rig_cible = dossier_mouv_p / f"personnage_{int(p.get('index', len(livres))) + 1}_rigge.glb"
+            _sh.copy2(rig_src, rig_cible)
+            entree["rigged_glb"] = str(rig_cible)
         attribution = _ATTRIBUTION_IDENTITE.get(_run_id_de(run_root)) or []
         if entree["index"] < len(attribution):
             entree["sujet"] = int(attribution[entree["index"]])      # attribué par le juge d'identité
@@ -3686,36 +4322,41 @@ def reference_selon_animation(lecture: dict | None, prompt: str, animation: str,
     return choix
 
 
-def run_pipeline(prompt: str, run_id: str, **options) -> dict:
+def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
     """Pipeline 3D complet. Le résultat garde la demande de l'utilisateur comme `prompt` ;
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
     result = _run_pipeline_core(prompt, run_id, **options)
     lecture = _LECTURES_DEMANDE.get(run_id) or {}
-    # ÉMISSIONS (15/11/2026, « un coup de parfum ») : la matière qu'un sujet émet (brume, fumée, vapeur,
-    # flamme, jet, gouttes) est posée, animée, sur le modèle livré — à côté de lui, jamais à sa place.
+    # Les matières sont composées sur le fichier final, après les transformations et l'articulation.
     try:
-        _contrat = options.get("contrat") if isinstance(options.get("contrat"), dict) else lecture
-        from monde.emissions_objet import ajouter as _ajouter_emissions, emissions_du_contrat
-        _emissions = emissions_du_contrat(_contrat)
-        _livraison = (result or {}).get("livraison") or {}
-        _modele = _livraison.get("modele_couleurs")
-        if _emissions and _modele and Path(_modele).is_file() and not (result or {}).get("is_scene"):
-            _sortie = Path(_modele).with_name("emission_couleurs.glb")
-            _racine_run = Path(_modele).parent.parent
-            # 16/11/2026 : la référence dit où est la bouche et où part la matière ; un gaz est simulé
-            # (Navier-Stokes) et vérifié par f3d (apercus/, journal/verifications/)
-            _em = _ajouter_emissions(_modele, _sortie, _emissions,
-                                     reference=_livraison.get("reference_face") or result.get("front_reference"),
-                                     dossier_apercus=_racine_run / "apercus",
-                                     dossier_verifications=_racine_run / "journal" / "verifications")
-            result.setdefault("audit_trail", []).append({"stage": "emissions", **{k: v for k, v in _em.items() if k != "glb"}})
-            if _em.get("ok"):
-                _livraison["emission_couleurs"] = str(_sortie)
-                result["livraison"] = _livraison
-                result["final_mesh"] = str(_sortie)
-    except Exception as _exc_em:  # noqa: BLE001 — le modèle reste livré ; l'émission manquée est dite
-        if isinstance(result, dict):
-            result.setdefault("audit_trail", []).append({"stage": "emissions", "ok": False, "error": repr(_exc_em)[:200]})
+        livraison = result.get("livraison") or {}
+        modele = livraison.get("modele_couleurs")
+        if modele and Path(modele).is_file() and not result.get("is_scene"):
+            from matiere_objet import composer, effets_du_contrat
+
+            contrat = options.get("contrat")
+            if not isinstance(contrat, dict) or contrat.get("source") != "llm":
+                contrat = lecture
+            effets = effets_du_contrat(contrat)
+            racine_run = Path(modele).parent.parent
+            if effets and defer_matter:
+                chemin = racine_run / "journal" / "contrat_matieres.json"
+                chemin.parent.mkdir(parents=True, exist_ok=True)
+                chemin.write_text(json.dumps(contrat, ensure_ascii=False), encoding="utf-8")
+                result["contrat_matieres"] = str(chemin)
+            elif effets:
+                source = Path(livraison.get("mouvement_couleurs") or result.get("rigged_mesh") or modele)
+                sortie = Path(modele).with_name("matieres_couleurs.glb")
+                rapport = composer(source, sortie, effets, racine=racine_run,
+                                   reference=livraison.get("reference_face") or result.get("front_reference"))
+                result.setdefault("audit_trail", []).append({"stage": "matieres", **rapport})
+                if rapport.get("glb"):
+                    livraison["matieres_couleurs"] = rapport["glb"]
+                    if rapport["effets"].get("emissions", {}).get("ok"):
+                        livraison["emission_couleurs"] = rapport["glb"]
+                    result["final_mesh"] = rapport["glb"]
+    except Exception as exc:  # noqa: BLE001 — le modèle reste disponible et l'effet manqué est rapporté
+        result.setdefault("audit_trail", []).append({"stage": "matieres", "ok": False, "error": str(exc)[:240]})
     demande = lecture.get("demande")
     if isinstance(result, dict) and lecture.get("source") == "llm" and demande and result.get("prompt") != demande:
         result["sujet_reference"] = result.get("prompt")
@@ -3771,6 +4412,8 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # à six stades d'ouverture, que la reconstruction recopiait (run du 13/11/2026). L'appelant
     # qui passe déjà `motion_prompt` a fait la séparation lui-même.
     _lecture = _LECTURES_DEMANDE.get(run_id)
+    if _lecture is None and isinstance(contrat, dict) and contrat.get("source") == "llm":
+        _lecture = _LECTURES_DEMANDE[run_id] = contrat
     if _lecture is None and not motion_prompt:
         try:
             from lecture_demande import lire_demande as _lire_demande
@@ -3830,6 +4473,22 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                   % len(_loaded), flush=True)
     except Exception:  # noqa: BLE001
         pass
+    _semantique_photo_0: dict[str, Any] | None = None
+    _req_imgs_init = [
+        str(_im_p).strip()
+        for _im_p in (images or [])
+        if str(_im_p).strip() and Path(str(_im_p).strip()).is_file()
+    ]
+    if _req_imgs_init and os.environ.get("AURORA_PHOTO_SEMANTIQUE", "1") == "1":
+        try:
+            from photo_rectifier import analyser_semantique_photo_3d as _anal_sem_p
+
+            _semantique_photo_0 = _anal_sem_p(_req_imgs_init[0], prompt=prompt, unload_vlm=True)
+            audit.append({"stage": "photo_semantic_analysis", "ok": True, **_semantique_photo_0})
+        except Exception as _sp_exc:  # noqa: BLE001
+            audit.append({"stage": "photo_semantic_analysis", "ok": False, "error": repr(_sp_exc)[:200]})
+
+    _style_prof = None
     try:
         from universal_style_engine import aligner_sur_cible as _aligner, classify_style as _classify_style
         _style_prof = _classify_style(prompt)
@@ -3837,17 +4496,89 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         _contrat_style = contrat if isinstance(contrat, dict) and contrat.get("source") == "llm" else (
             _lecture if isinstance(_lecture, dict) and _lecture.get("source") == "llm" else None)
         _style_prof = _aligner(_style_prof, ((_contrat_style or {}).get("style") or {}).get("cible"), prompt)
+        _explicit_style_words = bool(
+            re.search(
+                r"\b(r[eé]aliste|realistic|photoreal\w*|cartoon|anim[eé]|animatique|cel[- ]?shad|voxel|figurine|pixar|clay)\b",
+                prompt or "",
+                re.I,
+            )
+        )
+        if (
+            _semantique_photo_0
+            and not _style_prof.get("impose_par_la_demande")
+            and not _explicit_style_words
+            and _style_prof.get("style_id") == "realistic_pbr"
+            and not _style_prof.get("matched_tags")
+        ):
+            if _semantique_photo_0.get("cible_rendu") == "animatique":
+                _cible_photo = "cel_2d" if _semantique_photo_0.get("medium_origine") == "dessin_2d_plat" else "cgi_3d"
+                _style_prof = _aligner(_style_prof, _cible_photo, prompt)
+                _style_prof["3d_env"] = dict(_style_prof.get("3d_env") or {})
+                _style_prof["3d_env"]["AURORA_ROUGHNESS_FLOOR"] = "0.72"
+                _style_prof["3d_env"]["AURORA_3D_STYLE"] = "stylized 3D cartoon matte"
+                _style_prof["source_photo_cible"] = "animatique"
+            elif _semantique_photo_0.get("cible_rendu") == "realisme":
+                _style_prof["3d_env"] = dict(_style_prof.get("3d_env") or {})
+                _style_prof["3d_env"]["AURORA_3D_STYLE"] = "realistic_pbr"
+                _style_prof["source_photo_cible"] = "realisme"
         for _sk, _sv in (_style_prof.get("3d_env") or {}).items():
+            # Ne pas ré-imposer l'ancien remesh 512³ (REMESH=1 / REMESH_PROJECT=0.5) sur la géométrie native 1536³/1024³
+            if str(_sk) == "AURORA_TRELLIS2_REMESH" and str(_sv) == "1":
+                continue
+            if str(_sk) == "AURORA_TRELLIS2_REMESH_PROJECT" and str(_sv) == "0.5":
+                continue
             os.environ[str(_sk)] = str(_sv)
         os.environ["AURORA_3D_PROMPT"] = prompt
-        os.environ["AURORA_3D_STYLE"] = str(_style_prof.get("style_id") or "")
+        if not os.environ.get("AURORA_3D_STYLE") or not (_semantique_photo_0 and _style_prof.get("source_photo_cible")):
+            os.environ["AURORA_3D_STYLE"] = str(_style_prof.get("3d_env", {}).get("AURORA_3D_STYLE") or _style_prof.get("style_id") or "")
         audit.append({
             "stage": "style_classification",
             "ok": True,
             "style_id": _style_prof.get("style_id"),
             "label": _style_prof.get("label"),
             "impose_par_la_demande": _style_prof.get("impose_par_la_demande"),
+            "source_photo_cible": _style_prof.get("source_photo_cible"),
             "3d_env": _style_prof.get("3d_env"),
+        })
+    except Exception:  # noqa: BLE001
+        pass
+    _rectify_meta_0: dict[str, Any] | None = None
+    _framing_type, _is_real_human = resolve_photo_framing_and_identity(
+        _rectify_meta_0, _semantique_photo_0, prompt
+    )
+    if _framing_type:
+        os.environ["AURORA_FRAMING_TYPE"] = _framing_type
+    os.environ["AURORA_IS_REAL_HUMAN"] = "1" if _is_real_human else "0"
+    _strategy_plan = None
+    try:
+        from three_d_strategy_planner import plan_3d_strategy as _plan_3d_strategy
+        _contrat_plan = contrat if isinstance(contrat, dict) else (_lecture if isinstance(_lecture, dict) else None)
+        _strategy_plan = _plan_3d_strategy(
+            prompt,
+            _contrat_plan,
+            animation_mode=animation,
+            reference_images=images,
+            style_profile=_style_prof,
+        )
+        audit.append({
+            "stage": "strategy_plan",
+            "ok": True,
+            "entity_count": _strategy_plan.get("entity_count"),
+            "neural_count": _strategy_plan.get("neural_count"),
+            "solo_flux_conditioning": _strategy_plan.get("solo_flux_conditioning"),
+            "requires_volumization_2d": _strategy_plan.get("requires_volumization_2d"),
+            "relation_hint": _strategy_plan.get("relation_hint"),
+            "entities": [
+                {
+                    "id": _e.get("id"),
+                    "entity_type": _e.get("entity_type"),
+                    "engine": _e.get("engine"),
+                    "kinematic_role": _e.get("kinematic_role"),
+                    "procedural_kind": _e.get("procedural_kind"),
+                }
+                for _e in (_strategy_plan.get("entities") or [])
+            ],
+            "vram_schedule": _strategy_plan.get("vram_schedule"),
         })
     except Exception:  # noqa: BLE001
         pass
@@ -3903,8 +4634,17 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # moteur de scènes « monde » (programme typé → plan → disposition mesurée → géométrie paramétrique →
     # matériaux → glTF → rendus f3d → porte). Découpés en objets isolés, ils donnaient trois pièces-objets
     # posées en ligne, sans mur commun ni meuble. AURORA_MONDE=0 rend l'ancien chemin.
+    from lecture_demande import LIEUX_MONDE
     _lieu = ((_contrat or {}).get("lieu") or {}).get("type")
-    if _lieu and not _photos_utilisateur and os.environ.get("AURORA_MONDE", "1") != "0":
+    _architecture = _lieu == "architecture"
+    _dossier_identite = None
+    _anat_sujets: dict[int, dict] = {}
+    if _architecture:
+        if len((_contrat or {}).get("sujets") or []) == 1:
+            allow_scene = False
+        subject_kind_hint = "architecture"
+        audit.append({"stage": "perimetre_3d", "type": _lieu, "voie": "reconstruction"})
+    if _lieu in LIEUX_MONDE and not _photos_utilisateur and os.environ.get("AURORA_MONDE", "1") != "0":
         _racine_run = output_dir.parent if output_dir.name in {"models", "work"} and output_dir.parent.name == run_id else output_dir
         try:
             from monde.composer import composer_depuis_demande
@@ -3912,7 +4652,8 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             audit.append({"stage": "monde", "ok": False, "error": f"moteur de scènes absent : {_exc}"})
         else:
             print(f"PROGRESS:monde:lieu entier ({_lieu}) — programme de scène, plan, disposition, matériaux...", flush=True)
-            _monde = composer_depuis_demande(prompt, _racine_run, contrat=_contrat, audit=audit)
+            _monde = composer_depuis_demande(str(_contrat.get("demande") or prompt), _racine_run,
+                                            contrat=_contrat, audit=audit)
             # vue par défaut = la maquette (murs coupés, sans plafond) quand elle existe ; la visite à pied
             # se fait dans la scène complète (plafonds, portes sur leurs gonds), livrée à part
             _livraison = {k: v for k, v in {"scene_couleurs": _monde.get("glb_maquette") or _monde.get("glb"),
@@ -3932,6 +4673,10 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     "identite_non_etablie": bool(_ri.get("identite_non_etablie")),
                     "identite": _ri.get("identite"), "audit_trail": audit}
         images = [_ri["front_ref"]]
+        _dossier_identite = _ri.get("dossier")
+        _anat_sujets = dict(_ri.get("anatomie_par_sujet") or {})
+        if _anat_sujets:
+            _ANATOMIE_MULTIVUES_PAR_RUN[run_id] = _anat_sujets
         os.environ["AURORA_SYNTHETIC_REFERENCES"] = "::".join(
             [p for p in os.environ.get("AURORA_SYNTHETIC_REFERENCES", "").split("::") if p] + [_ri["front_ref"]])
         allow_scene = False
@@ -4019,6 +4764,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 kind = kind_refine["kind"]
         except Exception:  # noqa: BLE001
             kind_refine = None
+    if not subject_kind_hint and _semantique_photo_0 and kind in {"generic", "product", "object", ""}:
+        _nat_sem = str(_semantique_photo_0.get("nature_sujet") or "").strip().lower()
+        if _nat_sem in {"personne_reelle", "personnage_cartoon_2d", "personnage_3d_animatique"}:
+            kind = "character"
+        elif _nat_sem == "animal_creature":
+            kind = "creature"
+        elif _nat_sem == "objet":
+            kind = "object"
     audit.append({
         "stage": "extract_kind",
         "kind": extraction["kind"],
@@ -4069,10 +4822,18 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         # Probe the engine interpreter and its driver, not just imports in the
         # current (possibly ComfyUI) Python. A missing GPU must leave valid
         # procedural object routes usable.
-        _trellis_avail = trellis_is_available() if routing.get("pipeline") == "procedural" else False
+        _conception_explicite = bool(
+            (isinstance(_lecture, dict) and _lecture.get("conception") is True)
+            or (isinstance(contrat, dict) and contrat.get("conception") is True)
+        )
+        _trellis_avail = (
+            trellis_is_available()
+            if (routing.get("pipeline") == "procedural" and not _conception_explicite)
+            else False
+        )
         _should_procedural = (
             routing.get("pipeline") == "procedural"
-            and not _trellis_avail
+            and (not _trellis_avail or _conception_explicite)
             and _engine_choice == "auto"
             and not _character_request
             and routing.get("procedural_template") not in ("motherboard_layout",)
@@ -4384,6 +5145,18 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
 
     input_reference_result = None
     _user_extra_views: list = []
+    if len(_anat_sujets) == 1 and 0 in _anat_sujets and _anat_sujets[0].get("extra_views"):
+        for _slot_ev, _evp in enumerate(_anat_sujets[0]["extra_views"], start=2):
+            if _evp and Path(str(_evp)).is_file():
+                _dst_ev = output_dir / f"{run_id}_reference_v{_slot_ev}.png"
+                try:
+                    if Path(str(_evp)).resolve() != _dst_ev.resolve():
+                        shutil.copyfile(str(_evp), str(_dst_ev))
+                    _user_extra_views.append(str(_dst_ev))
+                except Exception:
+                    _user_extra_views.append(str(_evp))
+        if _user_extra_views:
+            os.environ["AURORA_TRELLIS2_MULTIVIEW"] = "1"
     requested_images = [str(img).strip() for img in (images or []) if str(img).strip()]
 
     # RECTIFICATION DE LA PHOTO REELLE. Une photo de telephone arrive
@@ -4396,7 +5169,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # et detoure en gardant les meches. Auto-adaptatif: une photo deja bien
     # exposee ressort inchangee (gain ~1.0). L'original de l'utilisateur n'est
     # jamais modifie — la version rectifiee vit dans le run.
-    if requested_images and os.environ.get("AURORA_RECTIFIER", "1") == "1":
+    if requested_images and _dossier_identite is None and os.environ.get("AURORA_RECTIFIER", "1") == "1":
         # LIBERER AVANT LE DETOURAGE, pas seulement avant TRELLIS.
         #
         # `_free_gpu_before_shape` n'etait appelee qu'a l'entree de la
@@ -4417,8 +5190,33 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             try:
                 from photo_rectifier import rectify_photo_for_3d as _rect
                 _dst = output_dir / ("%s_photo%d_rectifiee.png" % (run_id, _i))
-                _r = _rect(_src, str(_dst), log=lambda m: print(m, flush=True))
+                try:
+                    _r = _rect(
+                        _src,
+                        str(_dst),
+                        log=lambda m: print(m, flush=True),
+                        semantic=_semantique_photo_0 if _i == 0 else None,
+                        prompt=prompt,
+                    )
+                except TypeError:
+                    _r = _rect(_src, str(_dst), log=lambda m: print(m, flush=True))
                 _inst = _r.get("instances") if isinstance(_r, dict) else None
+                if _i == 0 and isinstance(_r, dict):
+                    _rectify_meta_0 = dict(_r)
+                    if isinstance(_r.get("semantique"), dict):
+                        _semantique_photo_0 = {**(_r.get("semantique") or {}), **(_semantique_photo_0 or {})}
+                    _framing_type, _is_real_human = resolve_photo_framing_and_identity(
+                        _rectify_meta_0, _semantique_photo_0, prompt
+                    )
+                    if _framing_type:
+                        os.environ["AURORA_FRAMING_TYPE"] = _framing_type
+                    os.environ["AURORA_IS_REAL_HUMAN"] = "1" if _is_real_human else "0"
+                    audit.append({
+                        "stage": "framing_and_identity_propagation",
+                        "ok": True,
+                        "framing_type": _framing_type,
+                        "is_real_human": _is_real_human,
+                    })
                 if _r.get("ok") and _inst:
                     from photo_rectifier import reference_trop_d_exemplaires as _trop
                     if _trop(_inst, _exemplaires_attendus):
@@ -4540,15 +5338,131 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         # directement a la photo fournie (_same_product) — si rien ne passe
         # ces deux portes, on retombe exactement sur le comportement precedent
         # (MV-Adapter invente les vues, ou mono-vue si un seul angle suffit).
-        if len(requested_images) == 1:
+        if len(requested_images) == 1 and _dossier_identite is None:
             multi_view = False
             _found_web_view = False
+            _anat_single_done = False
+            _mode_int_s = str((_semantique_photo_0 or {}).get("mode_intention") or "auto")
+            _med_orig_s = str((_semantique_photo_0 or {}).get("medium_origine") or "")
+            _restyle_demande_s = bool(
+                re.search(
+                    r"\b(cartoon|anime|manga|chibi|figurine|cel[- ]?shad|stylis[eé]|voxel|clay|pixar|peluche)\b",
+                    prompt or "",
+                    re.I,
+                )
+            ) or (_mode_int_s == "modification_ciblee" and bool((_semantique_photo_0 or {}).get("modifications_demandees")))
+            _skip_flux_human_or_bust = bool(
+                (_is_real_human or _framing_type in {"bust_portrait", "head_closeup"})
+                and _med_orig_s != "dessin_2d_plat"
+                and not _restyle_demande_s
+            )
+            _skip_flux_direct_photo = (
+                (_mode_int_s == "fidelite_stricte" and _med_orig_s in {"photo_reelle", "rendu_3d_animatique"})
+                or _skip_flux_human_or_bust
+            )
+            if _skip_flux_direct_photo:
+                _anat_single_done = True
+                audit.append({
+                    "stage": "anatomie_vues_3d",
+                    "ok": True,
+                    "single_image": True,
+                    "skipped_flux_strict_fidelity": True,
+                    "skipped_flux_human_or_bust": _skip_flux_human_or_bust,
+                    "framing_type": _framing_type,
+                    "is_real_human": _is_real_human,
+                    "medium_origine": _med_orig_s,
+                })
+            elif (
+                os.environ.get("AURORA_ANATOMIE_3D", "1").strip().lower() in ("1", "always")
+                and not any(k in (prompt or "").lower() for k in ("relief", "bas-relief", "plaque", "medaillon"))
+                and _doit_normaliser_anatomie_3d(
+                    [tagged_images["front"]],
+                    galbe_2d=(os.environ.get("AURORA_GALBE_2D", "0") == "1"),
+                )
+            ):
+                try:
+                    import anatomie_vues_3d as _av3d_s
+                    _anat_s = _av3d_s.analyser_anatomie_et_vue_sujet(
+                        [tagged_images["front"]],
+                        nom="",
+                        nature=prompt,
+                        work_dir=output_dir / "journal",
+                    )
+                    if _semantique_photo_0:
+                        if _semantique_photo_0.get("profil_facial_type") and not _anat_s.get("profil_facial_type"):
+                            _anat_s["profil_facial_type"] = _semantique_photo_0["profil_facial_type"]
+                        if _semantique_photo_0.get("attributs_verrouilles_en"):
+                            _anat_s["attributs_verrouilles_en"] = list(_semantique_photo_0["attributs_verrouilles_en"])
+                        if _semantique_photo_0.get("modifications_demandees"):
+                            _anat_s["modifications_demandees"] = _semantique_photo_0["modifications_demandees"]
+                    if _framing_type and not _anat_s.get("framing_type"):
+                        _anat_s["framing_type"] = _framing_type
+                    _anat_s["is_real_human"] = bool(_is_real_human)
+                    if _av3d_s.necessite_normalisation_3d(_anat_s):
+                        try:
+                            _f3d_s = _av3d_s.synthetiser_face_3d_canonique(
+                                [tagged_images["front"]],
+                                _anat_s,
+                                output_dir,
+                                f"{run_id}_anat",
+                                mode_intention=_mode_int_s,
+                                semantique=_semantique_photo_0,
+                            )
+                        except TypeError:
+                            _f3d_s = _av3d_s.synthetiser_face_3d_canonique(
+                                [tagged_images["front"]], _anat_s, output_dir, f"{run_id}_anat",
+                            )
+                        _f3d_spng = _f3d_s.get("face_3d_png")
+                        if _f3d_spng and Path(str(_f3d_spng)).is_file():
+                            _monoview_hero_skip = (
+                                os.environ.get("AURORA_TRELLIS2_MONOVIEW_HERO", "1") == "1"
+                                and (_engine_choice in {"auto", "trellis", "trellis2"})
+                                and trellis_is_available()
+                            )
+                            if _monoview_hero_skip:
+                                _evs_s = []
+                            else:
+                                _mv3d_s = _av3d_s.generer_multivues_anatomiques_3d(
+                                    str(_f3d_spng),
+                                    [tagged_images["front"]],
+                                    _anat_s,
+                                    output_dir,
+                                    f"{run_id}_anat",
+                                    face_y_range=tuple(_f3d_s["y_range"]) if _f3d_s.get("y_range") else None,
+                                )
+                                _evs_s = list(_mv3d_s.get("extra_views") or [])
+                            _anat_sujets = {
+                                0: {
+                                    "face_3d": str(_f3d_spng),
+                                    "extra_views": _evs_s,
+                                    "anatomie": _anat_s,
+                                }
+                            }
+                            _ANATOMIE_MULTIVUES_PAR_RUN[run_id] = _anat_sujets
+                            tagged_images["front"] = str(_f3d_spng)
+                            for _sl_s, _ev_s in enumerate(_evs_s, start=2):
+                                _dst_s = output_dir / f"{run_id}_reference_v{_sl_s}.png"
+                                if Path(str(_ev_s)).is_file():
+                                    shutil.copyfile(str(_ev_s), str(_dst_s))
+                                    _user_extra_views.append(str(_dst_s))
+                            if _user_extra_views:
+                                os.environ["AURORA_TRELLIS2_MULTIVIEW"] = "1"
+                            _anat_single_done = True
+                            audit.append({
+                                "stage": "anatomie_vues_3d",
+                                "ok": True,
+                                "single_image": True,
+                                "extra_views": len(_user_extra_views),
+                                "multiview_skipped_monoview_hero": bool(_monoview_hero_skip),
+                            })
+                except Exception as _as_exc:  # noqa: BLE001
+                    audit.append({"stage": "anatomie_vues_3d", "ok": False, "single_image": True, "error": repr(_as_exc)})
             try:
                 from faithful_scene_prompt import _detect_identity as _det_id_sv
                 _ident_sv = _det_id_sv(prompt)
             except Exception:  # noqa: BLE001
                 _ident_sv = None
-            if not _ident_sv:
+            if not _ident_sv and not _anat_single_done:
                 # LE TEXTE SEUL RATE LES NOMS COURTS/AMBIGUS: "Happy" lu isole
                 # du prompt passe pour l'adjectif, jamais pour le chat de
                 # Fairy Tail — mesure sur ce sujet precis (aucune recherche
@@ -4600,7 +5514,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         for view, src in tagged_images.items():
             if view in view_targets:
                 target = view_targets[view]
-                if force or not target.is_file():
+                _same_file = False
+                try:
+                    _same_file = Path(str(src)).resolve() == target.resolve()
+                except Exception:
+                    _same_file = False
+                if _same_file and target.is_file():
+                    staged = {"ok": True, "source": src, "path": str(target), "size_bytes": target.stat().st_size, "skipped": True}
+                elif force or not target.is_file():
                     staged = _stage_reference_image(src, target)
                 else:
                     staged = {"ok": True, "source": src, "path": str(target), "size_bytes": target.stat().st_size, "skipped": True}
@@ -4689,6 +5610,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             objet_isole=not allow_scene,
             subject_kind=subject_kind_hint or kind,
             corps_articule=_corps_articule,
+            framing_type=_framing_type,
         )
         if flux_prompt != prompt:
             faithful_analysis = None
@@ -4888,7 +5810,8 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 _fp_base = enhance_flux_prompt(
                     prompt, motion_prompt=motion_prompt,
                     objet_isole=not allow_scene,
-                    subject_kind=subject_kind_hint or kind)
+                    subject_kind=subject_kind_hint or kind,
+                    framing_type=_framing_type)
             _fpc = ("%s. %s. EXACTEMENT le sujet demande." % (_fp_base, _fb)
                     if _fb else _fp_base)
             _resc = synth(_fpc, run_id, output_dir=output_dir,
@@ -5160,21 +6083,6 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             except Exception as e:
                 audit.append({"stage": "hunyuanworld", "ok": False, "error": str(e)})
 
-        if not _shape_ok and _primary_engine == "hunyuanworld":
-            print("PROGRESS:shape:Atlas sculpte le monde en Splats (HunyuanWorld)...", flush=True)
-            _free_gpu_before_shape(audit)
-            _hw_wrapper = str(REPO_ROOT / "application" / "python-services" / "run_monobloc_world.py")
-            _hw_out = str(mesh_path).replace(".glb", ".ply")
-            _hw_cmd = [sys.executable, _hw_wrapper, "--input", str(front_ref), "--output", _hw_out]
-            try:
-                subprocess.run(_hw_cmd, check=True)
-                if Path(_hw_out).is_file():
-                    _shape_ok = True
-                    mesh_path = Path(_hw_out)
-                    audit.append({"stage": "hunyuanworld", "ok": True, "mesh_path": str(mesh_path)})
-            except Exception as e:
-                audit.append({"stage": "hunyuanworld", "ok": False, "error": str(e)})
-
         if not _shape_ok and _primary_engine == "hunyuan3d":
             _hy = _run_hunyuan3d_engine(front_ref, mesh_path, prompt, audit)
             if _hy.get("ok") and mesh_path.is_file() and mesh_path.stat().st_size > 1000:
@@ -5198,7 +6106,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 if _trellis_available:
                     _flat_art = False
                     _mv_on = (os.environ.get("AURORA_MVADAPTER_MV", "1") == "1"
-                              and multi_view is not False and not _user_extra_views)
+                              and multi_view is not False and not _user_extra_views and not _anat_sujets)
                     if _mv_on and front_ref.is_file():
                         try:
                             from vlm_judge import ask_vlm as _avlm
@@ -5225,6 +6133,17 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 # Des FAITS mesures decident de la route — plus jamais une
                 # derivation condamnee d'avance.
                 _upright_angle = 0.0
+                if _mv_on and _framing_type in {"bust_portrait", "head_closeup"} and not _flat_art:
+                    _mv_on = False
+                    audit.append({
+                        "stage": "arbre_decision_framing",
+                        "mv_on": False,
+                        "framing_type": _framing_type,
+                        "is_real_human": _is_real_human,
+                    })
+                    print("PROGRESS:reference:cadrage %s -> MONO-VUE "
+                          "(respect strict du cadrage portrait/buste sans inventer de jambes)"
+                          % _framing_type, flush=True)
                 if _mv_on and front_ref.is_file():
                     try:
                         from pose_analyse import analyser as _pan
@@ -5237,20 +6156,25 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                                       "-> MONO-VUE (deriver inventerait le hors-champ)",
                                       flush=True)
                             elif _pa.get("portrait_serre_indice") and not _flat_art:
-                                try:
-                                    from vlm_judge import ask_vlm as _pvlm
-                                    _pf = _pvlm([str(front_ref)],
-                                                "Est-ce un PORTRAIT SERRE (tete/buste "
-                                                "occupant l'essentiel du cadre) ? JSON: "
-                                                "{\"portrait_serre\": true|false}",
-                                                schema_hint='{"portrait_serre": true|false}')
-                                    if isinstance(_pf, dict) and _pf.get("portrait_serre") is True:
-                                        _mv_on = False
-                                        print("PROGRESS:reference:portrait serre -> "
-                                              "MONO-VUE (la derivation plein-pied "
-                                              "detruirait le visage)", flush=True)
-                                except Exception:  # noqa: BLE001
-                                    pass
+                                if _is_real_human:
+                                    _mv_on = False
+                                    print("PROGRESS:reference:portrait humain serre -> "
+                                          "MONO-VUE (identite faciale preservee)", flush=True)
+                                else:
+                                    try:
+                                        from vlm_judge import ask_vlm as _pvlm
+                                        _pf = _pvlm([str(front_ref)],
+                                                    "Est-ce un PORTRAIT SERRE (tete/buste "
+                                                    "occupant l'essentiel du cadre) ? JSON: "
+                                                    "{\"portrait_serre\": true|false}",
+                                                    schema_hint='{"portrait_serre": true|false}')
+                                        if isinstance(_pf, dict) and _pf.get("portrait_serre") is True:
+                                            _mv_on = False
+                                            print("PROGRESS:reference:portrait serre -> "
+                                                  "MONO-VUE (la derivation plein-pied "
+                                                  "detruirait le visage)", flush=True)
+                                    except Exception:  # noqa: BLE001
+                                        pass
                             _kind_redressable = (subject_kind_hint or kind or "").lower() in (
                                 "character", "creature", "personnage", "body_part")
                             if not _kind_redressable and not _pa.get("pose_canonique"):
@@ -5606,6 +6530,9 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 _tr_env.setdefault("CUDA_HOME", "/usr/local/cuda-12.8")
                 _tr_env["PATH"] = "/usr/local/cuda-12.8/bin" + os.pathsep + _tr_env.get("PATH", "")
                 _tr_env.setdefault("ATTN_BACKEND", "xformers")
+                if _framing_type:
+                    _tr_env["AURORA_FRAMING_TYPE"] = _framing_type
+                _tr_env["AURORA_IS_REAL_HUMAN"] = "1" if _is_real_human else "0"
                 _tr = {}
                 try:
                     _free_req = urllib.request.Request(
@@ -5720,7 +6647,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     except Exception:  # noqa: BLE001
                         pass
                     _tr_src = front_ref_derivation if _upright_angle else front_ref
-                    if _flat_art:
+                    if _flat_art and not _anat_sujets and not _user_extra_views:
                         try:
                             import shutil as _shv
                             _stem0 = str(output_dir / ("%s_reference" % run_id))
@@ -5760,15 +6687,36 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                         }
                         for _ci in _multi_chars:
                             _c_idx = _ci["index"] + 1
-                            if os.path.isfile(_ci["glb_path"]) and os.path.getsize(_ci["glb_path"]) > 100_000:
+                            if not force and os.path.isfile(_ci["glb_path"]) and os.path.getsize(_ci["glb_path"]) > 100_000:
                                 print(f"PROGRESS:shape:personnage {_c_idx}/{len(_multi_chars)} deja present — reutilisation...", flush=True)
                                 _ctr = {"ok": True, "peak_vram_gb": 0.0}
                                 continue
                             print(f"PROGRESS:shape:reconstruction 3D du personnage {_c_idx}/{len(_multi_chars)}...", flush=True)
+                            _anat_i = (_anat_sujets or {}).get(_ci["index"]) or {}
+                            _c_face = str(_anat_i.get("face_3d") or "")
+                            if _c_face and os.path.isfile(_c_face):
+                                try:
+                                    shutil.copyfile(_c_face, _ci["ref_path"])
+                                except Exception:
+                                    pass
+                            _c_extras = [
+                                str(_ev)
+                                for _ev in (_anat_i.get("extra_views") or [])
+                                if _ev and os.path.isfile(str(_ev))
+                            ]
                             _c_cmd = [trellis_python(), _wrapper, str(_ci["ref_path"]), str(_ci["glb_path"])]
+                            if _c_extras:
+                                _c_cmd += ["--extra-views"] + _c_extras
+                            _is_cartoon_ci = bool((_anat_i.get("anatomie") or {}).get("est_cartoon_2d_plat"))
+                            _ci_env = {
+                                **_mc_env,
+                                **({"AURORA_TRELLIS2_MULTIVIEW": "1"} if _c_extras else {}),
+                                **({"AURORA_TRELLIS2_MONOVIEW_HERO": "1"} if (_c_face and os.path.isfile(_c_face)) else {}),
+                                **({"AURORA_3D_STYLE": "stylized 3D cartoon matte"} if (_is_cartoon_ci and not _mc_env.get("AURORA_3D_STYLE")) else {}),
+                            }
                             _cp = run_neural_process(
                                 _c_cmd,
-                                env=_mc_env,
+                                env=_ci_env,
                                 timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")),
                             )
                             _ctr = {}
@@ -5787,7 +6735,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                                     Path(_ci["glb_path"]).unlink(missing_ok=True)
                                     _cp2 = run_neural_process(
                                         _c_cmd + ["--seed", "1014"],
-                                        env=_tr_env,
+                                        env=_ci_env,
                                         timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")),
                                     )
                                     for _cline2 in reversed((_cp2.stdout or "").splitlines()):
@@ -5798,20 +6746,108 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                                 pass
                             _peak_vram = max(_peak_vram, float(_ctr.get("peak_vram_gb") or 0.0))
                         if _mc_ok:
-                            _mres = _mcg(_multi_chars, str(mesh_path))
+                            _any_cartoon_anat = any(
+                                bool(((_anat_sujets or {}).get(_ak) or {}).get("anatomie", {}).get("est_cartoon_2d_plat"))
+                                for _ak in (_anat_sujets or {})
+                            )
+                            _prev_pctx = os.environ.get("AURORA_PROMPT_CONTEXT")
+                            if _any_cartoon_anat:
+                                os.environ["AURORA_PROMPT_CONTEXT"] = f"{prompt} stylized 3D cartoon matte".strip()
+                            try:
+                                if os.environ.get("AURORA_MC_LOSSLESS_COMPOSE", "1") == "1":
+                                    import trimesh as _tm_mc
+                                    import three_d_strategy_planner as _tdsp_mc
+                                    _entities_mc = []
+                                    _placed_infos_mc = []
+                                    _total_faces_mc = 0
+                                    _total_verts_mc = 0
+                                    _prev_right_x = None
+                                    for _p_i, _ci_p in enumerate(_multi_chars):
+                                        _sc_p = _tm_mc.load(str(_ci_p["glb_path"]), force="mesh", process=False)
+                                        _gm_p = list(_sc_p.geometry.values())[0] if isinstance(_sc_p, _tm_mc.Scene) else _sc_p
+                                        _total_faces_mc += int(len(_gm_p.faces))
+                                        _total_verts_mc += int(len(_gm_p.vertices))
+                                        _b_p = _gm_p.bounds
+                                        _h_cur = max(float(_b_p[1, 1] - _b_p[0, 1]), 1e-6)
+                                        _s_p = float(_ci_p.get("h_rel", 1.0)) / _h_cur
+                                        _cx_p = 0.5 * float(_b_p[0, 0] + _b_p[1, 0]) * _s_p
+                                        _cz_p = 0.5 * float(_b_p[0, 2] + _b_p[1, 2]) * _s_p
+                                        _half_w = 0.5 * float(_b_p[1, 0] - _b_p[0, 0]) * _s_p
+                                        _tx_target = float(_ci_p.get("x_center_rel", (_p_i - 0.5) * 0.7))
+                                        if _prev_right_x is not None and (_tx_target - _half_w) < (_prev_right_x + 0.08):
+                                            _tx_target = _prev_right_x + 0.08 + _half_w
+                                        _prev_right_x = _tx_target + _half_w
+                                        _tx_p = _tx_target - _cx_p
+                                        _ty_p = float(_ci_p.get("y_min_rel", 0.0)) - float(_b_p[0, 1]) * _s_p
+                                        _tz_p = -_cz_p
+                                        _entities_mc.append({
+                                            "id": f"Personnage_{_p_i + 1}",
+                                            "glb_path": str(_ci_p["glb_path"]),
+                                            "translation": [_tx_p, _ty_p, _tz_p],
+                                            "scale": [_s_p, _s_p, _s_p],
+                                        })
+                                        _cible_p = Path(str(mesh_path)).with_name(f"{Path(str(mesh_path)).stem}_personnage_{_ci_p['index'] + 1}.glb")
+                                        shutil.copy2(str(_ci_p["glb_path"]), str(_cible_p))
+                                        _ref_cible_p = None
+                                        if _ci_p.get("ref_path") and os.path.isfile(str(_ci_p["ref_path"])):
+                                            _rp_src = Path(str(_ci_p["ref_path"]))
+                                            _ref_cible_p = Path(str(mesh_path)).with_name(
+                                                f"{Path(str(mesh_path)).stem}_personnage_{_ci_p['index'] + 1}_reference{_rp_src.suffix}"
+                                            )
+                                            shutil.copy2(str(_rp_src), str(_ref_cible_p))
+                                        _placed_infos_mc.append({
+                                            "index": int(_ci_p["index"]),
+                                            "glb": str(_cible_p),
+                                            "reference": str(_ref_cible_p) if _ref_cible_p else None,
+                                            "scale": _s_p,
+                                            "translation": [_tx_p, _ty_p, _tz_p],
+                                        })
+                                    _comp_mc = _tdsp_mc.compose_multi_entity_gltf_scene(_entities_mc, str(mesh_path))
+                                    _mres = {
+                                        "ok": bool(_comp_mc.get("ok")),
+                                        "faces": _total_faces_mc,
+                                        "verts": _total_verts_mc,
+                                        "characters": len(_multi_chars),
+                                        "quality": "1024_cascade_multi_entity_lossless",
+                                        "personnages": _placed_infos_mc,
+                                    }
+                                else:
+                                    _mres = _mcg(_multi_chars, str(mesh_path))
+                            finally:
+                                if _any_cartoon_anat:
+                                    if _prev_pctx is None:
+                                        os.environ.pop("AURORA_PROMPT_CONTEXT", None)
+                                    else:
+                                        os.environ["AURORA_PROMPT_CONTEXT"] = _prev_pctx
                             # chaque personnage, à sa place dans la scène, pour l'animer seul ensuite
                             _PERSONNAGES_PLACES[run_id] = [p for p in (_mres.get("personnages") or []) if p.get("glb")]
                             if _mres.get("ok") and mesh_path.is_file():
                                 _tr = {**_mres, "peak_vram_gb": _peak_vram}
                                 audit.append({"stage": "multi_character_trellis", "ok": True, **_tr})
                     if not _tr.get("ok"):
+                        _single_anat = (_anat_sujets or {}).get(0) or {}
+                        _single_face = str(_single_anat.get("face_3d") or "")
+                        if _single_face and os.path.isfile(_single_face) and not _upright_angle:
+                            _tr_src = Path(_single_face)
                         _tr_cmd = [trellis_python(), _wrapper, str(_tr_src), str(mesh_path)]
-                        _stem = str(front_ref)
-                        _stem = _stem[:-4] if _stem.lower().endswith(".png") else _stem
-                        for _vi in (2, 3, 4):
-                            _vp = f"{_stem}_v{_vi}.png"
-                            if os.path.isfile(_vp):
-                                _tr_cmd.append(_vp)
+                        _extra_liste = []
+                        if _user_extra_views:
+                            _extra_liste = [str(_ev) for _ev in _user_extra_views if _ev and os.path.isfile(str(_ev))]
+                        else:
+                            _stem = str(front_ref)
+                            _stem = _stem[:-4] if _stem.lower().endswith(".png") else _stem
+                            for _vi in (2, 3, 4):
+                                _vp = f"{_stem}_v{_vi}.png"
+                                if os.path.isfile(_vp):
+                                    _extra_liste.append(_vp)
+                        if _extra_liste:
+                            _tr_cmd += ["--extra-views"] + _extra_liste
+                        _is_cartoon_single = bool((_single_anat.get("anatomie") or {}).get("est_cartoon_2d_plat"))
+                        _single_tr_env = {
+                            **_tr_env,
+                            **({"AURORA_TRELLIS2_MONOVIEW_HERO": "1"} if (_single_face and os.path.isfile(_single_face)) else {}),
+                            **({"AURORA_3D_STYLE": "stylized 3D cartoon matte"} if (_is_cartoon_single and not _is_real_human and not _tr_env.get("AURORA_3D_STYLE")) else {}),
+                        }
                         # UN NOUVEL ESSAI EST UN NOUVEAU TIRAGE (15/11/2026). Après un refus de la porte,
                         # la même image repartait avec la même graine : 481 944 puis 482 040 faces, le même
                         # défaut, refusé deux fois. La graine suit le numéro d'essai.
@@ -5819,7 +6855,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                         if _tirage > 1:
                             _tr_cmd += ["--seed", str(1 + 7919 * (_tirage - 1))]
                         _p = run_neural_process(_tr_cmd,
-                                               env=_tr_env, timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")))
+                                               env=_single_tr_env, timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")))
                         for _line in reversed((_p.stdout or "").splitlines()):
                             if _line.startswith("AURORA_TRELLIS_RESULT:"):
                                 _tr = json.loads(_line[len("AURORA_TRELLIS_RESULT:"):]); break
@@ -5832,11 +6868,17 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 # Verdict chiffre (PCA + epaisseur + dos plat); masque =>
                 # re-essai pilote: seed variee, puis bascule mono<->multi.
                 # Un relief/bas-relief DEMANDE (mots du prompt) est exempte.
+                # Exemption anti-masque : uniquement si l'utilisateur demande explicitement un objet plat
+                # (bas-relief, plaque, médaillon, ou masque seul — JAMAIS une personne/buste portant un masque !).
+                _p_low_pam = (prompt or "").lower()
+                _pam_objet_plat = any(k in _p_low_pam for k in ("relief", "bas-relief", "plaque", "medaillon")) or (
+                    "masque" in _p_low_pam
+                    and not _is_real_human
+                    and not any(k in _p_low_pam for k in ("personne", "femme", "homme", "buste", "personnage", "visage", "portrait", "cosplay", "portant", "avec le masque", "avec un masque"))
+                )
                 if (_tr.get("ok") and mesh_path.is_file()
                         and os.environ.get("AURORA_ANTI_MASQUE", "1") == "1"
-                        and not any(k in (prompt or "").lower()
-                                    for k in ("relief", "bas-relief", "masque",
-                                              "plaque", "medaillon"))):
+                        and not _pam_objet_plat):
                     try:
                         from porte_anti_masque import mesurer as _pam
                         _verdict_pam = _pam(str(mesh_path))
@@ -5953,14 +6995,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                         print("PROGRESS:qualite:mesh + texture natifs conserves integralement (aucune etape destructrice)", flush=True)
                     _k_fid = (subject_kind_hint or kind or "").lower()
                     _fid_character = _k_fid in ("character", "humanoid", "creature", "quadruped")
-                    if _fid_character and not _use_researched:
+                    if (_fid_character and not _use_researched) or bool(_anat_sujets) or len(_multi_chars) >= 2:
                         audit.append({"stage": "texture_fidelity", "skipped": True,
-                                      "reason": "personnage: texture TRELLIS.2 native conservee (protection visage/yeux)"})
+                                      "reason": "personnage/anatomie_vues_3d: texture 360 TRELLIS.2 conservee (evite ecrasement par vue 22 deg ou planche)"})
                     _needs_reference_color = not _a_de_la_couleur(str(mesh_path)) or not _a_une_texture_image(str(mesh_path))
                     if (os.environ.get("AURORA_TEXTURE_FIDELITY", "1") == "1"
                             and front_ref.is_file()
                             and (not _keep_native or _needs_reference_color)
-                            and (not (_fid_character and not _use_researched) or _needs_reference_color)
+                            and (not ((_fid_character and not _use_researched) or bool(_anat_sujets) or len(_multi_chars) >= 2) or _needs_reference_color)
                             and (_use_researched or not multi_view or _needs_reference_color)):
                         try:
                             print("PROGRESS:texture_fidelity:projection de la photo de reference sur la face avant...", flush=True)
@@ -6512,6 +7554,8 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         except Exception:  # noqa: BLE001
             pass
     rigged_mesh = None
+    _rig_only_applied = False
+    _rig_only_report: dict | None = None
     if motion_prompt:
         motion_res = run_motion_bake(
             Path(final_mesh_path), motion_prompt, run_id, output_dir,
@@ -6540,12 +7584,70 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                                       "direction": [0.0, -1.0]}
                         print(f"PROGRESS:matieres:ecoulement continu embarque dans le GLB "
                               f"(zone {_z.get('zone_id')}, vitesse {_fspec.get('vitesse', 1.0)})", flush=True)
+    elif _motion_locale and str(animation or "").strip().lower() == "on":
+        try:
+            from universal_gltf_rigger import (
+                detect_rig_only_request,
+                rig_glb_universally,
+                rig_multi_character_glbs,
+            )
+            _rig_det = detect_rig_only_request(
+                prompt,
+                animation_flag=animation,
+                motion_prompt=motion_prompt,
+                request_reading=_LECTURES_DEMANDE.get(run_id) or _contrat,
+            )
+            if _rig_det.get("rig_only"):
+                _rig_out = output_dir / f"{run_id}_rigged.glb"
+                _contrat_r = _LECTURES_DEMANDE.get(run_id) or _contrat or {}
+                _natures_r = [
+                    str(s.get("nature_en") or s.get("nature") or "").strip()
+                    for s in (_contrat_r.get("sujets") or [])
+                    if isinstance(s, dict) and str(s.get("nature_en") or s.get("nature") or "").strip()
+                ]
+                _rig_prompt_ctx = f"{prompt} ({', '.join(_natures_r)})" if _natures_r else prompt
+                _rig_sk = subject_kind_hint or (kind if kind and kind != "generic" else "auto")
+                _places_rig = _PERSONNAGES_PLACES.get(run_id) or []
+                print("PROGRESS:rig:Animation activée sans mouvement — rigging squelettique universel glTF 2.0...", flush=True)
+                if len(_places_rig) >= 2 and all(Path(str(p.get("glb") or "")).is_file() for p in _places_rig):
+                    _rig_res = rig_multi_character_glbs(
+                        _places_rig,
+                        _rig_out,
+                        sujets_contrat=list(_contrat_r.get("sujets") or []),
+                        attribution=list(_ATTRIBUTION_IDENTITE.get(run_id) or []),
+                        prompt_fallback=_rig_prompt_ctx,
+                        subject_kind=_rig_sk,
+                        rig_only=True,
+                        reference_static_glb=final_mesh_path,
+                    )
+                    if _rig_res.get("ok"):
+                        for _pr in _rig_res.get("personnages_rigges") or []:
+                            _idx_pr = int(_pr.get("index", -1))
+                            if 0 <= _idx_pr < len(_places_rig):
+                                _places_rig[_idx_pr]["rigged_glb"] = _pr.get("rigged_glb")
+                else:
+                    _rig_res = rig_glb_universally(
+                        final_mesh_path,
+                        _rig_out,
+                        prompt=_rig_prompt_ctx,
+                        subject_kind=_rig_sk,
+                        rig_only=True,
+                        reference_static_glb=final_mesh_path,
+                    )
+                audit.append({"stage": "universal_rig_only", **_rig_res})
+                if _rig_res.get("ok") and _rig_out.is_file():
+                    rigged_mesh = str(_rig_out)
+                    _rig_only_applied = True
+                    _rig_only_report = _rig_res
+                    print(f"PROGRESS:rig:{_rig_res.get('user_message_fr', 'Modèle bien riggé.')}", flush=True)
+        except Exception as _ure:  # noqa: BLE001
+            audit.append({"stage": "universal_rig_only", "ok": False, "error": repr(_ure)})
 
     # MOUVEMENT EN ARGILE. Pendant anime du {run}_GEOMETRIE.png statique:
     # les couleurs masquent les defauts de deformation (dechirures, plis,
     # glissements de pieds); la planche argile les montre. Produit pour CHAQUE
     # generation animee, par le meme chemin UI/CLI. AURORA_MOTION_CLAY=0 coupe.
-    if rigged_mesh and os.environ.get("AURORA_MOTION_CLAY", "1") == "1":
+    if rigged_mesh and not _rig_only_applied and os.environ.get("AURORA_MOTION_CLAY", "1") == "1":
         try:
             import motion_clay_render as _mcr
             _clay = _mcr.render(str(rigged_mesh),
@@ -6705,7 +7807,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # detecteur les donne sur la reference ET sur un rendu ortho du mesh), puis par
     # flot optique. Mesure dans le vrai viewer: nettete du visage +90%/+60%/+125%.
     # No-op silencieux si aucun visage n'est detecte (objet, animal, vehicule...).
-    if os.environ.get("AURORA_FACE_REFINE") == "1" and not _texture_du_service:
+    if os.environ.get("AURORA_FACE_REFINE") == "1":
         try:
             _fr_script = str(REPO_ROOT / "application" / "python-services" / "face_refine.py")
             _fr_out = str(output_dir / f"{run_id}_face.glb")
@@ -6789,13 +7891,21 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             resolve_pbr_optical_profile as _resolve_pbr_prof,
             transfer_pbr_from_source_glb as _transfer_pbr_final,
         )
-        _pbr_prof_final = _resolve_pbr_prof(prompt)
+        _style_ctx_pbr = os.environ.get("AURORA_PROMPT_CONTEXT") or os.environ.get("AURORA_3D_STYLE") or ""
+        _pbr_prompt_eff = f"{prompt} {_style_ctx_pbr}".strip() if _style_ctx_pbr else prompt
+        _pbr_prof_final = _resolve_pbr_prof(_pbr_prompt_eff)
+        _env_rf = os.environ.get("AURORA_ROUGHNESS_FLOOR")
+        if _env_rf:
+            try:
+                _pbr_prof_final["roughness_floor"] = max(float(_pbr_prof_final.get("roughness_floor", 0.0)), float(_env_rf))
+            except ValueError:
+                pass
         if Path(str(mesh_path)).is_file() and Path(str(final_delivery_mesh)).is_file():
             if Path(str(mesh_path)).resolve() != Path(str(final_delivery_mesh)).resolve():
-                _transfer_pbr_final(str(mesh_path), str(final_delivery_mesh), prompt_context=prompt)
+                _transfer_pbr_final(str(mesh_path), str(final_delivery_mesh), prompt_context=_pbr_prompt_eff)
             _inject_pbr_ext(str(final_delivery_mesh), _pbr_prof_final)
         if rigged_mesh and Path(str(rigged_mesh)).is_file() and Path(str(final_delivery_mesh)).is_file():
-            _transfer_pbr_final(str(final_delivery_mesh), str(rigged_mesh), prompt_context=prompt)
+            _transfer_pbr_final(str(final_delivery_mesh), str(rigged_mesh), prompt_context=_pbr_prompt_eff)
             _inject_pbr_ext(str(rigged_mesh), _pbr_prof_final)
     except Exception:  # noqa: BLE001
         pass
@@ -6832,12 +7942,13 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             retry_prompt = prompt.rstrip(",. ") + ", " + suggestion
             audit.append({"stage": "vlm_critic_retry", "ok": True,
                           "retry_prompt": retry_prompt[:500]})
-            retry = run_pipeline(
+            retry = _run_pipeline_core(
                 retry_prompt, run_id,
                 output_dir=output_dir, multi_view=multi_view,
                 motion_prompt=motion_prompt, force=True,
                 images=images, purpose=purpose,
-                subject_kind_hint=subject_kind_hint, animation=animation, _vlm_retry=True,
+                subject_kind_hint=subject_kind_hint, animation=animation, contrat=contrat,
+                engine=engine, allow_scene=allow_scene, _vlm_retry=True,
             )
             retry["audit_trail"] = audit + (retry.get("audit_trail") or [])
             retry["vlm_retry"] = True
@@ -6875,7 +7986,9 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # reellement decrit) — jamais sur une derive par copie du prompt.
     final_acceptance = run_final_acceptance(
         final_delivery_mesh, prompt, kind,
-        motion_prompt if not _motion_derive or rigged_mesh else None)
+        motion_prompt if not _motion_derive or rigged_mesh else None,
+        rig_only=True if _rig_only_applied else None,
+    )
     audit.append({
         "stage": "final_acceptance_gate",
         "ok": final_acceptance.get("ok", False),
@@ -7098,7 +8211,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     if _cible == rigged_mesh:
                         _v = _porte_struct(str(_cible))
                     else:
-                        _v = _porte(str(_cible), _ref_juge, contexte=prompt,
+                        _pg_ctx = prompt
+                        if _semantique_photo_0:
+                            _pg_desc = str(_semantique_photo_0.get("sujet_desc_en") or "").strip()
+                            _pg_attrs = ", ".join(str(x).strip() for x in (_semantique_photo_0.get("attributs_verrouilles_en") or []) if str(x).strip())
+                            _pg_extra = " — ".join(x for x in (_pg_desc, _pg_attrs) if x)
+                            if _pg_extra:
+                                _pg_ctx = f"{prompt} (isolated foreground subject only, background removed: {_pg_extra})"
+                        _v = _porte(str(_cible), _ref_juge, contexte=_pg_ctx,
                                     repair_geometry=not (_geometry_repair_attempted or _keep_native or _texture_du_service),
                                     preserve_native=bool(_keep_native or _texture_du_service))
                     audit.append({"stage": "perfection_gate",
@@ -7156,6 +8276,12 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                               "error": repr(_de)})
             from livraison_organisee import organiser as _organiser
             _run_root = output_dir.parent if output_dir.name in {"models", "work"} and output_dir.parent.name == run_id else output_dir
+            if _architecture:
+                _controle_archi = _verifier_architecture(Path(final_delivery_mesh or final_mesh_path), _run_root,
+                                                         _contrat, _dossier_identite)
+                audit.append({"stage": "architecture_f3d", **_controle_archi})
+                if not _controle_archi["ok"]:
+                    return {"ok": False, "error": _controle_archi["error"], "audit_trail": audit}
             # AVANT le rangement : il déplace work/ dans travail/ puis le supprime (15/11/2026, premier
             # essai réel : modele/personnages/ restait vide). Le rangement ne touche jamais modele/.
             _personnages_livres = _livrer_personnages(_run_root, _PERSONNAGES_PLACES.get(run_id) or [], audit)
@@ -7179,9 +8305,19 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     final_mesh_path = _liv["modele_couleurs"]
                 if _liv.get("mouvement_couleurs"):
                     rigged_mesh = _liv["mouvement_couleurs"]
-                print("PROGRESS:livraison:arborescence rangee — modele/, "
-                      "mouvement/, reference/, prompt/, journal/, travail/",
-                      flush=True)
+                _arbo_txt = ", ".join(livraison.get("arborescence") or ["modele/", "apercus/", "reference/", "prompt/", "journal/"])
+                print(f"PROGRESS:livraison:arborescence rangee — {_arbo_txt}", flush=True)
+                try:
+                    from hygiene_disque import nettoyer_temporaires_run as _nettoyer_tmp
+                    _hyg = _nettoyer_tmp(run_id=run_id, max_age_minutes=30, dry_run=False)
+                    audit.append({
+                        "stage": "hygiene_disque",
+                        "ok": True,
+                        "freed_mb": _hyg.get("freed_mb", 0.0),
+                        "removed_count": _hyg.get("removed_count", 0),
+                    })
+                except Exception as _hyg_exc:  # noqa: BLE001
+                    audit.append({"stage": "hygiene_disque", "ok": False, "error": repr(_hyg_exc)})
                 # Dossier representatif optionnel (desactive par defaut pour eviter les doublons pbr_*_pack)
                 if os.environ.get("AURORA_PBR_PACK_SYMLINK", "0") == "1":
                     try:
@@ -7229,14 +8365,31 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # run UI il n'atterrissait jamais dans le dossier visible par
     # l'utilisateur. Regle « tout teste doit etre emis sur conversation »:
     # le journal complet est ecrit dans journal/audit.json a CHAQUE fin de run.
+    _dcc_traceability: dict | None = None
+    _planche_identite_out: str | None = None
+    try:
+        from dcc_bridge_manager import DCCBridgeManager as _DCCMgr
+        _dcc_traceability = _DCCMgr(workspace=REPO_ROOT).format_user_traceability_summary(mission_id=run_id)
+    except Exception:  # noqa: BLE001
+        _dcc_traceability = None
     try:
         _jdir2 = (output_dir.parent if output_dir.name in {"models", "work"} and output_dir.parent.name == run_id else output_dir) / "journal"
         _jdir2.mkdir(parents=True, exist_ok=True)
+        if (_jdir2 / "planche_identite.png").is_file():
+            _planche_identite_out = str(_jdir2 / "planche_identite.png")
         (_jdir2 / "audit.json").write_text(
             json.dumps(audit, ensure_ascii=False, indent=1, default=str),
             encoding="utf-8")
+        if _dcc_traceability is not None:
+            (_jdir2 / "apps_utilisees.json").write_text(
+                json.dumps(_dcc_traceability, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
     except Exception:  # noqa: BLE001
         pass
+    _liv_dict = (livraison.get("livraison") if isinstance(livraison, dict) else None)
+    if isinstance(_liv_dict, dict) and _liv_dict.get("planche_identite"):
+        _planche_identite_out = _liv_dict["planche_identite"]
     return {
         "ok": True,
         "schema": "aurora.pipeline.v1",
@@ -7246,12 +8399,17 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         "multi_view": multi_view,
         "motion_prompt": motion_prompt,
         "rigged_mesh": rigged_mesh,
+        "rig_only": _rig_only_applied,
+        "rig_report": _rig_only_report,
+        "rigging_message": (_rig_only_report or {}).get("user_message_fr"),
+        "planche_identite": _planche_identite_out,
+        "dcc_traceability": _dcc_traceability,
         "front_reference": str(front_ref),
         "raw_mesh": str(mesh_path),
         "tache_service": _tache_service,
         "rescued_mesh": rescue["final_mesh"],
         "final_mesh": str(final_mesh_path if not rigged_mesh else rigged_mesh),
-        "livraison": (livraison.get("livraison") if isinstance(livraison, dict) else None),
+        "livraison": _liv_dict,
         # plusieurs personnages reconstruits séparément : chacun livré à sa place (modele/personnages/)
         "personnages": locals().get("_personnages_livres") or None,
         "textured": _a_de_la_couleur(str(final_mesh_path if not rigged_mesh else rigged_mesh)),
@@ -7372,6 +8530,7 @@ def main() -> int:
     parser.add_argument("--force", action="store_true",
                         help="Re-run all stages even when intermediate files exist")
     parser.add_argument("--defer-motion", action="store_true", help="Keep reconstruction static; caller owns subsequent articulation")
+    parser.add_argument("--defer-matter", action="store_true", help="Return the matter contract for composition after caller-side editing")
     parser.add_argument("--contrat", default=None, dest="contrat",
                         help="contrat de demande v2 (lecture_demande.py --sortie) : une seule lecture pour tout le run")
     parser.add_argument("--animation", choices=["auto", "on", "off"], default="auto",
@@ -7442,16 +8601,19 @@ def main() -> int:
               "multi-objets reste eligible au decoupage", flush=True)
     if args.max_precision:
         os.environ.setdefault("AURORA_TRELLIS2_MANAGED", "0")
-        os.environ.setdefault("AURORA_TRELLIS2_QUALITY", "1024_cascade")
-        os.environ.setdefault("AURORA_TRELLIS2_STEPS", "16")
+        os.environ.setdefault("AURORA_TRELLIS2_QUALITY", "1536_cascade")
+        os.environ.setdefault("AURORA_TRELLIS2_STEPS", "20")
         os.environ.setdefault("AURORA_TRELLIS2_REMESH", "1")
-        os.environ.setdefault("AURORA_TRELLIS2_REMESH_PROJECT", "0.5")
+        os.environ.setdefault("AURORA_TRELLIS2_REMESH_RES", "768")
+        os.environ.setdefault("AURORA_TRELLIS2_REMESH_PROJECT", "0.94")
+        os.environ.setdefault("AURORA_TRELLIS2_UV_CONE_DEG", "90.0")
+        os.environ.setdefault("AURORA_TRELLIS2_DECIMATION", "650000")
         os.environ.setdefault("AURORA_VLM_MATERIALS", "1")
         os.environ.setdefault("AURORA_NORMAL_RES", "4096")
         os.environ.setdefault("AURORA_NATIVE_PRECISION", "1")
         os.environ.setdefault("AURORA_MVADAPTER_MV", "0")
         os.environ.setdefault("AURORA_TRELLIS2_TEXTURE", "4096")
-        os.environ.setdefault("AURORA_TRELLIS2_16K", "1")
+        os.environ.setdefault("AURORA_TRELLIS2_16K", "0")
 
     if args.dry_run_prompt:
         preview = dry_run_prompt_preview(
@@ -7515,6 +8677,7 @@ def main() -> int:
             engine=args.engine, allow_scene=not args.no_scene,
             animation=args.animation,
             contrat=_contrat_cli,
+            defer_matter=args.defer_matter,
         )
         _err = str(result.get("error") or "")
         _refus = (not result.get("ok")) and (

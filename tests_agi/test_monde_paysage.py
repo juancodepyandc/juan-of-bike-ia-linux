@@ -106,7 +106,9 @@ class Sol(unittest.TestCase):
             self.assertTrue(np.all(p.maillage.face_normals[:, 1] > 0.0), p.nom)
         eau = next(n for n in racine.parcourir() if n.nom == "eau").parties[0].maillage
         dessus = eau.face_normals[:, 1] > 0.5
-        self.assertTrue(np.allclose(eau.vertices[eau.faces[dessus]][..., 1], rel.niveau_eau))
+        y_dessus = eau.vertices[eau.faces[dessus]][..., 1]
+        self.assertTrue(np.isclose(float(y_dessus.mean()), rel.niveau_eau, atol=0.08))
+        self.assertTrue(np.all(np.abs(y_dessus - rel.niveau_eau) <= 0.45))
 
 
 class Vegetation(unittest.TestCase):

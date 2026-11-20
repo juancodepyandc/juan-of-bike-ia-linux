@@ -761,7 +761,14 @@ export function buildContextualSceneCompletion(
   rawPrompt: string,
   style?: string,
   referenceVisionSummary?: string,
+  mode?: HumanPromptIntentMode,
 ): string {
+  if (mode === 'replicate') {
+    return 'strictly preserving 100% of the reference subject, facial proportions, distinctive markings, clothing, accessories, pose, camera framing, and exact original background while improving only optical sharpness and texture clarity'
+  }
+  if (mode === 'edit' || mode === 'style_transfer') {
+    return 'keeping all unmentioned subject identity features, markings, garments, pose, framing, and background locked to the reference while applying only the requested modification cleanly'
+  }
   const norm = stripAccents(rawPrompt).toLowerCase()
   if (/\b(fond transparent|transparent background|fond blanc|white background|packshot|isole|isolated)\b/.test(norm)) {
     return 'clean studio staging with subtle grounded contact shadows and crisp subject separation'
@@ -890,6 +897,7 @@ export async function expandHumanImagePromptWithAI(
     trimmed,
     ontology.effectiveRenderMode === 'native_anime_stylized' ? 'anime-clean' : options.requestedStyle,
     options.referenceVisionSummary,
+    effectiveMode,
   )
 
   // Si l'utilisateur a déjà écrit un prompt très détaillé (>= 42 mots), on le traduit en anglais
@@ -930,12 +938,13 @@ export async function expandHumanImagePromptWithAI(
       let modeDirective = ''
       if (effectiveMode === 'replicate') {
         modeDirective =
-          `FAITHFUL REPRODUCTION MODE: The user wants to reproduce the reference subject/character/scene ("${trimmed}" -> "${ontology.englishSubject}"). ` +
-          `Describe all distinctive features observed in the reference analysis and build a coherent, rich surrounding environment.`
+          `FAITHFUL REPRODUCTION LOCK (100% REFERENCE FIDELITY, ZERO NEW ENVIRONMENT): The user wants an ultra-clean, crisp reproduction of the exact reference image ("${trimmed}" -> "${ontology.englishSubject}"). ` +
+          `Lock 100% of all attributes observed in the reference: exact subject identity and species/anatomy, exact facial proportions (flat vs snouted profile, eyes, mouth), exact markings/patterns/badges (e.g. cheek marks, jewelry/bracelets), exact clothing/scarf/colors, exact pose and framing, AND the exact original background setting/colors. Improve ONLY optical crispness and surface clarity — NEVER invent a new scenery or unrequested elements.`
       } else if (effectiveMode === 'style_transfer' || effectiveMode === 'edit') {
         modeDirective =
-          `CONSERVATIVE MODIFICATION MODE (ZERO HALLUCINATION): The user wants to modify or adapt ("${trimmed}" -> "${ontology.modificationDeltaEn || ontology.englishSubject}") while strictly locking the existing subject identity, pose, and unmentioned scene elements. ` +
-          `Apply ONLY the requested change in ${styleLabel} without inventing unrelated objects.`
+          `STRICT MODIFICATION CONTRACT (ZERO HALLUCINATION):\n` +
+          `UNCHANGED IDENTITY & ATTRIBUTES LOCK: Every subject trait, facial structure, distinctive marking, unmodified garment, pose, camera framing and background NOT explicitly modified stays 100% identical to the reference.\n` +
+          `EXPLICIT DELTA (${effectiveMode === 'style_transfer' ? `MEDIUM / STYLE ADAPTATION in ${styleLabel}` : 'TARGETED CHANGE ONLY'}): Apply ONLY ("${trimmed}" -> "${ontology.modificationDeltaEn || ontology.englishSubject}") without inventing unrelated objects or altering untouched regions.`
       } else {
         const lockLine = buildSubjectLockLine(fidelity)
         modeDirective =
@@ -961,9 +970,13 @@ export async function expandHumanImagePromptWithAI(
         'ABSOLUTE RULES:',
         '1. Write ONLY in fluent, natural English (3 to 5 dense descriptive sentences). Never output French words or robotic tag spam ("8k, masterpiece, trending...").',
         '2. Strictly obey the ONTOLOGY DIRECTIVE: if the subject is an anime character without an explicit real-human-texture override, keep it 100% authentic anime/manga (no photorealistic skin pores). Only apply real human skin textures to an anime character if hybrid_anime_with_real_textures is active.',
-        fidelity.objectOnly
-          ? '3. Keep the setting simple and coherent: the requested object stays the only subject.'
-          : '3. Ensure the background and surrounding environment are fully realized and coherent with the subject.',
+        effectiveMode === 'replicate'
+          ? '3. Strictly preserve the exact original background, palette and lighting from the reference image: never replace or invent a different surrounding environment.'
+          : effectiveMode === 'edit' || effectiveMode === 'style_transfer'
+            ? '3. Keep the original background and unmentioned details locked to the reference UNLESS the explicit delta modifies the background or visual medium.'
+            : fidelity.objectOnly
+              ? '3. Keep the setting simple and coherent: the requested object stays the only subject.'
+              : '3. Ensure the background and surrounding environment are fully realized and coherent with the subject.',
         fidelity.inscriptions.length
           ? `3b. The exact text ${fidelity.inscriptions.map((t) => `"${t}"`).join(', ')} must appear verbatim, in quotes, spelled exactly.`
           : '',

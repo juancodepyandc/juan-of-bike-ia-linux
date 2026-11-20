@@ -11,6 +11,14 @@ def positive_env(name, default, *, allow_zero=False):
     return value
 
 
+_EFFORT_PRESETS = {
+    "low": {"temperature": 0.15, "num_predict": 1024},
+    "medium": {"temperature": 0.20, "num_predict": 2048},
+    "high": {"temperature": 0.10, "num_predict": 4096},
+    "max": {"temperature": 0.05, "num_predict": 8192},
+}
+
+
 @dataclass(frozen=True)
 class RuntimePolicy:
     max_steps: int = 128
@@ -40,6 +48,10 @@ class RuntimePolicy:
             auto_context_max_tokens=positive_env('AURORA_AUTO_CONTEXT_MAX_TOKENS',8192,allow_zero=True),
         )
 
+    @staticmethod
+    def model_options(context_tokens=None, *, effort=None, extra_options=None):
+        return model_options(context_tokens, effort=effort, extra_options=extra_options)
+
 
 def validate_context_tokens(value):
     """Validate an explicit per-mission context request, never coerce JSON types."""
@@ -48,11 +60,22 @@ def validate_context_tokens(value):
     return value
 
 
-def model_options(context_tokens=None):
+def model_options(context_tokens=None, *, effort=None, extra_options=None):
     """By default use the installed model's native settings, including context."""
     options = json.loads(os.environ.get("AURORA_MODEL_OPTIONS", "{}"))
     if not isinstance(options, dict) or any(not isinstance(v, (int, float, bool, str)) for v in options.values()):
         raise ValueError("AURORA_MODEL_OPTIONS must contain scalar Ollama options")
+    if effort is not None:
+        key = str(effort).strip().lower()
+        if key not in _EFFORT_PRESETS:
+            raise ValueError("effort must be one of low, medium, high, max")
+        merged = dict(_EFFORT_PRESETS[key])
+        merged.update(options)
+        options = merged
+    if extra_options is not None:
+        if not isinstance(extra_options, dict) or any(not isinstance(v, (int, float, bool, str)) for v in extra_options.values()):
+            raise ValueError("extra_options must contain scalar Ollama options")
+        options = {**options, **extra_options}
     if validate_context_tokens(context_tokens) is not None:
         options['num_ctx'] = context_tokens
     return options

@@ -104,6 +104,19 @@ class PlaceToBuild(unittest.TestCase):
             {"type": "interieur", "justification": "intérieur de maison complet"})))
         self.assertEqual(reading["lieu"], {"type": "interieur", "justification": "intérieur de maison complet"})
 
+    def test_an_entire_named_building_keeps_its_identity_after_correction(self):
+        demande = "tour bréhane entière, réaliste"
+        brut = self.reading({"type": "architecture", "justification": "tour bréhane entière"})
+        brut["sujets"][0].update(nom="bréhane", nomme=True, nature="tour", nature_en="tower",
+                                clause="tour bréhane entière")
+        brut.update(sujet="tour bréhane", sujet_en="Bréhane tower")
+        sans_nom = dict(brut, sujet="une tour")
+        lecture = lire_demande(demande, interroger=answering(sans_nom, brut))
+        self.assertEqual(lecture["lieu"]["type"], "architecture")
+        self.assertEqual(lecture["sujets"][0]["nom"], "bréhane")
+        self.assertEqual(lecture["sujet"], "tour bréhane")
+        self.assertEqual(lire_demande(demande, interroger=answering(sans_nom))["source"], "indisponible")
+
     def test_subjects_in_a_setting_are_not_a_place_and_old_readings_have_none(self):
         self.assertEqual(lire_demande(REQUEST, interroger=answering(GOOD))["lieu"], {"type": None, "justification": ""})
         null_place = dict(GOOD, lieu={"type": None, "justification": ""})
@@ -123,8 +136,82 @@ class PlaceToBuild(unittest.TestCase):
         self.assertEqual(refused["source"], "indisponible")
 
 
-if __name__ == "__main__":
-    unittest.main()
+class FramingAndModifications(unittest.TestCase):
+    def _base(self, clause, *, nom="Kori", nature="tortue dragon", nature_en="dragon turtle",
+              cadrage=None, cadrage_justification="", modifications=None):
+        s = {
+            "nom": nom, "nomme": True, "nature": nature, "nature_en": nature_en,
+            "clause": clause, "mouvement": "", "mouvement_en": "",
+            "milieu": {"matiere": None, "relation": None, "justification": ""},
+            "cadrage": cadrage, "cadrage_justification": cadrage_justification,
+            "modifications": modifications,
+        }
+        return {
+            "sujet": clause, "sujet_en": f"{nom} {nature_en}", "mouvement": "",
+            "exemplaires": 1, "corps_articule": True, "conception": False,
+            "sujets": [s], "style": {"texte": "", "cible": None, "justification": ""},
+        }
+
+    def test_extracts_framing_and_appearance_modifications(self):
+        demande = "Kori en entier en smoking blanc"
+        brut = self._base(
+            demande,
+            cadrage="entier",
+            cadrage_justification="en entier",
+            modifications={
+                "texte": "en smoking blanc",
+                "texte_en": "wearing a tailored white tuxedo suit",
+                "remplace_tenue": True,
+            },
+        )
+        lecture = lire_demande(demande, interroger=answering(brut))
+        self.assertEqual(lecture["source"], "llm")
+        self.assertEqual(lecture["sujets"][0]["cadrage"], "entier")
+        self.assertEqual(lecture["sujets"][0]["cadrage_justification"], "en entier")
+        self.assertEqual(
+            lecture["sujets"][0]["modifications"],
+            {
+                "texte": "en smoking blanc",
+                "texte_en": "wearing a tailored white tuxedo suit",
+                "remplace_tenue": True,
+            },
+        )
+
+    def test_rejects_invented_modification_outside_request_with_one_correction(self):
+        demande = "Kori qui marche"
+        invented = self._base(
+            demande,
+            modifications={
+                "texte": "en cape rouge",
+                "texte_en": "wearing a red cape",
+                "remplace_tenue": False,
+            },
+        )
+        clean = self._base(demande, modifications=None)
+        asked = []
+
+        def model(text):
+            asked.append(text)
+            return json.dumps(invented if len(asked) == 1 else clean, ensure_ascii=False)
+
+        repaired = lire_demande(demande, interroger=model)
+        self.assertEqual(repaired["source"], "llm")
+        self.assertIsNone(repaired["sujets"][0]["modifications"])
+        self.assertIn("modifications.texte", asked[1])
+
+        refused = lire_demande(demande + " ", interroger=answering(invented))
+        self.assertEqual(refused["source"], "indisponible")
+
+        empty_en = self._base(
+            "Kori avec un chapeau",
+            modifications={"texte": "avec un chapeau", "texte_en": "   ", "remplace_tenue": False},
+        )
+        self.assertEqual(lire_demande("Kori avec un chapeau", interroger=answering(empty_en))["source"], "indisponible")
+
+    def test_rejects_invented_cadrage_justification(self):
+        demande = "Kori qui saute"
+        bad = self._base(demande, cadrage="entier", cadrage_justification="corps entier")
+        self.assertEqual(lire_demande(demande, interroger=answering(bad))["source"], "indisponible")
 
 
 class EmissionOfASubject(unittest.TestCase):
@@ -159,3 +246,7 @@ class EmissionOfASubject(unittest.TestCase):
             with self.subTest(bad=bad):
                 reading = lire_demande(self.SPRAY + "  .", interroger=answering(self.reading(bad)))
                 self.assertEqual(reading["source"], "indisponible")
+
+
+if __name__ == "__main__":
+    unittest.main()

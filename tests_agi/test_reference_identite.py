@@ -96,6 +96,18 @@ class AvecAncres(unittest.TestCase):
 
 
 class LiaisonImageSujet(AvecAncres):
+    def test_une_architecture_ancree_est_une_structure_complete(self):
+        a = self.ancre("brehane/ancre_1.png")
+        c = contrat(sujet("Bréhane", "tour", "tower", ""), texte="", cible=None)
+        c["lieu"] = {"type": "architecture"}
+        d = dossier(entree(0, "Bréhane", "tower", [a]))
+        sortie = self.prompt(c, d)
+        self.assertEqual(sortie["roles"], ["reference image 1 shows structure 1 (tower)"])
+        self.assertIn("same architectural massing", sortie["positif"])
+        self.assertIn("from its foundation to its highest roof", sortie["positif"])
+        self.assertNotIn("Character", sortie["positif"])
+        self.assertNotIn(REPOS, sortie["positif"])
+
     def test_le_sujet_k_est_le_personnage_de_l_image_de_reference_k(self):
         c, d, a, b = self.duo()
         sortie = self.prompt(c, d)
@@ -358,6 +370,152 @@ def renommer(c: dict, d: dict, noms: dict) -> tuple[dict, dict]:
     c2 = dict(c, sujets=[dict(s, nom=noms.get(s.get("nom"), s.get("nom"))) for s in c["sujets"]])
     d2 = dict(d, sujets=[dict(e, nom=noms.get(e.get("nom"), e.get("nom"))) for e in d["sujets"]])
     return c2, d2
+
+
+class ModificationsEtExtractionPlanche(AvecAncres):
+    def _rgba_complexe(self, nom: str, taille=(260, 320), couleur=(180, 90, 40)) -> Path:
+        from PIL import ImageDraw
+        chemin = self.racine / nom
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        im = Image.new("RGBA", taille, (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        cx = taille[0] // 2
+        d.ellipse((cx - 34, 24, cx + 34, 92), fill=couleur + (255,))
+        d.rectangle((cx - 56, 90, cx + 56, 200), fill=couleur + (255,))
+        # Bras écartés pour une largeur >= 160 px (et silhouette réaliste complète)
+        d.rectangle((cx - 92, 96, cx + 92, 132), fill=couleur + (255,))
+        d.rectangle((cx - 40, 200, cx - 12, 290), fill=couleur + (255,))
+        d.rectangle((cx + 12, 200, cx + 40, 290), fill=couleur + (255,))
+        im.save(chemin)
+        return chemin
+
+    def _buste_tronque(self, nom: str, taille=(260, 220), couleur=(180, 90, 40)) -> Path:
+        from PIL import ImageDraw
+        chemin = self.racine / nom
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        im = Image.new("RGBA", taille, (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.ellipse((96, 20, 164, 88), fill=couleur + (255,))
+        d.rectangle((40, 84, 220, 195), fill=couleur + (255,))
+        im.save(chemin)
+        return chemin
+
+    def test_modifications_utilisateur_ecrites_sans_value_error_et_sans_fuite(self):
+        a, b = self.ancre("tavik/a1.png"), self.ancre("morvo/b1.png")
+        s0 = sujet("Tavik", "une hyène", "hyena", "qui court")
+        s0["modifications"] = {
+            "texte": "en smoking blanc",
+            "texte_en": "wearing a tailored white tuxedo suit",
+            "remplace_tenue": True,
+        }
+        s1 = sujet("Morvo", "un requin", "shark", "qui nage")
+        s1["modifications"] = {
+            "texte": "avec un chapeau de pirate",
+            "texte_en": "wearing a pirate tricorne hat",
+            "remplace_tenue": False,
+        }
+        c = contrat(s0, s1)
+        d = dossier(entree(0, "Tavik", "hyena", [a]), entree(1, "Morvo", "shark", [b]))
+        sortie = self.prompt(c, d)
+        self.assertIn("wearing a tailored white tuxedo suit", sortie["positif"])
+        self.assertIn("wearing a pirate tricorne hat", sortie["positif"])
+        self.assertIn("applying the requested appearance modification", sortie["positif"])
+        self.assertEqual(sortie["sujets"][0]["modifications_appliquees"], "wearing a tailored white tuxedo suit")
+        self.assertEqual(sortie["sujets"][1]["modifications_appliquees"], "wearing a pirate tricorne hat")
+        self.assertFalse(sortie["decisions"]["absences"])
+        # Aucun vêtement ne fuit hors modifications (le filtre des autres champs reste actif)
+        c_fuite = contrat(sujet("Tavik", "une hyène en short rouge", "hyena in red shorts", "qui court"))
+        d_fuite = dossier(entree(0, "Tavik", "hyena", [a]))
+        sortie_fuite = self.prompt(c_fuite, d_fuite)
+        self.assertIsNone(VETEMENT_RX.search(sortie_fuite["positif"]))
+        # Anti-générique lors du transfert de style
+        self.assertIn("never substitute a generic wild animal", sortie["positif"])
+
+    def test_extraire_reference_depuis_planche_un_et_deux_sujets(self):
+        a = self._rgba_complexe("tavik_full.png", (260, 320), (180, 110, 50))
+        b = self._rgba_complexe("morvo_full.png", (260, 320), (70, 120, 185))
+
+        # 1 sujet sans style ni action statique
+        c1 = contrat(sujet("Tavik", "une hyène", "hyena", ""), texte="", cible=None)
+        d1 = dossier(entree(0, "Tavik", "hyena", [a]))
+        dest1 = self.racine / "out" / "single_ref.png"
+        res1 = ri.extraire_reference_depuis_planche(c1, d1, dest1)
+        self.assertTrue(res1["ok"], res1)
+        self.assertEqual(res1["mode"], "direct_planche")
+        with Image.open(dest1) as im1:
+            self.assertEqual(im1.mode, "RGB")
+            self.assertEqual(im1.size[0], 1024)
+            self.assertIn(im1.size[1], (1024, 1280))
+
+        # 2 sujets côte à côte séparés par un couloir blanc pur >= 10% et découpables par TRELLIS
+        c2 = contrat(sujet("Tavik", "une hyène", "hyena", "qui court"),
+                     sujet("Morvo", "un requin", "shark", "qui nage"), texte="", cible=None)
+        d2 = dossier(entree(0, "Tavik", "hyena", [a]), entree(1, "Morvo", "shark", [b]))
+        dest2 = self.racine / "out" / "duo_ref.png"
+        res2 = ri.extraire_reference_depuis_planche(c2, d2, dest2, animation=True)
+        self.assertTrue(res2["ok"], res2)
+        arr = np.asarray(Image.open(dest2).convert("RGB"))
+        self.assertEqual(arr.shape[:2], (1024, 1536))
+        # Vérifie le couloir blanc pur central >= 10% de la largeur
+        cols_blanches = (arr.min(axis=(0, 2)) == 255)
+        milieu = cols_blanches[400:1136]
+        self.assertGreaterEqual(int(milieu.sum()), int(0.10 * 1536))
+
+        import trellis_multi_character as tmc
+        decoupes = tmc.detect_and_crop_characters(dest2, self.racine / "crops", "planche")
+        self.assertEqual(len(decoupes), 2)
+
+    def test_extraire_reference_refuse_mocks_style_modifs_et_autorise_repli(self):
+        petit = self.ancre("petit_8x8.png")
+        a_full = self._rgba_complexe("a_full.png")
+        buste = self._buste_tronque("buste.png")
+
+        # Carré 8x8 refusé
+        c_petit = contrat(sujet("Tavik", "une hyène", "hyena", ""), texte="", cible=None)
+        d_petit = dossier(entree(0, "Tavik", "hyena", [petit]))
+        self.assertFalse(ri.extraire_reference_depuis_planche(c_petit, d_petit, self.racine / "no1.png")["ok"])
+
+        # Style demandé refusé sans repli, accepté avec forcer_repli=True
+        c_style = contrat(sujet("Tavik", "une hyène", "hyena", ""), texte="version réaliste", cible="photo")
+        d_full = dossier(entree(0, "Tavik", "hyena", [a_full]))
+        self.assertFalse(ri.extraire_reference_depuis_planche(c_style, d_full, self.racine / "no2.png")["ok"])
+        repli = ri.extraire_reference_depuis_planche(c_style, d_full, self.racine / "repli.png", forcer_repli=True)
+        self.assertTrue(repli["ok"], repli)
+        self.assertEqual(repli["mode"], "repli_planche")
+
+        # Modification d'apparence toujours refusée pour ne pas perdre la modif demandée
+        c_mod = contrat(sujet("Tavik", "une hyène", "hyena", ""), texte="", cible=None)
+        c_mod["sujets"][0]["modifications"] = {"texte": "en smoking blanc", "texte_en": "white tuxedo", "remplace_tenue": True}
+        self.assertFalse(ri.extraire_reference_depuis_planche(c_mod, d_full, self.racine / "no3.png")["ok"])
+
+        # Buste tronqué refusé par défaut, accepté seulement en repli
+        d_buste = dossier(entree(0, "Tavik", "hyena", [buste]))
+        self.assertFalse(ri.extraire_reference_depuis_planche(c_petit, d_buste, self.racine / "no4.png")["ok"])
+        self.assertTrue(ri.extraire_reference_depuis_planche(c_petit, d_buste, self.racine / "repli2.png", forcer_repli=True)["ok"])
+
+    def test_composer_reference_depuis_decoupes_rgba_et_fond_blanc(self):
+        from PIL import ImageDraw
+        import trellis_multi_character as tmc
+
+        # Découpe 1 : RGBA (comme issue de detect_and_crop_characters)
+        c1 = self._rgba_complexe("decoupe_1_rgba.png", couleur=(165, 105, 50))
+        # Découpe 2 : RGB studio blanc pur (comme issue d'un rendu FLUX solo 1024x1280)
+        c2 = self.racine / "decoupe_2_rgb_blanc.png"
+        im2 = Image.new("RGB", (320, 420), (255, 255, 255))
+        d2 = ImageDraw.Draw(im2)
+        d2.ellipse((110, 30, 210, 120), fill=(65, 115, 175))
+        d2.rectangle((95, 115, 225, 260), fill=(65, 115, 175))
+        d2.rectangle((110, 260, 145, 380), fill=(65, 115, 175))
+        d2.rectangle((175, 260, 210, 380), fill=(65, 115, 175))
+        im2.save(c2)
+
+        dest = self.racine / "comp_duo.png"
+        res = ri.composer_reference_depuis_decoupes([c1, c2], dest)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["mode"], "flux_juge_cumule")
+        self.assertTrue(dest.is_file())
+        decoupes = tmc.detect_and_crop_characters(dest, self.racine / "crops_comp", "comp")
+        self.assertEqual(len(decoupes), 2)
 
 
 if __name__ == "__main__":

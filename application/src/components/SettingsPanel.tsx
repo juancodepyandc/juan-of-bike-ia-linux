@@ -36,6 +36,7 @@ import {
   type BillingMode,
 } from '../stores/creditBillingStore.ts'
 import ProfessorAutopilotPanel from './ProfessorAutopilotPanel.tsx'
+import DccBridgePanel from './DccBridgePanel.tsx'
 
 const SHORTCUTS = [
   { combo: 'Ctrl / ⌘ + K', action: 'Recherche globale' },
@@ -489,7 +490,7 @@ function CreditAndArchitectureSection() {
 
 export default function SettingsPanel() {
   const [open, setOpen] = useState(false)
-  const [expanded, setExpanded] = useState<'models' | 'credits' | 'shortcuts' | 'data' | 'notif' | 'calendar'>('models')
+  const [expanded, setExpanded] = useState<'models' | 'credits' | 'dcc' | 'shortcuts' | 'data' | 'notif' | 'calendar'>('models')
   const events = useCalendarStore((s) => s.events)
   const feedUrl = useCalendarStore((s) => s.feedUrl)
   const setFeedUrl = useCalendarStore((s) => s.setFeedUrl)
@@ -716,6 +717,7 @@ export default function SettingsPanel() {
           {([
             { id: 'models', label: 'Modèles' },
             { id: 'credits', label: 'Crédits & JB' },
+            { id: 'dcc', label: 'Apps 3D / DCC' },
             { id: 'shortcuts', label: 'Raccourcis' },
             { id: 'notif', label: 'Notifications' },
             { id: 'calendar', label: 'Calendrier' },
@@ -731,6 +733,7 @@ export default function SettingsPanel() {
 
         <div className="sp-body">
           {expanded === 'credits' && <CreditAndArchitectureSection />}
+          {expanded === 'dcc' && <DccBridgePanel />}
           {expanded === 'models' && (
             <>
               <ProfessorAutopilotPanel />

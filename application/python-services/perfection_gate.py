@@ -588,15 +588,15 @@ def juger(glb: str, reference: str, contexte: str = "",
             try:
                 _preambule = (
                     "Image 1 = REFERENCE. Image 2 = une planche 2x2 d'un modele 3D "
-                    "reconstruit, 4 angles (en haut : profil gauche, face ; en bas : "
-                    "profil droit, dos). Reponds STRICTEMENT en JSON par "
+                    "reconstruit, 4 angles (en haut : face, profil droit ; en bas : "
+                    "dos, profil gauche). Reponds STRICTEMENT en JSON par "
                     "OUI/NON factuels (ignore le style de rendu et "
                     "l'eclairage):\n")
                 if forme_seule:
                     _preambule = (
                         "Image 1 = REFERENCE. Image 2 = une planche 2x2 de la GEOMETRIE du "
                         "modele 3D, rendue en ARGILE BLANCHE SANS TEXTURE, "
-                        "4 angles (en haut : profil gauche, face ; en bas : profil droit, dos). "
+                        "4 angles (en haut : face, profil droit ; en bas : dos, profil gauche). "
                         "Tu juges UNIQUEMENT LA FORME: silhouette, "
                         "proportions, membres, volumes. L'absence de couleur, "
                         "de motif, de logo ou de texte imprime est NORMALE a "

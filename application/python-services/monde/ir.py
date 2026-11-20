@@ -44,11 +44,28 @@ class Pose:
     z: float = 0.0
     lacet: float = 0.0
     y: float = 0.0
+    echelle: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    quaternion: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)  # (x, y, z, w) glTF
 
     def matrice(self) -> np.ndarray:
         c, s = math.cos(self.lacet), math.sin(self.lacet)
-        m = np.eye(4)
-        m[:3, :3] = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
+        r_lacet = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+        qx, qy, qz, qw = (float(v) for v in self.quaternion)
+        if abs(qx) > 1e-7 or abs(qy) > 1e-7 or abs(qz) > 1e-7 or abs(abs(qw) - 1.0) > 1e-7:
+            qn = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+            if qn > 1e-9:
+                qx, qy, qz, qw = qx / qn, qy / qn, qz / qn, qw / qn
+            r_q = np.array([
+                [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw)],
+                [2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw)],
+                [2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy)],
+            ], dtype=np.float64)
+            r_mat = r_lacet @ r_q
+        else:
+            r_mat = r_lacet
+        sx, sy, sz = (float(v) for v in self.echelle)
+        m = np.eye(4, dtype=np.float64)
+        m[:3, :3] = r_mat * np.array([sx, sy, sz], dtype=np.float64)[None, :]
         m[:3, 3] = [self.x, self.y, self.z]
         return m
 

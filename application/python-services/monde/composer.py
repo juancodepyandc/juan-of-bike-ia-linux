@@ -360,19 +360,19 @@ def composer(programme: dict, racine_run: str | Path, *, graine: int | None = No
         construit["maquette"].extras = scene.extras
         glb_maquette = str(export_gltf.exporter(construit["maquette"], modele / "scene_maquette.glb",
                                                 resolution=resolution, rendu=rendu)["chemin"])
-    rendus = None
-    if rendre:
-        cible = glb_maquette or export["chemin"]
-        rendus = rendu_f3d.rendre_vues(cible, racine_run / "apercus", vues=VUES[type_scene], prefixe="scene",
-                                   hdri=HDRI.get(type_scene))
-    verdict = porte.juger(type_scene, construit["mesures"], export, rendus)
-    # matière animée (jets des fontaines, émissions) : pistes ajoutées aux GLB écrits
+    # matière animée (jets des fontaines, émissions) : injectée AVANT les rendus f3d pour figer l'état t=0
     animations = None
     if construit.get("pistes"):
         from monde import animation_gltf
         animations = animation_gltf.injecter(export["chemin"], construit["pistes"], nom="monde_anime")
         if glb_maquette:
             animation_gltf.injecter(glb_maquette, construit["pistes"], nom="monde_anime")
+    rendus = None
+    if rendre:
+        cible = glb_maquette or export["chemin"]
+        rendus = rendu_f3d.rendre_vues(cible, racine_run / "apercus", vues=VUES[type_scene], prefixe="scene",
+                                   hdri=HDRI.get(type_scene))
+    verdict = porte.juger(type_scene, construit["mesures"], export, rendus)
     sortie = {"ok": verdict["verdict"] == "accepte", "type_scene": type_scene, "glb": export["chemin"],
               "animations": None if animations is None else {k: animations[k] for k in ("canaux", "absents", "duree_s")},
               "depart": construit.get("depart"), "rendu": rendu,
@@ -399,11 +399,20 @@ def composer_depuis_demande(demande: str, racine_run: str | Path, *, contrat: di
                             programme: dict | None = None, graine: int | None = None, audit: list | None = None,
                             rendre: bool = True, interroger=None) -> dict[str, Any]:
     """Le point d'entrée du pipeline : lit le programme de la phrase puis compose la scène."""
+    type_attendu = ((contrat or {}).get("lieu") or {}).get("type")
     if programme is None:
         from monde.programme import lire_programme
-        programme = lire_programme(demande, interroger=interroger)
+        programme = lire_programme(demande, interroger=interroger, type_attendu=type_attendu)
+    erreur = None
     if programme.get("source") != "llm":
-        sortie = {"ok": False, "error": f"programme de scène indisponible : {programme.get('raison')}",
+        erreur = f"programme de scène indisponible : {programme.get('raison')}"
+        erreurs = programme.get("erreurs") or []
+        if erreurs:
+            erreur += f" ({erreurs[0]})"
+    elif type_attendu and programme.get("type_scene") != type_attendu:
+        erreur = f"programme hors périmètre : {programme.get('type_scene')} au lieu de {type_attendu}"
+    if erreur:
+        sortie = {"ok": False, "error": erreur,
                   "programme": programme}
         if audit is not None:
             audit.append({"stage": "monde", "ok": False, "error": sortie["error"]})

@@ -81,7 +81,7 @@ def motion_requested(prompt: str, motion_prompt: str | None = None) -> bool:
     # "anime" as an art genre is distinct from the French imperative
     # "anime ce/cet/cette...". Explicit motion_prompt remains authoritative.
     text=re.sub(r'\banime\b(?!\s+(?:ce|cet|cette|ces|le|la|les|un|une)\b)',' ',text,flags=re.IGNORECASE)
-    return bool(MOTION_RE.search(text)) and not NO_MOTION_RE.search(text)
+    return (bool(MOTION_RE.search(text)) or _prompt_has_kinetic_verb(text)) and not NO_MOTION_RE.search(text)
 LOCOMOTION_RE = re.compile(
     r"\b(marche|marcher|walk|walks|walking|court|courir|run|runs|running|"
     r"jog|jogging|sprint|sprinting|deambule|d[Ã©e]ambule|stride|stroll)\b",
@@ -304,6 +304,128 @@ def _animation_markers(gltf: dict[str, Any]) -> dict[str, Any]:
         "has_runtime_motion_extras": has_runtime_motion_extras,
         "has_real_motion": real_channel_motion or has_runtime_motion_extras,
     }
+
+
+def _skin_rig_markers(gltf: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+    """Validate glTF 2.0 skinning structure (skins, joints>=2, JOINTS_0, WEIGHTS_0)."""
+    skins = gltf.get("skins") or []
+    nodes = gltf.get("nodes") or []
+    meshes = gltf.get("meshes") or []
+    accessors = gltf.get("accessors") or []
+    aurora_rig_extra = (gltf.get("extras") or {}).get("aurora_rig") or {}
+    aurora_rig_only_extra = isinstance(aurora_rig_extra, dict) and aurora_rig_extra.get("rig_only") is True
+
+    issues: list[str] = []
+    if not skins:
+        issues.append("no skins defined")
+
+    max_joints = max((len(s.get("joints") or []) for s in skins if isinstance(s, dict)), default=0)
+    if skins and max_joints < 2:
+        issues.append(f"skin has fewer than 2 joints ({max_joints})")
+
+    skinned_nodes = [
+        n for n in nodes
+        if isinstance(n, dict)
+        and isinstance(n.get("mesh"), int)
+        and isinstance(n.get("skin"), int)
+        and 0 <= int(n["skin"]) < len(skins)
+        and 0 <= int(n["mesh"]) < len(meshes)
+    ]
+    has_skinned_node = bool(skinned_nodes)
+    if skins and not has_skinned_node:
+        issues.append("no mesh node references a valid skin")
+
+    has_joints_0 = False
+    has_weights_0 = False
+    all_prims_ok = True
+    prim_count = 0
+    for node in skinned_nodes:
+        mesh = meshes[int(node["mesh"])]
+        for prim in mesh.get("primitives") or []:
+            prim_count += 1
+            attrs = prim.get("attributes") or {}
+            if "POSITION" not in attrs:
+                continue
+            pos_idx = int(attrs["POSITION"])
+            pos_count = int((accessors[pos_idx] or {}).get("count", 0)) if 0 <= pos_idx < len(accessors) else 0
+            j_idx = attrs.get("JOINTS_0")
+            w_idx = attrs.get("WEIGHTS_0")
+            if j_idx is None or w_idx is None:
+                all_prims_ok = False
+                issues.append("skinned primitive missing JOINTS_0 or WEIGHTS_0")
+                continue
+            if not (0 <= int(j_idx) < len(accessors)) or not (0 <= int(w_idx) < len(accessors)):
+                all_prims_ok = False
+                issues.append("JOINTS_0 or WEIGHTS_0 accessor out of range")
+                continue
+            j_acc = accessors[int(j_idx)] or {}
+            w_acc = accessors[int(w_idx)] or {}
+            if j_acc.get("type") != "VEC4" or int(j_acc.get("componentType", 0)) not in (5121, 5123):
+                all_prims_ok = False
+                issues.append("invalid JOINTS_0 accessor type/componentType")
+            if w_acc.get("type") != "VEC4" or int(w_acc.get("componentType", 0)) not in (5121, 5123, 5126):
+                all_prims_ok = False
+                issues.append("invalid WEIGHTS_0 accessor type/componentType")
+            if int(j_acc.get("count", 0)) != pos_count or int(w_acc.get("count", 0)) != pos_count or pos_count == 0:
+                all_prims_ok = False
+                issues.append("JOINTS_0/WEIGHTS_0 count mismatch with POSITION")
+            has_joints_0 = True
+            has_weights_0 = True
+
+    if prim_count == 0:
+        all_prims_ok = False
+
+    weights_valid = bool(has_skinned_node and has_joints_0 and has_weights_0 and all_prims_ok)
+    if weights_valid and path is not None and path.suffix.lower() == ".glb":
+        try:
+            import sys as _sys
+            _here_dir = str(Path(__file__).resolve().parent)
+            if _here_dir not in _sys.path:
+                _sys.path.insert(0, _here_dir)
+            import universal_gltf_rigger as _ugr
+
+            rig_check = _ugr.verify_gltf_rig(path)
+            if not rig_check.get("ok"):
+                weights_valid = False
+                issues.extend(rig_check.get("errors") or ["rig verification failed"])
+        except Exception:
+            pass
+
+    has_valid_rig = bool(
+        len(skins) >= 1
+        and max_joints >= 2
+        and has_skinned_node
+        and has_joints_0
+        and has_weights_0
+        and weights_valid
+    )
+    return {
+        "skin_count": len(skins),
+        "joint_count": max_joints,
+        "has_skinned_node": has_skinned_node,
+        "has_joints_0": has_joints_0,
+        "has_weights_0": has_weights_0,
+        "weights_valid": weights_valid,
+        "has_valid_rig": has_valid_rig,
+        "aurora_rig_only_extra": aurora_rig_only_extra,
+        "issues": issues,
+    }
+
+
+def _prompt_has_kinetic_verb(prompt: str, motion_prompt: str | None = None) -> bool:
+    try:
+        import sys as _sys
+        _here_dir = str(Path(__file__).resolve().parent)
+        if _here_dir not in _sys.path:
+            _sys.path.insert(0, _here_dir)
+        import universal_gltf_rigger as _ugr
+
+        res = _ugr.detect_rig_only_request(prompt, animation_flag="on", motion_prompt=motion_prompt)
+        return bool(res.get("has_explicit_motion"))
+    except Exception:
+        cleaned = VISUAL_STYLE_RE.sub(" ", " ".join([prompt or "", motion_prompt or ""]))
+        cleaned = re.sub(r"\b(animation|animate|animated|animer|anim[ée]|motion|rig(?:ging)?)\b", " ", cleaned, flags=re.IGNORECASE)
+        return bool(MOTION_RE.search(cleaned)) and not NO_MOTION_RE.search(cleaned)
 
 
 def _human_fidelity_markers(gltf: dict[str, Any], visual: dict[str, Any],
@@ -569,6 +691,7 @@ def evaluate_acceptance(
     expected_kind: str = "generic",
     motion_prompt: str | None = None,
     require_motion: bool | None = None,
+    rig_only: bool | None = None,
 ) -> dict[str, Any]:
     path = Path(mesh_path)
     if not path.is_file():
@@ -584,6 +707,27 @@ def evaluate_acceptance(
         expectations["wants_motion"] = bool(require_motion)
     quality, visual = _load_proxy_reports(path, kind)
     gltf = _read_gltf_json(path)
+    rig_audit = _skin_rig_markers(gltf, path) if gltf else {
+        "skin_count": 0,
+        "joint_count": 0,
+        "has_skinned_node": False,
+        "has_joints_0": False,
+        "has_weights_0": False,
+        "weights_valid": False,
+        "has_valid_rig": False,
+        "aurora_rig_only_extra": False,
+        "issues": ["missing glTF JSON"],
+    }
+    if rig_only is True:
+        rig_only_active = True
+    elif rig_only is False:
+        rig_only_active = False
+    else:
+        rig_only_active = bool(rig_audit.get("aurora_rig_only_extra")) and not _prompt_has_kinetic_verb(prompt, motion_prompt)
+    rig_only_enforced = (rig_only is True) or (rig_only_active and require_motion is not True)
+    if rig_only_enforced:
+        expectations["wants_motion"] = False
+        expectations["wants_rig_only"] = True
     motion = _animation_markers(gltf) if gltf else {
         "has_animations": False,
         "animation_count": 0,
@@ -704,7 +848,13 @@ def evaluate_acceptance(
                 "hand-critical motion requested but fingers/palms are not verifiable as real hand detail"
             )
 
-    if expectations["wants_motion"]:
+    if rig_only_enforced:
+        if not rig_audit.get("has_valid_rig"):
+            detail = "; ".join(rig_audit.get("issues") or ["missing skins/JOINTS_0/WEIGHTS_0"])
+            hard_failures.append(
+                f"rig-only required but GLB lacks valid glTF skinning (skins>=1, joints>=2, JOINTS_0+WEIGHTS_0): {detail}"
+            )
+    elif expectations["wants_motion"]:
         if motion.get("root_only"):
             hard_failures.append("motion required but animation targets only the root object (fake whole-object motion)")
         elif not motion["has_real_motion"]:
@@ -778,6 +928,8 @@ def evaluate_acceptance(
         suggested_fixes.append("run auto_rescue/bake_to_texture or regenerate with stronger PBR texture contract")
     if any("cube" in failure.lower() or "primitive" in failure.lower() for failure in hard_failures):
         suggested_fixes.append("regenerate with multi-view reference and stronger silhouette/part-structure constraints")
+    if any("rig-only" in failure.lower() or "skinning" in failure.lower() for failure in hard_failures):
+        suggested_fixes.append("run universal_gltf_rigger to inject valid glTF 2.0 skins, JOINTS_0, WEIGHTS_0 and inverseBindMatrices")
     if any("motion" in failure.lower() or "animation" in failure.lower() for failure in hard_failures):
         suggested_fixes.append("run auto-motion-bake and verify glTF animations or Aurora LED/OLED extras")
     if any("macarena" in failure.lower() or "floss" in failure.lower() for failure in hard_failures):
@@ -809,6 +961,7 @@ def evaluate_acceptance(
         "quality_score": quality,
         "visual_audit": visual,
         "motion_audit": motion,
+        "rig_audit": rig_audit,
         "human_fidelity_audit": human_audit,
         "product_audit": (
             {"strimer_plus_v2": {**strimer_audit, "geometry": strimer_geometry}}
@@ -845,6 +998,8 @@ def main() -> int:
     parser.add_argument("--motion-prompt", default=None)
     parser.add_argument("--ignore-motion", action="store_true",
                         help="Do not reject for missing animation; useful before a later motion-bake stage.")
+    parser.add_argument("--rig-only", action="store_true",
+                        help="Validate glTF skinning (skins, joints>=2, JOINTS_0+WEIGHTS_0) without requiring temporal animation.")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
     try:
@@ -857,6 +1012,7 @@ def main() -> int:
         args.kind,
         args.motion_prompt,
         require_motion=False if args.ignore_motion else None,
+        rig_only=True if args.rig_only else None,
     )
     if args.pretty:
         sys.stdout.write(render_pretty(report))

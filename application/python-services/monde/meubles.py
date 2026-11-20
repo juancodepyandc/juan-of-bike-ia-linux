@@ -99,7 +99,8 @@ SECONDAIRES: dict[str, dict[str, str]] = {
     "feu_tricolore": {"feu_rouge": "lumiere:rouge", "feu_vert": "lumiere:#3daa55"},
     "voiture": {"feux_avant": "lumiere:blanc", "feux_arriere": "lumiere:rouge", "interieur": "caoutchouc"},
     "arbre": {"fruits": "plastique:rouge", "marques": "ecorce"},
-    "fontaine": {},
+    "buisson": {"tige": "ecorce"},
+    "fontaine": {"ornement": "laiton", "orifice": "metal_noir", "ecume": "vapeur"},
 }
 
 # Teintes de reliures et de compositions (couleurs de la palette qu'on trouve sur des livres, des toiles).
@@ -112,7 +113,7 @@ TEINTES_TOILE = ("terracotta", "bleu_nuit", "jaune_moutarde", "vert_sauge", "ros
 EMPRISE_RONDE = {"lampadaire", "lampe_de_table", "suspension", "plante_en_pot", "poubelle_rue", "fontaine",
                  "parasol", "arbre", "porte_manteau", "feu_tricolore"}
 
-BUDGET_TRIANGLES = {"vehicule": 9000, "arbre": 15000}
+BUDGET_TRIANGLES = {"vehicule": 9000, "arbre": 15000, "fontaine": 12000}
 BUDGET_DEFAUT = 6000
 
 
@@ -121,8 +122,8 @@ def categories_disponibles() -> list[str]:
 
 
 def budget_triangles(categorie: str) -> int:
-    if categorie == "arbre":
-        return BUDGET_TRIANGLES["arbre"]
+    if categorie in BUDGET_TRIANGLES:
+        return BUDGET_TRIANGLES[categorie]
     return BUDGET_TRIANGLES.get(voc.CATEGORIES[categorie]["groupe"], BUDGET_DEFAUT)
 
 
@@ -156,6 +157,9 @@ def _etirer(m: trimesh.Trimesh, sx: float, sy: float, sz: float,
     sortie = trimesh.Trimesh(vertices=v, faces=np.asarray(m.faces), vertex_normals=n, process=False)
     uv = getattr(m.visual, "uv", None)
     sortie.visual = TextureVisuals(uv=np.zeros((len(v), 2)) if uv is None else np.asarray(uv))
+    c0 = getattr(m, "vertex_attributes", {}).get("COLOR_0")
+    if c0 is not None and len(c0) == len(v):
+        sortie.vertex_attributes["COLOR_0"] = np.asarray(c0, dtype=np.float32)
     return sortie
 
 
@@ -1646,31 +1650,269 @@ def _b_panneau(a: _Atelier) -> None:
         a("mat", _pave(-0.04, 0.04, y - 0.02, y + 0.02, zb + r_mat, zp))
 
 
+def _revolution_modulee(profil: Sequence[tuple[float, float]], *, sections: int = 64,
+                        amp_ang: float = 0.0, n_cannelures: int = 20,
+                        y_lo: float = -1e9, y_hi: float = 1e9,
+                        lissage_deg: float = 44.0) -> trimesh.Trimesh:
+    """Solide de révolution haute définition modulé par des cannelures (amp > 0) ou godrons (amp < 0)."""
+    pts = [(max(0.0, float(r)), float(y)) for r, y in profil]
+    if abs(amp_ang) < 1e-6 or n_cannelures <= 0:
+        return g.finaliser(g.revolution(pts, sections=sections), lissage_deg=lissage_deg)
+    thetas = np.linspace(0.0, 2.0 * math.pi, sections, endpoint=False)
+    motif = np.power(0.5 - 0.5 * np.cos(float(n_cannelures) * thetas), 1.25)
+    anneaux: list[np.ndarray] = []
+    for r, y in pts:
+        if y_lo <= y <= y_hi and r > 1e-4:
+            # Atténuer aux bords verticaux de la zone cannelée pour un raccord sans marche
+            marge = max(0.02, 0.12 * (y_hi - y_lo))
+            att = min(1.0, (y - y_lo) / marge, (y_hi - y) / marge)
+            r_t = r * (1.0 - amp_ang * att * motif)
+        else:
+            r_t = np.full(sections, r, dtype=np.float64)
+        anneaux.append(np.column_stack([r_t * np.cos(thetas), np.full(sections, y), r_t * np.sin(thetas)]))
+    verts = np.vstack(anneaux)
+    faces = []
+    m = len(pts)
+    for i in range(m - 1):
+        b0, b1 = i * sections, (i + 1) * sections
+        for j in range(sections):
+            jn = (j + 1) % sections
+            faces.append([b0 + j, b1 + j, b0 + jn])
+            faces.append([b0 + jn, b1 + j, b1 + jn])
+    brut = trimesh.Trimesh(vertices=verts, faces=np.asarray(faces, dtype=np.int64), process=True)
+    if brut.volume < 0:
+        brut.faces = brut.faces[:, ::-1]
+    return g.finaliser(brut, lissage_deg=lissage_deg)
+
+
+def _anneau_ecume(r_grand: float, r_tube: float, *, cx: float = 0.0, y: float = 0.0, cz: float = 0.0,
+                 sec_u: int = 24, sec_v: int = 8) -> trimesh.Trimesh:
+    """Couronne d'écume ondulée posée à la surface de l'eau au point d'impact d'un jet."""
+    u = np.linspace(0.0, 2.0 * math.pi, sec_u, endpoint=False)
+    v = np.linspace(0.0, 2.0 * math.pi, sec_v, endpoint=False)
+    uu, vv = np.meshgrid(u, v, indexing="ij")
+    ondul = 1.0 + 0.16 * np.sin(7.0 * uu) * np.cos(3.0 * uu)
+    rr = r_grand + r_tube * ondul * np.cos(vv)
+    xx = cx + rr * np.cos(uu)
+    zz = cz + rr * np.sin(uu)
+    yy = y + 0.45 * r_tube * np.sin(vv)
+    verts = np.column_stack([xx.ravel(), yy.ravel(), zz.ravel()])
+    faces = []
+    for i in range(sec_u):
+        in_ = (i + 1) % sec_u
+        for j in range(sec_v):
+            jn = (j + 1) % sec_v
+            a, b = i * sec_v + j, in_ * sec_v + j
+            c, d = in_ * sec_v + jn, i * sec_v + jn
+            faces.append([a, b, c])
+            faces.append([a, c, d])
+    return g.finaliser(trimesh.Trimesh(vertices=verts, faces=np.asarray(faces, dtype=np.int64), process=False),
+                       lissage_deg=60.0)
+
+
+def _impact_radial_jet(origine: np.ndarray, direction: np.ndarray, niveau: float, receptacle: float,
+                       echelle: float = 1.0, v0_nom: float = 4.4) -> float:
+    """Rayon horizontal d'impact dans le bassin (même loi balistique que `emetteurs.veine`)."""
+    d = direction / max(float(np.linalg.norm(direction)), 1e-9)
+    d_h = math.hypot(float(d[0]), float(d[2]))
+    d_y = float(d[1])
+    g_mag = 9.81
+    v0 = v0_nom * math.sqrt(max(echelle, 1e-4))
+    y_0 = float(origine[1] - niveau)
+    if receptacle > 0.0 and d_h > 1e-4:
+        r_cible = 0.80 * receptacle
+        terme = y_0 + (d_y / d_h) * r_cible
+        if terme > 1e-6:
+            t_c = math.sqrt(2.0 * terme / g_mag)
+            v0 = max(0.35, min(v0, r_cible / max(d_h * t_c, 1e-6)))
+    vy0 = v0 * d_y
+    disc = vy0 * vy0 + 2.0 * g_mag * max(0.0, y_0)
+    t_imp = (vy0 + math.sqrt(max(0.0, disc))) / g_mag
+    return float(v0 * d_h * t_imp)
+
+
 def _b_fontaine(a: _Atelier) -> None:
+    """Fontaine sculptée classique haute définition : emmarchement 2 degrés, margelle doucine/larmier,
+    piédestal mouluré, fût cannelé 20 cannelures, chapiteau, vasque godronnée, fleuron, 4 mascarons/becs
+    en laiton à bouche creuse et couronnes d'écume aux points d'impact."""
     L, P, H = a.L, a.P, a.H
-    R = min(L, P) / 2
-    sections = 8 if a.style in ("classique", "industriel") else 40
-    h_b = float(np.clip(0.18 * R + 0.25, 0.4, 0.7))
-    e = 0.18
-    a("structure", g.revolution([(0, 0), (R, 0), (R, h_b - 0.04), (R + 0.0, h_b), (R - e, h_b), (R - e, 0.12),
-                                 (0, 0.12)], sections=sections))
-    a("eau", g.cylindre(R - e - 0.005, 0.01, y=h_b - 0.12, sections=sections))
+    R = min(L, P) / 2.0
+    sec = 64
+    sec_can = 80
+
+    # 1. Emmarchement mouluré à 2 degrés en pierre appareillée + grand bassin à margelle doucine/larmier
+    r_m1 = R
+    r_m2 = R * 0.91
+    r_b = R * 0.82
+    h_em = float(np.clip(0.14 * H, 0.14, 0.24))
+    h_m1 = 0.50 * h_em
+    h_b = float(np.clip(0.18 * R + 0.34, h_em + 0.32, max(h_em + 0.36, min(0.78, H * 0.48))))
+    e = min(0.17, 0.14 * r_b)
+    r_bas_int = max(0.28, r_b - e)
+    y_fond = h_em + 0.05
+    y_eau_b = h_b - 0.085
+
+    profil_bassin = [
+        (0.0, 0.0),
+        (r_m1, 0.0),
+        (r_m1, h_m1 * 0.72),
+        (r_m1 - 0.014, h_m1),
+        (r_m2, h_m1),
+        (r_m2, h_em * 0.88),
+        (r_m2 - 0.014, h_em),
+        (r_b + 0.025, h_em),                  # plinthe de bassin
+        (r_b + 0.032, h_em + 0.035),          # tore inférieur
+        (r_b - 0.012, h_em + 0.085),          # congé
+        (r_b - 0.012, h_b - 0.10),            # fût du muret
+        (r_b + 0.028, h_b - 0.055),           # doucine saillante
+        (r_b + 0.052, h_b - 0.025),           # larmier
+        (r_b + 0.044, h_b),                   # nez de margelle
+        (r_bas_int - 0.015, h_b),             # plat de margelle
+        (r_bas_int, h_b - 0.03),              # chanfrein intérieur
+        (r_bas_int, y_fond + 0.02),
+        (r_bas_int - 0.03, y_fond),
+        (0.0, y_fond),
+    ]
+    a("structure", g.finaliser(g.revolution(profil_bassin, sections=sec), lissage_deg=38.0))
+    a("eau", g.cylindre(r_bas_int - 0.005, 0.012, y=y_eau_b - 0.012, sections=sec))
+
     if H < h_b + 0.35:
-        a("structure", g.cylindre(0.08, H - 0.12, y=0.12, sections=12))
-        a.bouches.append({"type": "jet_liquide", "position": [0.0, H, 0.0], "direction": [0.0, 1.0, 0.0],
-                          "niveau": h_b - 0.11, "receptacle": R - e})
+        r_f = max(0.08, 0.14 * r_bas_int)
+        y_som = H
+        profil_court = [
+            (0.0, y_fond), (r_f * 1.45, y_fond), (r_f * 1.45, y_fond + 0.07),
+            (r_f * 1.05, y_fond + 0.11), (r_f * 0.90, max(y_fond + 0.14, y_som - 0.12)),
+            (r_f * 1.15, max(y_fond + 0.16, y_som - 0.08)), (0.0, y_som),
+        ]
+        a("structure", _revolution_modulee(profil_court, sections=sec_can, amp_ang=0.055, n_cannelures=16,
+                                           y_lo=y_fond + 0.10, y_hi=y_som - 0.12))
+        a("ecume", _anneau_ecume(max(0.18, r_f * 1.8), 0.022, y=y_eau_b + 0.003))
+        a.bouches.append({"type": "jet_liquide", "position": [0.0, y_som, 0.0], "direction": [0.0, 1.0, 0.0],
+                          "niveau": y_eau_b, "receptacle": r_bas_int - 0.02})
         return
-    h_col = max(h_b + 0.1, H * 0.62)
-    a("structure", g.revolution([(0, 0.12), (R * 0.2, 0.12), (R * 0.12, 0.3), (R * 0.07, h_col - 0.2), (R * 0.1, h_col - 0.08),
-                                 (0, h_col - 0.08)], sections=16))
-    r2 = min(R * 0.42, 0.9)
-    a("structure", _coquille([(r2 * 0.25, 0.0), (r2 * 0.75, 0.05), (r2, 0.18), (r2, 0.22)], 0.04, y=h_col - 0.1,
-                             sections=sections))
-    a("structure", g.cylindre(r2 * 0.26, 0.04, y=h_col - 0.1, sections=16))
-    a("eau", g.cylindre(r2 - 0.045, 0.008, y=h_col + 0.06, sections=sections))
-    a("structure", g.revolution([(0, h_col), (0.07, h_col), (0.05, H - 0.15), (0.08, H - 0.1), (0.0, H)], sections=12))
+
+    # 2. Piédestal mouluré + fût central cannelé (20 cannelures) + chapiteau/astragale
+    h_col = max(h_b + 0.25, H * 0.62)
+    r_ped = min(0.28 * r_bas_int, 0.28)
+    r_fut = r_ped * 0.56
+    y_ped_top = y_fond + 0.24 * (h_col - y_fond)
+    y_can_hi = h_col - 0.20
+
+    profil_col = [
+        (0.0, y_fond),
+        (r_ped * 1.25, y_fond),
+        (r_ped * 1.25, y_fond + 0.08),        # plinthe
+        (r_ped * 1.32, y_fond + 0.12),        # tore inférieur
+        (r_ped * 0.96, y_fond + 0.18),        # scotie
+        (r_ped * 1.08, y_ped_top - 0.04),     # doucine de socle
+        (r_fut * 1.12, y_ped_top),            # départ du fût
+        (r_fut * 0.96, 0.5 * (y_ped_top + y_can_hi)),
+        (r_fut * 0.88, y_can_hi - 0.03),      # haut des cannelures
+        (r_fut * 1.18, y_can_hi + 0.01),      # astragale
+        (r_fut * 1.04, y_can_hi + 0.04),
+        (r_fut * 1.38, h_col - 0.08),         # échine de chapiteau
+        (r_fut * 1.48, h_col - 0.04),         # tailloir
+        (0.0, h_col - 0.04),
+    ]
+    a("structure", _revolution_modulee(
+        profil_col, sections=sec_can, amp_ang=0.065, n_cannelures=20,
+        y_lo=y_ped_top + 0.02, y_hi=y_can_hi - 0.04, lissage_deg=42.0,
+    ))
+
+    # 3. Vasque haute godronnée/moulurée (20 godrons doux) + eau
+    r2 = min(r_bas_int * 0.50, 0.86)
+    y_vas_0 = h_col - 0.08
+    h_vas = min(0.26, max(0.18, 0.12 * H))
+    y_eau_v = y_vas_0 + h_vas * 0.68
+    profil_vasque = [
+        (0.0, y_vas_0),
+        (r2 * 0.24, y_vas_0),
+        (r2 * 0.62, y_vas_0 + h_vas * 0.24),
+        (r2 * 0.94, y_vas_0 + h_vas * 0.65),
+        (r2 * 1.04, y_vas_0 + h_vas * 0.86),  # lèvre saillante moulurée
+        (r2 * 0.98, y_vas_0 + h_vas),
+        (r2 * 0.89, y_vas_0 + h_vas),
+        (r2 * 0.85, y_vas_0 + h_vas * 0.72),
+        (r2 * 0.50, y_vas_0 + h_vas * 0.32),
+        (r2 * 0.20, y_vas_0 + h_vas * 0.18),
+        (0.0, y_vas_0 + h_vas * 0.18),
+    ]
+    a("structure", _revolution_modulee(
+        profil_vasque, sections=sec_can, amp_ang=-0.055, n_cannelures=20,
+        y_lo=y_vas_0 + 0.01, y_hi=y_vas_0 + h_vas * 0.72, lissage_deg=42.0,
+    ))
+    a("eau", g.cylindre(r2 * 0.86, 0.010, y=y_eau_v - 0.010, sections=48))
+
+    # 4. Fleuron sommital tourné (balustre + buse sommitale)
+    y_fleur0 = y_vas_0 + h_vas * 0.18
+    r_fl = max(0.05, r_fut * 0.85)
+    h_fl = max(0.22, H - y_fleur0)
+    profil_fleuron = [
+        (0.0, y_fleur0),
+        (r_fl * 1.40, y_fleur0),
+        (r_fl * 1.40, y_fleur0 + 0.06 * h_fl),
+        (r_fl * 0.85, y_fleur0 + 0.14 * h_fl),
+        (r_fl * 1.25, y_fleur0 + 0.34 * h_fl),
+        (r_fl * 0.65, y_fleur0 + 0.72 * h_fl),
+        (r_fl * 0.92, y_fleur0 + 0.84 * h_fl),
+        (r_fl * 0.42, y_fleur0 + 0.94 * h_fl),
+        (r_fl * 0.32, H),
+        (0.0, H),
+    ]
+    a("structure", g.finaliser(g.revolution(profil_fleuron, sections=32), lissage_deg=44.0))
+    a("ornement", g.cylindre(r_fl * 0.34, 0.035, y=H - 0.035, sections=24))
+    a("ecume", _anneau_ecume(min(r2 * 0.52, max(0.18, r_fl * 2.6)), 0.020, y=y_eau_v + 0.002))
     a.bouches.append({"type": "jet_liquide", "position": [0.0, H, 0.0], "direction": [0.0, 1.0, 0.0],
-                      "niveau": h_col + 0.068, "receptacle": r2 - 0.045})
+                      "niveau": y_eau_v, "receptacle": r2 * 0.84})
+
+    # 5. Quatre mascarons / becs courbes en laiton patiné à bouche creuse + jets & couronnes d'écume
+    y_buse = max(h_b + 0.18, 0.5 * (y_ped_top + y_can_hi) + 0.12)
+    if y_buse < y_vas_0 - 0.12:
+        r_dep = r_fut * 0.88
+        L_bec = min(0.32, 0.24 * r_bas_int)
+        for idx_b in range(4):
+            ang = idx_b * math.pi / 2.0 + math.pi / 4.0
+            ca, sa = math.cos(ang), math.sin(ang)
+            ax_rad = np.array([ca, 0.26, sa], dtype=np.float64)
+            ax_rad /= np.linalg.norm(ax_rad)
+            p_anc = np.array([r_dep * ca, y_buse, r_dep * sa], dtype=np.float64)
+            rot_bec = trimesh.geometry.align_vectors([0.0, 1.0, 0.0], ax_rad)
+
+            # Rosace-mascaron moulurée ancrée dans le fût
+            m_ros = g.revolution([(0.0, 0.0), (0.056, 0.0), (0.062, 0.018), (0.045, 0.036), (0.0, 0.042)],
+                                 sections=20)
+            m_ros = g.transformer(m_ros, rot_bec)
+            a("ornement", g.translation(m_ros, *p_anc))
+
+            # Bec creux tourné à lèvre arrondie et véritable cavité intérieure
+            profil_bec = [
+                (0.0, 0.01), (0.032, 0.01), (0.028, L_bec * 0.45), (0.034, L_bec * 0.82),
+                (0.038, L_bec - 0.006), (0.033, L_bec), (0.022, L_bec),
+                (0.020, L_bec - 0.008), (0.020, L_bec - 0.062), (0.0, L_bec - 0.062),
+            ]
+            m_bec = g.finaliser(g.transformer(g.revolution(profil_bec, sections=24), rot_bec), lissage_deg=44.0)
+            a("ornement", g.translation(m_bec, *p_anc))
+
+            p_or0 = p_anc + ax_rad * (L_bec - 0.058)
+            p_or1 = p_anc + ax_rad * (L_bec - 0.016)
+            a("orifice", g.segment(tuple(p_or0), tuple(p_or1), 0.019, sections=16))
+
+            p_jet = p_anc + ax_rad * (L_bec - 0.008)
+            dir_jet = np.array([ca * 0.82, 0.42, sa * 0.82], dtype=np.float64)
+            dir_jet /= np.linalg.norm(dir_jet)
+            rec_bec = max(0.35, r_bas_int - math.hypot(p_jet[0], p_jet[2]) - 0.06)
+            r_imp = _impact_radial_jet(p_jet, dir_jet, y_eau_b, rec_bec, echelle=0.68)
+            cx_imp = float(p_jet[0] + dir_jet[0] / max(math.hypot(dir_jet[0], dir_jet[2]), 1e-6) * r_imp)
+            cz_imp = float(p_jet[2] + dir_jet[2] / max(math.hypot(dir_jet[0], dir_jet[2]), 1e-6) * r_imp)
+            if math.hypot(cx_imp, cz_imp) < r_bas_int - 0.05:
+                a("ecume", _anneau_ecume(0.075, 0.016, cx=cx_imp, y=y_eau_b + 0.002, cz=cz_imp))
+            a.bouches.append({
+                "type": "jet_liquide",
+                "position": [float(p_jet[0]), float(p_jet[1]), float(p_jet[2])],
+                "direction": [float(dir_jet[0]), float(dir_jet[1]), float(dir_jet[2])],
+                "niveau": y_eau_b,
+                "receptacle": rec_bec,
+            })
 
 
 def _b_table_pique_nique(a: _Atelier) -> None:
@@ -1811,88 +2053,403 @@ def _b_transat(a: _Atelier) -> None:
 
 
 # ── Végétation et minéral ──────────────────────────────────────────────────────────────────────────
-def _cone_feuillu(rng: np.random.Generator, r: float, h: float, y0: float, bruit: float) -> trimesh.Trimesh:
-    profil = [(0.0, 0.0), (r * 0.9, 0.0), (r, 0.08 * h), (r * 0.55, 0.5 * h), (r * 0.12, 0.92 * h), (0.0, h)]
-    brut = trimesh.creation.revolve(np.array(profil), sections=16)
-    brut.apply_transform(trimesh.transformations.rotation_matrix(-math.pi / 2, [1, 0, 0]))
-    brut.apply_translation([0.0, y0, 0.0])
-    return _bosseler(brut, bruit, rng)
+EXPOSANT_MURRAY = 2.1
+ANGLE_OR = math.pi * (3.0 - math.sqrt(5.0))     # ~137.508° (spirale phyllotaxique)
+
+
+def _tube_organique(points: Sequence[Sequence[float]], rayons: Sequence[float], *,
+                    sections: int = 10, flare_amp: float = 0.0, flare_phase: float = 0.0) -> trimesh.Trimesh:
+    """Tronc ou branche courbe fermé, transport parallèle, à empattement racinaire cannelé optionnel."""
+    pts = np.asarray(points, dtype=np.float64)
+    rads = np.asarray(rayons, dtype=np.float64)
+    m = len(pts)
+    if m < 2:
+        return trimesh.Trimesh()
+    diffs = np.gradient(pts, axis=0)
+    lens = np.linalg.norm(diffs, axis=1, keepdims=True)
+    tang = diffs / np.maximum(lens, 1e-9)
+
+    nrm = np.zeros_like(tang)
+    ref = np.array([1.0, 0.0, 0.0]) if abs(tang[0, 0]) < 0.88 else np.array([0.0, 0.0, 1.0])
+    n0 = np.cross(tang[0], ref)
+    nrm[0] = n0 / max(float(np.linalg.norm(n0)), 1e-9)
+    for i in range(1, m):
+        v = nrm[i - 1] - float(nrm[i - 1] @ tang[i]) * tang[i]
+        nv = float(np.linalg.norm(v))
+        nrm[i] = (v / nv) if nv > 1e-9 else nrm[i - 1]
+    binrm = np.cross(tang, nrm)
+
+    thetas = np.linspace(0.0, 2.0 * math.pi, sections, endpoint=False)
+    ct, st = np.cos(thetas), np.sin(thetas)
+    t_frac = np.linspace(0.0, 1.0, m)
+    anneaux = []
+    for i in range(m):
+        ri = max(float(rads[i]), 1e-4)
+        radial_dir = ct[:, None] * nrm[i][None, :] + st[:, None] * binrm[i][None, :]
+        if flare_amp > 0.0 and t_frac[i] < 0.28:
+            fl = (1.0 - t_frac[i] / 0.28) ** 1.65
+            r_ring = ri * (1.0 + flare_amp * fl * (0.45 + 0.55 * np.cos(5.0 * thetas + flare_phase)))
+        else:
+            r_ring = np.full(sections, ri, dtype=np.float64)
+        anneaux.append(pts[i][None, :] + r_ring[:, None] * radial_dir)
+
+    verts = np.vstack([pts[0][None, :], *anneaux, pts[-1][None, :]])
+    faces = []
+    # Bouchon bas
+    for j in range(sections):
+        jn = (j + 1) % sections
+        faces.append([0, 1 + jn, 1 + j])
+    # Flanc
+    for i in range(m - 1):
+        b0 = 1 + i * sections
+        b1 = 1 + (i + 1) * sections
+        for j in range(sections):
+            jn = (j + 1) % sections
+            faces.append([b0 + j, b0 + jn, b1 + j])
+            faces.append([b0 + jn, b1 + jn, b1 + j])
+    # Bouchon haut
+    top_idx = 1 + m * sections
+    last0 = 1 + (m - 1) * sections
+    for j in range(sections):
+        jn = (j + 1) % sections
+        faces.append([last0 + j, last0 + jn, top_idx])
+
+    brut = trimesh.Trimesh(vertices=verts, faces=np.asarray(faces, dtype=np.int64), process=False)
+    return g.finaliser(brut, lissage_deg=55.0)
+
+
+def _grappe_feuilles_galbees(rayon: float, centre: np.ndarray, dir_ext: np.ndarray,
+                            centre_couronne: np.ndarray, rx: float, ry: float, rz: float,
+                            rng: np.random.Generator, *,
+                            angles_cartes: tuple[tuple[float, float, float], ...] = (
+                                (0.35, 0.12, 0.0), (-0.32, 0.40, 1.25)
+                            )) -> tuple[trimesh.Trimesh, np.ndarray]:
+    """Bouquet 3D d'ailettes feuillues galbées croisées + UVs atlas MASK + normales douces + AO COLOR_0."""
+    # Base locale orientée aléatoirement en roulis mais pointant vers dir_ext
+    d = np.asarray(dir_ext, dtype=np.float64)
+    d /= max(float(np.linalg.norm(d)), 1e-9)
+    ref = np.array([0.0, 1.0, 0.0]) if abs(d[1]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    u = np.cross(ref, d)
+    u /= max(float(np.linalg.norm(u)), 1e-9)
+    v = np.cross(d, u)
+    ang = float(rng.uniform(0.0, 2.0 * math.pi))
+    ca, sa = math.cos(ang), math.sin(ang)
+    u_r = ca * u + sa * v
+    v_r = -sa * u + ca * v
+
+    # Cartes incurvées (grille 2x2 courbée en dôme léger) mappées plein cadre [0,1]² pour préserver
+    # l'entourage alpha=0 du sprig botanique (rotation 90° + miroirs aléatoires pour zéro répétition)
+    ts_ = np.array([-1.0, 0.0, 1.0], dtype=np.float64)
+    a_g, b_g = np.meshgrid(ts_, ts_, indexing="ij")
+    a_f, b_f = a_g.ravel(), b_g.ravel()
+    u_01 = 0.5 + 0.5 * (-a_f if rng.random() < 0.5 else a_f)
+    v_01 = 0.5 + 0.5 * (-b_f if rng.random() < 0.5 else b_f)
+    if rng.random() < 0.5:
+        u_01, v_01 = v_01, u_01
+    uv_1 = np.column_stack([u_01, v_01])
+
+    all_verts, all_faces, all_uvs = [], [], []
+    quad_idx = [(0, 1, 4, 3), (1, 2, 5, 4), (3, 4, 7, 6), (4, 5, 8, 7)]
+    r_p = float(rayon) * 1.18
+
+    for tilt_x, tilt_y, rot_card in angles_cartes:
+        cc, ss = math.cos(rot_card), math.sin(rot_card)
+        ax1 = cc * u_r + ss * v_r
+        ax2 = -ss * u_r + cc * v_r
+        # Galbe en coupole parabolique douce le long de l'ailette
+        bombe = (0.20 - 0.18 * (a_f ** 2 + b_f ** 2) * 0.5) * r_p
+        pts = (
+            centre[None, :]
+            + (a_f * r_p)[:, None] * ax1[None, :]
+            + (b_f * r_p * 0.82)[:, None] * (ax2 * math.cos(tilt_x) + d * math.sin(tilt_x))[None, :]
+            + bombe[:, None] * (d + tilt_y * ax1)[None, :]
+        )
+        base_i = len(all_verts) * 9
+        all_verts.append(pts)
+        all_uvs.append(uv_1)
+        for p00, p01, p11, p10 in quad_idx:
+            all_faces.append([base_i + p00, base_i + p01, base_i + p11])
+            all_faces.append([base_i + p00, base_i + p11, base_i + p10])
+
+    verts = np.vstack(all_verts)
+    faces = np.asarray(all_faces, dtype=np.int64)
+    uvs = np.vstack(all_uvs)
+
+    # Normales douces sphériques depuis le centre du houppier -> ombrage volumique naturel sans facette noire
+    rel = verts - centre_couronne[None, :]
+    norm_rad = rel / np.maximum(np.linalg.norm(rel, axis=1, keepdims=True), 1e-6)
+    m = trimesh.Trimesh(vertices=verts, faces=faces, vertex_normals=norm_rad, process=False)
+    m.visual = TextureVisuals(uv=uvs)
+
+    # Gradient d'occlusion ambiante du cœur sombre (0.42) vers la cime dorée par le soleil
+    d_ell = np.sqrt(
+        (rel[:, 0] / max(rx, 1e-4)) ** 2
+        + (rel[:, 1] / max(ry, 1e-4)) ** 2
+        + (rel[:, 2] / max(rz, 1e-4)) ** 2
+    )
+    h_norm = np.clip((rel[:, 1] / max(ry, 1e-4) + 1.0) * 0.5, 0.0, 1.0)
+    ao = np.clip(0.38 + 0.62 * np.clip(0.68 * d_ell + 0.32 * h_norm, 0.0, 1.15), 0.38, 1.05)
+    c0 = np.column_stack([
+        np.clip(ao * (0.90 + 0.16 * h_norm), 0.2, 1.0),
+        np.clip(ao * (0.96 + 0.08 * h_norm), 0.2, 1.0),
+        np.clip(ao * (0.86 - 0.14 * h_norm), 0.2, 1.0),
+        np.ones_like(ao),
+    ]).astype(np.float32)
+    m.vertex_attributes["COLOR_0"] = c0
+    return m, verts
+
+
+def _murray_partage(r_parent: float, n_filles: int, rng: np.random.Generator) -> list[float]:
+    """Loi de Léonard de Vinci / Murray : sum(r_c^2.1) = r_p^2.1."""
+    w = rng.uniform(0.55, 1.15, size=n_filles)
+    w /= max(float(w.sum()), 1e-9)
+    rp_p = float(r_parent) ** EXPOSANT_MURRAY
+    return [float((rp_p * float(wi)) ** (1.0 / EXPOSANT_MURRAY)) for wi in w]
 
 
 def _b_arbre(a: _Atelier) -> None:
+    """Arbre botanique réaliste (zéro cône, zéro boule lisse) : tronc courbe à contreforts racinaires,
+    3 ordres de ramification (loi de Léonard/Murray) et houppier phyllotaxique (137.5°) de rameaux galbés."""
     L, P, H = a.L, a.P, a.H
-    R = min(L, P) / 2
+    R = min(L, P) / 2.0
     s = a.style
-    graine = lambda: int(a.rng.integers(1 << 30))  # noqa: E731
+    rng = a.rng
+
     if s == "conifere":
-        h_tronc = H * 0.18
-        rt = max(0.08, H * 0.022)
-        a("tronc", _cone_entre((0, 0, 0), (0, H * 0.7, 0), rt, rt * 0.3, sections=10))
-        n = int(np.clip(round(H / 2.2), 4, 7))
-        for i in range(n):
-            t = i / n
-            y0 = h_tronc + t * (H - h_tronc) * 0.82
-            r = R * (1.0 - 0.8 * t)
-            hc = (H - y0) if i == n - 1 else (H - h_tronc) * 0.34
-            a("feuillage", _cone_feuillu(a.rng, r, min(hc, H - y0), y0, 0.12))
+        h_tronc_bas = min(0.14, H * 0.03)
+        rt = max(0.07, H * 0.020)
+        n_seg_t = 6
+        pts_t, rads_t = [], []
+        lean_x = float(a.u(-0.025, 0.025) * H)
+        lean_z = float(a.u(-0.025, 0.025) * H)
+        for i in range(n_seg_t):
+            tf = i / (n_seg_t - 1)
+            pts_t.append([lean_x * tf * tf, tf * (H * 0.92), lean_z * tf * tf])
+            rads_t.append(rt * (1.0 - 0.78 * tf))
+        a("tronc", _tube_organique(pts_t, rads_t, sections=10, flare_amp=0.40, flare_phase=a.u(0, 6.28)))
+
+        # Épicéa / sapin alpin : 13 à 16 verticilles étagés serrés dès le collet + branches/aiguilles recalées ensemble
+        n_etages = int(np.clip(round(H * 2.0), 13, 16))
+        grappes, boughs = [], []
+        centre_h = np.array([lean_x * 0.5, 0.5 * (h_tronc_bas + H), lean_z * 0.5], dtype=np.float64)
+        angles_sapin = ((0.55, 0.10, 0.0), (-0.48, 0.28, 1.05), (0.20, -0.22, 2.09))
+        for et in range(n_etages):
+            frac = et / max(n_etages - 1, 1)
+            y_et = h_tronc_bas + frac * (H * 0.89 - h_tronc_bas)
+            # Profil conique naturel légèrement évasé vers le bas puis affiné à la flèche
+            r_et = max(0.16, R * (1.06 - 0.86 * (frac ** 0.86)))
+            t_t = y_et / max(H * 0.92, 1e-6)
+            p_att = np.array([lean_x * t_t * t_t, y_et, lean_z * t_t * t_t], dtype=np.float64)
+            n_br = 6 if frac < 0.72 else 5
+            r_br = max(0.012, rt * (0.48 - 0.30 * frac))
+            droop = max(0.02, 0.18 * (1.0 - 0.82 * frac))
+            for kb in range(n_br):
+                ang = et * ANGLE_OR + kb * (2.0 * math.pi / n_br) + float(a.u(-0.16, 0.16))
+                ca, sa = math.cos(ang), math.sin(ang)
+                dir_h = np.array([ca, 0.0, sa], dtype=np.float64)
+                p1 = p_att + dir_h * (0.52 * r_et) + np.array([0.0, -droop * r_et, 0.0])
+                p2 = p_att + dir_h * r_et + np.array([0.0, (-0.55 * droop + 0.06) * r_et, 0.0])
+                boughs.append(_tube_organique([p_att, p1, p2], [r_br, r_br * 0.62, r_br * 0.22], sections=5))
+                dir_jupe = np.array([ca * 0.68, -0.52 + 0.40 * frac, sa * 0.68], dtype=np.float64)
+                # Nappes d'aiguilles recouvrantes du collet du tronc (0.18) jusqu'à l'extrémité (0.86)
+                for sub_t, f_rad in ((0.18, 0.72), (0.52, 0.66), (0.86, 0.56)):
+                    q_loc = (1.0 - sub_t) * p_att + sub_t * p2 + np.array([0.0, a.u(-0.04, 0.04) * r_et, 0.0])
+                    r_g = max(0.24, min(0.88, f_rad * r_et))
+                    m_gr, _ = _grappe_feuilles_galbees(
+                        r_g, q_loc, dir_jupe, centre_h, R, 0.44 * H, R, rng, angles_cartes=angles_sapin,
+                    )
+                    grappes.append(m_gr)
+        # Flèche terminale conique dense (masque le sommet du tronc)
+        for k_top in range(9):
+            ft = k_top / 8.0
+            ang = k_top * ANGLE_OR
+            rr_t = max(0.05, 0.16 * R * (1.0 - 0.72 * ft))
+            p_top = np.array([lean_x + rr_t * math.cos(ang), H * (0.86 + 0.12 * ft), lean_z + rr_t * math.sin(ang)])
+            m_gr, _ = _grappe_feuilles_galbees(
+                max(0.18, 0.25 * R * (1.0 - 0.45 * ft)), p_top, np.array([0.35 * math.cos(ang), 0.90, 0.35 * math.sin(ang)]),
+                centre_h, R, 0.44 * H, R, rng, angles_cartes=angles_sapin,
+            )
+            grappes.append(m_gr)
+        tous_f = g.fusionner(grappes)
+        tous_b = g.fusionner(boughs)
+        # Recaler branches + aiguilles ensemble autour du tronc (0, 0) : aucune branche nue sous les aiguilles
+        b_lo, b_hi = tous_f.bounds
+        half_x = max(abs(float(b_lo[0])), abs(float(b_hi[0])), 1e-4)
+        half_z = max(abs(float(b_lo[2])), abs(float(b_hi[2])), 1e-4)
+        s_xz = min((0.5 * L) / half_x, (0.5 * P) / half_z, 1.0)
+        y_bas_fol = min(0.03, 0.01 * H)
+        s_y = (H - y_bas_fol) / max(float(b_hi[1] - b_lo[1]), 1e-4)
+        m_cal = g.translation(_etirer(g.translation(tous_f, 0.0, -b_lo[1], 0.0), s_xz, s_y, s_xz),
+                              0.0, y_bas_fol, 0.0)
+        m_brs = g.translation(_etirer(g.translation(tous_b, 0.0, -b_lo[1], 0.0), s_xz, s_y, s_xz),
+                              0.0, y_bas_fol, 0.0)
+        if m_brs.bounds[0][1] < 0.02:
+            m_brs = g.translation(m_brs, 0.0, 0.02 - float(m_brs.bounds[0][1]), 0.0)
+        a("tronc", m_brs)
+        a("feuillage", m_cal)
         return
+
     if s == "palmier":
-        rt = max(0.12, H * 0.018)
-        courbe = a.u(0.08, 0.2) * H
+        rt = max(0.11, H * 0.019)
+        courbe = a.u(0.08, 0.18) * H
         dirx = a.u(0, 2 * math.pi)
-        n_seg = 8
-        pts = []
+        n_seg = 9
+        pts, rads = [], []
         lf = R * 1.0
-        h_stipe = H - 0.3 * lf
+        h_stipe = H - 0.30 * lf
         for i in range(n_seg + 1):
             t = i / n_seg
             off = courbe * t * t
             pts.append((off * math.cos(dirx), t * h_stipe, off * math.sin(dirx)))
-        for i in range(n_seg):
-            r0 = rt * (1.25 - 0.4 * i / n_seg)
-            a("tronc", _cone_entre(pts[i], pts[i + 1], r0, r0 * 0.93, sections=10))
-            a("tronc", g.cylindre(r0 * 1.08, 0.06, x=pts[i][0], y=pts[i][1], z=pts[i][2], sections=10))
+            rads.append(rt * (1.28 - 0.45 * t))
+        a("tronc", _tube_organique(pts, rads, sections=10, flare_amp=0.35, flare_phase=a.u(0, 6.28)))
+        for i in range(1, n_seg):
+            a("tronc", g.cylindre(rads[i] * 1.08, 0.055, x=pts[i][0], y=pts[i][1], z=pts[i][2], sections=10))
         sommet = np.array(pts[-1])
-        a("tronc", g.sphere(rt * 1.4, x=sommet[0], y=sommet[1], z=sommet[2], subdivisions=1))
-        n_f = int(a.rng.integers(11, 16))
-        for k in range(n_f):                      # palmes adultes, arquées puis retombantes
-            ang = k * 2 * math.pi / n_f + a.u(-0.15, 0.15)
-            elev = a.u(0.2, 0.75)
-            a("feuillage", _palme(sommet, ang, elev, lf * a.u(0.85, 1.0), lf * 0.2))
-        for k in range(4):                        # jeunes palmes dressées au cœur
-            ang = k * math.pi / 2 + a.u(0, 1.0)
-            a("feuillage", _palme(sommet, ang, a.u(1.05, 1.3), lf * a.u(0.45, 0.6), lf * 0.12))
+        a("tronc", g.sphere(rt * 1.35, x=sommet[0], y=sommet[1], z=sommet[2], subdivisions=1))
+        n_f = int(a.rng.integers(12, 16))
+        for k in range(n_f):
+            ang = k * ANGLE_OR + a.u(-0.12, 0.12)
+            elev = a.u(0.22, 0.72)
+            a("feuillage", _palme(sommet, ang, elev, lf * a.u(0.86, 1.0), lf * 0.21))
+        for k in range(4):
+            ang = k * math.pi / 2.0 + a.u(0.0, 0.8)
+            a("feuillage", _palme(sommet, ang, a.u(1.02, 1.28), lf * a.u(0.45, 0.60), lf * 0.12))
         return
-    # feuillus, fruitiers, bouleaux : tronc effilé, charpentières, couronne de masses bosselées
+
+    # Feuillus, fruitiers, bouleaux : tronc courbe + empattement racinaire + 3 ordres Léonard de Vinci + grappes MASK
     elance = s == "bouleau"
-    h_tronc = H * {"fruitier": 0.3, "bouleau": 0.3}.get(s, 0.34)
-    rt = max(0.06, H * (0.03 if not elance else 0.016))
-    ry = (H - h_tronc) / 2
+    h_tronc = H * {"fruitier": 0.28, "bouleau": 0.32}.get(s, 0.34)
+    rt = max(0.06, H * (0.032 if not elance else 0.017))
+    ry = 0.5 * (H - h_tronc)
     yc = h_tronc + ry
-    a("tronc", _cone_entre((0, 0, 0), (0, yc + 0.3 * ry, 0), rt, rt * 0.35, sections=12))
-    a("tronc", g.revolution([(0, 0), (rt * 1.6, 0), (rt * 1.05, 0.25), (0, 0.3)], sections=12))
-    n = {"fruitier": 5, "bouleau": 8}.get(s, 7) + int(a.rng.integers(0, 2))
-    centres = _couronne(a, "feuillage", (0.0, yc, 0.0), R, ry, n, bruit=0.26 if elance else 0.22,
-                        sub_peri=3 if n <= 8 else 2)
-    for c in centres:
-        if c[1] < yc - 0.6 * ry:
-            continue
-        depart = (0.0, h_tronc + a.u(0.15, 0.6) * ry, 0.0)
-        a("tronc", _cone_entre(depart, (c[0] * 0.8, c[1], c[2] * 0.8), rt * 0.45, rt * 0.15, sections=8))
+    lean_x = float(a.u(-0.045, 0.045) * H)
+    lean_z = float(a.u(-0.045, 0.045) * H)
+
+    # Tronc organique courbe à 6 sections avec empattement racinaire 5 contreforts
+    pts_fut, rads_fut = [], []
+    h_fut = h_tronc + 0.35 * ry
+    for i in range(6):
+        tf = i / 5.0
+        pts_fut.append([
+            lean_x * math.sin(0.5 * math.pi * tf),
+            tf * h_fut,
+            lean_z * math.sin(0.5 * math.pi * tf),
+        ])
+        rads_fut.append(rt * (1.0 - 0.62 * tf))
+    a("tronc", _tube_organique(pts_fut, rads_fut, sections=12, flare_amp=0.45, flare_phase=a.u(0, 6.28)))
+
+    # 3 ordres de ramification (Léonard de Vinci / Murray r_p^2.1 = sum r_c^2.1)
+    n1 = {"fruitier": 5, "bouleau": 6}.get(s, 5)
+    r_p1 = rads_fut[-1]
+    rayons_o1 = _murray_partage(r_p1, n1, rng)
+    points_feuillage: list[tuple[np.ndarray, float]] = []
+
+    for k1 in range(n1):
+        tf_att = 0.72 + 0.26 * (k1 / max(n1 - 1, 1))
+        p_att = np.array([lean_x * math.sin(0.5 * math.pi * tf_att), tf_att * h_fut,
+                          lean_z * math.sin(0.5 * math.pi * tf_att)], dtype=np.float64)
+        az1 = k1 * ANGLE_OR + float(a.u(-0.18, 0.18))
+        elev1 = math.radians(a.u(36.0, 56.0) if not elance else a.u(52.0, 68.0))
+        d1 = np.array([math.cos(elev1) * math.cos(az1), math.sin(elev1), math.cos(elev1) * math.sin(az1)])
+        len1 = min(R * 0.72, ry * 1.15) * a.u(0.72, 1.0)
+        p1_m = p_att + d1 * (0.55 * len1) + np.array([0.0, 0.08 * len1, 0.0])
+        p1_e = p_att + d1 * len1 + np.array([0.0, 0.18 * len1, 0.0])
+        r1 = rayons_o1[k1]
+        a("tronc", _tube_organique([p_att - 0.02 * d1, p1_m, p1_e], [r1, r1 * 0.70, r1 * 0.42], sections=8))
+
+        # Ordre 2 (branches secondaires)
+        n2 = 3 if not elance else 2
+        rayons_o2 = _murray_partage(r1 * 0.65, n2, rng)
+        for k2 in range(n2):
+            f_att2 = 0.55 + 0.42 * (k2 / max(n2 - 1, 1))
+            p2_0 = (1.0 - f_att2) * p1_m + f_att2 * p1_e if k2 > 0 else p1_e
+            az2 = az1 + (k2 - 0.5 * (n2 - 1)) * 0.95 + float(a.u(-0.22, 0.22))
+            elev2 = elev1 + float(a.u(-0.25, 0.30))
+            d2 = np.array([math.cos(elev2) * math.cos(az2), max(0.15, math.sin(elev2)), math.cos(elev2) * math.sin(az2)])
+            d2 /= max(float(np.linalg.norm(d2)), 1e-9)
+            len2 = 0.55 * len1 * a.u(0.75, 1.05)
+            p2_e = p2_0 + d2 * len2
+            r2 = max(0.008, rayons_o2[k2])
+            a("tronc", _tube_organique([p2_0 - 0.015 * d2, 0.5 * (p2_0 + p2_e), p2_e],
+                                       [r2, r2 * 0.68, r2 * 0.36], sections=6))
+            points_feuillage.append((p2_e, 0.42 * len2))
+
+            # Ordre 3 (rameaux terminaux)
+            n3 = 2
+            rayons_o3 = _murray_partage(r2 * 0.68, n3, rng)
+            for k3 in range(n3):
+                p3_0 = p2_e if k3 == 0 else (0.62 * p2_0 + 0.38 * p2_e)
+                az3 = az2 + (0.65 if k3 == 0 else -0.75) + float(a.u(-0.25, 0.25))
+                elev3 = elev2 + float(a.u(-0.20, 0.35))
+                d3 = np.array([math.cos(elev3) * math.cos(az3), max(0.10, math.sin(elev3)), math.cos(elev3) * math.sin(az3)])
+                d3 /= max(float(np.linalg.norm(d3)), 1e-9)
+                len3 = 0.48 * len2 * a.u(0.8, 1.1)
+                p3_e = p3_0 + d3 * len3
+                r3 = max(0.005, rayons_o3[k3])
+                a("tronc", _tube_organique([p3_0 - 0.01 * d3, p3_e], [r3, r3 * 0.42], sections=5))
+                points_feuillage.append((p3_e, 0.45 * R * 0.55))
+
+    # Houppier organique multi-lobes ancré directement aux extrémités des charpentières + noyaux d'ombre intérieurs
+    # (casse totalement toute enveloppe sphérique "abat-jour creux")
+    centre_h = np.array([lean_x * 0.65, yc, lean_z * 0.65], dtype=np.float64)
+    grappes = []
+    angles_lobe = ((0.36, 0.14, 0.0), (-0.34, 0.36, 1.05), (0.28, -0.22, 2.09))
+    for idx_br, (pt_br, r_br_g) in enumerate(points_feuillage):
+        # Lobe asymétrique autour du bouquet de rameaux (5 sous-touffes serrées + variation de rayon)
+        n_sub = 5 if idx_br % 2 == 0 else 4
+        r_lobe = max(0.24, min(0.76, max(r_br_g, R * float(a.u(0.24, 0.38)))))
+        for sub_j in range(n_sub):
+            d_off = rng.normal(size=3)
+            d_off /= max(float(np.linalg.norm(d_off)), 1e-6)
+            off = d_off * float(rng.uniform(0.03, 0.22) * R)
+            off[1] *= 0.68
+            pt_sub = pt_br + off
+            # Légère saillie organique extérieure vers le soleil selon l'indice du lobe
+            if sub_j == 0:
+                pt_sub = pt_br + np.array([0.0, 0.08 * ry, 0.0])
+            r_gr = r_lobe * float(rng.uniform(0.76, 1.15))
+            m_gr, _ = _grappe_feuilles_galbees(
+                r_gr, pt_sub, pt_sub - centre_h, centre_h, R, ry, R, rng,
+                angles_cartes=angles_lobe if sub_j < 2 else angles_lobe[:2],
+            )
+            grappes.append(m_gr)
+    # Feuillage intérieur profond d'ombrage (remplit le cœur autour des fourches primaires)
+    n_int = int(np.clip(round(16 + 6 * R), 16, 28))
+    for i_in in range(n_int):
+        ang_in = i_in * ANGLE_OR + float(a.u(-0.2, 0.2))
+        rr_in = R * float(a.u(0.18, 0.52))
+        pt_in = centre_h + np.array([rr_in * math.cos(ang_in), ry * float(a.u(-0.42, 0.48)), rr_in * math.sin(ang_in)])
+        m_gr, _ = _grappe_feuilles_galbees(
+            max(0.22, R * float(a.u(0.22, 0.34))), pt_in, pt_in - centre_h, centre_h, R, ry, R, rng,
+        )
+        grappes.append(m_gr)
+
+    houppier = g.fusionner(grappes)
+    b_lo, b_hi = houppier.bounds
+    c_now = np.array([0.5 * (b_lo[0] + b_hi[0]), b_lo[1], 0.5 * (b_lo[2] + b_hi[2])], dtype=np.float64)
+    fx = L / max(float(b_hi[0] - b_lo[0]), 1e-4)
+    fz = P / max(float(b_hi[2] - b_lo[2]), 1e-4)
+    fy = (H - h_tronc) / max(float(b_hi[1] - b_lo[1]), 1e-4)
+    houppier_cal = g.translation(_etirer(g.translation(houppier, -c_now[0], -c_now[1], -c_now[2]), fx, fy, fz),
+                                 0.0, h_tronc, 0.0)
+    a("feuillage", houppier_cal)
+
     if s == "fruitier":
-        for k in range(int(a.rng.integers(18, 30))):
-            th, ph = a.u(0, 2 * math.pi), a.u(0.35, 2.1)
-            a("fruits", g.sphere(0.045, x=R * 0.9 * math.sin(ph) * math.cos(th), y=yc + ry * 0.9 * math.cos(ph),
-                                 z=R * 0.9 * math.sin(ph) * math.sin(th), subdivisions=1))
-    if elance:
-        # lenticelles sombres sur l'écorce blanche
-        h_fut = yc + 0.3 * ry
         for k in range(int(a.rng.integers(16, 26))):
-            y = a.u(0.3, h_fut * 0.9)
+            th, ph = a.u(0, 2 * math.pi), a.u(0.45, 2.05)
+            a("fruits", g.sphere(0.045, x=R * 0.78 * math.sin(ph) * math.cos(th), y=yc + ry * 0.75 * math.cos(ph),
+                                 z=R * 0.78 * math.sin(ph) * math.sin(th), subdivisions=1))
+    if elance:
+        for k in range(int(a.rng.integers(14, 22))):
+            y_m = a.u(0.25, h_fut * 0.88)
             ang = a.u(0, 2 * math.pi)
-            rloc = rt + (rt * 0.35 - rt) * y / h_fut
-            m = _pave(-rloc * 0.5, rloc * 0.5, y, y + a.u(0.008, 0.02), rloc * 0.9, rloc + 0.004)
-            a("marques", _tourner(m, [0, 1, 0], ang))
+            tf_m = y_m / max(h_fut, 1e-4)
+            rloc = rt * (1.0 - 0.62 * tf_m)
+            dx_m = lean_x * math.sin(0.5 * math.pi * tf_m)
+            dz_m = lean_z * math.sin(0.5 * math.pi * tf_m)
+            m = _pave(-rloc * 0.48, rloc * 0.48, y_m, y_m + a.u(0.008, 0.018), rloc * 0.88, rloc + 0.004)
+            a("marques", g.translation(_tourner(m, [0, 1, 0], ang), dx_m, 0.0, dz_m))
 
 
 def _palme(sommet: np.ndarray, ang: float, elev: float, longueur: float, largeur: float) -> trimesh.Trimesh:
@@ -1900,44 +2457,143 @@ def _palme(sommet: np.ndarray, ang: float, elev: float, longueur: float, largeur
     n = 16
     d = np.array([math.cos(ang), 0.0, math.sin(ang)])
     lat = np.array([-math.sin(ang), 0.0, math.cos(ang)])
-    sommets, faces = [], []
+    sommets, faces, uvs_p = [], [], []
     for i in range(n + 1):
         t = i / n
         horiz = t * longueur * math.cos(elev * 0.6)
         vert = t * longueur * math.sin(elev) - (t ** 2) * longueur * 0.75
         c = sommet + d * horiz + np.array([0.0, vert, 0.0])
-        # folioles : bord en dents de scie (une foliole sur deux plus courte)
         w = largeur * math.sin(math.pi * min(1.0, t * 1.15 + 0.08)) * (1.0 - 0.5 * t) * (1.0 if i % 2 else 0.55)
         sommets += [c + lat * w - np.array([0, w * 0.35, 0]), c + np.array([0, 0.01, 0]), c - lat * w - np.array([0, w * 0.35, 0])]
+        v_uv = 0.38 + 0.24 * t
+        uvs_p += [[0.38, v_uv], [0.50, v_uv], [0.62, v_uv]]
     for i in range(n):
         b = 3 * i
         for j in range(2):
             faces += [[b + j, b + j + 3, b + j + 1], [b + j + 1, b + j + 3, b + j + 4]]
+    uv_arr = np.asarray(uvs_p, dtype=np.float64)
     m = trimesh.Trimesh(vertices=np.array(sommets), faces=np.array(faces), process=False)
+    m.visual = trimesh.visual.TextureVisuals(uv=uv_arr)
     dos = trimesh.Trimesh(vertices=np.array(sommets) - np.array([0, 0.004, 0]), faces=np.array(faces)[:, ::-1],
                           process=False)
-    return g.finaliser(trimesh.util.concatenate([m, dos]), lissage_deg=50.0)
+    dos.visual = trimesh.visual.TextureVisuals(uv=uv_arr)
+    out = g.finaliser(trimesh.util.concatenate([m, dos]), lissage_deg=50.0)
+    out.visual = trimesh.visual.TextureVisuals(uv=np.vstack([uv_arr, uv_arr]))
+    return out
 
 
 def _b_buisson(a: _Atelier) -> None:
+    """Arbuste botanique dense à souche ligneuse ramifiée (5-7 tiges) et 6-8 lobes feuillus multi-strates."""
     L, P, H = a.L, a.P, a.H
-    _couronne(a, "feuillage", (0.0, H / 2, 0.0), L / 2, H / 2, int(a.rng.integers(6, 9)), rz=P / 2, bruit=0.26,
-              sub_peri=2, haut_min=-0.75)
+    rx, ry, rz = L / 2.0, H / 2.0, P / 2.0
+    centre = np.array([0.0, 0.56 * H, 0.0], dtype=np.float64)
+    n_tiges = int(a.rng.integers(5, 8))
+    r_col = max(0.022, 0.055 * min(rx, rz))
+    bouts_rameaux: list[tuple[np.ndarray, float]] = []
+    for kt in range(n_tiges):
+        ang = kt * ANGLE_OR + float(a.u(-0.22, 0.22))
+        spread = float(a.u(0.32, 0.62))
+        h_tip = float(a.u(0.45, 0.72)) * H
+        p0 = np.array([0.06 * rx * math.cos(ang), 0.0, 0.06 * rz * math.sin(ang)])
+        pm = np.array([0.28 * rx * spread * math.cos(ang), 0.38 * h_tip, 0.28 * rz * spread * math.sin(ang)])
+        p1 = np.array([0.62 * rx * spread * math.cos(ang), h_tip, 0.62 * rz * spread * math.sin(ang)])
+        a("tige", _tube_organique([p0, pm, p1], [r_col, r_col * 0.62, r_col * 0.30], sections=6, flare_amp=0.25))
+        bouts_rameaux.append((p1, float(a.u(0.32, 0.44) * min(rx, rz, ry))))
+        # 2 rameaux secondaires divergents par tige
+        for kb in (-1, 1):
+            ang2 = ang + kb * float(a.u(0.35, 0.65))
+            p2 = p1 + np.array([0.26 * rx * math.cos(ang2), float(a.u(0.06, 0.22)) * H, 0.26 * rz * math.sin(ang2)])
+            a("tige", _tube_organique([pm, p2], [r_col * 0.42, r_col * 0.16], sections=5))
+            bouts_rameaux.append((p2, float(a.u(0.28, 0.40) * min(rx, rz, ry))))
+
+    grappes = []
+    angles_buis = ((0.35, 0.12, 0.0), (-0.32, 0.36, 1.05), (0.28, -0.25, 2.09))
+    for idx_b, (pt_b, r_b) in enumerate(bouts_rameaux):
+        n_cl = 3 if idx_b % 2 == 0 else 2
+        for j_c in range(n_cl):
+            d_off = a.rng.normal(size=3)
+            d_off /= max(float(np.linalg.norm(d_off)), 1e-6)
+            off = d_off * float(a.u(0.03, 0.16) * min(rx, rz))
+            off[1] *= 0.65
+            pt_c = pt_b + off
+            pt_c[1] = max(0.18 * H, pt_c[1])
+            m_gr, _ = _grappe_feuilles_galbees(
+                max(0.16, r_b * float(a.u(0.85, 1.15))), pt_c, pt_c - centre, centre, rx, ry, rz, a.rng,
+                angles_cartes=angles_buis,
+            )
+            grappes.append(m_gr)
+    # 5 grappes sommitales et centrales pour densifier le cœur de l'arbuste
+    for k_c in range(5):
+        ang_c = k_c * ANGLE_OR
+        pt_c = np.array([0.18 * rx * math.cos(ang_c), (0.42 + 0.08 * k_c) * H, 0.18 * rz * math.sin(ang_c)])
+        m_gr, _ = _grappe_feuilles_galbees(
+            max(0.18, 0.36 * min(rx, rz, ry)), pt_c, pt_c - centre, centre, rx, ry, rz, a.rng,
+            angles_cartes=angles_buis,
+        )
+        grappes.append(m_gr)
+
+    houp = g.fusionner(grappes)
+    b_lo, b_hi = houp.bounds
+    c_now = np.array([0.5 * (b_lo[0] + b_hi[0]), b_lo[1], 0.5 * (b_lo[2] + b_hi[2])])
+    y_base = 0.12 * H
+    fx = L / max(float(b_hi[0] - b_lo[0]), 1e-4)
+    fz = P / max(float(b_hi[2] - b_lo[2]), 1e-4)
+    fy = (H - y_base) / max(float(b_hi[1] - b_lo[1]), 1e-4)
+    a("feuillage", g.translation(_etirer(g.translation(houp, -c_now[0], -c_now[1], -c_now[2]), fx, fy, fz),
+                                 0.0, y_base, 0.0))
 
 
 def _b_rocher(a: _Atelier) -> None:
+    """Rocher géologique haute définition (subdiv 4 pour rochers héroïques, 3 pour petits galets),
+    sculpté par plans de clivage Voronoi 3D biseautés et strates sédimentaires gauchies par fBm."""
     L, P, H = a.L, a.P, a.H
-    base = trimesh.creation.icosphere(subdivisions=2, radius=1.0)
-    v = base.vertices.copy()
-    defo = np.zeros(len(v))
+    sub = 4 if max(L, P) >= 0.8 else 3
+    base = trimesh.creation.icosphere(subdivisions=sub, radius=1.0)
+    v_unit = base.vertices.copy()
+
+    # 1. Plans de clivage Voronoi 3D biseautés (polytope cristallin à arêtes doucement chanfreinées)
+    n_plans = 18 if sub == 4 else 14
+    k_idx = np.arange(n_plans) + 0.5
+    yg = 1.0 - 2.0 * k_idx / n_plans
+    rg = np.sqrt(np.maximum(0.0, 1.0 - yg * yg))
+    phg = k_idx * ANGLE_OR + a.u(0.0, 2.0 * math.pi)
+    germes = np.column_stack([rg * np.cos(phg), yg, rg * np.sin(phg)])
+    germes += a.rng.normal(0.0, 0.14, size=germes.shape)
+    germes /= np.maximum(np.linalg.norm(germes, axis=1, keepdims=True), 1e-9)
+    hauteurs_p = a.rng.uniform(0.76, 1.04, size=n_plans)
+
+    # Distance orthogonale au demi-espace -> soft-min (log-sum-exp) produisant des arêtes biseautées
+    proj = np.maximum(v_unit @ germes.T, 1e-3)
+    ratio = np.minimum(hauteurs_p[None, :] / proj, 2.2)
+    beta = 20.0
+    m_min = ratio.min(axis=1, keepdims=True)
+    r_poly = m_min[:, 0] - np.log(np.exp(-beta * (ratio - m_min)).sum(axis=1)) / beta
+
+    # 2. Strates sédimentaires obliques gauchies par fBm 3D multi-octaves
+    n_strate = a.rng.normal(size=3)
+    n_strate[1] += 2.2
+    n_strate /= max(float(np.linalg.norm(n_strate)), 1e-9)
+    fbm_3d = np.zeros(len(v_unit), dtype=np.float64)
     for octave in range(4):
-        f = a.rng.normal(size=3) * (1.5 * 2 ** octave)
-        defo += np.sin(v @ f + a.u(0, 6.28)) / (2 ** octave)
-    v *= (1.0 + 0.18 * defo)[:, None]
-    v[:, 1] = np.maximum(v[:, 1], -0.35)               # assise aplatie, enterrée
-    v *= [L / 2, H / 1.35, P / 2]
+        freq = a.rng.normal(size=(2, 3)) * (2.2 * (2 ** octave))
+        ph = a.rng.uniform(0.0, 2.0 * math.pi, size=2)
+        fbm_3d += (np.sin(v_unit @ freq[0] + ph[0]) + np.cos(v_unit @ freq[1] + ph[1])) / (2.0 * (2 ** octave))
+    coord_strat = (v_unit @ n_strate) * 6.5 + 1.3 * fbm_3d
+    marche_strat = 0.055 * (np.sin(coord_strat) + 0.35 * np.sin(2.0 * coord_strat))
+
+    r_tot = np.clip(r_poly * (1.0 + 0.09 * fbm_3d + marche_strat), 0.35, 1.45)
+    v = v_unit * r_tot[:, None]
+    # Assise naturelle aplatie et enterrée
+    y_min_cut = float(np.quantile(v[:, 1], 0.18))
+    v[:, 1] = np.maximum(v[:, 1], y_min_cut)
+
+    lo, hi = v.min(axis=0), v.max(axis=0)
+    c_xz = 0.5 * (lo[[0, 2]] + hi[[0, 2]])
+    v[:, 0] = (v[:, 0] - c_xz[0]) * (L / max(float(hi[0] - lo[0]), 1e-6))
+    v[:, 1] = (v[:, 1] - lo[1]) * (H / max(float(hi[1] - lo[1]), 1e-6))
+    v[:, 2] = (v[:, 2] - c_xz[1]) * (P / max(float(hi[2] - lo[2]), 1e-6))
     m = trimesh.Trimesh(vertices=v, faces=base.faces, process=True)
-    a("surface", g.finaliser(m, lissage_deg=28.0))
+    a("surface", g.finaliser(m, lissage_deg=32.0))
 
 
 # ── Table des constructeurs ────────────────────────────────────────────────────────────────────────

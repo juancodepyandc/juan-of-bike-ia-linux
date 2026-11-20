@@ -10,6 +10,12 @@ import { runPythonScript } from '../hooks/useTauri'
 import { parsePythonResult } from '../utils/pythonResult.ts'
 import type { ThreeDRestState } from './threeDIntent'
 
+export interface ThreeDRequestSubjectModification {
+  texte: string
+  texte_en: string
+  remplace_tenue?: boolean
+}
+
 export interface ThreeDRequestSubject {
   nom: string | null
   nomme: boolean
@@ -19,6 +25,9 @@ export interface ThreeDRequestSubject {
   mouvement: string
   mouvement_en: string
   milieu: { matiere: 'solide' | 'liquide' | 'gaz' | null; relation: 'sur' | 'immerge' | 'a_la_surface' | 'dans_l_air' | null; justification: string }
+  cadrage?: 'entier' | 'buste' | null
+  cadrage_justification?: string
+  modifications?: ThreeDRequestSubjectModification | null
 }
 
 export interface ThreeDRequestReading {
@@ -33,7 +42,7 @@ export interface ThreeDRequestReading {
   sujets?: ThreeDRequestSubject[]
   style?: { texte: string; cible: string | null; justification: string }
   /** lieu entier à construire (intérieur, ville, nature) : la demande part vers le moteur de scènes */
-  lieu?: { type: ThreeDPlaceKind | null; justification: string }
+  lieu?: { type: ThreeDPlaceKind | 'architecture' | null; justification: string }
 }
 
 export type ThreeDPlaceKind = 'interieur' | 'ville' | 'nature'

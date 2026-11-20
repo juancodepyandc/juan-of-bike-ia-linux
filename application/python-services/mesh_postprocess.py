@@ -534,19 +534,21 @@ def _try_pymeshlab(input_path: str, output_path: str, profile: dict[str, Any]) -
 
                 with tempfile.NamedTemporaryFile(suffix=".ply", delete=False) as tmp_handle:
                     sym_tmp_path = tmp_handle.name
-                ms.save_current_mesh(sym_tmp_path)
-                tm_mesh = _tm.load(sym_tmp_path)
-                if isinstance(tm_mesh, _tm.Trimesh):
-                    before_asym = _measure_bilateral_asymmetry(tm_mesh)
-                    tm_mesh = _trimesh_apply_bilateral_symmetry(tm_mesh, blend=profile.get("symmetry_blend", 0.55))
-                    after_asym = _measure_bilateral_asymmetry(tm_mesh)
-                    tm_mesh.export(sym_tmp_path)
-                    ms.load_new_mesh(sym_tmp_path)
-                    emit("symmetry", f"bilateral RMS asym {before_asym:.5f} -> {after_asym:.5f}")
                 try:
-                    os.unlink(sym_tmp_path)
-                except Exception:
-                    pass
+                    ms.save_current_mesh(sym_tmp_path)
+                    tm_mesh = _tm.load(sym_tmp_path)
+                    if isinstance(tm_mesh, _tm.Trimesh):
+                        before_asym = _measure_bilateral_asymmetry(tm_mesh)
+                        tm_mesh = _trimesh_apply_bilateral_symmetry(tm_mesh, blend=profile.get("symmetry_blend", 0.55))
+                        after_asym = _measure_bilateral_asymmetry(tm_mesh)
+                        tm_mesh.export(sym_tmp_path)
+                        ms.load_new_mesh(sym_tmp_path)
+                        emit("symmetry", f"bilateral RMS asym {before_asym:.5f} -> {after_asym:.5f}")
+                finally:
+                    try:
+                        os.unlink(sym_tmp_path)
+                    except Exception:
+                        pass
             except Exception as exc:
                 emit("post_warn", f"pymeshlab symmetry round-trip fallback ({exc})")
 

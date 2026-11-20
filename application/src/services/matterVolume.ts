@@ -42,6 +42,7 @@ export interface VolumeMeta {
   bufferView: number
   decalages: number[]
   direction?: [number, number, number]
+  nature?: 'gaz' | 'gouttelettes'
   optique: { albedo: [number, number, number]; extinction: number; anisotropie: number; emission: number }
 }
 
@@ -116,6 +117,7 @@ uniform float uFlame;
 uniform float uVoxel;
 uniform float uTime;
 uniform float uDetail;
+uniform bool uSpray;
 uniform vec3 uDrift;
 
 float hash3(vec3 p) {
@@ -137,7 +139,10 @@ float fbm(vec3 p) {
 }
 vec2 field(vec3 p) {
   vec3 uvw = p / (2.0 * uHalf) + 0.5;
-  vec2 q = mix(texture(uA, uvw).rg, texture(uB, uvw).rg, uMix);
+  vec2 a = texture(uA, uvw).rg;
+  vec2 b = texture(uB, uvw).rg;
+  if (uSpray) return mix(a * a, b * b, uMix);
+  vec2 q = mix(a, b, uMix);
   return q * q;
 }
 float phaseHG(float c, float g) {
@@ -199,9 +204,12 @@ void main() {
   }
   float alpha = 1.0 - T;
   if (alpha < 0.002 && dot(col, col) < 1e-6) discard;
-  gl_FragColor = vec4(col, alpha);
+  // L'intégrale est prémultipliée. L'espace d'affichage doit être appliqué à la radiance seule :
+  // encoder directement col éclaircit beaucoup trop les gouttelettes clairsemées.
+  gl_FragColor = vec4(uSpray ? col / max(alpha, 1e-6) : col, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  if (uSpray) gl_FragColor.rgb *= alpha;
 }`
 
 // Détail sous la grille : marqué pour les gaz turbulents, discret pour une flamme (déjà vive).
@@ -242,6 +250,7 @@ export class GasVolume {
     const taille = mx.clone().sub(mn)
     this.half = taille.clone().multiplyScalar(0.5)
     const flamme = meta.canaux.includes('chaleur')
+    const spray = meta.nature === 'gouttelettes'
     const dir = meta.direction ? new Vector3(...meta.direction).normalize() : new Vector3(0, 1, 0)
     this.material = new ShaderMaterial({
       glslVersion: GLSL3,
@@ -263,7 +272,8 @@ export class GasVolume {
         uFlame: { value: flamme ? 1 : 0 },
         uVoxel: { value: taille.x / nx },
         uTime: { value: 0 },
-        uDetail: { value: DETAIL[meta.milieu] ?? 0.5 },
+        uDetail: { value: spray ? 0 : DETAIL[meta.milieu] ?? 0.5 },
+        uSpray: { value: spray },
         // le détail dérive avec le gaz : quelques cellules par seconde dans le sens de l'émission
         uDrift: { value: dir.multiplyScalar(0.9) },
       },

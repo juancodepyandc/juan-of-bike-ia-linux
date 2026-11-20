@@ -323,3 +323,194 @@ def persist_generated_image():
 
     return jsonify({"ok": False, "error": "Fichier source introuvable"}), 404
 
+
+def _extraire_octets_image_cutout(data, files):
+    """Résout les octets d'entrée pour /api/image/cutout (upload, data_url, image_path ou filename)."""
+    import base64
+    from urllib.parse import quote
+    upload_f = (files.get("file") or files.get("image")) if files else None
+    if upload_f is not None:
+        raw = upload_f.read()
+        if raw:
+            return raw, upload_f.filename or "upload.png"
+
+    data_url = str(data.get("data_url", "")).strip()
+    if data_url.startswith("data:image/") and "," in data_url:
+        try:
+            raw = base64.b64decode(data_url.split(",", 1)[1])
+            if raw:
+                return raw, str(data.get("filename") or "image.png")
+        except Exception:
+            pass
+
+    image_path = _resoudre_chemin_workspace(data.get("image_path"))
+    if image_path:
+        try:
+            with open(image_path, "rb") as f:
+                return f.read(), os.path.basename(image_path)
+        except OSError:
+            pass
+
+    raw_filename = os.path.basename(str(data.get("filename", "")))
+    if raw_filename:
+        candidates = [
+            os.path.join(WORKSPACE, "output", raw_filename),
+            os.path.join(COMFYUI_PATH or "", "output", raw_filename),
+            os.path.join(os.path.dirname(WORKSPACE), "modele", "comfyui", "comfyui", "output", raw_filename),
+            os.path.join(os.path.dirname(WORKSPACE), "modele", "comfyui", "output", raw_filename),
+        ]
+        for cand in candidates:
+            if cand and os.path.isfile(cand):
+                with open(cand, "rb") as f:
+                    return f.read(), raw_filename
+        try:
+            comfy_url = (COMFYUI_URL or "http://127.0.0.1:8188").rstrip("/")
+            with _urllib_req.urlopen(f"{comfy_url}/view?filename={quote(raw_filename)}&type=output", timeout=10) as resp:
+                if resp.status == 200:
+                    return resp.read(), raw_filename
+        except Exception:
+            pass
+
+    return None, None
+
+
+_CUTOUT_SESSIONS = {}
+_CUTOUT_SESSIONS_LOCK = threading.Lock()
+
+
+def _get_cpu_cutout_session(rembg_mod, model_name):
+    with _CUTOUT_SESSIONS_LOCK:
+        sess = _CUTOUT_SESSIONS.get(model_name)
+        if sess is None:
+            sess = rembg_mod.new_session(model_name, providers=["CPUExecutionProvider"])
+            _CUTOUT_SESSIONS[model_name] = sess
+        return sess
+
+
+@asset_bp.route("/api/image/cutout", methods=["POST"])
+def image_cutout():
+    """Détourage PNG transparent haute qualité (CPU) via photo_rectifier.detourer_sujet_intelligent ou fallback rembg."""
+    import base64
+    import io
+    import tempfile
+    from PIL import Image
+
+    data = request.get_json(silent=True) or {}
+    if not data and request.form:
+        data = dict(request.form)
+    raw_bytes, src_name = _extraire_octets_image_cutout(data, request.files)
+    if not raw_bytes:
+        return jsonify({"ok": False, "error": "Image source manquante ou introuvable."}), 400
+
+    prompt_text = str(data.get("prompt", "")).strip()
+    slug = re.sub(r"[^a-z0-9]+", "_", prompt_text.lower()).strip("_")[:36] or "cutout"
+    ts_str = time.strftime("%Y-%m-%d_%H%M%S")
+    target_dir = os.path.join(WORKSPACE, "output", "image", "cutouts")
+    os.makedirs(target_dir, exist_ok=True)
+    dest_name = f"{ts_str}_{slug}_{uuid.uuid4().hex[:6]}.png"
+    dest_path = os.path.join(target_dir, dest_name)
+
+    rgba_bytes = None
+    engine_used = "rembg"
+
+    # 1. Essai prioritaire via photo_rectifier.detourer_sujet_intelligent (sans importer si absent)
+    try:
+        py_services = os.path.join(WORKSPACE, "python-services")
+        if py_services not in sys.path:
+            sys.path.insert(0, py_services)
+        import photo_rectifier  # type: ignore[import-not-found]
+        fn = getattr(photo_rectifier, "detourer_sujet_intelligent", None)
+        if callable(fn):
+            with tempfile.NamedTemporaryFile(suffix=".png", dir=target_dir, delete=False) as tf_in:
+                src_tmp = tf_in.name
+                tf_in.write(raw_bytes)
+            try:
+                res_pr = fn(src_tmp)
+            except TypeError:
+                img_in = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+                res_pr = fn(img_in)
+            finally:
+                try:
+                    os.unlink(src_tmp)
+                except OSError:
+                    pass
+
+            if isinstance(res_pr, (bytes, bytearray)) and res_pr:
+                rgba_bytes = bytes(res_pr)
+                engine_used = "photo_rectifier.detourer_sujet_intelligent"
+            elif isinstance(res_pr, Image.Image):
+                buf = io.BytesIO()
+                res_pr.convert("RGBA").save(buf, format="PNG")
+                rgba_bytes = buf.getvalue()
+                engine_used = "photo_rectifier.detourer_sujet_intelligent"
+            elif isinstance(res_pr, str) and os.path.isfile(res_pr):
+                with open(res_pr, "rb") as rf:
+                    rgba_bytes = rf.read()
+                engine_used = "photo_rectifier.detourer_sujet_intelligent"
+            elif isinstance(res_pr, dict):
+                cand_path = res_pr.get("path") or res_pr.get("output_path")
+                if cand_path and os.path.isfile(str(cand_path)):
+                    with open(str(cand_path), "rb") as rf:
+                        rgba_bytes = rf.read()
+                    engine_used = "photo_rectifier.detourer_sujet_intelligent"
+                elif isinstance(res_pr.get("image"), Image.Image):
+                    buf = io.BytesIO()
+                    res_pr["image"].convert("RGBA").save(buf, format="PNG")
+                    rgba_bytes = buf.getvalue()
+                    engine_used = "photo_rectifier.detourer_sujet_intelligent"
+    except Exception:
+        rgba_bytes = None
+
+    # 2. Fallback gracieux sur rembg (exécution CPU pour ne pas saturer la VRAM FLUX)
+    if not rgba_bytes:
+        try:
+            import rembg  # type: ignore[import-not-found]
+            img_in = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+            session = None
+            for model_name in ("birefnet-general", "isnet-general-use", "u2net"):
+                try:
+                    session = _get_cpu_cutout_session(rembg, model_name)
+                    engine_used = f"rembg:{model_name}"
+                    break
+                except Exception:
+                    session = None
+            img_out = rembg.remove(img_in, session=session) if session is not None else rembg.remove(img_in)
+            if isinstance(img_out, (bytes, bytearray)):
+                rgba_bytes = bytes(img_out)
+            else:
+                buf = io.BytesIO()
+                img_out.convert("RGBA").save(buf, format="PNG")
+                rgba_bytes = buf.getvalue()
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"Détourage impossible : {exc}"}), 500
+
+    # Normalise en PNG RGBA véritable avec mesure alpha
+    try:
+        out_img = Image.open(io.BytesIO(rgba_bytes)).convert("RGBA")
+        out_buf = io.BytesIO()
+        out_img.save(out_buf, format="PNG")
+        final_png = out_buf.getvalue()
+        with open(dest_path, "wb") as wf:
+            wf.write(final_png)
+        w_out, h_out = out_img.size
+        alpha_extrema = out_img.getchannel("A").getextrema()
+        has_alpha = bool(alpha_extrema and alpha_extrema[0] < 255)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"Sortie PNG RGBA invalide : {exc}"}), 500
+
+    rel_path = os.path.relpath(dest_path, WORKSPACE).replace("\\", "/")
+    data_url_out = "data:image/png;base64," + base64.b64encode(final_png).decode("ascii")
+    return jsonify({
+        "ok": True,
+        "engine": engine_used,
+        "source_filename": src_name,
+        "filename": dest_name,
+        "path": rel_path,
+        "url": f"/api/asset/{rel_path}",
+        "width": int(w_out),
+        "height": int(h_out),
+        "has_alpha": has_alpha,
+        "data_url": data_url_out,
+    })
+
+

@@ -121,6 +121,8 @@ def consigne() -> str:
         "- Une seule section remplie, celle de type_scene ; les deux autres valent null. interieur = un logement ou "
         "des pièces vues de l'intérieur ; ville = une ville, un village, un quartier, des rues ; nature = un paysage "
         "sans ville (forêt, plage, montagne, désert, prairie).\n"
+        "- Si le sujet principal ne peut pas être construit par ce moteur, donne type_scene = null et explique "
+        "la limite dans raison. Ne transforme jamais un bâtiment demandé en aménagement générique ou en ville.\n"
         "- style.texte : le plus court morceau copié mot pour mot de la phrase qui donne le style ou le rendu "
         "(« réaliste », « haussmannien », « médiéval », « de verre »), jamais toute la phrase ; null si la phrase "
         "n'en donne pas. style.architecture : le STYLE que la phrase implique, sinon null.\n"
@@ -612,7 +614,7 @@ def programme_indisponible(demande: str, raison: str, erreurs: list[str] | None 
 
 
 def lire_programme(demande: str, *, interroger: Callable[[str], str] | None = None,
-                   modele: str | None = None) -> dict[str, Any]:
+                   modele: str | None = None, type_attendu: str | None = None) -> dict[str, Any]:
     """Phrase → programme de scène validé, ou `source: "indisponible"` avec les raisons.
 
     `interroger` reçoit le message utilisateur (la phrase, puis au besoin la demande de correction) et rend le
@@ -635,7 +637,10 @@ def lire_programme(demande: str, *, interroger: Callable[[str], str] | None = No
         def interroger(texte: str) -> str:
             return _interroger_ollama(texte, modele_choisi)
     tours: list[dict[str, Any]] = []
-    message, erreurs = demande, []
+    demande_modele = demande
+    if type_attendu:
+        demande_modele += f"\n\nPérimètre confirmé par la lecture de la demande : type_scene = {type_attendu}."
+    message, erreurs = demande_modele, []
     for tour in (1, 2):
         debut = time.monotonic()
         try:
@@ -645,11 +650,14 @@ def lire_programme(demande: str, *, interroger: Callable[[str], str] | None = No
             return programme_indisponible(demande, f"modèle indisponible : {type(exc).__name__}: {exc}", erreurs,
                                           tours=tours, modele=modele)
         programme, erreurs = valider_programme(_extraire_json(reponse), demande)
+        if programme is not None and type_attendu and programme["type_scene"] != type_attendu:
+            erreurs.append(f"le programme substitue {programme['type_scene']} au périmètre {type_attendu}")
+            programme = None
         tours.append({"tour": tour, "duree_s": round(time.monotonic() - debut, 2), "erreurs": list(erreurs)})
         if programme is not None:
             programme.update(tours=tours, modele=modele)
             return programme
-        message = _correction(demande, reponse, erreurs)
+        message = _correction(demande_modele, reponse, erreurs)
     return programme_indisponible(demande, f"programme hors contrat après correction ({len(erreurs)} erreurs)",
                                   erreurs, tours=tours, modele=modele)
 

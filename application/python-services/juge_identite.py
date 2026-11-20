@@ -310,6 +310,8 @@ def _sujets(dossier: dict[str, Any], contrat: dict[str, Any]) -> list[dict[str, 
             "etabli": etabli and bool(ancres),
             "raison_dossier": raison_dossier,
             "attributs": attributs if isinstance(attributs, dict) and attributs.get("source") == "vision" else {},
+            "modifications": sujet.get("modifications") if isinstance(sujet.get("modifications"), dict) else None,
+            "cadrage": sujet.get("cadrage") if sujet.get("cadrage") in ("entier", "buste") else None,
         })
     return specs
 
@@ -510,8 +512,13 @@ def _question(spec: dict[str, Any], contrat: dict[str, Any], mode: str, position
               posees: list[str]) -> str:
     """La question d'un vote, les numéros d'images recalculés pour la position du candidat."""
     candidat = position + 1
+    architecture = (contrat.get("lieu") or {}).get("type") == "architecture"
+    description = _CANDIDAT[mode]
+    if architecture:
+        description = ("la vue complète du sujet architectural généré" if mode == "image"
+                       else "un rendu du modèle architectural sous un angle de contrôle")
     lignes = ["Tu vérifies, image à l'appui, qu'un sujet généré correspond à la demande.",
-              f"Image {candidat} = CANDIDAT : {_CANDIDAT[mode]}."]
+              f"Image {candidat} = CANDIDAT : {description}."]
     ancres = [i + 1 for i in range(n_images) if i != position]
     nature = spec["nature"] + (f" ({spec['nature_en']})" if spec["nature_en"] else "") if spec["nature"] else spec["nature_en"]
     if ancres:
@@ -521,7 +528,7 @@ def _question(spec: dict[str, Any], contrat: dict[str, Any], mode: str, position
                       + ", retenues parce que plusieurs sources indépendantes concordent.")
         _, texte = _style(contrat)
         if texte:
-            lignes.append(f"La demande veut ce personnage en « {texte} » : un changement de style de rendu par "
+            lignes.append(f"La demande veut ce sujet en « {texte} » : un changement de style de rendu par "
                           "rapport aux ancres est voulu et ne compte jamais contre l'identité.")
         attributs = spec["attributs"]
         releves = []
@@ -534,6 +541,19 @@ def _question(spec: dict[str, Any], contrat: dict[str, Any], mode: str, position
             releves.append("couleurs : " + ", ".join(c.strip() for c in couleurs))
         if releves:
             lignes.append("Relevé sur les ancres — " + " ; ".join(releves) + ".")
+    mods = spec.get("modifications") if isinstance(spec.get("modifications"), dict) else None
+    mod_texte = " ".join(str(mods.get("texte") or "").split()) if mods else ""
+    mod_en = " ".join(str(mods.get("texte_en") or "").split()) if mods else ""
+    mod_label = mod_texte or mod_en
+    if mod_label:
+        mod_detail = f"« {mod_texte} »" if mod_texte else mod_en
+        if mod_texte and mod_en:
+            mod_detail += f" ({mod_en})"
+        lignes.append(
+            f"MODIFICATION DEMANDÉE PAR L'UTILISATEUR pour ce sujet : {mod_detail}. "
+            "Cette modification DOIT être présente sur le CANDIDAT et ne compte jamais contre l'identité "
+            "ni comme vêtement indésirable."
+        )
     lignes.append("Réponds STRICTEMENT en JSON par des booléens factuels :")
     textes = {
         "meme_personnage": "en ignorant le style de rendu, le CANDIDAT est-il le MÊME personnage que les ANCRES "
@@ -541,11 +561,32 @@ def _question(spec: dict[str, Any], contrat: dict[str, Any], mode: str, position
                            "Un autre individu de la même espèce n'est PAS le même personnage.",
         "plan_du_corps_conforme": "le CANDIDAT a-t-il le même plan du corps que les ANCRES (nombre et type de "
                                   "membres, nageoires, queue ; appui sur deux jambes, sur quatre pattes ou sans "
-                                  "pattes) ?",
-        "vetement_ajoute": "le CANDIDAT porte-t-il un vêtement ou un accessoire qu'AUCUNE ancre ne montre ?",
+                                  "pattes) ? Tiens compte de la différence d'angle de vue et de pose neutre : un "
+                                  "élément dorsal (carapace dans le dos, queue derrière les jambes, crête ou aileron "
+                                  "dorsal) très visible sur une ancre de trois-quarts ou de profil peut être "
+                                  "partiellement occulté en vue de face sans que le plan du corps ait changé, et des "
+                                  "bras écartés au repos restent conformes à des bras pliés en action. En revanche, "
+                                  "des jambes ou membres porteurs manquants ou remplacés restent NON conformes.",
+        "vetement_ajoute": (
+            f"le CANDIDAT porte-t-il un vêtement ou accessoire NON demandé qui est absent à la fois des ANCRES "
+            f"et de la modification demandée « {mod_label} », OU omet-il la modification demandée « {mod_label} » ? "
+            "(Réponds false si et seulement si la modification demandée est bien présente sans autre ajout parasite)."
+            if mod_label else
+            "le CANDIDAT porte-t-il un vêtement ou un accessoire qu'AUCUNE ancre ne montre ?"
+        ),
         "nature_conforme": f"le CANDIDAT est-il bien {nature} ?",
         "style_conforme": f"le CANDIDAT a-t-il {_description_style(contrat, mode)} ?",
     }
+    if architecture:
+        textes.update(
+            meme_personnage="le CANDIDAT représente-t-il le même bâtiment ou ensemble architectural ? "
+                             "Vérifie sa silhouette, la hiérarchie et la disposition de ses volumes, ses toitures "
+                             "et ses éléments distinctifs. Un bâtiment banal du même type ne suffit pas.",
+            plan_du_corps_conforme="les masses et leurs raccordements sont-ils conformes aux ancres, "
+                                    "avec le bâtiment complet dans le cadre ? Tiens compte du changement de vue.",
+            vetement_ajoute="le CANDIDAT ajoute-t-il ou substitue-t-il des bâtiments distincts, un village ou "
+                            "des blocs étrangers au sujet architectural ?",
+        )
     for cle in posees:
         lignes.append(f"- {cle} : {textes[cle]}")
     lignes.append("JSON strict : {" + ", ".join(f'"{cle}": true|false' for cle in posees) + "}")
@@ -628,6 +669,14 @@ def _raison_axe(axe: str, spec: dict[str, Any], decision: dict[str, Any], contra
     """Une raison en français, formulée comme la correction à apporter au prochain essai."""
     qui = _libelle(spec)
     compte = f"{decision['defavorables']} vote(s) contre, {decision['favorables']} pour"
+    if (contrat.get("lieu") or {}).get("type") == "architecture":
+        correctifs = {
+            "identite": "reprendre la silhouette, la disposition des volumes et les signes distinctifs des ancres",
+            "plan_du_corps": "montrer l'ensemble complet avec les volumes et raccordements visibles sur les ancres",
+            "vetement": "garder seulement le sujet architectural et ses éléments constitutifs",
+        }
+        if axe in correctifs:
+            return f"{qui} ({compte}) : {correctifs[axe]}."
     # Ces raisons repartent dans la consigne du rendu suivant (« CORRECTIONS ») : elles renvoient aux
     # ancres et ne recopient JAMAIS les attributs lus par la vision (vêtements, plan du corps). Recopiés,
     # « aucun » devenait un ordre de dévêtir et un attribut d'un sujet fuyait vers l'autre (15/11/2026).
@@ -638,6 +687,11 @@ def _raison_axe(axe: str, spec: dict[str, Any], decision: dict[str, Any], contra
     if axe == "plan_du_corps":
         return f"{qui} : plan du corps différent des ancres ({compte}) — reprendre exactement celui des ancres."
     if axe == "vetement":
+        mods = spec.get("modifications") if isinstance(spec.get("modifications"), dict) else None
+        mod_label = " ".join(str((mods.get("texte") or mods.get("texte_en") or "") if mods else "").split())
+        if mod_label:
+            return (f"{qui} : la modification demandée « {mod_label} » manque ou un ajout parasite est présent "
+                    f"({compte}) — appliquer fidèlement « {mod_label} » sans vêtement ni accessoire non demandé.")
         return (f"{qui} : vêtement ou accessoire absent des ancres ({compte}) — reprendre exactement la tenue "
                 "et les accessoires visibles sur les ancres, sans rien ajouter.")
     if axe == "nature":
@@ -748,6 +802,56 @@ def _raison_nombre_decoupes(n_trouves: int, n_sujets: int) -> str:
             f"élément détaché — montrer exactement {n_sujets} sujet(s) entier(s), rien d'autre.")
 
 
+def _verifier_non_troncature_entier(chemin: str) -> str | None:
+    """Contrôle déterministe : si `cadrage == 'entier'` et candidate >= 256×256, refuse une coupe guillotine."""
+    from PIL import Image
+
+    try:
+        with Image.open(chemin) as im:
+            w, h = im.size
+            if w < 256 or h < 256:
+                return None
+            arr = np.asarray(im.convert("RGBA"), dtype=np.uint8)
+    except OSError:
+        return None
+    alpha = arr[..., 3]
+    fg = (alpha > 127) if float((alpha < 128).mean()) > 0.05 else (arr[..., :3].min(axis=2) < 240)
+    ys, xs = np.nonzero(fg)
+    if not len(ys):
+        return None
+    y_min, y_max = int(ys.min()), int(ys.max())
+    x_min, x_max = int(xs.min()), int(xs.max())
+    h_act = max(1, y_max - y_min + 1)
+    sub = fg[y_min:y_max + 1, x_min:x_max + 1]
+    largeur_max = max(1, int(sub.sum(axis=1).max()))
+    col_actives = sub.any(axis=0)
+    y_bas = np.where(col_actives, (h_act - 1) - np.argmax(sub[::-1, :], axis=0), -1)
+    y_haut = np.where(col_actives, np.argmax(sub, axis=0), h_act)
+    seuil_bande = max(6, int(round(0.08 * h_act)))
+
+    bande_bas = int(sub[max(0, h_act - 3):h_act, :].any(axis=0).sum())
+    cols_bas = np.where(col_actives & (y_bas >= h_act - 1 - seuil_bande))[0]
+    guillotine_bas = (y_max >= h - 2 and bande_bas > 0.40 * largeur_max) or (
+        bande_bas > 0.52 * largeur_max
+        and len(cols_bas) >= 0.50 * largeur_max
+        and float(np.std(y_bas[cols_bas])) <= 0.025 * h_act
+    )
+
+    bande_haut = int(sub[:min(3, h_act), :].any(axis=0).sum())
+    cols_haut = np.where(col_actives & (y_haut <= seuil_bande))[0]
+    guillotine_haut = (y_min <= 1 and bande_haut > 0.40 * largeur_max) or (
+        bande_haut > 0.52 * largeur_max
+        and len(cols_haut) >= 0.50 * largeur_max
+        and float(np.std(y_haut[cols_haut])) <= 0.025 * h_act
+    )
+    if guillotine_bas or guillotine_haut:
+        return (
+            "sujet tronqué en bordure alors que la demande exige le corps entier — "
+            "montrer le sujet complet de la tête aux pieds avec une marge blanche nette tout autour."
+        )
+    return None
+
+
 def _juger(mode: str, base: dict[str, Any], specs: list[dict[str, Any]], candidats: list[list[str]],
            contrat: dict[str, Any], seuils: dict[str, Any], embarquer: Callable[[list[str]], Any] | None,
            voter: Callable[[list[str], str], Any] | None, vision: bool, exiger_ordre_mention: bool,
@@ -814,6 +918,12 @@ def _juger(mode: str, base: dict[str, Any], specs: list[dict[str, Any]], candida
                                  + (f" : {spec['raison_dossier']}" if spec["raison_dossier"] else "")
                                  + " — joindre une image du sujet ou continuer sans vérification d'identité.")
         if attribution_sure and mes_candidats:
+            if mode == "image" and spec.get("cadrage") == "entier":
+                troncature = _verifier_non_troncature_entier(mes_candidats[0])
+                if troncature:
+                    if "plan_du_corps" not in entree["axes_refuses"]:
+                        entree["axes_refuses"].append("plan_du_corps")
+                    entree["raisons"].append(f"{_libelle(spec)} : {troncature}")
             if not vision:
                 indisponibles.append("vision désactivée : identité, plan du corps, vêtement, nature et style "
                                      "non jugés.")
@@ -825,7 +935,8 @@ def _juger(mode: str, base: dict[str, Any], specs: list[dict[str, Any]], candida
                     indisponibles.append("aucune question applicable : ni ancre, ni nature, ni style à juger.")
                 for axe, decision in decisions.items():
                     if decision["decision"] == "refuse":
-                        entree["axes_refuses"].append(axe)
+                        if axe not in entree["axes_refuses"]:
+                            entree["axes_refuses"].append(axe)
                         entree["raisons"].append(_raison_axe(axe, spec, decision, contrat, mode))
                     elif decision["decision"] == "indisponible":
                         indisponibles.append(
@@ -876,7 +987,11 @@ def juger_reference(image_path: str | Path, dossier: dict[str, Any], contrat: di
         return _indisponible(base, specs, f"image à juger introuvable : {image}", t0)
     sortie = Path(dossier_decoupes) if dossier_decoupes else image.parent / f"{image.stem}_juge_identite"
     try:
-        decoupes = (decouper or _decouper_defaut)(str(image), str(sortie), run_id or image.stem)
+        if (contrat.get("lieu") or {}).get("type") == "architecture" and len(specs) == 1 and decouper is None:
+            # Une tour ou une aile peut paraître disjointe : le juge doit voir l'ensemble.
+            decoupes = [{"ref_path": str(image)}]
+        else:
+            decoupes = (decouper or _decouper_defaut)(str(image), str(sortie), run_id or image.stem)
     except Exception as exc:  # noqa: BLE001 — l'outil a échoué, l'image n'est pas jugée fautive pour autant
         return _indisponible(base, specs, f"découpage impossible ({type(exc).__name__}: {exc})"[:240], t0)
     chemins = [str(d.get("ref_path")) for d in decoupes or [] if isinstance(d, dict) and d.get("ref_path")]

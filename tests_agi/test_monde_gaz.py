@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "application" / "python-services"))
 from monde import animation_gltf, composer, emetteurs, emissions_objet, export_gltf, gaz, meubles  # noqa: E402
 from monde import geometrie as g  # noqa: E402
-from monde import reperage_emission, volume_gltf  # noqa: E402
+from monde import glb_lecture, pulverisation, reperage_emission, volume_gltf  # noqa: E402
 from monde.ir import Instance, Noeud, Partie, Pose, Scene  # noqa: E402
 
 
@@ -86,6 +86,17 @@ class Gaz(unittest.TestCase):
         self.assertAlmostEqual(place.pas, 4.0 * self.brume.pas)
         self.assertAlmostEqual(place.coin[1], 2.0 + 4.0 * self.brume.coin[1])
         self.assertAlmostEqual(place.optique()["extinction"] * 4.0, self.brume.optique()["extinction"], places=3)
+        self.assertEqual(place.nature, "gouttelettes")
+
+    def test_un_spray_a_un_debut_synchrone_et_se_dissipe(self):
+        debut = round(pulverisation.PULVERISATIONS["brume"].debut_s * self.brume.fps)
+        self.assertTrue(all(not image.any() for image in self.brume.images[:debut + 1]))
+        pic = self.brume.mesures["masse_pic_image"]
+        self.assertGreater(pic, debut)
+        q = np.asarray(self.brume.images, dtype=np.float64) / 255.0
+        # La dernière fraction visible ne doit pas garder la même épaisseur optique que la bouffée.
+        tau = (q * q).sum(axis=1).max(axis=(1, 2))
+        self.assertLess(tau[round(self.brume.fps * 1.2)], tau[pic] * 0.25)
 
     def test_f3d_peut_relire_le_volume(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -166,7 +177,8 @@ class Fontaine(unittest.TestCase):
         self.assertGreater(bouche["receptacle"], 0.1)
         pose = Pose(5.0, -3.0, 0.4, 0.2)
         jets, pistes = composer.emissions_des_objets(Noeud("ville", instances=[Instance(objet, pose, "fontaine")]))
-        self.assertEqual(len(jets), 1)
+        self.assertGreaterEqual(len(jets), 1)
+        self.assertEqual(len(jets), len(objet.meta["bouches"]))
         base = jets[0].parties[0].maillage.vertices
         depart = base[: emetteurs.SECTIONS_VEINE + 1].mean(axis=0)
         attendu = pose.matrice() @ np.array([*bouche["position"], 1.0])
@@ -208,6 +220,38 @@ class Reperage(unittest.TestCase):
 
 
 class EmissionsObjet(unittest.TestCase):
+    def test_les_gouttes_conservent_le_clip_et_le_materiau_du_modele(self):
+        scene = Scene(Noeud("flacon", parties=[Partie(g.cylindre(0.05, 0.15), "verre", "flacon")]))
+        with tempfile.TemporaryDirectory() as tmp:
+            entree, sortie = Path(tmp) / "m.glb", Path(tmp) / "e.glb"
+            export_gltf.exporter(scene, entree, resolution=32)
+            animation_gltf.injecter(entree, {"flacon": {"temps": [0, 1], "translation": [[0, 0, 0], [0, 0.2, 0]]}})
+            avant, bin_avant = glb_lecture.lire(entree)
+            rapport = emissions_objet.ajouter(entree, sortie, [{"type": "gouttes", "point": "bas"}])
+            apres, bin_apres = glb_lecture.lire(sortie)
+        self.assertTrue(rapport["ok"], rapport)
+        self.assertEqual(apres["animations"][:-1], avant["animations"])
+        self.assertEqual(apres["animations"][-1]["name"], "emission")
+        self.assertEqual(apres["nodes"][:len(avant["nodes"])], avant["nodes"])
+        self.assertEqual(apres["materials"][:len(avant["materials"])], avant["materials"])
+        self.assertEqual(bin_apres[:len(bin_avant)], bin_avant)
+
+    def test_appui_ne_remplace_pas_une_cible_deja_animee(self):
+        scene = Scene(Noeud("flacon", parties=[Partie(g.cylindre(0.05, 0.15), "verre", "flacon")]))
+        with tempfile.TemporaryDirectory() as tmp:
+            entree = Path(tmp) / "m.glb"
+            export_gltf.exporter(scene, entree, resolution=32)
+            gltf, _ = glb_lecture.lire(entree)
+            m = gltf["meshes"][0]
+            n = gltf["accessors"][m["primitives"][0]["attributes"]["POSITION"]]["count"]
+            cibles = {m["name"]: np.ones((n, 3), dtype=np.float32)}
+            self.assertTrue(animation_gltf.injecter_morph(entree, cibles, [0, 1], [0, 1])["ok"])
+            original = entree.read_bytes()
+            rapport = animation_gltf.injecter_morph(entree, cibles, [0, 1], [1, 0], nom="pchit")
+            self.assertEqual(entree.read_bytes(), original)
+        self.assertFalse(rapport["ok"])
+        self.assertEqual(rapport["refuses"], [m["name"]])
+
     def test_un_objet_livre_recoit_un_gaz_simule(self):
         scene = Scene(Noeud("flacon", parties=[Partie(g.cylindre(0.05, 0.15), "verre", "flacon")]))
         with tempfile.TemporaryDirectory() as tmp:

@@ -39,6 +39,7 @@ export interface ParsedImageIntent {
   editMode: ImageEditMode
   editContract: ImageEditContract
   wantsMaxQuality?: boolean
+  wantsCutout?: boolean
 }
 
 export interface ParseImageIntentOptions {
@@ -56,6 +57,33 @@ const MAX_QUALITY_REQUEST_PATTERN = /\b(qualit[eé]r?\s*(?:max(?:imale|imum)?|ul
 
 export function detectMaxQualityRequest(prompt: string): boolean {
   return MAX_QUALITY_REQUEST_PATTERN.test(prompt) || MAX_QUALITY_REQUEST_PATTERN.test(normalizeForIntent(prompt))
+}
+
+const CUTOUT_REQUEST_PATTERN = /\b(?:d[eé]tour(?:e[rz]?|ant|[eé]e?s?|age)|detour(?:e[rz]?|ant|ee?s?|age)|fond\s+transparent|arri[eè]re[- ]?plan\s+transparent|sans\s+(?:aucun\s+)?(?:fond|arri[eè]re[- ]?plan)|(?:en\s+)?png\s+(?:transparent|d[eé]tour[eé])|(?:en\s+)?sticker(?:\s+d[eé]tour[eé])?|cut\s*-?\s*out|remove\s+(?:the\s+)?background|transparent\s+background|no\s+background|isolated\s+png|fond\s+alpha|canal\s+alpha)\b/iu
+
+const CUTOUT_CLAUSE_STRIP_PATTERNS: RegExp[] = [
+  /(?:,\s*|\s+(?:et|puis|and|then)\s+)?\b(?:pour\s+(?:en\s+)?faire\s+)?(?:(?:un|une|en)\s+)?(?:png\s+(?:transparent|d[eé]tour[eé])|sticker(?:\s+d[eé]tour[eé])?|isolated\s+png)\b/giu,
+  /(?:,\s*|\s+(?:et|puis|avec|sur|en|and|then|with|on)\s+)?\b(?:d[eé]tour(?:e[rz]?|ant|[eé]e?s?|age)|detour(?:e[rz]?|ant|ee?s?|age))(?:[- ](?:le|la|les|moi|ca|ça))?(?:\s+(?:sur|en)\s+fond\s+transparent)?\b/giu,
+  /(?:,\s*|\s+(?:et|puis|avec|sur|en|and|then|with|on)\s+)?\b(?:fond\s+transparent|arri[eè]re[- ]?plan\s+transparent|sans\s+(?:aucun\s+)?(?:fond|arri[eè]re[- ]?plan)|cut\s*-?\s*out|remove\s+(?:the\s+)?background|transparent\s+background|no\s+background|fond\s+alpha|canal\s+alpha)\b/giu,
+]
+
+export function detectCutoutRequest(prompt: string): boolean {
+  return CUTOUT_REQUEST_PATTERN.test(prompt) || CUTOUT_REQUEST_PATTERN.test(normalizeForIntent(prompt))
+}
+
+function stripCutoutClauses(prompt: string): string {
+  let out = prompt
+  for (const re of CUTOUT_CLAUSE_STRIP_PATTERNS) {
+    out = out.replace(new RegExp(re.source, re.flags), ' ')
+  }
+  return out
+    .replace(/\s+([,.;!?])/g, '$1')
+    .replace(/([,.;!?])\1+/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^\s*(?:et|puis|and|then)\s+/iu, '')
+    .replace(/\s+(?:et|avec|sur|en|and|with|on)\s*$/iu, '')
+    .replace(/^[\s,;.]+|[\s,;]+$/g, '')
+    .trim()
 }
 
 // « fais-moi un vase… », « crée une tasse… », « un vase en forme de cœur… » : nouveau sujet
@@ -77,7 +105,7 @@ export function isFreshCreationRequest(prompt: string, options: ParseImageIntent
 const REMOVAL_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /\b(?:suppression|retrait|effacement|removal|deletion)\s+(?:compl[e\u00e8]te?|complete|totale?|total|enti[e\u00e8]re?|entire|full)?\s*(?:(?:de la|des|les|une|du|le|la|un|de|d'|d\u2019|l'|l\u2019|the|a|an|any)\s*)?([^,.;!?\n]+?)(?=\s+(?:puis|ensuite|then|et\s+(?:donc\s+)?(?:l['\u2019]?\s*)?(?:ajout|insertion|integration|int[e\u00e9]gration|ajoute|rajoute|mets|met|mettre|place|insert|add|put|with|avec))\b|[,.;!?\n]|$)/giu, label: 'suppression' },
   { re: /\b(?:mais\s+)?sans\s+(?!changer\b|modifier\b|toucher\b|alt[e\u00e9]rer\b|d[e\u00e9]former\b|ab[i\u00ee]mer\b|perdre\b|effacer\b)(?:(?:de la|des|les|une|du|le|la|un|de|d'|l')\s+)?([^,.;!?\n]+?)(?=\s+(?:puis|ensuite|then)\b|[,.;!?\n]|$)/giu, label: 'sans' },
-  { re: /\b(?:il\s+faut\s+)?(?:(?:enl(?:e|\u00e8)v)(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|retir(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|supprim(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|effac(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|vir(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|e))\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|l')\s+)?([^,.;!?\n]+?)(?=\s+(?:puis|ensuite|then|et\s+(?:remplace|change|ajoute)|and\s+(?:replace|change|add))\b|[,.;!?\n]|$)/giu, label: 'retirer' },
+  { re: /\b(?:il\s+faut\s+)?(?:(?:enl(?:e|\u00e8)v)(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|retir(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|supprim(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|effac(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|ait|aient|e)|vir(?:er|es|ez|\u00e9|\u00e9s|\u00e9e|\u00e9es|e))(?:[- ](?:lui|leur|y|moi|nous|en))?\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|l')\s+)?([^,.;!?\n]+?)(?=\s+(?:puis|ensuite|then|et\s+(?:remplace|change|ajoute)|and\s+(?:replace|change|add))\b|[,.;!?\n]|$)/giu, label: 'retirer' },
   { re: /\bpas\s+(?:de|d')\s*([^,.;!?\n]+?)(?=[,.;!?\n]|$)/giu, label: 'pas de' },
   { re: /,\s*ni\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|l')\s+)?([^,.;!?\n]+?)(?=[,.;!?\n]|$)/giu, label: 'ni' },
   { re: /,\s*nor\s+(?:(?:any|the|a|an)\s+)?([^,.;!?\n]+?)(?=[,.;!?\n]|$)/gi, label: 'nor' },
@@ -89,7 +117,7 @@ const REMOVAL_PATTERNS: Array<{ re: RegExp; label: string }> = [
 
 const ADDITION_PATTERNS: RegExp[] = [
   /\b(?:ajout|insertion|integration|int[e\u00e9]gration|addition)\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|d\u2019|l'|l\u2019|the|a|an|any)\s*)?([^,.;!?\n]+?)(?=\s+sans\s+(?:changer|modifier|toucher|alt[e\u00e9]rer|d[e\u00e9]former|ab[i\u00ee]mer|perdre|effacer)\b|[,.;!?\n]|$)/giu,
-  /\b(?:ajoute|ajouter|rajoute|rajouter|mets|met|mettre|place|placer)\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|l')\s+)?([^,.;!?\n]+?)(?=\s+sans\s+(?:changer|modifier|toucher|alt[e\u00e9]rer|d[e\u00e9]former|ab[i\u00ee]mer|perdre|effacer)\b|[,.;!?\n]|$)/giu,
+  /\b(?:ajoute|ajouter|rajoute|rajouter|mets|met|mettre|place|placer)(?:[- ](?:lui|leur|y|moi|nous|en))?\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|l')\s+)?([^,.;!?\n]+?)(?=\s+sans\s+(?:changer|modifier|toucher|alt[e\u00e9]rer|d[e\u00e9]former|ab[i\u00ee]mer|perdre|effacer)\b|[,.;!?\n]|$)/giu,
   /\b(?:add|insert|place|put)\s+(?:(?:any|the|a|an)\s+)?([^,.;!?\n]+?)(?=\s+without\s+(?:changing|modifying|touching|altering|deforming|damaging|losing|erasing)\b|[,.;!?\n]|$)/gi,
   /(?<!continue\s)(?<!continu\s)(?<!coherent\s)(?<!coherente\s)(?<!coh[e\u00e9]rent\s)(?<!coh[e\u00e9]rente\s)\bavec\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|l')\s+)?([^,.;!?\n]+?)(?=\s+sans\s+(?:changer|modifier|toucher|alt[e\u00e9]rer|d[e\u00e9]former|ab[i\u00ee]mer|perdre|effacer)\b|[,.;!?\n]|$)/giu,
   /\bwith\s+(?:(?:any|the|a|an)\s+)?([^,.;!?\n]+?)(?=\s+without\s+(?:changing|modifying|touching|altering|deforming|damaging|losing|erasing)\b|[,.;!?\n]|$)/gi,
@@ -111,7 +139,7 @@ const PRESERVATION_PATTERNS: RegExp[] = [
   /\bwithout\s+(?:changing|modifying|touching|altering|deforming|damaging|losing|erasing)\b/iu,
 ]
 
-const REPLICATION_PATTERN = /\b(r[eé]pliqu(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|r[eé]plication|replicate|replicating|reproduction|reprodui(?:re|s|t|sez|sent|sant)|recr[eé](?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|recreate|recreating|dupliqu(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|duplication|duplicate|duplicating|copi(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|copy|copying|imit(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|imitation|mimic|mimicking|fais\s+pareil|clone|cloner|clonage|remix)\b/i
+const REPLICATION_PATTERN = /\b(r[eé]pliqu(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|r[eé]plication|replicate|replicating|reproduction|reprodui(?:re|s|t|sez|sent|sant)|r[eé]g[eé]n[eè]r(?:e[rz]?|er|ation)?\s+(?:fid[eè]lement|[aà]\s+l['’]?identique|haute?\s+(?:d[eé]finition|qualit[eé]))|recr[eé](?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|recreate|recreating|dupliqu(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|duplication|duplicate|duplicating|copi(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|copy|copying|imit(?:er|ez|e|ent|ait|ant|es|\u00e9|\u00e9e|\u00e9s|\u00e9es)|imitation|mimic|mimicking|fais\s+pareil|clone|cloner|clonage|remix|refai(?:re|s|t)\s+(?:cette\s+(?:image|photo)|[aà]\s+l['’]?identique|pareil))\b/i
 
 const CONNECTOR_SPLIT = /\s+(?:et|and|ou|or|ni|nor)\s+/iu
 const LEADING_REMOVAL_VERB = /^(?:sans|without|no|pas\s+de)\s+(?:(?:de la|des|les|une|du|le|la|un|de|d'|l'|the|a|an|any)\s+)?/iu
@@ -125,7 +153,7 @@ const EXPLICIT_TEXT_COMMAND_PATTERN = /\b(?:ecrire|ecris|ecrit|write|text saying
 const BACKGROUND_PATTERN = /\b(fond|arri[e\u00e8]re.?plan|background|decor|d[e\u00e9]cor|environnement|nuit\s+[eé]toil[eé]e|ciel\s+[eé]toil[eé]|ciel\s+de\s+nuit|en\s+pleine\s+nuit|coucher\s+de\s+soleil|soleil\s+couchant|soleil\s+levant|lever\s+de\s+soleil|aurore\s+bor[eé]ale|clair\s+de\s+lune|pleine\s+lune|sous\s+la\s+pluie|sous\s+la\s+neige|starry\s+night|night\s+sky|starry\s+sky|sunset|sunrise|moonlight|twilight)\b/i
 const BACKGROUND_PRESERVE_PATTERN = /\b(?:garde|garder|keep|preserve|conserve|conserver)\b.{0,140}\b(?:fond|arriere.?plan|background|decor|environnement)\b/i
 const SCENE_PATTERN = /\b(nouvelle scene|new scene|autre endroit|another place|transporte|teleporte|t[e\u00e9]l[e\u00e9]porte|change le decor|change de decor|nouvel endroit|nouveau lieu|change pose|change clothes|change outfit|autre action)\b/i
-const RESTYLE_PATTERN = /\b(pixel art|pixel-art|sprite|anime|manga|aquarelle|watercolor|peinture a l'huile|oil painting|comic|bd|low poly|low-poly|isometrique|isometric|flat illustration|concept art|croquis|sketch|style|figurine|funko|chibi|nendoroid|jouet|toy|peluche|plush|clay|claymation|pate a modeler|cubique|cube|cubic|blocky|voxel|lego|origami|cristal|crystal|statue|statuette|sculpture|cartoon|toon|pixar|disney)\b/i
+const RESTYLE_PATTERN = /\b(pixel art|pixel-art|sprite|anime|manga|aquarelle|watercolor|peinture a l'huile|oil painting|comic|bd|low poly|low-poly|isometrique|isometric|flat illustration|concept art|croquis|sketch|style|figurine|funko|chibi|nendoroid|jouet|toy|peluche|plush|clay|claymation|pate a modeler|cubique|cube|cubic|blocky|voxel|lego|origami|cristal|crystal|statue|statuette|sculpture|cartoon|toon|pixar|disney|animatique|animation(?:\s+(?:2d|3d))?|dessin\s+anim[eé]|cel[- ]?shad(?:ed|ing)|photo\s*r[eé]aliste|photor[eé]alisme|photorealistic|live[- ]?action|r[eé]aliste|realistic)\b/i
 const COLOR_LIGHT_PATTERN = /\b(couleur|color|colorise|coloriser|colorer|palette|lumiere|lumi\u00e8re|eclairage|eclairage|lighting|eclaire|assombris|contraste|exposition|teinte|hue|saturation)\b/i
 const REPAIR_PATTERN = /\b(corrige|corriger|nettoie|nettoyer|r[e\u00e9]pare|r[e\u00e9]parer|retouche|retoucher|clean up|cleanup|fix|repair|artefact|artifact|defaut|d[e\u00e9]faut|bruit|noise)\b/i
 const UPSCALE_PATTERN = /\b(upscale|agrandi[rs]?|augmente\s+la\s+r[eé]solution|plus\s+net|plus\s+d[eé]taill[eé]|sharpen)\b/i
@@ -227,7 +255,7 @@ function collectReplacements(prompt: string): ImageReplacement[] {
 }
 
 const STYLE_PRESERVE_PATTERN = /\b(?:garde|garder|gardant|preserve|conserve|conserver|sans\s+changer|sans\s+modifier|m[eê]me)\b.{0,40}\bstyle\b/iu
-const EXPLICIT_RESTYLE_GENRE = /\b(pixel art|pixel-art|sprite|anime|manga|aquarelle|watercolor|peinture a l'huile|oil painting|comic|bd|low poly|low-poly|isometrique|isometric|flat illustration|concept art|croquis|sketch|figurine|funko|chibi|nendoroid|jouet|toy|peluche|plush|clay|claymation|pate a modeler|cubique|cube|cubic|blocky|voxel|lego|origami|cristal|crystal|statue|statuette|sculpture|cartoon|toon|pixar|disney)\b/i
+const EXPLICIT_RESTYLE_GENRE = /\b(pixel art|pixel-art|sprite|anime|manga|aquarelle|watercolor|peinture a l'huile|oil painting|comic|bd|low poly|low-poly|isometrique|isometric|flat illustration|concept art|croquis|sketch|figurine|funko|chibi|nendoroid|jouet|toy|peluche|plush|clay|claymation|pate a modeler|cubique|cube|cubic|blocky|voxel|lego|origami|cristal|crystal|statue|statuette|sculpture|cartoon|toon|pixar|disney|animatique|animation(?:\s+(?:2d|3d))?|dessin\s+anim[eé]|cel[- ]?shad(?:ed|ing)|photo\s*r[eé]aliste|photor[eé]alisme|photorealistic|live[- ]?action|version\s+r[eé]aliste|en\s+r[eé]aliste|en\s+vrai)\b/i
 const EXPLICIT_REMOVE_COMMAND_PATTERN = /\b(?:enl[eè]ve|enl[eè]ver|retire|retirer|supprime|supprimer|efface|effacer|virer|vire|remove|delete|erase|drop)\b/i
 
 function detectMode(prompt: string, removals: string[], additions: string[], replacements: ImageReplacement[], options: ParseImageIntentOptions): ImageEditMode {
@@ -494,8 +522,10 @@ function buildEditContract(mode: ImageEditMode, removals: string[], additions: s
 
 export function parseImageIntent(rawPrompt: string, options: ParseImageIntentOptions = {}): ParsedImageIntent {
   const original = rawPrompt
+  const wantsCutout = detectCutoutRequest(original)
+  const workingSource = wantsCutout ? (stripCutoutClauses(original) || original) : original
   const removals: string[] = []
-  let positive = original
+  let positive = workingSource
 
   for (const { re } of REMOVAL_PATTERNS) {
     const cloneA = new RegExp(re.source, re.flags)
@@ -516,13 +546,22 @@ export function parseImageIntent(rawPrompt: string, options: ParseImageIntentOpt
     .trim()
 
   const cleanRemovals = dedupeAndClean(removals)
-  const additions = collectMatches(original, ADDITION_PATTERNS)
-  const replacements = collectReplacements(original)
-  const editMode = detectMode(original, cleanRemovals, additions, replacements, options)
+  const additions = collectMatches(workingSource, ADDITION_PATTERNS)
+  const replacements = collectReplacements(workingSource)
+  let editMode = detectMode(workingSource, cleanRemovals, additions, replacements, options)
+  if (
+    wantsCutout &&
+    editMode === 'create' &&
+    Boolean(options.hasReference || options.hasExplicitReference) &&
+    !isFreshCreationRequest(workingSource, options) &&
+    !options.referenceIsPreviousOutput
+  ) {
+    editMode = 'replicate'
+  }
   const editContract = buildEditContract(editMode, cleanRemovals, additions, replacements)
 
   return {
-    cleanedPrompt: positive || original.trim(),
+    cleanedPrompt: positive || workingSource.trim() || original.trim(),
     removals: cleanRemovals,
     additions,
     replacements,
@@ -530,6 +569,7 @@ export function parseImageIntent(rawPrompt: string, options: ParseImageIntentOpt
     editMode,
     editContract,
     wantsMaxQuality: detectMaxQualityRequest(original),
+    wantsCutout,
   }
 }
 

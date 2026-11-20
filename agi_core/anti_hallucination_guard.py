@@ -193,6 +193,20 @@ def decompose_prompt_anti_hallucination_contract(
             "solid unhollowed blob",
         ])
 
+    appearance_delta_match = re.search(
+        r"\b((?:en\s+(?:smoking|costume|armure|tenue|robe|veste|uniforme|pyjama|maillot)|avec\s+(?:un|une|des)\s+(?:chapeau|casque|cape|lunettes|couronne|[eé]charpe|veste|manteau)|portant\s+\w+|habill[eé]e?\s+en\s+\w+|wearing\s+[\w\s]{2,32}|dressed\s+in\s+[\w\s]{2,32})[^,.;\n]{0,40})",
+        raw,
+        re.IGNORECASE,
+    )
+    explicit_appearance_delta = appearance_delta_match.group(1).strip() if appearance_delta_match else None
+
+    dcc_target_match = re.search(
+        r"\b(blender|unity|unreal(?:\s+engine)?|fusion(?:\s*360)?|freecad|openscad|godot|houdini|maya|cinema\s*4d)\b",
+        raw,
+        re.IGNORECASE,
+    )
+    explicit_dcc_target = dcc_target_match.group(1).lower() if dcc_target_match else None
+
     return {
         "target_module": target_module,
         "raw_prompt": raw,
@@ -202,6 +216,9 @@ def decompose_prompt_anti_hallucination_contract(
         "morphological_fusion": morph_fusion,
         "mandatory_inscription": inscription_text,
         "mandatory_relief_motifs": relief_motifs,
+        "explicit_appearance_delta": explicit_appearance_delta,
+        "preserve_prompt_appearance_modifications": bool(explicit_appearance_delta),
+        "explicit_dcc_target": explicit_dcc_target,
         "forbidden_contaminants": forbidden_contaminants,
         "negative_prompt_en": ", ".join(dict.fromkeys(negative_prompt_en_tokens)),
         "strict_single_object_isolation": bool(not explicitly_requests_human and (is_hollow_vessel or morph_fusion)),
@@ -326,24 +343,24 @@ def build_module_anti_hallucination_invariants(module_name: str) -> dict[str, An
     """Returns the representative first-principles anti-hallucination invariant spec for each of the 13 modules."""
     specs: dict[str, dict[str, Any]] = {
         "3d": {
-            "representative_judge_metric": "azimuthal_normal_entropy>=0.98460 & polar_normal_entropy>=0.91598 & f3d_white_blowout<=0.000000000000000004 & clay_f3d_relief>=11.919098 & vertex_normal_disp>=0.21621 & stl_volume_cm3>=271.28004 & bed_contact_mm>=36.2999 & tipping_margin_mm>=12.2229 & cavity_depth_ratio>=0.92 & KHR_materials_transmission>=0.85",
-            "anti_hallucination_law": "Morphological fusion (1 unified mesh) + hollow cavity raycast + optical glass IOR>=1.50",
+            "representative_judge_metric": "azimuthal_normal_entropy>=0.98460 & polar_normal_entropy>=0.91598 & f3d_white_blowout<=0.000000000000000004 & clay_f3d_relief>=11.919098 & vertex_normal_disp>=0.21621 & stl_volume_cm3>=271.28004 & bed_contact_mm>=36.2999 & tipping_margin_mm>=12.2229 & cavity_depth_ratio>=0.92 & KHR_materials_transmission>=0.85 & identity_sheet_fullbody_anchors==True & gltf_rig_vertex_coverage==1.0",
+            "anti_hallucination_law": "Morphological fusion (1 unified mesh) + consensus real-image identity sheet without generic fallback + prompt appearance delta fidelity + universal glTF 2.0 rigging + hollow cavity raycast + optical glass IOR>=1.50",
         },
         "image": {
-            "representative_judge_metric": "disconnected_vertical_islands==1 & specular_highlight_ratio>=0.005 & zero_parasitic_human",
-            "anti_hallucination_law": "Single-subject isolation + refractive dynamic range + morphological fusion",
+            "representative_judge_metric": "disconnected_vertical_islands==1 & specular_highlight_ratio>=0.005 & zero_parasitic_human & prompt_appearance_delta_preserved==True",
+            "anti_hallucination_law": "Single-subject isolation + real-anchor identity consensus + prompt appearance modification fidelity + morphological fusion",
         },
         "video": {
             "representative_judge_metric": "temporal_identity_consistency>=0.95 & camera_SE3_smoothness",
             "anti_hallucination_law": "Wan2.2 temporal subject persistence without morphing or parasitic entities",
         },
         "animation": {
-            "representative_judge_metric": "11_anchor_medial_interiority>=0.995944 & single_anchor_interiority>=0.9845737265 & bilateral_limb_symmetry>=0.9999994 & max_cycle_displacement_mm>=12.0 & zero_phantom_limbs",
-            "anti_hallucination_law": "Medial axis 11 color-paired anchors inside mesh volume + C2 quaternion gait",
+            "representative_judge_metric": "11_anchor_medial_interiority>=0.995944 & single_anchor_interiority>=0.9845737265 & bilateral_limb_symmetry>=0.9999994 & gltf_skin_weight_coverage==1.0 & rest_pose_drift<=1e-5 & zero_phantom_limbs",
+            "anti_hallucination_law": "Universal glTF 2.0 skeletal rigging (biped/quadruped/botanical/multipart/axial) + medial axis anchors + C2 quaternion gait",
         },
         "code": {
-            "representative_judge_metric": "tsc_noEmit_exit_0 & zero_todo_stub & AST_CFG_verified",
-            "anti_hallucination_law": "Zero nonexistent imports, zero TODO/placeholders, full compiler & type verification",
+            "representative_judge_metric": "tsc_noEmit_exit_0 & zero_todo_stub & AST_CFG_verified & multi_effort_cognitive_routing",
+            "anti_hallucination_law": "Zero nonexistent imports, zero TODO/placeholders, full compiler & type verification with phase-differentiated effort",
         },
         "cyber": {
             "representative_judge_metric": "z3_post_patch_exploit_unsat==True & ast_reachability_verified",
@@ -354,8 +371,8 @@ def build_module_anti_hallucination_invariants(module_name: str) -> dict[str, An
             "anti_hallucination_law": "Strict grounding on user prompt entities and verified factual sources",
         },
         "cowork": {
-            "representative_judge_metric": "transactional_dag_acyclic & coworkSafety_veto_active",
-            "anti_hallucination_law": "Deterministic connector execution with pre-action safety audit and rollback",
+            "representative_judge_metric": "transactional_dag_acyclic & coworkSafety_veto_active & dcc_audit_sha256_chain_verified",
+            "anti_hallucination_law": "Deterministic connector & DCC app lifecycle execution (Blender/Unity/Unreal/Fusion/FreeCAD/Godot) with SHA-256 audit chain and user traceability",
         },
         "academy": {
             "representative_judge_metric": "sympy_euler_lagrange_residual==0 & z3_theorem_sat",

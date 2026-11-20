@@ -167,16 +167,33 @@ def _to_bgr(img: np.ndarray) -> np.ndarray:
     return img
 
 
+_YUNET_MAX_SIDE = 2048
+
+
 def _yunet_detect(bgr: np.ndarray, conf: float, model: str) -> list:
     h, w = bgr.shape[:2]
-    det = cv2.FaceDetectorYN.create(model, "", (w, h), conf, 0.3, 5000)
-    _, faces = det.detect(bgr)
+    # Garde C++ OpenCV DNN : au-delà de ~2048 px par côté (ex. probe 4× sur une photo 2K = 8432×8432),
+    # cv2.FaceDetectorYN provoque un débordement mémoire natif (SIGSEGV). On borne l'entrée proprement
+    # et on re-projette les coordonnées dans le repère d'origine sans aucune perte de fidélité.
+    scale_down = 1.0
+    work = bgr
+    max_dim = max(h, w)
+    if max_dim > _YUNET_MAX_SIDE:
+        scale_down = float(_YUNET_MAX_SIDE) / float(max_dim)
+        nw = max(64, int(round(w * scale_down)))
+        nh = max(64, int(round(h * scale_down)))
+        work = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_AREA)
+    wh, ww = work.shape[:2]
+    work = np.ascontiguousarray(work)
+    det = cv2.FaceDetectorYN.create(model, "", (ww, wh), conf, 0.3, 5000)
+    _, faces = det.detect(work)
     if faces is None:
         return []
+    inv = 1.0 / scale_down
     out = []
     for f in faces:
-        x, y, fw, fh = [float(v) for v in f[:4]]
-        lmk = np.array(f[4:14], dtype=np.float32).reshape(5, 2).tolist()
+        x, y, fw, fh = [float(v) * inv for v in f[:4]]
+        lmk = (np.array(f[4:14], dtype=np.float32).reshape(5, 2) * inv).tolist()
         out.append(
             FaceHit(
                 bbox=(int(round(x)), int(round(y)), int(round(fw)), int(round(fh))),
@@ -222,6 +239,8 @@ def detect_face_bbox(
         # l'echelle qui INSPIRE LE PLUS CONFIANCE, au lieu de s'arreter a la
         # premiere qui detecte quelque chose.
         for sc in (1.0, 0.5, 0.25, 2.0, 4.0):
+            if sc > 1.0 and max(bgr.shape[:2]) * sc > _YUNET_MAX_SIDE:
+                continue
             probe = bgr
             if sc != 1.0:
                 interp = cv2.INTER_AREA if sc < 1.0 else cv2.INTER_CUBIC

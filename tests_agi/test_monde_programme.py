@@ -73,6 +73,13 @@ def piece(programme, nom):
 
 
 class TestProgramme(unittest.TestCase):
+    def test_valid_city_cannot_replace_a_confirmed_interior(self):
+        faux = Faux(VILLE, VILLE)
+        res = prog.lire_programme("un intérieur moderne", interroger=faux, type_attendu="interieur")
+        self.assertEqual(res["source"], "indisponible")
+        self.assertIsNone(res["type_scene"])
+        self.assertIn("le programme substitue ville au périmètre interieur", faux.messages[1])
+
     def test_programme_valide_accepte_en_un_tour(self):
         faux = Faux(maison())
         p = prog.lire_programme(DEMANDE, interroger=faux)

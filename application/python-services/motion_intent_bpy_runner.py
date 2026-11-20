@@ -2681,9 +2681,14 @@ def bake_smoke_fire(intent, scene, fps):
             import houdini_sim as _hs
             if _hs.available()[0]:
                 import tempfile as _tmp
+                import shutil as _sh
+                import atexit as _ax
                 _pdir = _tmp.mkdtemp(prefix="aurora_pyro_")
+                _ax.register(_sh.rmtree, _pdir, True)
                 _pr = _hs.simulate("pyro", _pdir, duration_s=dur, fps=fps,
                                    kind="fire" if is_fire else "smoke")
+                if not _pr.get("ok"):
+                    _sh.rmtree(_pdir, ignore_errors=True)
                 if _pr.get("ok"):
                     _first = sorted(
                         f for f in os.listdir(_pdir) if f.endswith(".vdb"))[0]
@@ -3392,43 +3397,47 @@ def bake_muscle_tissue(intent, scene, fps):
         return {"error": _whyh}
 
     # 1) exporter le maillage en obj, ORDRE PRESERVE, converti en Y-haut
+    import shutil as _sh
     work = _tmp.mkdtemp(prefix="aurora_vellum_")
-    src_obj = _os.path.join(work, "entree.obj")
-    me = obj.data
-    with open(src_obj, "w") as f:
-        for v in me.vertices:
-            f.write("v %.6f %.6f %.6f\n" % (v.co.x, v.co.z, -v.co.y))
-        for poly in me.polygons:
-            f.write("f " + " ".join(str(i + 1) for i in poly.vertices) + "\n")
+    try:
+        src_obj = _os.path.join(work, "entree.obj")
+        me = obj.data
+        with open(src_obj, "w") as f:
+            for v in me.vertices:
+                f.write("v %.6f %.6f %.6f\n" % (v.co.x, v.co.z, -v.co.y))
+            for poly in me.polygons:
+                f.write("f " + " ".join(str(i + 1) for i in poly.vertices) + "\n")
 
-    # 2) simulation Vellum
-    r = _hs.simulate("vellum", _os.path.join(work, "sim"),
-                     duration_s=dur, fps=fps, pin=(mode != "splat"),
-                     source_mesh=src_obj)
-    if not r.get("ok"):
-        return {"error": "vellum: %s" % str(r.get("error"))[:160]}
+        # 2) simulation Vellum
+        r = _hs.simulate("vellum", _os.path.join(work, "sim"),
+                         duration_s=dur, fps=fps, pin=(mode != "splat"),
+                         source_mesh=src_obj)
+        if not r.get("ok"):
+            return {"error": "vellum: %s" % str(r.get("error"))[:160]}
 
-    # 3) relire chaque image (retour en Z-haut) -> cles de forme
-    n_verts = len(me.vertices)
-    frames = []
-    sim_dir = r["dossier"]
-    for fr in range(1, f_end + 1):
-        p_obj = _os.path.join(sim_dir, "surface.%04d.obj" % fr)
-        if not _os.path.isfile(p_obj):
-            break
-        coords = []
-        with open(p_obj) as f:
-            for line in f:
-                if line.startswith("v "):
-                    x, y, z = (float(t) for t in line.split()[1:4])
-                    coords.append(mathutils.Vector((x, -z, y)))
-        if len(coords) != n_verts:
-            return {"error": "correspondance de sommets rompue "
-                             "(%d -> %d): la topologie n'a pas survecu"
-                     % (n_verts, len(coords))}
-        frames.append(coords)
-    if len(frames) < 2:
-        return {"error": "moins de 2 images simulees relues"}
+        # 3) relire chaque image (retour en Z-haut) -> cles de forme
+        n_verts = len(me.vertices)
+        frames = []
+        sim_dir = r["dossier"]
+        for fr in range(1, f_end + 1):
+            p_obj = _os.path.join(sim_dir, "surface.%04d.obj" % fr)
+            if not _os.path.isfile(p_obj):
+                break
+            coords = []
+            with open(p_obj) as f:
+                for line in f:
+                    if line.startswith("v "):
+                        x, y, z = (float(t) for t in line.split()[1:4])
+                        coords.append(mathutils.Vector((x, -z, y)))
+            if len(coords) != n_verts:
+                return {"error": "correspondance de sommets rompue "
+                                 "(%d -> %d): la topologie n'a pas survecu"
+                         % (n_verts, len(coords))}
+            frames.append(coords)
+        if len(frames) < 2:
+            return {"error": "moins de 2 images simulees relues"}
+    finally:
+        _sh.rmtree(work, ignore_errors=True)
 
     if me.shape_keys is None:
         obj.shape_key_add(name="Base", from_mix=False)

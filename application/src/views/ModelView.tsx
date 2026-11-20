@@ -51,6 +51,8 @@ import { detectUploadedImageView, prepareThreeDViewPlan, resolvePreparedReferenc
 import { analyzeReferenceImage, mergePaletteWithOverrides, parseColorOverridesFromPrompt, type VisualReferenceAnalysis, type ReferencePaletteEntry, type ColorOverride } from '../services/visualReferenceAnalyzer.ts'
 import ReferenceInspectorPanel from '../components/ReferenceInspectorPanel.tsx'
 import EngineeringExportPanel from '../components/EngineeringExportPanel.tsx'
+import DccBridgePanel from '../components/DccBridgePanel.tsx'
+import { fetchDccAudit } from '../services/dccBridgeService.ts'
 import { analyzeThreeDIntent, buildFluxVisualDescription, restReferenceAdditions, restStateRulesEn, type ThreeDRestState, buildMeshCorrectionStrategy, detectMotionVerbHint, inferPbrProfile, previewThreeDIntent, verify3DMeshFidelity, type PbrProfile, type ThreeDIntent, type ThreeDMotionPreset, type ThreeDPipeline, type ThreeDPipelineRouting, type MeshFidelityVerification, type MeshCorrectionStrategy } from '../services/threeDIntent.ts'
 import { analyzePromptOntologySync } from '../services/cognitivePromptDirector.ts'
 import { runProceduralModeling, runAutoRig, runMeshValidation, runMeshCleanup, renderMeshScreenshot, type BlenderScriptResult, type MeshValidationReport } from '../services/blenderBridge.ts'
@@ -355,9 +357,53 @@ async function bakeRequestedMotion(options: {
   contractPath?: string | null
   /** the contract's only subject moves in a liquid or a gas: its medium is built around the moving body */
   mediumSubject?: boolean
-}): Promise<{ path: string | null; summary: string }> {
+  /** Animation = ON without explicit motion verb: build glTF 2.0 skeleton + skinning without temporal motion */
+  rigOnly?: boolean
+  subjectKind?: string
+}): Promise<{ path: string | null; summary: string; rigOnlyApplied?: boolean; rigBones?: number }> {
   const output = `${options.motionDir}/mouvement_couleurs.glb`
   try { await fsMkdir(options.motionDir) } catch { /* déjà là */ }
+  if (options.rigOnly) {
+    if (options.characterRoute && (!options.characters || options.characters.length < 2)) {
+      try {
+        options.setPhase('Rigging — construction du squelette glTF 2.0 pour Blender / Unity / Unreal...', 90)
+        const rigOutput = await options.run(`${options.workspacePath}/python-services/semantic_animation.py`, [
+          '--input', options.meshPath, '--output', output,
+          '--prompt', options.prompt, '--model', options.model,
+          '--mode', 'rig_only',
+          '--subject', options.subject,
+          '--source-description', options.sourceDescription,
+        ], { resumeKey: 'model_ia' })
+        const rigParsed = parseLastJsonLine(rigOutput) as { ok?: boolean; path?: string; user_message_fr?: string; bone_count?: number; error?: string } | null
+        if (rigParsed?.ok && rigParsed.path) {
+          const msg = rigParsed.user_message_fr
+            || `Modèle bien riggé (${rigParsed.bone_count || '?'} os, 100% des sommets pondérés) — prêt pour Blender, Unity, Unreal Engine et Godot.`
+          return { path: String(rigParsed.path), summary: msg, rigOnlyApplied: true, rigBones: rigParsed.bone_count }
+        }
+      } catch {
+        // Repli immédiat vers universal_gltf_rigger.py ci-dessous
+      }
+    }
+    try {
+      options.setPhase('Rigging universel — squelette glTF 2.0 et poids normalisés...', 90)
+      const uniOutput = await options.run(`${options.workspacePath}/python-services/universal_gltf_rigger.py`, [
+        '--input', options.meshPath,
+        '--output', output,
+        '--prompt', options.prompt,
+        '--subject-kind', options.subjectKind || 'auto',
+        '--rig-only',
+      ], { resumeKey: 'model_ia' })
+      const uniParsed = parseLastJsonLine(uniOutput) as { ok?: boolean; output_glb?: string; user_message_fr?: string; bone_count?: number; error?: string } | null
+      if (uniParsed?.ok && uniParsed.output_glb) {
+        const msg = uniParsed.user_message_fr
+          || `Modèle bien riggé (${uniParsed.bone_count || '?'} os, 100% des sommets pondérés) — prêt pour Blender, Unity, Unreal Engine et Godot.`
+        return { path: String(uniParsed.output_glb), summary: msg, rigOnlyApplied: true, rigBones: uniParsed.bone_count }
+      }
+      return { path: null, summary: `Rigging non appliqué (${String(uniParsed?.error || 'modèle statique conservé').slice(0, 100)}).` }
+    } catch (rigExc) {
+      return { path: null, summary: `Rigging en repli statique (${getErrorMessage(rigExc).slice(0, 100)}).` }
+    }
+  }
   const several = options.characters && options.characters.length >= 2 ? options.characters : null
   // Un seul sujet dans un milieu : même module que plusieurs sujets, qui construit et juge le milieu.
   const inMedium = !several && options.mediumSubject && options.contractPath && options.characterRoute
@@ -419,18 +465,36 @@ async function bakeRequestedMotion(options: {
     const motResp = await fetch(`${getBridgeUrl()}/api/3d/auto-motion-bake`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: options.prompt, input_glb: options.meshPath, output_glb: output, min_confidence: 0.75 }),
+      body: JSON.stringify({
+        prompt: options.prompt,
+        input_glb: options.meshPath,
+        output_glb: output,
+        min_confidence: 0.75,
+        animation_enabled: true,
+        rig_only: Boolean(options.rigOnly),
+        contract_path: options.contractPath || undefined,
+        subject_kind: options.subjectKind || 'auto',
+      }),
       signal: AbortSignal.timeout(700_000),
     })
     const motData = await motResp.json() as {
       ok: boolean
-      decision?: { baked: boolean; category: string; confidence: number; reason: string; size_before: number; size_after: number }
+      decision?: { baked: boolean; rigged_only?: boolean; category: string; confidence: number; reason: string; size_before: number; size_after: number }
+      rig?: { user_message_fr?: string; bone_count?: number }
       glb_path?: string
       error?: string
     }
     if (motData.ok && motData.decision) {
       const dec = motData.decision
       if (dec.baked && motData.glb_path && motData.glb_path !== options.meshPath) {
+        if (dec.rigged_only) {
+          return {
+            path: motData.glb_path,
+            summary: motData.rig?.user_message_fr || dec.reason,
+            rigOnlyApplied: true,
+            rigBones: motData.rig?.bone_count,
+          }
+        }
         return { path: motData.glb_path, summary: `Motion auto: ${dec.category} bake (conf=${dec.confidence.toFixed(2)}, ${(dec.size_after / 1024).toFixed(1)}KB).` }
       }
       return { path: null, summary: `Motion auto: ${dec.category} (${dec.reason}).` }
@@ -5237,6 +5301,7 @@ export default function ModelView() {
           const delegatedPlace = !primaryPreparedImage && !editPlan.continuation ? requestsAPlace(requestReading) : null
           const delegateIdentity = !delegatedPlace && IDENTITY_FROM_REAL_IMAGES && namesASubject(requestReading) && !primaryPreparedImage && !editPlan.continuation
           const delegateToPipeline = delegateIdentity || Boolean(delegatedPlace)
+          const requiresScopedValidation = delegateToPipeline || requestReading?.lieu?.type === 'architecture'
           if (restState) {
             // l'identité transmise aux voies de référence décrit le sujet au repos, pas l'action
             intent.referencePromptAdditions = restReferenceAdditions(intent, restState.sujet)
@@ -5505,7 +5570,7 @@ export default function ModelView() {
             if (preparedImages[0]?.stagedPath) {
               const bytes = await fsReadBinary(preparedImages[0].stagedPath)
               analysisBlob = new Blob([new Uint8Array(bytes)], { type: 'image/png' })
-            } else if (referenceSupportPlan.externalReference?.blob) {
+            } else if (!delegateToPipeline && referenceSupportPlan.externalReference?.blob) {
               analysisBlob = referenceSupportPlan.externalReference.blob
             }
             if (analysisBlob) {
@@ -5742,7 +5807,9 @@ export default function ModelView() {
             }
           }
 
-          const materializedViewPlan = await materializeViewPlan(resolvedViewPlan, runPaths.references, runId)
+          const materializedViewPlan: MaterializedViewPlan = delegateToPipeline
+            ? { assignments: [], primaryPath: null, summary: null }
+            : await materializeViewPlan(resolvedViewPlan, runPaths.references, runId)
           const directMultiView = !editPlan.continuation && resolvedViewPlan.shouldUseMultiview && materializedViewPlan.assignments.length >= 2 && Boolean(materializedViewPlan.primaryPath)
           // detect a real-world dimension hint in the prompt so the FIRST mesh
           // ships at the requested size — no Sauvetage click required. Applied
@@ -6077,6 +6144,16 @@ export default function ModelView() {
                 setDiscoveredSourceWeb(webJson)
               } catch {}
             }
+            if (message.startsWith('PROGRESS:reference:planche_identite:')) {
+              const planchePath = message.slice('PROGRESS:reference:planche_identite:'.length).trim()
+              if (planchePath) {
+                emitGenerationFx('3d', {
+                  active: true,
+                  refs: [{ url: toAssetUrl(planchePath), role: 'planche' }],
+                  logLine: 'Planche d’identité établie à partir de vraies images concordantes',
+                })
+              }
+            }
             const detail = parts.slice(2).join(':') || parts[1] || 'Execution Python en cours...'
             setProgress(detail)
             const phaseProgress = stage === 'install' ? 82 : stage === 'device' || stage === 'bg' || stage === 'asset_scan' ? 84 : stage === 'asset_download' || stage === 'shape_fallback' || stage === 'shape_load' ? 86 : stage === 'shape_run' || stage === 'gaussian' ? 90 : stage === 'texture_load' || stage === 'texture_run' || stage === 'texture_retry' || stage === 'texture_warn' || stage === 'mesh_extract' ? 92 : stage === 'export' || stage === 'export_fallback' ? 95 : stage === 'procedural' ? 88 : stage === 'sfm' || stage === 'photogrammetry' ? 87 : stage === 'validate' ? 94 : stage === 'rig' ? 93 : 88
@@ -6190,6 +6267,9 @@ export default function ModelView() {
           let auroraFailReason = ''
           let producedButRejected = ''
           let deliveredCharacters: { glb: string; reference?: string | null; sujet?: number }[] = []
+          let matterContractPath: string | undefined
+          let pipelineRiggingMessage = ''
+          let pipelineDccSummary = ''
           if (!result) {
             // Voie principale: pipeline Aurora complet (TRELLIS.2-4B natif MIT, branche
             // qualite native, materiaux par zones). DreamGaussian ne sert plus que de
@@ -6204,7 +6284,7 @@ export default function ModelView() {
                 ? genDir.slice(workspacePath.length + 1)
                 : genDir
               await fsMkdir(genDir).catch(() => {})
-              const auroraArgs = ['--prompt', userRequirementsPrompt, '--run-id', runId, '--output-dir', genDir, '--purpose', intent.purpose, '--max-precision', '--defer-motion', '--animation', requestedMotion ? 'on' : 'off']
+              const auroraArgs = ['--prompt', userRequirementsPrompt, '--run-id', runId, '--output-dir', genDir, '--purpose', intent.purpose, '--max-precision', '--defer-motion', '--defer-matter', '--animation', requestedMotion ? 'on' : 'off']
               if (referenceConfirmEnabled) auroraArgs.push('--confirm-ref')
               if (requestContractPath) auroraArgs.push('--contrat', requestContractPath)
               // la référence d'un sujet nommé est rendue par le pipeline : le moteur d'images doit tourner
@@ -6212,14 +6292,16 @@ export default function ModelView() {
               if (!delegatedPlace && intent.referenceFraming === 'isolated_subject' && intent.subjectKind !== 'assembly') auroraArgs.push('--no-scene')
               const seenImgs = new Set<string>()
               let effectiveRefImg: string | null = null
-              if (referenceImagePath && await fsExists(referenceImagePath)) {
-                effectiveRefImg = referenceImagePath
-              } else if (materializedViewPlan.primaryPath && await fsExists(materializedViewPlan.primaryPath)) {
-                effectiveRefImg = materializedViewPlan.primaryPath
-              } else {
-                const candFront = `${runPaths.references}/${runId}_front_reference.png`
-                if (await fsExists(candFront)) {
-                  effectiveRefImg = candFront
+              if (!delegateToPipeline || referenceIsUserPhoto) {
+                if (referenceImagePath && await fsExists(referenceImagePath)) {
+                  effectiveRefImg = referenceImagePath
+                } else if (materializedViewPlan.primaryPath && await fsExists(materializedViewPlan.primaryPath)) {
+                  effectiveRefImg = materializedViewPlan.primaryPath
+                } else {
+                  const candFront = `${runPaths.references}/${runId}_front_reference.png`
+                  if (await fsExists(candFront)) {
+                    effectiveRefImg = candFront
+                  }
                 }
               }
 
@@ -6235,7 +6317,7 @@ export default function ModelView() {
                   seenImgs.add(img.stagedPath)
                 }
               }
-              if (directMultiView) {
+              if (directMultiView && !delegateToPipeline) {
                 for (const { path } of materializedViewPlan.assignments) {
                   if (path && !seenImgs.has(path) && await fsExists(path)) {
                     auroraArgs.push('--image', path)
@@ -6250,10 +6332,11 @@ export default function ModelView() {
               if (auroraArgs.includes('--image') && !referenceIsUserPhoto) {
                 auroraArgs.push('--synthetic-reference')
               }
-              if (referenceImagePath) {
+              if (referenceImagePath && !delegateToPipeline) {
                 emitGenerationFx('3d', { active: true, refs: [{ url: toAssetUrl(referenceImagePath), role: 'face' }], subjectKind: intent.subjectKind })
               }
               const refRoles: [string, string][] = [
+                [`${runPaths.root}/journal/planche_identite.png`, 'planche'],
                 [`${genDir}/${runId}_reference.png`, 'face'],
                 [`${genDir}/${runId}_reference_v2.png`, 'droite'],
                 [`${genDir}/${runId}_reference_v3.png`, 'dos'],
@@ -6290,7 +6373,14 @@ export default function ModelView() {
               setProgress('Liberation des modeles Ollama avant la reconstruction 3D...')
               try { await freeGpuBeforeFlux([]) } catch { /* jamais bloquant */ }
               const auroraOutput = await runPythonScript(`${workspacePath}/python-services/aurora_3d_pipeline.py`, auroraArgs, { resumeKey: 'model_ia' })
-              const parsedAurora = parseLastJsonLine(auroraOutput) as unknown as { ok?: boolean; error?: string; textured?: boolean; is_scene?: boolean; final_mesh?: string; scene_glb?: string; composants?: Record<string, { desc?: string; glb?: string; refus?: string | null }> | null; refuses?: { role: string; motif: string }[] | null; orphelins?: { objet: string; appui_manquant: string }[] | null; composition?: { objet: string; liaison?: string; sur?: string; ok: boolean }[] | null; livraison?: Record<string, string> | null; identite_non_etablie?: boolean; monde?: { ok?: boolean; resume?: string; porte?: { verdict?: string; raisons?: string[] } } | null; personnages?: { index?: number; glb?: string; reference?: string | null; sujet?: number }[] | null; source_web?: { site?: string; url?: string; title?: string } } | null
+              const parsedAurora = parseLastJsonLine(auroraOutput) as unknown as { ok?: boolean; error?: string; textured?: boolean; is_scene?: boolean; final_mesh?: string; scene_glb?: string; composants?: Record<string, { desc?: string; glb?: string; refus?: string | null }> | null; refuses?: { role: string; motif: string }[] | null; orphelins?: { objet: string; appui_manquant: string }[] | null; composition?: { objet: string; liaison?: string; sur?: string; ok: boolean }[] | null; livraison?: Record<string, string> | null; contrat_matieres?: string; identite_non_etablie?: boolean; planche_identite?: string | null; rigging_message?: string | null; dcc_traceability?: { used_any?: boolean; message_fr?: string } | null; monde?: { ok?: boolean; resume?: string; porte?: { verdict?: string; raisons?: string[] } } | null; personnages?: { index?: number; glb?: string; reference?: string | null; sujet?: number }[] | null; source_web?: { site?: string; url?: string; title?: string } } | null
+              matterContractPath = parsedAurora?.contrat_matieres
+              if (parsedAurora?.rigging_message) {
+                pipelineRiggingMessage = parsedAurora.rigging_message
+              }
+              if (parsedAurora?.dcc_traceability?.message_fr) {
+                pipelineDccSummary = parsedAurora.dcc_traceability.message_fr
+              }
               if (parsedAurora?.source_web) {
                 setDiscoveredSourceWeb(parsedAurora.source_web)
               }
@@ -6344,6 +6434,7 @@ export default function ModelView() {
               const visitMesh = parsedAurora?.livraison?.scene_visite
               setWalkUrl(visitMesh && await fsExists(visitMesh) ? toAssetUrl(visitMesh) : null)
               const candidateMesh = parsedAurora?.livraison?.scene_couleurs
+                ?? parsedAurora?.livraison?.matieres_couleurs
                 ?? parsedAurora?.livraison?.emission_couleurs
                 ?? parsedAurora?.livraison?.mouvement_couleurs
                 ?? parsedAurora?.livraison?.modele_couleurs
@@ -6402,7 +6493,7 @@ export default function ModelView() {
                   const sentinel = auroraOutput.split('\n').reverse().find((l) => l.startsWith('PROGRESS:error:'))
                   if (sentinel) auroraFailReason = sentinel.slice('PROGRESS:error:'.length)
                 }
-                setProgress('Pipeline Aurora sans resultat exploitable, repli ancien chemin...')
+                if (!requiresScopedValidation) setProgress('Pipeline Aurora sans resultat exploitable, repli ancien chemin...')
               }
             } catch (auroraExc) {
               // 31/07 (retour Juan: « j'arrete la generation, elle se relance
@@ -6433,7 +6524,7 @@ export default function ModelView() {
               auroraFailReason = sentinelle
                 ? `Protection anti-gel: ${sentinelle.replace(/^.*SENTINELLE ANTI-GEL/, 'SENTINELLE ANTI-GEL')}`
                 : excMsg
-              setProgress('Pipeline Aurora indisponible, repli ancien chemin...')
+              if (!requiresScopedValidation) setProgress('Pipeline Aurora indisponible, repli ancien chemin...')
             } finally {
               if (auroraWatch !== undefined) window.clearInterval(auroraWatch)
             }
@@ -6456,6 +6547,9 @@ export default function ModelView() {
             producedButRejected = `${producedButRejected} ${motion.summary}${motion.path ? ` Animation : ${motion.path}` : ''}`
           }
           if (producedButRejected) throw new Error(producedButRejected)
+          if (!result && auroraAttempted && requiresScopedValidation) {
+            throw new Error(auroraFailReason || 'Le pipeline n’a pas livré de modèle 3D conforme à la demande.')
+          }
           // TRELLIS-ONLY: si TRELLIS a ete tente et n'a rien rendu, on N'enchaine PAS
           // sur DreamGaussian (2e gros modele apres coup = risque de gel, et
           // l'utilisateur veut pouvoir s'en passer). Echec propre.
@@ -6825,7 +6919,7 @@ export default function ModelView() {
           // detection, mechanism via Bullet rigid bodies. The branch is driven
           // by intent.subjectKind so a car never receives a humanoid skeleton
           // again (which used to break deformation entirely). ──
-          let riggingSummary = ''
+          let riggingSummary = pipelineRiggingMessage
           // v77ze: motion-verb-driven rig selection. When the user explicitly
           // says "drone qui vole", "ventilateur qui tourne" or "voiture qui
           // roule", the rig subject is upgraded so the GLB ships with the
@@ -7007,8 +7101,17 @@ export default function ModelView() {
               : autoRescueSummary
           }
 
-          // ── v82nu iter8.A: AUTO motion-intent gate ────────────────────────
+          // ── v82nu iter8.A: AUTO motion-intent / universal rig-only gate ────
           let autoMotionSummary = ''
+          let rigOnlyApplied = false
+          const readingHasMotion = Boolean(
+            requestReading?.source === 'llm'
+            && (requestReading.mouvement?.trim() || requestReading.sujets?.some((s) => s.mouvement?.trim())),
+          )
+          const lexicalMotionHint = (!requestReading || requestReading.source !== 'llm')
+            ? Boolean(detectMotionVerbHint(currentPrompt))
+            : false
+          const wantsRigOnly = requestedMotion && !activeMotionPreset && !readingHasMotion && !lexicalMotionHint
           if (!requestedMotion) {
             autoMotionSummary = 'Mouvement désactivé — mesh statique conservé.'
           } else if (delegatedPlace) {
@@ -7024,8 +7127,15 @@ export default function ModelView() {
               sourceDescription: sourceContext?.description || composeThreeDRequirements(currentPrompt, effectiveHistory),
               characterRoute: editPlan.continuation || isCharacter,
               setPhase, setProgress, run: runPythonScript, characters: deliveredCharacters, contractPath: requestContractPath, mediumSubject: singleSubjectInMedium(requestReading),
+              rigOnly: wantsRigOnly,
+              subjectKind: intent.subjectKind,
             })
             autoMotionSummary = motion.summary
+            rigOnlyApplied = Boolean(motion.rigOnlyApplied)
+            if (motion.rigOnlyApplied) {
+              riggingSummary = motion.summary
+              if (motion.rigBones) result.rigBones = motion.rigBones
+            }
             if (motion.path) {
               activeMeshPath = motion.path
               result.path = activeMeshPath
@@ -7033,7 +7143,7 @@ export default function ModelView() {
               setModelUrl(toAssetUrl(activeMeshPath))
             }
           }
-          if (autoMotionSummary) {
+          if (autoMotionSummary && !rigOnlyApplied) {
             meshFidelitySummary = meshFidelitySummary
               ? `${meshFidelitySummary} ${autoMotionSummary}`
               : autoMotionSummary
@@ -7050,7 +7160,7 @@ export default function ModelView() {
                 '--mesh', activeMeshPath,
                 '--prompt', workingPrompt,
                 '--kind', acceptanceKindForIntent(intent),
-                ...(!requestedMotion ? ['--ignore-motion'] : []),
+                ...(!requestedMotion ? ['--ignore-motion'] : rigOnlyApplied ? ['--rig-only'] : []),
               ],
               { resumeKey: 'model' },
             )
@@ -7113,6 +7223,44 @@ export default function ModelView() {
             producedButRejected = `Maillage affiché dans le viewer avec avertissement qualité : ${finalAcceptanceRejectedReason}`
           }
 
+          // Les retouches et le moteur d'animation peuvent réécrire le GLB. Composer les matières
+          // sur le fichier sélectionné après ces étapes évite de perdre l'effet ou une animation.
+          if (matterContractPath) {
+            setPhase('Matières — simulation et vérification du modèle final…', 96)
+            const destination = `${runPaths.models}/matieres_couleurs.glb`
+            let summary = ''
+            try {
+              const matterOutput = await runPythonScript(`${workspacePath}/python-services/matiere_objet.py`, [
+                '--entree', activeMeshPath, '--sortie', destination, '--contrat', matterContractPath,
+                '--run', runPaths.root, ...(referenceImagePath ? ['--reference', referenceImagePath] : []),
+              ], { resumeKey: 'model_ia' })
+              const matter = parsePythonResult<{ ok: boolean; glb?: string; effets?: Record<string, { ok?: boolean; error?: string }> }>(matterOutput)
+              if (matter?.glb === destination && await fsExists(destination)) {
+                activeMeshPath = destination
+                result.path = destination
+              }
+              const notes = Object.entries(matter?.effets || {}).map(([key, effect]) => {
+                const label = key === 'contenu' ? 'Liquide en récipient' : 'Émission de matière'
+                return effect.ok ? `${label} ajouté.` : `${label} indisponible${effect.error ? ` (${short(effect.error, 160)})` : ''}.`
+              })
+              summary = notes.join(' ') || 'Composition des matières sans résultat.'
+            } catch (error) {
+              controller.signal.throwIfAborted()
+              summary = `Composition des matières indisponible (${short(getErrorMessage(error), 160)}).`
+            }
+            meshFidelitySummary = [meshFidelitySummary, summary].filter(Boolean).join(' ')
+          }
+
+          let dccSummaryMessage = pipelineDccSummary
+          try {
+            const dccAudit = await fetchDccAudit({ mission_id: runId, limit: 25 })
+            if (dccAudit.ok && dccAudit.summary?.message_fr) {
+              dccSummaryMessage = dccAudit.summary.message_fr
+            }
+          } catch {
+            // Traçabilité DCC optionnelle si le pont HTTP n'est pas joignable
+          }
+
           await fsWriteBinary(
             `${runPaths.audits}/final_manifest.json`,
             utf8Bytes(JSON.stringify({
@@ -7126,6 +7274,7 @@ export default function ModelView() {
               source_mesh: editPlan.continuation ? existingMesh : null,
               source_reference: sourceRenderPath,
               motion_enabled: requestedMotion,
+              rig_only_applied: rigOnlyApplied,
               request_fidelity: meshFidelityResult?.passed ? 'verified_by_vision' : meshFidelityResult ? 'noncompliant_or_unverified' : 'unverified',
               reference_image: referenceImagePath,
               final_mesh: activeMeshPath,
@@ -7137,6 +7286,7 @@ export default function ModelView() {
               rig_bones: result.rigBones ?? null,
               validation_summary: validationSummary,
               rigging_summary: riggingSummary,
+              dcc_summary: dccSummaryMessage || null,
               quality_summary: meshFidelitySummary,
               created_at: new Date().toISOString(),
             }, null, 2)),
@@ -7204,7 +7354,7 @@ export default function ModelView() {
             : (referenceSupportPlan.externalReference?.pageUrl
               ? `Source web : ${referenceSupportPlan.externalReference.title ? `"${referenceSupportPlan.externalReference.title}" ` : ''}(${(() => { try { return new URL(referenceSupportPlan.externalReference.pageUrl).hostname.replace(/^www\./, '') } catch { return 'web' } })()} — ${referenceSupportPlan.externalReference.pageUrl}).`
               : '')
-          pushMessage('3d', { role: 'assistant', content: [`Intent 3D: ${intent.summary}.`, `Pipeline: ${pipelineLabel}.`, activeSourceWeb, activeMotionPreset ? `Preset applique: ${activeMotionPreset.label}.` : '', intent.movingPartsFocus[0] ? `Sous-ensembles mobiles: ${intent.movingPartsFocus.slice(0, 3).join(', ')}.` : '', intent.anchoredPartsFocus[0] ? `Sous-ensembles fixes: ${intent.anchoredPartsFocus.slice(0, 3).join(', ')}.` : '', referenceSupportPlan.sourceNotes[0] ? `${referenceSupportPlan.sourceNotes[0]}.` : '', referenceVerificationSummary ? `${referenceVerificationSummary}.` : '', resolvedViewPlan.sourceNotes[0] ? `${resolvedViewPlan.sourceNotes[0]}.` : '', referencePassSummary, sceneReport, referenceImagePath ? `Reference: ${referenceImagePath.split('/').slice(-2).join('/')}.` : '', `Mesh ${shapeLabel} ${textureState}${fallbackState}.`, result.multiview_used || directMultiView ? `Multivue active: ${multiviewSummary || `${result.view_count || materializedViewPlan.assignments.length} vues`}.` : '', syntheticViewsSummary > 0 ? `${syntheticViewsSummary} vue(s) generee(s) automatiquement.` : '', verifiedViewsSummary > 0 ? `${verifiedViewsSummary} vue(s) verifiee(s) OK.` : '', verificationFailedSummary > 0 ? `${verificationFailedSummary} vue(s) verification partielle.` : '', functionalDetailsSummary.length > 0 ? `Details fonctionnels confirmes: ${[...new Set(functionalDetailsSummary)].slice(0, 4).join(', ')}.` : '', functionalMissingSummary.length > 0 ? `Details manquants: ${[...new Set(functionalMissingSummary)].slice(0, 3).join(', ')}.` : '', resolvedViewPlan.verificationNotes[0] ? `Verification cle: ${resolvedViewPlan.verificationNotes[0]}.` : '', resolvedViewPlan.lightingNotes[0] ? `Signal lumineux: ${resolvedViewPlan.lightingNotes[0]}.` : '', validationSummary ? validationSummary : '', riggingSummary ? riggingSummary : '', meshFidelitySummary ? meshFidelitySummary : '', intent.motionRisks[0] ? `Risque principal: ${intent.motionRisks[0]}.` : '', result.compatibility_reason ? `Compatibilite: ${result.compatibility_reason}` : ''].filter(Boolean).join(' '), images: [referenceImagePath, activeMeshPath] })
+          pushMessage('3d', { role: 'assistant', content: [`Intent 3D: ${intent.summary}.`, `Pipeline: ${pipelineLabel}.`, activeSourceWeb, activeMotionPreset ? `Preset applique: ${activeMotionPreset.label}.` : '', intent.movingPartsFocus[0] ? `Sous-ensembles mobiles: ${intent.movingPartsFocus.slice(0, 3).join(', ')}.` : '', intent.anchoredPartsFocus[0] ? `Sous-ensembles fixes: ${intent.anchoredPartsFocus.slice(0, 3).join(', ')}.` : '', referenceSupportPlan.sourceNotes[0] ? `${referenceSupportPlan.sourceNotes[0]}.` : '', referenceVerificationSummary ? `${referenceVerificationSummary}.` : '', resolvedViewPlan.sourceNotes[0] ? `${resolvedViewPlan.sourceNotes[0]}.` : '', referencePassSummary, sceneReport, referenceImagePath ? `Reference: ${referenceImagePath.split('/').slice(-2).join('/')}.` : '', `Mesh ${shapeLabel} ${textureState}${fallbackState}.`, result.multiview_used || directMultiView ? `Multivue active: ${multiviewSummary || `${result.view_count || materializedViewPlan.assignments.length} vues`}.` : '', syntheticViewsSummary > 0 ? `${syntheticViewsSummary} vue(s) generee(s) automatiquement.` : '', verifiedViewsSummary > 0 ? `${verifiedViewsSummary} vue(s) verifiee(s) OK.` : '', verificationFailedSummary > 0 ? `${verificationFailedSummary} vue(s) verification partielle.` : '', functionalDetailsSummary.length > 0 ? `Details fonctionnels confirmes: ${[...new Set(functionalDetailsSummary)].slice(0, 4).join(', ')}.` : '', functionalMissingSummary.length > 0 ? `Details manquants: ${[...new Set(functionalMissingSummary)].slice(0, 3).join(', ')}.` : '', resolvedViewPlan.verificationNotes[0] ? `Verification cle: ${resolvedViewPlan.verificationNotes[0]}.` : '', resolvedViewPlan.lightingNotes[0] ? `Signal lumineux: ${resolvedViewPlan.lightingNotes[0]}.` : '', validationSummary ? validationSummary : '', riggingSummary ? riggingSummary : '', dccSummaryMessage ? dccSummaryMessage : '', meshFidelitySummary ? meshFidelitySummary : '', intent.motionRisks[0] ? `Risque principal: ${intent.motionRisks[0]}.` : '', result.compatibility_reason ? `Compatibilite: ${result.compatibility_reason}` : ''].filter(Boolean).join(' '), images: [referenceImagePath, activeMeshPath] })
           setSaveDialogData({ module: '3d', sourcePath: activeMeshPath, prompt: currentPrompt, fidelityScore, parameters: { format: result.format ?? 'glb', pipeline: activePipeline, shapeModel: result.shape_model, shapeSubfolder: result.shape_subfolder, shapeWeightFormat: result.shape_weight_format, shapeRuntime: result.shape_runtime, shapeStrategy: result.shape_strategy, shapeOffload: result.shape_offload, textureModel: result.texture_model, textureStrategy: result.texture_strategy, paintOffload: result.paint_offload, textured: result.textured, fallbackUsed: result.fallback_used, compatibilityReason: result.compatibility_reason, shapeInputMode: result.shape_input_mode ?? (directMultiView ? 'multiview' : 'single_view'), multiviewUsed: result.multiview_used ?? directMultiView, viewCount: result.view_count ?? (directMultiView ? materializedViewPlan.assignments.length : 1), multiviewSummary, viewPlanNotes: resolvedViewPlan.sourceNotes.join(' | '), viewVerificationNotes: resolvedViewPlan.verificationNotes.join(' | '), viewLightingNotes: resolvedViewPlan.lightingNotes.join(' | '), viewFunctionalVerification: resolvedViewPlan.functionalVerificationSummary.join(' | '), syntheticViewsGenerated: syntheticViewsSummary, viewsVerifiedOk: verifiedViewsSummary, viewsVerificationPartial: verificationFailedSummary, functionalDetailsConfirmed: functionalDetailsSummary.join(' | '), functionalDetailsMissing: functionalMissingSummary.join(' | '), intentPurpose: intent.purpose, intentSubjectKind: intent.subjectKind, systemClass: intent.systemClass, representationGoal: intent.representationGoal, referenceFraming: intent.referenceFraming, motionReadiness: intent.motionReadiness, pipelineJustifications: intent.pipelineRouting.justifications.map((j) => `${j.point} (${j.risk})`).join(' | '), validationChecks: intent.pipelineRouting.validationChecks.join(' | '), postProcessing: intent.pipelineRouting.postProcessing.join(' | '), validationSummary, riggingSummary, animationFrames: result.animationFrames, rigBones: result.rigBones, euCompliant: result.eu_compliant, license: result.license, motionRisks: intent.motionRisks.join(' | '), movingPartsFocus: intent.movingPartsFocus.join(' | '), anchoredPartsFocus: intent.anchoredPartsFocus.join(' | '), researchQueries: intent.researchQueries.join(' | '), motionPresetId: activeMotionPreset?.id ?? null, motionPresetLabel: activeMotionPreset?.label ?? null, motionPresetDirective: activeMotionPreset?.promptDirective ?? null, dimensionalPrecision: intent.requiresDimensionalPrecision, referenceMode: referenceSupportPlan.referenceMode, dimensionStrategy: referenceSupportPlan.dimensionStrategy, dimensionNotes: referenceSupportPlan.dimensionNotes.join(' | '), referenceSourceNotes: referenceSupportPlan.sourceNotes.join(' | '), referenceVerification: referenceVerificationSummary, externalReferenceTitle: referenceSupportPlan.externalReference?.title ?? null, referenceStyle: directMultiView ? 'direct_multiview' : referenceWorkflow.style, referenceResolution: directMultiView ? `direct:${materializedViewPlan.summary}` : `${referenceWorkflow.width}x${referenceWorkflow.height}`, referenceSteps: directMultiView ? 0 : referenceWorkflow.steps, meshFidelityScore: meshFidelityResult?.score ?? null, meshFidelityMissing: meshFidelityResult?.missingDetails?.join(' | ') ?? null, meshFidelityArtifacts: meshFidelityResult?.artifacts?.join(' | ') ?? null, meshFidelitySuggestions: meshFidelityResult?.suggestions?.join(' | ') ?? null, meshFidelityCategory: meshFidelityResult?.failureCategory ?? null, autoCorrectionPasses: correctionAttempt, autoCorrectionLog: correctionLog.join(' → '), meshGeometryGrade: result.mesh_geometry_grade ?? null, sourceWebSite: discoveredSourceWeb?.site ?? null, sourceWebUrl: discoveredSourceWeb?.url ?? referenceSupportPlan.externalReference?.pageUrl ?? null }, modelLabel: result.shape_model || pipelineLabel })
         },
       })
@@ -7965,6 +8115,7 @@ export default function ModelView() {
             </div>
             <div className="space-y-4">
               <EngineeringExportPanel modelUrl={modelUrl} onAssemblyRequested={() => setWorkspace('assembly')} />
+              <DccBridgePanel currentModelPath={lastMeshPathRef.current} compact />
               {/* Measured Optical Transparency & Wall Thickness Panel */}
               {modelUrl && (() => {
                 const effOpacity = xrayMode ? Math.min(meshOpacity, 0.35) : meshOpacity

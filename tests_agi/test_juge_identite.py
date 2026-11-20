@@ -602,5 +602,63 @@ class Branchements(Atelier):
         self.assertEqual(json.loads(chemins["sortie"].read_text())["verdict"], "indisponible")
 
 
+class ModificationsEtCadrageEntier(Atelier):
+    def test_modifications_demandees_adapte_question_et_tolerance_dorsale(self):
+        c = contrat()
+        c["sujets"][0]["modifications"] = {
+            "texte": "en smoking blanc",
+            "texte_en": "wearing a white tuxedo",
+            "remplace_tenue": True,
+        }
+        juge = FauxJuge()
+        ok_res = self.juger([("orange", "disque", False), ("bleu", "baton", False)], juge, contrat_=c)
+        self.assertEqual(ok_res["verdict"], "accepte", ok_res["raison"])
+        questions_ari = [q for _, q in juge.appels if "en smoking blanc" in q]
+        self.assertTrue(questions_ari)
+        self.assertTrue(any("MODIFICATION DEMANDÉE PAR L'UTILISATEUR" in q for q in questions_ari))
+        self.assertTrue(any("élément dorsal" in q and "vue de face" in q for q in questions_ari))
+
+        # Si refusé sur vetement avec une modification demandée, la raison demande de l'appliquer
+        refus_mod = self.juger([("orange", "disque", True), ("bleu", "baton", False)], FauxJuge(), contrat_=c)
+        self.assertEqual(refus_mod["verdict"], "refuse")
+        self.assertIn("vetement", refus_mod["sujets"][0]["axes_refuses"])
+        self.assertTrue(any("en smoking blanc" in r for r in refus_mod["sujets"][0]["raisons"]))
+
+    def test_cadrage_entier_refuse_coupe_guillotine_sur_grande_decoupe(self):
+        c = contrat(sujets=[("Ari", "un disque", "disc", "solide", "sur")])
+        c["sujets"][0]["cadrage"] = "entier"
+        d = self.dossier()
+        d["sujets"] = d["sujets"][:1]
+
+        # Découpe >= 256x256 tronquée en bord inférieur
+        tronquee = self.dossier_tmp / "tronquee_256.png"
+        im_t = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+        trace = ImageDraw.Draw(im_t)
+        trace.ellipse((88, 20, 168, 100), fill=PALETTE["orange"] + (255,))
+        trace.rectangle((48, 96, 208, 255), fill=PALETTE["orange"] + (255,))
+        im_t.save(tronquee)
+
+        res_refus = ji.juger_reference(
+            tronquee, d, c,
+            decouper=lambda *a: [{"index": 0, "ref_path": str(tronquee)}],
+            embarquer=faux_plongements, voter=lambda *a: TOUT_FAVORABLE,
+            chemin_cliquet=self.cliquet,
+        )
+        self.assertEqual(res_refus["verdict"], "refuse")
+        self.assertIn("plan_du_corps", res_refus["axes_refuses"])
+        self.assertTrue(any("corps entier" in r for r in res_refus["sujets"][0]["raisons"]))
+
+        # Découpe >= 256x256 complète avec marge blanche nette acceptée
+        entiere = self.dossier_tmp / "entiere_256.png"
+        dessiner(entiere, "orange", "disque", echelle=0.9, taille=256)
+        res_ok = ji.juger_reference(
+            entiere, d, c,
+            decouper=lambda *a: [{"index": 0, "ref_path": str(entiere)}],
+            embarquer=faux_plongements, voter=lambda *a: TOUT_FAVORABLE,
+            chemin_cliquet=self.cliquet,
+        )
+        self.assertEqual(res_ok["verdict"], "accepte", res_ok["raison"])
+
+
 if __name__ == "__main__":
     unittest.main()

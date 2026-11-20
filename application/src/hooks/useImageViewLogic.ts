@@ -3,7 +3,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { emitGenerationFx, fxAsk, useGenerationFxEmitter, useGenerationFxResult } from '../components/generationFx/fxBus.ts'
 import { registerComfyRun } from '../components/generationFx/comfyProgress.ts'
 import { waitForComfyImages, type ComfyImageOutput } from '../services/comfyJobMonitor.ts'
-import { createFluxWorkflow, getAvailableStyles, type FluxStyle } from '../utils/fluxWorkflow.ts'
+import {
+  computeAspectPreservingFluxDims,
+  createFluxWorkflow,
+  detectPromptExplicitAspectDims,
+  getAvailableStyles,
+  type FluxStyle,
+} from '../utils/fluxWorkflow.ts'
 import { parseImageIntent, buildNegativePrompt, resolveReferenceDenoise, type ParsedImageIntent } from '../utils/imagePromptParser.ts'
 import {
   assembleKontextInstruction,
@@ -87,6 +93,7 @@ export const PORTRAITS: Record<Character, string> = {
 }
 
 export const DIMENSIONS = {
+  auto_ref: { w: 1024, h: 1024, upscaleMaxEdge: null as number | null, label: 'Ratio Photo' },
   square: { w: 1024, h: 1024, upscaleMaxEdge: null as number | null, label: '1:1 (1024)' },
   portrait: { w: 832, h: 1216, upscaleMaxEdge: null as number | null, label: '2:3 Portrait' },
   landscape: { w: 1216, h: 832, upscaleMaxEdge: null as number | null, label: '3:2 Paysage' },
@@ -97,6 +104,71 @@ export const DIMENSIONS = {
   landscape_8k: { w: 1216, h: 832, upscaleMaxEdge: 8192 as number | null, label: '8K Paysage' },
 } as const
 export type DimensionId = keyof typeof DIMENSIONS
+
+async function readImageBlobDimensions(blob: Blob): Promise<{ width: number; height: number } | null> {
+  if (typeof window === 'undefined') return null
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(blob)
+      const dims = bmp.width > 0 && bmp.height > 0 ? { width: bmp.width, height: bmp.height } : null
+      bmp.close?.()
+      if (dims) return dims
+    } catch {
+      // fallback HTMLImageElement
+    }
+  }
+  return await new Promise((resolve) => {
+    const url = URL.createObjectURL(blob)
+    const img = new Image()
+    img.onload = () => {
+      const w = img.naturalWidth
+      const h = img.naturalHeight
+      URL.revokeObjectURL(url)
+      resolve(w > 0 && h > 0 ? { width: w, height: h } : null)
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      resolve(null)
+    }
+    img.src = url
+  })
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onloadend = () => resolve(String(reader.result || ''))
+    reader.onerror = reject
+    reader.readAsDataURL(blob)
+  })
+}
+
+async function requestCutoutBlob(
+  blob: Blob,
+  promptLabel: string,
+  comfyFilename?: string,
+): Promise<{ blob: Blob; savedRel?: string } | null> {
+  if (typeof window === 'undefined') return null
+  const bridge = getBridgeUrl()
+  const dataUrl = await blobToDataUrl(blob)
+  const resp = await fetch(`${bridge}/api/image/cutout`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      data_url: dataUrl,
+      filename: comfyFilename,
+      prompt: promptLabel,
+    }),
+  })
+  if (!resp.ok) return null
+  const payload = await resp.json().catch(() => null)
+  if (!payload?.ok || typeof payload?.data_url !== 'string') return null
+  const outBlob = await fetch(payload.data_url).then((r) => r.blob())
+  return {
+    blob: outBlob,
+    savedRel: typeof payload.path === 'string' ? payload.path : undefined,
+  }
+}
 
 function readCharacter(): Character {
   try {
@@ -214,6 +286,8 @@ export function useImageViewLogic() {
   const [refFilename, setRefFilename] = useState<string | null>(null)
   const [refDenoise, setRefDenoise] = useState(0.7)
   const [refUploading, setRefUploading] = useState(false)
+  const [refNaturalSize, setRefNaturalSize] = useState<{ width: number; height: number } | null>(null)
+  const manualDimOverrideRef = useRef(false)
   // v87 : seconde reference = SOURCE d'extraction. Quand elle est presente,
   // l'edition devient une INJECTION multi-image (element de la 2e image inseré
   // dans la 1re via ImageStitch + Kontext). Necessite le moteur Kontext.
@@ -222,12 +296,25 @@ export function useImageViewLogic() {
   const [refUploading2, setRefUploading2] = useState(false)
   const [seed, setSeed] = useState<string>(() => (imgDraft?.options?.seed as string) ?? '')
   const [batch, setBatch] = useState<1 | 2 | 3 | 4>(() => ((imgDraft?.options?.batch as 1|2|3|4) ?? 1))
-  const [dimensions, setDimensions] = useState<DimensionId>(() =>
-    ((imgDraft?.options?.dimensions as DimensionId) ?? 'square')
-  )
+  const [dimensions, setDimensionsState] = useState<DimensionId>(() => {
+    const saved = imgDraft?.options?.dimensions as DimensionId | undefined
+    return saved && saved !== 'auto_ref' && saved in DIMENSIONS ? saved : 'square'
+  })
+  const setDimensions = useCallback((next: DimensionId) => {
+    manualDimOverrideRef.current = next !== 'auto_ref'
+    setDimensionsState(next)
+  }, [])
   useEffect(() => {
     setImgDraft('image', { options: { seed, batch, dimensions } })
   }, [seed, batch, dimensions, setImgDraft])
+  const resolvedDimensions = useMemo(() => {
+    const preset = DIMENSIONS[dimensions] || DIMENSIONS.square
+    if ((dimensions === 'auto_ref' || (!manualDimOverrideRef.current && refFilename)) && refNaturalSize) {
+      const aligned = computeAspectPreservingFluxDims(refNaturalSize.width, refNaturalSize.height, 1.048576)
+      return { width: aligned.width, height: aligned.height, upscaleMaxEdge: preset.upscaleMaxEdge }
+    }
+    return { width: preset.w, height: preset.h, upscaleMaxEdge: preset.upscaleMaxEdge }
+  }, [dimensions, refFilename, refNaturalSize])
 
   const [images, setImages] = useState<GeneratedCard[]>([])
   const [current, setCurrent] = useState<GeneratedCard | null>(null)
@@ -418,6 +505,30 @@ export function useImageViewLogic() {
     } finally { setUpscaling(false) }
   }
 
+  const [cuttingOut, setCuttingOut] = useState(false)
+
+  const cutoutCurrent = useCallback(async () => {
+    if (!current || cuttingOut) return
+    setCuttingOut(true)
+    setError(null)
+    try {
+      const srcBlob = await fetch(current.url).then((r) => r.blob())
+      const cutout = await requestCutoutBlob(srcBlob, `${current.prompt || 'image'}_cutout`)
+      if (!cutout) throw new Error('Le service de détourage PNG (/api/image/cutout) n\'a pas répondu.')
+      const newId = `cutout-${Date.now()}`
+      const savedUrl = await saveBlob(newId, cutout.blob, 'image')
+      const card: GeneratedCard = { ...current, id: newId, url: savedUrl, timestamp: Date.now() }
+      setImages((prev) => [card, ...prev].slice(0, 24))
+      setCurrent(card)
+      if (cutout.savedRel) setLastSavedPath(cutout.savedRel)
+      setNotice('Détourage PNG transparent terminé · enregistré dans output/image/cutouts/')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCuttingOut(false)
+    }
+  }, [current, cuttingOut])
+
   const applyInpaint = async (newUrl: string) => {
     if (!current) return
     const newId = `inpaint-${Date.now()}`
@@ -542,11 +653,17 @@ export function useImageViewLogic() {
     setRefUploading(true)
     setError(null)
     try {
+      const natSize = await readImageBlobDimensions(file)
       const up = await ensureComfyUIRunning()
       if (!up.ok) throw new Error(up.error || 'ComfyUI indisponible')
       const res = await comfyuiUploadImage(file, `ref_${Date.now()}_${file.name}`)
       setRefFilename(res.name)
       setRefPreview(URL.createObjectURL(file))
+      setRefNaturalSize(natSize)
+      manualDimOverrideRef.current = false
+      if (natSize) {
+        setDimensionsState('auto_ref')
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -566,6 +683,9 @@ export function useImageViewLogic() {
     if (refPreview) URL.revokeObjectURL(refPreview)
     setRefPreview(null)
     setRefFilename(null)
+    setRefNaturalSize(null)
+    manualDimOverrideRef.current = false
+    setDimensionsState((prev) => (prev === 'auto_ref' ? 'square' : prev))
   }
 
   // v87 : seconde reference (source d'extraction multi-image).
@@ -848,10 +968,18 @@ export function useImageViewLogic() {
       const editDenoise = resolveReferenceDenoise(intent, refDenoise, effectiveStyle)
       const targetToResearch = detectSubjectToResearch(text, intent)
 
-      let groundedReference: { filename: string; denoise?: number } | null = refFilename
+      let activeRefNaturalSize: { width: number; height: number } | null = refNaturalSize
+      let groundedReference: {
+        filename: string
+        denoise?: number
+        naturalWidth?: number | null
+        naturalHeight?: number | null
+      } | null = refFilename
         ? {
             filename: refFilename,
             denoise: intent.isEditIntent ? editDenoise : refDenoise,
+            naturalWidth: refNaturalSize?.width ?? null,
+            naturalHeight: refNaturalSize?.height ?? null,
           }
         : null
 
@@ -861,10 +989,18 @@ export function useImageViewLogic() {
           const resp = await fetch(refPreview, { signal: ac.signal })
           if (resp.ok) {
             const blob = await resp.blob()
+            if (!activeRefNaturalSize) {
+              activeRefNaturalSize = await readImageBlobDimensions(blob)
+            }
             const file = new File([blob], groundedReference.filename || `aurora_user_ref_${Date.now()}.png`, { type: 'image/png' })
             const uploaded = await comfyuiUploadImage(file, groundedReference.filename)
             if (uploaded?.name) {
-              groundedReference = { filename: uploaded.name, denoise: groundedReference.denoise }
+              groundedReference = {
+                filename: uploaded.name,
+                denoise: groundedReference.denoise,
+                naturalWidth: activeRefNaturalSize?.width ?? null,
+                naturalHeight: activeRefNaturalSize?.height ?? null,
+              }
             }
           }
         } catch {
@@ -878,10 +1014,19 @@ export function useImageViewLogic() {
           const response = await fetch(current.url, { signal: ac.signal })
           if (response.ok) {
             const blob = await response.blob()
+            const currentNat = await readImageBlobDimensions(blob)
+            if (!activeRefNaturalSize && currentNat) {
+              activeRefNaturalSize = currentNat
+            }
             const file = new File([blob], `aurora_current_${Date.now()}.png`, { type: blob.type || 'image/png' })
             const uploaded = await comfyuiUploadImage(file)
             if (uploaded?.name) {
-              groundedReference = { filename: uploaded.name, denoise: editDenoise }
+              groundedReference = {
+                filename: uploaded.name,
+                denoise: editDenoise,
+                naturalWidth: activeRefNaturalSize?.width ?? null,
+                naturalHeight: activeRefNaturalSize?.height ?? null,
+              }
               // l'image réellement conditionnée est montrée glissant dans la plaque
               fxMetaRef.current = { ...fxMetaRef.current, refs: [{ url: current.url, role: 'reference' }] }
             }
@@ -1006,7 +1151,15 @@ export function useImageViewLogic() {
 
       const effectiveSecondReference = refFilename2 || autoSecondReference
       const injection = Boolean(effectiveSecondReference && groundedReference)
-      const wantsKontextEdit = intent.isEditIntent || injection
+      // Alignement exact avec image_cli.mjs :
+      // - `replicate` pur ou `restyle` global utilise FLUX.2-dev + ReferenceLatent haute fidélité + prompt négatif actif.
+      // - L'édition localisée (ajout, suppression, remplacement, texte, fond, lumière, pose) ou multi-image passe par Kontext.
+      const isPureReplicateOrGlobalRestyle = !injection && (
+        intent.editMode === 'replicate' ||
+        intent.editMode === 'restyle' ||
+        (humanExpansion.intentMode === 'style_transfer' && !['add_element', 'remove_element', 'replace_element', 'background_change', 'text_edit', 'color_lighting', 'repair_cleanup', 'upscale_detail', 'composition_pose'].includes(intent.editMode))
+      )
+      const wantsKontextEdit = (intent.isEditIntent && !isPureReplicateOrGlobalRestyle) || injection
 
       const kontextModel = (groundedReference && wantsKontextEdit)
         ? await detectKontextModel()
@@ -1084,7 +1237,22 @@ export function useImageViewLogic() {
         const runSeed = baseSeed !== null
           ? (baseSeed + k * 10007) % 1_000_000_000_000_000
           : Math.floor(Math.random() * 900_000_000_000_000) + 100_000_000_000_000 + k * 10007
-        const dim = DIMENSIONS[dimensions] || DIMENSIONS.square
+        const presetDim = DIMENSIONS[dimensions] || DIMENSIONS.square
+        const promptExplicitDims = detectPromptExplicitAspectDims(text)
+        const manualFixedDims = manualDimOverrideRef.current && dimensions !== 'auto_ref'
+        const lockOutputDimensions = Boolean(manualFixedDims || promptExplicitDims)
+        const targetCanvas = (() => {
+          if (promptExplicitDims) return promptExplicitDims
+          if (manualFixedDims) return { width: presetDim.w, height: presetDim.h }
+          if (groundedReference && activeRefNaturalSize) {
+            return computeAspectPreservingFluxDims(activeRefNaturalSize.width, activeRefNaturalSize.height, 1.048576)
+          }
+          return { width: presetDim.w, height: presetDim.h }
+        })()
+        fxMetaRef.current = {
+          ...fxMetaRef.current,
+          aspect: targetCanvas.width / Math.max(1, targetCanvas.height),
+        }
         const wantsMaxQuality = Boolean(
           intent.wantsMaxQuality ||
           effectiveStyle === 'macro_8k' ||
@@ -1092,15 +1260,15 @@ export function useImageViewLogic() {
         )
         const effectiveSteps = wantsMaxQuality ? 38 : 34
         const effectiveKontextSteps = wantsMaxQuality ? 32 : 28
-        const autoUpscaleTarget = dim.upscaleMaxEdge
+        const autoUpscaleTarget = presetDim.upscaleMaxEdge
           ?? ((wantsMaxQuality && effectiveStyle !== 'pixel_art') ? 4096 : null)
         reportImageStep(
           3,
           36,
           batch > 1
             ? `Construction du workflow FLUX.2-dev (${k + 1}/${batch})…`
-            : `Construction du workflow FLUX.2-dev (${autoUpscaleTarget ? `${effectiveSteps} pas + RealESRGAN ${autoUpscaleTarget}px` : `${effectiveSteps} pas + Mistral-3 Small`})…`,
-          `Étape 3/5 : lancement du graphe FLUX.2-dev (seed ${runSeed})`,
+            : `Construction du workflow FLUX.2-dev (${targetCanvas.width}×${targetCanvas.height}${autoUpscaleTarget ? ` + RealESRGAN ${autoUpscaleTarget}px` : ` · ${effectiveSteps} pas`})…`,
+          `Étape 3/5 : lancement du graphe FLUX.2-dev ${targetCanvas.width}×${targetCanvas.height} (seed ${runSeed})`,
         )
         let blob: Blob | null = null
         let comfyFilename: string | undefined
@@ -1123,8 +1291,11 @@ export function useImageViewLogic() {
               filenamePrefix: `aurora_stage_${Date.now()}_${k}_stage${stageIndex + 1}`,
               seed: runSeed !== null ? runSeed + stageIndex : null,
               steps: effectiveKontextSteps,
-              width: dim.w,
-              height: dim.h,
+              width: targetCanvas.width,
+              height: targetCanvas.height,
+              referenceNaturalWidth: activeRefNaturalSize?.width ?? null,
+              referenceNaturalHeight: activeRefNaturalSize?.height ?? null,
+              forceTargetDimensions: lockOutputDimensions,
             })
             const queueResponse = await comfyuiQueuePrompt(stageWorkflow)
             const parsed = typeof queueResponse === 'string' ? JSON.parse(queueResponse) : queueResponse
@@ -1190,15 +1361,18 @@ export function useImageViewLogic() {
               filenamePrefix: `aurora_image_${Date.now()}_${k}`,
               seed: runSeed,
               steps: effectiveKontextSteps,
-              width: dim.w,
-              height: dim.h,
+              width: targetCanvas.width,
+              height: targetCanvas.height,
+              referenceNaturalWidth: activeRefNaturalSize?.width ?? null,
+              referenceNaturalHeight: activeRefNaturalSize?.height ?? null,
+              forceTargetDimensions: lockOutputDimensions,
             })
           : createFluxWorkflow({
               prompt: [workflowPrompt, entityClause].filter(Boolean).join('\n\n'),
               negativePrompt: mergedNegative,
               style: effectiveStyle,
-              width: dim.w,
-              height: dim.h,
+              width: targetCanvas.width,
+              height: targetCanvas.height,
               steps: effectiveSteps,
               filenamePrefix: `aurora_image_${Date.now()}_${k}`,
               referenceImage: groundedReference,
@@ -1206,6 +1380,7 @@ export function useImageViewLogic() {
               seed: runSeed,
               editIntent: intent,
               upscaleTargetMaxEdge: autoUpscaleTarget,
+              lockOutputDimensions,
             })
 
         reportImageStep(
@@ -1265,6 +1440,19 @@ export function useImageViewLogic() {
         if (await imageBlobLooksBlack(blob)) {
           throw new Error('Rendu noir detecte: ComfyUI a termine sans erreur mais le PNG est inutilisable. Aurora a libere la memoire; relance avec moins de batch/steps ou verifie les logs Comfy.')
         }
+        let cutoutSavedRel: string | undefined
+        if (intent.wantsCutout) {
+          try {
+            reportImageStep(5, 96, 'Détourage PNG transparent (CPU)…', 'Étape 5/5 : détourage alpha automatique sur la sortie générée')
+            const cutoutRes = await requestCutoutBlob(blob, text, comfyFilename)
+            if (cutoutRes?.blob) {
+              blob = cutoutRes.blob
+              cutoutSavedRel = cutoutRes.savedRel
+            }
+          } catch {
+            // Ne jamais bloquer la livraison finale si le détourage optionnel échoue
+          }
+        }
         const cardId = `img-${Date.now()}-${k}`
         const url = await saveBlob(cardId, blob, 'image')
         try {
@@ -1300,12 +1488,15 @@ export function useImageViewLogic() {
         } catch {
         }
 
-        // Persistance disque séparée : output/image/creations/ (nouvelles images)
-        // et output/image/modifications/ (retouches, références, inpaint, 4K/8K/16K).
+        // Persistance disque séparée : output/image/creations/ (nouvelles images),
+        // output/image/modifications/ (retouches, références, inpaint, 4K/8K/16K),
+        // ou output/image/cutouts/ (détourage alpha transparent déjà sauvegardé).
         const isModRun = Boolean(intent.isEditIntent || refFilename || refFilename2)
         const targetFolderRel = isModRun ? 'output/image/modifications/' : 'output/image/creations/'
         try {
-          if (typeof window !== 'undefined' && comfyFilename) {
+          if (cutoutSavedRel) {
+            setLastSavedPath(cutoutSavedRel)
+          } else if (typeof window !== 'undefined' && comfyFilename) {
             const persistContext = (!isTauriRuntime() && isCloudRuntime()) ? 'tunnel' : 'ui'
             const bridge = getBridgeUrl()
             reportImageStep(5, 98, `Sauvegarde dans ${targetFolderRel}…`)
@@ -1424,7 +1615,7 @@ export function useImageViewLogic() {
       setProgress(finalProgressAfterCleanup)
       void freeGpuBeforeFlux(Array.from(new Set([mainModel].filter(Boolean)))).catch(() => {})
     }
-  }, [prompt, style, pushMessage, negPrompt, refFilename, refFilename2, refPreview, refDenoise, seed, batch, dimensions, current, detectKontextModel, mainModel, reportImageStep])
+  }, [prompt, style, pushMessage, negPrompt, refFilename, refFilename2, refPreview, refDenoise, refNaturalSize, seed, batch, dimensions, current, detectKontextModel, mainModel, reportImageStep])
 
   const onStop = useCallback(() => {
     abortRef.current?.abort()
@@ -1482,6 +1673,9 @@ export function useImageViewLogic() {
     if (refPreview2) URL.revokeObjectURL(refPreview2)
     setRefPreview(null)
     setRefFilename(null)
+    setRefNaturalSize(null)
+    manualDimOverrideRef.current = false
+    setDimensionsState((prev) => (prev === 'auto_ref' ? 'square' : prev))
     setRefPreview2(null)
     setRefFilename2(null)
     setError(null)
@@ -1533,8 +1727,8 @@ export function useImageViewLogic() {
     style, setStyle,
     seed, setSeed,
     batch, setBatch,
-    dimensions, setDimensions,
-    refPreview, refFilename, refDenoise, setRefDenoise, refUploading,
+    dimensions, setDimensions, resolvedDimensions,
+    refPreview, refFilename, refDenoise, setRefDenoise, refUploading, refNaturalSize,
     onUploadReference, clearReference,
     uploadReferenceFile,
     // v87 : seconde reference (source d'extraction multi-image)
@@ -1548,6 +1742,7 @@ export function useImageViewLogic() {
     downloadCurrent,
     inpaintOpen, setInpaintOpen, applyInpaint,
     upscaleCurrent, upscaling,
+    cutoutCurrent, cuttingOut,
     resumeBanner,
     previewIntent,
     effectiveDenoise,

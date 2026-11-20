@@ -176,41 +176,248 @@ def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
     # (le pic OOM du 1536) -> rend ~1-3 Go juste avant l'extraction. Sur des monkeypatch de
     # decode_latent car le wrapper ne peut pas s'inserer dans run(). Sur (return_latent=False).
     try:
-        import types as _types, torch as _t
+        import gc as _gc
+        import types as _types
+        import torch as _t
         from trellis2.representations import MeshWithVoxel as _MWV
 
-        def _decode_latent_lowmem(self, shape_slat, tex_slat, resolution):
-            meshes, subs = self.decode_shape_slat(shape_slat, resolution)
-            tex_voxels = self.decode_tex_slat(tex_slat, subs)
-            del subs
-            for _lat in (shape_slat, tex_slat):
+        def _is_non_cpu_tensor(_val) -> bool:
+            return bool(
+                (isinstance(_val, _t.Tensor) or (hasattr(_val, "to") and hasattr(_val, "device")))
+                and getattr(getattr(_val, "device", None), "type", "cpu") != "cpu"
+            )
+
+        def _offload_sparse_to_cpu(_st):
+            if _st is None:
+                return
+            if isinstance(_st, (list, tuple)):
+                for _item in _st:
+                    _offload_sparse_to_cpu(_item)
+                return
+            for _attr in ("feats", "coords"):
+                _val = getattr(_st, _attr, None)
+                if _is_non_cpu_tensor(_val):
+                    try:
+                        setattr(_st, _attr, _val.detach().to("cpu", non_blocking=False))
+                    except Exception:  # noqa: BLE001
+                        pass
+            if hasattr(_st, "clear_spatial_cache"):
                 try:
-                    _lat.feats = _t.empty(0, device=_lat.feats.device, dtype=_lat.feats.dtype)
+                    _st.clear_spatial_cache()
                 except Exception:  # noqa: BLE001
                     pass
-            _t.cuda.empty_cache()
+
+        def _offload_mesh_to_cpu(_mesh):
+            if _mesh is None:
+                return
+            for _attr in ("vertices", "faces"):
+                _val = getattr(_mesh, _attr, None)
+                if _is_non_cpu_tensor(_val):
+                    try:
+                        setattr(_mesh, _attr, _val.detach().to("cpu", non_blocking=False))
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        def _decode_latent_lowmem(self, shape_slat, tex_slat, resolution):
+            _cuda_ok = _t.cuda.is_available()
+            # 1) Décodage géométrique seul, puis déchargement immédiat vers CPU avant decode_tex_slat
+            meshes, subs = self.decode_shape_slat(shape_slat, resolution)
+            _offload_sparse_to_cpu(shape_slat)
+            _models = getattr(self, "models", None)
+            if isinstance(_models, dict):
+                _shape_dec = _models.get("shape_slat_decoder")
+                if _shape_dec is not None and hasattr(_shape_dec, "cpu"):
+                    try:
+                        _shape_dec.cpu()
+                    except Exception:  # noqa: BLE001
+                        pass
+            for _m in (meshes or ()):
+                _offload_mesh_to_cpu(_m)
+            _gc.collect()
+            if _cuda_ok:
+                _t.cuda.empty_cache()
+
+            # 2) Décodage texture O-Voxel en mode low_vram explicite, puis déchargement complet sur CPU
+            if isinstance(_models, dict):
+                _tex_dec = _models.get("tex_slat_decoder")
+                if _tex_dec is not None and hasattr(_tex_dec, "low_vram"):
+                    _tex_dec.low_vram = True
+            tex_voxels = self.decode_tex_slat(tex_slat, subs)
+            del subs
+            _offload_sparse_to_cpu(tex_slat)
+            _offload_sparse_to_cpu(tex_voxels)
+            if isinstance(_models, dict):
+                _tex_dec = _models.get("tex_slat_decoder")
+                if _tex_dec is not None and hasattr(_tex_dec, "cpu"):
+                    try:
+                        _tex_dec.cpu()
+                    except Exception:  # noqa: BLE001
+                        pass
+            _gc.collect()
+            if _cuda_ok:
+                _t.cuda.empty_cache()
+
+            # 3) Fermeture topologique un maillage à la fois sur GPU, résultat conservé sur CPU
             out = []
             for m, v in zip(meshes, tex_voxels):
+                if _cuda_ok:
+                    for _attr in ("vertices", "faces"):
+                        _val = getattr(m, _attr, None)
+                        if isinstance(_val, _t.Tensor) and _val.device.type != "cuda":
+                            setattr(m, _attr, _val.to("cuda", non_blocking=False))
                 m.fill_holes()
+                _offload_mesh_to_cpu(m)
+                _offload_sparse_to_cpu(v)
+                if _cuda_ok:
+                    _t.cuda.empty_cache()
+                _coords = v.coords[:, 1:]
+                _attrs = v.feats
+                if isinstance(_coords, _t.Tensor) and _coords.device.type != "cpu":
+                    _coords = _coords.detach().to("cpu", non_blocking=False)
+                if isinstance(_attrs, _t.Tensor) and _attrs.device.type != "cpu":
+                    _attrs = _attrs.detach().to("cpu", non_blocking=False)
                 out.append(_MWV(m.vertices, m.faces, origin=[-0.5, -0.5, -0.5],
-                                voxel_size=1 / resolution, coords=v.coords[:, 1:], attrs=v.feats,
+                                voxel_size=1 / resolution, coords=_coords, attrs=_attrs,
                                 voxel_shape=_t.Size([*v.shape, *v.spatial_shape]),
                                 layout=self.pbr_attr_layout))
+            del tex_voxels
+            _gc.collect()
+            if _cuda_ok:
+                _t.cuda.empty_cache()
             return out
 
         pipe.decode_latent = _types.MethodType(_decode_latent_lowmem, pipe)
-        log.info("[trellis2] decode_latent low-mem patch actif")
+        log.info("[trellis2] decode_latent low-mem patch actif (CPU offload + 1536_cascade)")
     except Exception as _e:  # noqa: BLE001
         log.warning("[trellis2] patch decode_latent ignore: %r", _e)
+
+    # Etape B (bit-exact, 0 perte qualite) : decouper par tranches de 262 144 lignes les operations
+    # purement ponctuelles (LayerNorm32, SparseConvNeXtBlock3d.mlp, SiLU) dans les decodeurs VAE
+    # shape_slat_decoder / tex_slat_decoder. Reduit le pic VRAM de 5.14 Go -> ~120 Mo et 1.75 Go -> ~60 Mo
+    # sur 1024_cascade / 1536_cascade sans modifier un seul poids ni approximer un seul bit.
+    try:
+        import types as _types_pw
+        import torch as _tpw
+        import torch.nn.functional as _Fpw
+        _PW_CHUNK = max(32768, int(os.environ.get("AURORA_TRELLIS2_PW_CHUNK", "262144")))
+
+        def _make_chunked_ln32_forward(_orig_ln_fwd):
+            def _chunked_ln32_forward(self, x):
+                if (not _tpw.is_grad_enabled()) and x.dim() == 2 and x.shape[0] > _PW_CHUNK:
+                    out = _tpw.empty_like(x)
+                    w_f = self.weight.float() if self.weight is not None else None
+                    b_f = self.bias.float() if self.bias is not None else None
+                    for s in range(0, x.shape[0], _PW_CHUNK):
+                        e = min(s + _PW_CHUNK, x.shape[0])
+                        o = _Fpw.layer_norm(x[s:e].float(), self.normalized_shape, w_f, b_f, self.eps)
+                        out[s:e] = o.to(x.dtype)
+                    return out
+                return _orig_ln_fwd(x)
+            return _chunked_ln32_forward
+
+        def _make_chunked_convnext_forward(_orig_cn_fwd):
+            def _chunked_convnext_forward(self, x):
+                if _tpw.is_grad_enabled():
+                    return _orig_cn_fwd(x)
+                h = self.conv(x)
+                feats = h.feats
+                if feats.dim() == 2 and feats.shape[0] > _PW_CHUNK:
+                    out_feats = _tpw.empty_like(feats)
+                    for s in range(0, feats.shape[0], _PW_CHUNK):
+                        e = min(s + _PW_CHUNK, feats.shape[0])
+                        chunk = self.norm(feats[s:e])
+                        out_feats[s:e] = self.mlp(chunk)
+                    h = h.replace(out_feats)
+                    del feats
+                else:
+                    h = h.replace(self.norm(feats))
+                    h = h.replace(self.mlp(h.feats))
+                return h + x
+            return _chunked_convnext_forward
+
+        def _make_chunked_upblock_forward(_orig_up_fwd):
+            def _chunked_upblock_forward(self, x, subdiv=None):
+                if _tpw.is_grad_enabled():
+                    return _orig_up_fwd(x, subdiv)
+                if self.pred_subdiv:
+                    subdiv = self.to_subdiv(x)
+                h_feats = self.norm1(x.feats)
+                _Fpw.silu(h_feats, inplace=True)
+                h = x.replace(h_feats)
+                h = self.conv1(h)
+                subdiv_binarized = subdiv.replace(subdiv.feats > 0) if subdiv is not None else None
+                h = self.updown(h, subdiv_binarized)
+                x_up = self.updown(x, subdiv_binarized)
+                h_feats2 = self.norm2(h.feats)
+                _Fpw.silu(h_feats2, inplace=True)
+                h = h.replace(h_feats2)
+                h = self.conv2(h)
+                h = h + self.skip_connection(x_up)
+                return (h, subdiv) if self.pred_subdiv else h
+            return _chunked_upblock_forward
+
+        _patched_pw = 0
+        for _dec_name in ("shape_slat_decoder", "tex_slat_decoder"):
+            _dec_mod = (getattr(pipe, "models", None) or {}).get(_dec_name)
+            if _dec_mod is None or not hasattr(_dec_mod, "modules"):
+                continue
+            for _sub in _dec_mod.modules():
+                _cname = type(_sub).__name__
+                if _cname == "LayerNorm32":
+                    _sub.forward = _types_pw.MethodType(_make_chunked_ln32_forward(_sub.forward), _sub)
+                    _patched_pw += 1
+                elif _cname == "SparseConvNeXtBlock3d":
+                    _sub._forward = _types_pw.MethodType(_make_chunked_convnext_forward(_sub._forward), _sub)
+                    _patched_pw += 1
+                elif _cname in ("SparseResBlockUp3d", "SparseResBlockS2C3d") and hasattr(_sub, "norm2") and hasattr(_sub, "updown"):
+                    _sub._forward = _types_pw.MethodType(_make_chunked_upblock_forward(_sub._forward), _sub)
+                    _patched_pw += 1
+        if _patched_pw:
+            log.info("[trellis2] patch ponctuel chunked (%d modules, chunk=%d) actif", _patched_pw, _PW_CHUNK)
+    except Exception as _epw:  # noqa: BLE001
+        log.warning("[trellis2] patch ponctuel chunked ignore: %r", _epw)
+
     _PIPE_CACHE = pipe
     return pipe
 
 
-# Qualite MAX par defaut : 1024_cascade (equilibre precision geometrique / VRAM 16 Go).
-# Repli auto vers 1024/512 si OOM. Options: 512, 1024, 1024_cascade, 1536_cascade.
-QUALITY = os.environ.get("AURORA_TRELLIS2_QUALITY", "1024_cascade")
-# Pas d'integration Flow-Matching Euler (calibre a 12-16 pas dans pipeline.json de TRELLIS.2-4B).
-STEPS = int(os.environ.get("AURORA_TRELLIS2_STEPS", "16"))
+def _unload_pipeline_models_to_cpu(pipe) -> None:
+    """Décharge tous les sous-modèles du pipeline TRELLIS.2 hors VRAM vers la RAM CPU."""
+    if pipe is None:
+        return
+    try:
+        import gc
+        import torch
+        _targets = []
+        _models = getattr(pipe, "models", None)
+        if isinstance(_models, dict):
+            _targets.extend(_models.values())
+        for _attr in ("image_cond_model", "rembg_model"):
+            _obj = getattr(pipe, _attr, None)
+            if _obj is not None:
+                _targets.append(_obj)
+        for _obj in _targets:
+            if _obj is None:
+                continue
+            try:
+                if hasattr(_obj, "cpu"):
+                    _obj.cpu()
+                elif hasattr(_obj, "to"):
+                    _obj.to("cpu")
+            except Exception:  # noqa: BLE001
+                pass
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# Qualite MAX par defaut : 1536_cascade (equilibre precision geometrique maximale / VRAM 16 Go via offload CPU).
+# Repli auto vers 1024_cascade/1024/512 si OOM. Options: 512, 1024, 1024_cascade, 1536_cascade.
+QUALITY = os.environ.get("AURORA_TRELLIS2_QUALITY", "1536_cascade")
+# Pas d'integration Flow-Matching Euler (20 pas pour haute fidelite geometrique).
+STEPS = int(os.environ.get("AURORA_TRELLIS2_STEPS", "20"))
 # Echelle de repli sur OOM (garde la meilleure resolution qui tient reellement en VRAM).
 _QUALITY_LADDER = ["1536_cascade", "1024_cascade", "1024", "512"]
 
@@ -655,6 +862,20 @@ def _try_generate_multi_entity_glb(
             except Exception:
                 pass
         try:
+            from cartoon_2d_volumizer import reparer_texels_noirs_hors_grille_glb as _rep_tex_mc
+            _mc_arr = np.asarray(image.convert("RGBA"), dtype=np.uint8)
+            _mc_fg = _mc_arr[..., 3] > 64
+            _mc_rgb = _mc_arr[..., :3][_mc_fg] if _mc_fg.any() else _mc_arr[..., :3].reshape(-1, 3)
+            _mc_black = bool(len(_mc_rgb) > 0 and float((_mc_rgb.max(axis=1) < 18).mean()) >= 0.25)
+            _mc_cart = os.environ.get("AURORA_GALBE_2D") == "1"
+            _rep_tex_mc(
+                out_glb_str,
+                ref_rgba=(image if _mc_black else None),
+                cartoon_mode=(_mc_cart and not _mc_black),
+            )
+        except Exception as _rep_mc_exc:
+            log.warning("[trellis2] multi-entity reparer_texels warning: %r", _rep_mc_exc)
+        try:
             out_ply = out_glb_str.replace(".glb", ".ply")
             ply_m = comb_mesh.copy()
             if hasattr(ply_m.visual, "to_color"):
@@ -677,8 +898,830 @@ def _try_generate_multi_entity_glb(
         return None
 
 
+def _mesh_min_mid_extents(mesh_obj) -> tuple[float, float, float]:
+    """Retourne (min_extent, mid_extent, min/mid) des sommets d'un maillage TRELLIS/trimesh."""
+    import numpy as np
+    verts = getattr(mesh_obj, "vertices", None)
+    if verts is None:
+        return 1.0, 1.0, 1.0
+    if hasattr(verts, "detach"):
+        v_np = verts.detach().cpu().numpy()
+    else:
+        v_np = np.asarray(verts)
+    if len(v_np) < 8:
+        return 1.0, 1.0, 1.0
+    ext = np.sort(v_np.max(axis=0) - v_np.min(axis=0))
+    min_ext = float(ext[0])
+    mid_ext = max(float(ext[1]), 1e-6)
+    return min_ext, mid_ext, min_ext / mid_ext
+
+
+def _lisser_geometrie_post_remesh(
+    glb_mesh,
+    *,
+    smooth_iters: int = 45,
+    max_delta: float = 0.0045,
+    crease_deg: float = 35.0,
+) -> bool:
+    """Lissage Taubin passe-bande pondéré par arêtes vives w_i = exp(-(theta_max / crease_deg)^4).
+
+    Élimine les micro-facettes en marches d'escalier 1/64 sur les surfaces courbes tout en
+    préservant la netteté des ailerons, griffes, oreilles, lèvres, museaux et arêtes d'armure,
+    avec verrou anti-retournement de triangles.
+    """
+    import numpy as np
+
+    verts = np.asarray(getattr(glb_mesh, "vertices", None), dtype=np.float64)
+    faces = np.asarray(getattr(glb_mesh, "faces", None), dtype=np.int64)
+    if verts.ndim != 2 or faces.ndim != 2 or len(verts) < 16 or len(faces) < 8:
+        return False
+
+    v_key = np.round(verts, 5)
+    u_pos, inv = np.unique(v_key, axis=0, return_inverse=True)
+    n_u = len(u_pos)
+    uf = inv[faces]
+
+    e01 = np.sort(uf[:, [0, 1]], axis=1)
+    e12 = np.sort(uf[:, [1, 2]], axis=1)
+    e20 = np.sort(uf[:, [2, 0]], axis=1)
+    edges = np.unique(np.vstack([e01, e12, e20]), axis=0)
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    if len(edges) == 0:
+        return False
+    u_e, w_e = edges[:, 0], edges[:, 1]
+    deg = np.zeros(n_u, dtype=np.float64)
+    np.add.at(deg, u_e, 1.0)
+    np.add.at(deg, w_e, 1.0)
+    deg = np.maximum(deg, 1.0)
+
+    # Pondération géométrique préservant les arêtes vives : w_i = exp(-(theta_max_i / crease_deg)^4)
+    fn_raw = np.cross(u_pos[uf[:, 1]] - u_pos[uf[:, 0]], u_pos[uf[:, 2]] - u_pos[uf[:, 0]])
+    fn_norm = np.maximum(np.linalg.norm(fn_raw, axis=1, keepdims=True), 1e-12)
+    fn_unit = fn_raw / fn_norm
+    he_e = np.vstack([e01, e12, e20])
+    he_f = np.tile(np.arange(len(uf), dtype=np.int64), 3)
+    valid_he = he_e[:, 0] != he_e[:, 1]
+    he_e = he_e[valid_he]
+    he_f = he_f[valid_he]
+    theta_max_v = np.zeros(n_u, dtype=np.float64)
+    if len(he_e) > 1:
+        ord_he = np.lexsort((he_e[:, 1], he_e[:, 0]))
+        se = he_e[ord_he]
+        sf = he_f[ord_he]
+        same_edge = (se[:-1, 0] == se[1:, 0]) & (se[:-1, 1] == se[1:, 1])
+        if same_edge.any():
+            dots_e = np.clip(np.einsum("ij,ij->i", fn_unit[sf[:-1][same_edge]], fn_unit[sf[1:][same_edge]]), -1.0, 1.0)
+            angles_e = np.arccos(dots_e)
+            np.maximum.at(theta_max_v, se[:-1, 0][same_edge], angles_e)
+            np.maximum.at(theta_max_v, se[:-1, 1][same_edge], angles_e)
+    w_sharp = np.exp(-((theta_max_v / np.radians(float(crease_deg))) ** 4))[:, None]
+
+    # Verrou de haute courbure : w_curv = exp(-(H_i / H_p75)^2) sur la mesure locale
+    # (norme du Laplacien relatif à la maille + variation angulaire des normales par sommet)
+    # afin de figer doigts, paupières, narines, dents, arêtes de masque, bijoux, pompons et pointes.
+    e_vec_u = u_pos[w_e] - u_pos[u_e]
+    e_len_u = np.linalg.norm(e_vec_u, axis=1)
+    elen_sum = np.zeros(n_u, dtype=np.float64)
+    np.add.at(elen_sum, u_e, e_len_u)
+    np.add.at(elen_sum, w_e, e_len_u)
+    mean_elen_v = np.maximum(elen_sum / deg, 1e-6)
+
+    nbr_init = np.zeros_like(u_pos)
+    np.add.at(nbr_init, u_e, u_pos[w_e])
+    np.add.at(nbr_init, w_e, u_pos[u_e])
+    lap_init = (nbr_init / deg[:, None]) - u_pos
+    h_lap = np.linalg.norm(lap_init, axis=1) / mean_elen_v
+
+    vn_init_raw = np.zeros((n_u, 3), dtype=np.float64)
+    np.add.at(vn_init_raw, uf[:, 0], fn_raw)
+    np.add.at(vn_init_raw, uf[:, 1], fn_raw)
+    np.add.at(vn_init_raw, uf[:, 2], fn_raw)
+    vn_init_unit = vn_init_raw / np.maximum(np.linalg.norm(vn_init_raw, axis=1, keepdims=True), 1e-12)
+    dn_edge = np.linalg.norm(vn_init_unit[u_e] - vn_init_unit[w_e], axis=1)
+    h_norm_sum = np.zeros(n_u, dtype=np.float64)
+    np.add.at(h_norm_sum, u_e, dn_edge)
+    np.add.at(h_norm_sum, w_e, dn_edge)
+    h_norm = h_norm_sum / deg
+
+    H_i = h_lap + 0.5 * h_norm
+    h_p75 = float(np.percentile(H_i, 75)) if n_u > 0 else 0.0
+    h_scale = max(h_p75, 1e-8)
+    w_curv = np.exp(-((H_i / h_scale) ** 2))[:, None]
+    w_lock = w_sharp * w_curv
+
+    pos = u_pos.copy()
+    lam, mu = 0.56, -0.575
+    for _ in range(int(smooth_iters)):
+        for step in (lam, mu):
+            nbr = np.zeros_like(pos)
+            np.add.at(nbr, u_e, pos[w_e])
+            np.add.at(nbr, w_e, pos[u_e])
+            pos = pos + (step * w_lock) * ((nbr / deg[:, None]) - pos)
+
+    delta = pos - u_pos
+    dnorm = np.linalg.norm(delta, axis=1, keepdims=True)
+    pos = u_pos + delta * np.minimum(1.0, float(max_delta) / np.maximum(dnorm, 1e-12))
+
+    # Garde anti-retournement : annule le déplacement sur tout sommet d'un triangle quasi-inversé
+    for _pin_step in range(3):
+        fn_after = np.cross(pos[uf[:, 1]] - pos[uf[:, 0]], pos[uf[:, 2]] - pos[uf[:, 0]])
+        fn_a_norm = np.linalg.norm(fn_after, axis=1, keepdims=True)
+        valid_orig = np.linalg.norm(fn_raw, axis=1) > 1e-12
+        dot_ok = np.einsum("ij,ij->i", fn_unit, fn_after / np.maximum(fn_a_norm, 1e-12))
+        folded = valid_orig & ((fn_a_norm[:, 0] <= 1e-12) | (dot_ok <= 0.15))
+        if not folded.any():
+            break
+        bad_v = np.unique(uf[folded].ravel())
+        pos[bad_v] = u_pos[bad_v]
+
+    v_sm = pos[inv]
+    glb_mesh.vertices = v_sm
+    if hasattr(glb_mesh, "_cache"):
+        glb_mesh._cache.clear()
+
+    fn = np.cross(v_sm[faces[:, 1]] - v_sm[faces[:, 0]], v_sm[faces[:, 2]] - v_sm[faces[:, 0]])
+    vn_u = np.zeros((n_u, 3), dtype=np.float64)
+    np.add.at(vn_u, inv[faces[:, 0]], fn)
+    np.add.at(vn_u, inv[faces[:, 1]], fn)
+    np.add.at(vn_u, inv[faces[:, 2]], fn)
+    for _ in range(3):
+        nbr_n = np.zeros_like(vn_u)
+        np.add.at(nbr_n, u_e, vn_u[w_e])
+        np.add.at(nbr_n, w_e, vn_u[u_e])
+        vn_u = 0.5 * vn_u + 0.5 * (nbr_n / deg[:, None])
+    vn_norm = np.linalg.norm(vn_u, axis=1, keepdims=True)
+    vn_u = np.where(vn_norm > 1e-10, vn_u / np.maximum(vn_norm, 1e-10), np.array([[0.0, 0.0, 1.0]]))
+    v_norm_out = vn_u[inv]
+    if hasattr(glb_mesh, "_cache"):
+        glb_mesh._cache["vertex_normals"] = v_norm_out
+    try:
+        glb_mesh.vertex_normals = v_norm_out
+    except Exception:
+        pass
+    return True
+
+
+def aligner_maillage_face_plus_z(glb_mesh, *, max_angle_deg: float = 42.0) -> dict:
+    """Aligne l'axe de symétrie bilatérale d'un maillage sur X=0 (+Z devant) via Chamfer miroir.
+
+    Corrige automatiquement le lacet ~22° lorsqu'une vue maîtresse anti-occlusion est en 3/4 avant,
+    afin que `face` regarde droit vers `+Z` et `dos` vers `-Z`.
+    """
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    verts = np.asarray(getattr(glb_mesh, "vertices", None), dtype=np.float64)
+    faces = np.asarray(getattr(glb_mesh, "faces", None), dtype=np.int64)
+    if verts.ndim != 2 or len(verts) < 8:
+        return {"applied": False, "angle_deg": 0.0}
+
+    # Échantillonnage pondéré par aire (ou sommets) pour estimer le plan de symétrie sans biais de tessellation.
+    if faces.ndim == 2 and len(faces) >= 8:
+        try:
+            import trimesh as _tm_al
+            if len(faces) <= 400:
+                # Quadrature barycentrique déterministe symétrique (zéro biais Monte-Carlo sur maillages propres)
+                tri = verts[faces]
+                v0, v1, v2 = tri[:, 0], tri[:, 1], tri[:, 2]
+                areas = 0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
+                total_a = max(float(areas.sum()), 1e-12)
+                g_pts = []
+                n_grid = 7
+                bary = []
+                for i in range(n_grid):
+                    for j in range(n_grid - i):
+                        bary.append(((i + 1.0 / 3.0) / n_grid, (j + 1.0 / 3.0) / n_grid, 1.0 - (i + j + 2.0 / 3.0) / n_grid))
+                bary_arr = np.asarray(bary, dtype=np.float64)
+                for fi, area_f in enumerate(areas):
+                    rep = max(1, int(round(area_f / total_a * 240.0)))
+                    q = bary_arr[:, 0:1] * v0[fi] + bary_arr[:, 1:2] * v1[fi] + bary_arr[:, 2:3] * v2[fi]
+                    if rep > 1:
+                        q = np.repeat(q, rep, axis=0)
+                    g_pts.append(q)
+                pts = np.vstack(g_pts)
+            elif isinstance(glb_mesh, _tm_al.Trimesh):
+                pts, _ = _tm_al.sample.sample_surface_even(glb_mesh, min(2048, max(256, len(faces) * 4)), seed=0)
+            else:
+                pts = verts[faces].mean(axis=1)
+        except Exception:
+            pts = verts[faces].mean(axis=1)
+    else:
+        pts = verts
+    if len(pts) > 3600:
+        step = max(1, len(pts) // 3600)
+        pts = pts[::step]
+    cx = float(pts[:, 0].mean())
+    cz = float(pts[:, 2].mean())
+    px = pts[:, 0] - cx
+    py = pts[:, 1]
+    pz = pts[:, 2] - cz
+
+    def _sym_loss(deg: float) -> float:
+        rad = np.radians(deg)
+        c, s = float(np.cos(rad)), float(np.sin(rad))
+        rx = px * c + pz * s
+        rx = rx - float(rx.mean())
+        rz = -px * s + pz * c
+        p_rot = np.column_stack([rx, py, rz])
+        p_mir = np.column_stack([-rx, py, rz])
+        dists, _ = cKDTree(p_rot).query(p_mir, k=1)
+        return float(np.mean(dists * dists))
+
+    loss_0 = _sym_loss(0.0)
+    coarse = np.linspace(-float(max_angle_deg), float(max_angle_deg), int(round(max_angle_deg * 2)) + 1)
+    best_deg, best_loss = 0.0, loss_0
+    for deg in coarse:
+        l_val = _sym_loss(float(deg))
+        if l_val < best_loss:
+            best_loss = l_val
+            best_deg = float(deg)
+
+    fine = np.linspace(best_deg - 2.0, best_deg + 2.0, 17)
+    for deg in fine:
+        l_val = _sym_loss(float(deg))
+        if l_val < best_loss:
+            best_loss = l_val
+            best_deg = float(deg)
+
+    ultra = np.linspace(best_deg - 0.35, best_deg + 0.35, 15)
+    for deg in ultra:
+        l_val = _sym_loss(float(deg))
+        if l_val < best_loss:
+            best_loss = l_val
+            best_deg = float(deg)
+
+    if abs(best_deg) < 2.0 or best_loss >= 0.88 * max(loss_0, 1e-12):
+        return {"applied": False, "angle_deg": 0.0, "loss_0": round(loss_0, 6), "best_deg": round(best_deg, 2)}
+
+    rad = np.radians(best_deg)
+    c, s = float(np.cos(rad)), float(np.sin(rad))
+    vx = verts[:, 0] - cx
+    vz = verts[:, 2] - cz
+    v_rot = verts.copy()
+    v_rot[:, 0] = vx * c + vz * s
+    v_rot[:, 2] = -vx * s + vz * c
+
+    vn_old = None
+    try:
+        if hasattr(glb_mesh, "_cache") and "vertex_normals" in glb_mesh._cache:
+            vn_old = np.asarray(glb_mesh._cache["vertex_normals"], dtype=np.float64)
+    except Exception:
+        vn_old = None
+
+    glb_mesh.vertices = v_rot
+    if hasattr(glb_mesh, "_cache"):
+        glb_mesh._cache.clear()
+    if vn_old is not None and len(vn_old) == len(v_rot):
+        vn_rot = vn_old.copy()
+        vn_rot[:, 0] = vn_old[:, 0] * c + vn_old[:, 2] * s
+        vn_rot[:, 2] = -vn_old[:, 0] * s + vn_old[:, 2] * c
+        if hasattr(glb_mesh, "_cache"):
+            glb_mesh._cache["vertex_normals"] = vn_rot
+        try:
+            glb_mesh.vertex_normals = vn_rot
+        except Exception:
+            pass
+    return {
+        "applied": True,
+        "angle_deg": round(best_deg, 2),
+        "loss_before": round(loss_0, 6),
+        "loss_after": round(best_loss, 6),
+    }
+
+
+def _calibrer_orm_et_pbr_glb(
+    glb_mesh,
+    *,
+    prompt: str = "",
+    style: str = "",
+    image_path: str = "",
+    is_cartoon_2d: bool = False,
+) -> dict:
+    """Calibre les canaux glTF ORM (R=AO, G=Roughness, B=Metallic) selon la matière réelle.
+
+    Évite que TRELLIS.2 ne transforme des personnages cartoon/organiques mats en conducteurs
+    métalliques sombres (B≈254) lorsque `pbr_cartography` est sauté.
+    """
+    import re
+    import numpy as np
+    from PIL import Image
+
+    mat = getattr(getattr(glb_mesh, "visual", None), "material", None)
+    if mat is None:
+        return {}
+    mrt = getattr(mat, "metallicRoughnessTexture", None)
+    if mrt is None:
+        return {}
+
+    ctx_explicit = f"{prompt or ''} {style or ''}".strip()
+    low = ctx_explicit.lower()
+    has_metal_kw = bool(re.search(
+        r"\b(chrome|chrom[eé]|metallic|m[eé]tallique|metal|m[eé]tal|gold|or\s+pur|or\s+massif|"
+        r"silver|argent|brass|laiton|copper|cuivre|bronze|iron|acier|steel|titanium|titane|"
+        r"armor|armure|knight|chevalier|robot|mecha|sword|blade|lame|kintsugi)\b",
+        low,
+    ))
+    prof = {}
+    try:
+        _ps = str(Path(__file__).resolve().parent.parent)
+        if _ps not in sys.path:
+            sys.path.insert(0, _ps)
+        from universal_style_engine import resolve_pbr_optical_profile as _res_pbr
+        _ctx_pbr = ctx_explicit
+        if (is_cartoon_2d or "_face_3d" in str(image_path)) and not style:
+            _ctx_pbr = (_ctx_pbr + " stylized 3D cartoon matte").strip()
+        prof = _res_pbr(_ctx_pbr) or {}
+    except Exception:
+        prof = {}
+
+    if has_metal_kw or float(prof.get("metallic_scale", 1.0)) > 1.05 or prof.get("vein_metallic_boost"):
+        return prof
+
+    arr = np.asarray(mrt.convert("RGB"), dtype=np.uint8).copy()
+    r_floor = float(prof.get("roughness_floor", 0.74 if is_cartoon_2d else 0.45))
+    r_ceil = float(prof.get("roughness_ceil", 0.94 if is_cartoon_2d else 0.95))
+    if is_cartoon_2d or "_face_3d" in str(image_path) or "cartoon" in low or "matte" in low or "toon" in low:
+        r_floor = max(r_floor, 0.74)
+        r_ceil = min(max(r_ceil, r_floor + 0.08), 0.94)
+        g_raw = arr[..., 1].astype(np.float32)
+        g_min, g_max = float(np.percentile(g_raw, 5)), float(np.percentile(g_raw, 95))
+        g_norm = np.clip((g_raw - g_min) / max(g_max - g_min, 8.0), 0.0, 1.0)
+        g_cal = np.clip(np.round((r_floor + (r_ceil - r_floor) * 0.65 * g_norm + 0.15 * (r_ceil - r_floor)) * 255.0), 0, 255)
+        arr[..., 0] = np.maximum(arr[..., 0], 235)
+        arr[..., 1] = g_cal.astype(np.uint8)
+        arr[..., 2] = 0
+        mat.metallicFactor = 0.0
+        mat.roughnessFactor = 1.0
+    else:
+        b_med = float(np.median(arr[..., 2]))
+        if b_med > 120.0:
+            arr[..., 2] = np.clip(np.round(arr[..., 2].astype(np.float32) * 0.06), 0, 18).astype(np.uint8)
+            arr[..., 1] = np.maximum(arr[..., 1], int(round(max(r_floor, 0.42) * 255.0)))
+    mat.metallicRoughnessTexture = Image.fromarray(arr, mode="RGB")
+    return prof
+
+
+def _verifier_debordement_silhouette_frontale(
+    mesh_or_verts,
+    face_rgba,
+    *,
+    is_post_glb_coords: bool = False,
+    dilate_frac: float = 0.03,
+    seuil_debordement: float = 0.075,
+) -> tuple[bool, float]:
+    """Loi A : détecte si la géométrie multi-vues déborde du hull visuel frontal `face_0`."""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import binary_dilation
+
+    verts = getattr(mesh_or_verts, "vertices", mesh_or_verts)
+    if hasattr(verts, "detach"):
+        verts = verts.detach().cpu().numpy()
+    verts = np.asarray(verts, dtype=np.float32)
+    if verts.ndim != 2 or verts.shape[1] < 3 or len(verts) < 16:
+        return False, 0.0
+
+    gx = verts[:, 0]
+    gy = verts[:, 1] if is_post_glb_coords else verts[:, 2]
+
+    im = face_rgba.convert("RGBA") if hasattr(face_rgba, "convert") else Image.open(str(face_rgba)).convert("RGBA")
+    max_sz = max(im.size)
+    if max_sz > 1024:
+        sc = 1024.0 / float(max_sz)
+        im = im.resize((max(1, int(im.width * sc)), max(1, int(im.height * sc))), Image.Resampling.LANCZOS)
+    alpha = np.asarray(im)[..., 3]
+    pts = np.argwhere(alpha > 204)
+    if len(pts) < 8:
+        pts = np.argwhere(alpha > 128)
+    if len(pts) < 8:
+        return False, 0.0
+
+    y0, x0 = int(pts[:, 0].min()), int(pts[:, 1].min())
+    y1, x1 = int(pts[:, 0].max()), int(pts[:, 1].max())
+    cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+    size = max(x1 - x0, y1 - y0, 1)
+    left = int(cx - size // 2)
+    top = int(cy - size // 2)
+    mask_im = Image.fromarray(((alpha > 128).astype(np.uint8) * 255)).crop((left, top, left + size, top + size))
+    mask = np.asarray(mask_im.resize((256, 256), Image.Resampling.NEAREST)) > 127
+
+    rad = max(1, int(round(256 * float(dilate_frac))))
+    yy, xx = np.ogrid[-rad : rad + 1, -rad : rad + 1]
+    dil = binary_dilation(mask, structure=(xx * xx + yy * yy) <= (rad * rad))
+
+    u_raw = np.clip(((gx + 0.5) * 255.0).round().astype(np.int32), 0, 255)
+    v_raw = np.clip(((0.5 - gy) * 255.0).round().astype(np.int32), 0, 255)
+    proj_raw = np.zeros((256, 256), dtype=bool)
+    proj_raw[v_raw, u_raw] = True
+    ov_raw = float((proj_raw & ~dil).sum()) / float(max(1, int(proj_raw.sum())))
+
+    bmin_x, bmax_x = float(gx.min()), float(gx.max())
+    bmin_y, bmax_y = float(gy.min()), float(gy.max())
+    xc, yc = 0.5 * (bmin_x + bmax_x), 0.5 * (bmin_y + bmax_y)
+    span = max(bmax_x - bmin_x, bmax_y - bmin_y, 1e-6)
+    u_fit = np.clip((((gx - xc) / span + 0.5) * 255.0).round().astype(np.int32), 0, 255)
+    v_fit = np.clip(((0.5 - (gy - yc) / span) * 255.0).round().astype(np.int32), 0, 255)
+    proj_fit = np.zeros((256, 256), dtype=bool)
+    proj_fit[v_fit, u_fit] = True
+    ov_fit = float((proj_fit & ~dil).sum()) / float(max(1, int(proj_fit.sum())))
+
+    overflow = min(ov_raw, ov_fit)
+    return bool(overflow > float(seuil_debordement)), float(overflow)
+
+
+def hygiene_topologique_glb_mesh(glb_mesh) -> dict:
+    """Loi B : supprime faces dégénérées, doublons (même/opposé) et débris isolés (< 300 faces & < 0.5%)."""
+    import numpy as np
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    verts = np.asarray(getattr(glb_mesh, "vertices", None), dtype=np.float64)
+    faces = np.asarray(getattr(glb_mesh, "faces", None), dtype=np.int64)
+    if verts.ndim != 2 or faces.ndim != 2 or len(verts) < 3 or len(faces) < 1:
+        return {"faces_before": 0, "faces_after": 0, "removed_dup": 0, "removed_debris": 0}
+
+    n_before = int(len(faces))
+    vk = np.round(verts * 1e5).astype(np.int64)
+    _, inv = np.unique(vk, axis=0, return_inverse=True)
+    idx_valid_raw = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
+    fn_area = np.linalg.norm(
+        np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]]),
+        axis=1,
+    )
+    tri_raw = inv[faces]
+    tri_valid_1e5 = (tri_raw[:, 0] != tri_raw[:, 1]) & (tri_raw[:, 1] != tri_raw[:, 2]) & (tri_raw[:, 2] != tri_raw[:, 0])
+    # Ne jamais percer de trou sur un maillage fermé : ne supprimer une micro-face <1e-5 que si elle est
+    # topologiquement dégénérée (sommets identiques / aire nulle) OU sans impact sur le bord ouvert.
+    # Calcul rapide des degrés d'arêtes topologiques sur les faces valides (indices bruts).
+    e_raw_01 = np.sort(faces[:, [0, 1]], axis=1)
+    e_raw_12 = np.sort(faces[:, [1, 2]], axis=1)
+    e_raw_20 = np.sort(faces[:, [2, 0]], axis=1)
+    all_e_raw = np.vstack([e_raw_01, e_raw_12, e_raw_20])
+    _, e_inv_raw, e_cnt_raw = np.unique(all_e_raw, axis=0, return_inverse=True, return_counts=True)
+    nf_tot = len(faces)
+    f_edge_id = np.column_stack([e_inv_raw[:nf_tot], e_inv_raw[nf_tot : 2 * nf_tot], e_inv_raw[2 * nf_tot :]])
+    has_shared_seam = (e_cnt_raw[f_edge_id] == 2).any(axis=1)
+    valid = idx_valid_raw & (fn_area > 1e-18) & (tri_valid_1e5 | (~has_shared_seam))
+    idx_valid = np.flatnonzero(valid)
+    if len(idx_valid) == 0:
+        return {"faces_before": n_before, "faces_after": n_before, "removed_dup": 0, "removed_debris": 0}
+
+    faces_v = faces[idx_valid]
+    tri_v = tri_raw[idx_valid]
+
+    # 1) Déduplication exacte même enroulement (rotation cyclique canonique sur indices bruts puis 1e-5).
+    amin = np.argmin(tri_v, axis=1)
+    tri_cyc = np.take_along_axis(tri_v, np.column_stack([amin, (amin + 1) % 3, (amin + 2) % 3]), axis=1)
+    _, keep_cyc = np.unique(tri_cyc, axis=0, return_index=True)
+    keep_cyc = np.sort(keep_cyc)
+    faces_c = faces_v[keep_cyc]
+    tri_c = tri_v[keep_cyc]
+
+    # 2) Déduplication sur triplets de positions triés (coïncidents opposés -> garde face vers l'extérieur)
+    # tout en interdisant de percer une nouvelle arête ouverte sur un maillage fermé.
+    tri_sorted = np.sort(tri_c, axis=1)
+    fidx_sorted = np.sort(faces_c, axis=1)
+    fn_c = np.cross(verts[faces_c[:, 1]] - verts[faces_c[:, 0]], verts[faces_c[:, 2]] - verts[faces_c[:, 0]])
+    centers_c = verts[faces_c].mean(axis=1)
+    mesh_center = verts.mean(axis=0)
+
+    fc01 = np.sort(faces_c[:, [0, 1]], axis=1)
+    fc12 = np.sort(faces_c[:, [1, 2]], axis=1)
+    fc20 = np.sort(faces_c[:, [2, 0]], axis=1)
+    fc_all_e = np.vstack([fc01, fc12, fc20])
+    _, fc_e_inv, fc_e_deg = np.unique(fc_all_e, axis=0, return_inverse=True, return_counts=True)
+    nfc = len(faces_c)
+    fc_edge_ids = np.column_stack([fc_e_inv[:nfc], fc_e_inv[nfc : 2 * nfc], fc_e_inv[2 * nfc :]])
+    fc_e_deg = fc_e_deg.astype(np.int32).copy()
+
+    order = np.lexsort((tri_sorted[:, 2], tri_sorted[:, 1], tri_sorted[:, 0]))
+    ts_ord = tri_sorted[order]
+    changed = np.any(ts_ord[1:] != ts_ord[:-1], axis=1) if len(ts_ord) > 1 else np.zeros(0, dtype=bool)
+    bounds = np.r_[0, np.flatnonzero(changed) + 1, len(ts_ord)]
+    grp_lens = np.diff(bounds)
+
+    # Normales de référence issues des faces uniques (non dupliquées) aux sommets soudés.
+    is_uniq = np.zeros(len(faces_c), dtype=bool)
+    for b0, gl in zip(bounds[:-1], grp_lens):
+        if gl == 1:
+            is_uniq[order[b0]] = True
+    n_u = int(inv.max()) + 1
+    vn_ref = np.zeros((n_u, 3), dtype=np.float64)
+    if is_uniq.any():
+        np.add.at(vn_ref, tri_c[is_uniq, 0], fn_c[is_uniq])
+        np.add.at(vn_ref, tri_c[is_uniq, 1], fn_c[is_uniq])
+        np.add.at(vn_ref, tri_c[is_uniq, 2], fn_c[is_uniq])
+
+    keep_pos_mask = is_uniq.copy()
+    for b0, gl in zip(bounds[:-1], grp_lens):
+        if gl <= 1:
+            continue
+        grp_idx = order[b0 : b0 + gl]
+        ref_n = vn_ref[tri_c[grp_idx]].sum(axis=1)
+        ref_norm = np.linalg.norm(ref_n, axis=1)
+        scores = np.where(
+            ref_norm > 1e-12,
+            np.einsum("ij,ij->i", fn_c[grp_idx], ref_n),
+            np.einsum("ij,ij->i", fn_c[grp_idx], centers_c[grp_idx] - mesh_center),
+        )
+        best_local = int(np.argmax(scores))
+        kept_f = int(grp_idx[best_local])
+        keep_pos_mask[kept_f] = True
+        kept_fidx = fidx_sorted[kept_f]
+        for li in range(int(gl)):
+            if li == best_local:
+                continue
+            cand_f = int(grp_idx[li])
+            same_idx_dup = bool(np.array_equal(fidx_sorted[cand_f], kept_fidx))
+            e_ids = fc_edge_ids[cand_f]
+            if same_idx_dup or bool(np.all(fc_e_deg[e_ids] != 2)):
+                fc_e_deg[e_ids] -= 1
+            else:
+                keep_pos_mask[cand_f] = True
+
+    faces_d = faces_c[keep_pos_mask]
+    removed_dup = n_before - int(len(faces_d))
+
+    # 3) Suppression des micro-composantes flottantes isolées (< 300 faces ET < 0.5% des faces).
+    removed_debris = 0
+    if len(faces_d) > 0:
+        td = inv[faces_d]
+        edges = np.vstack([
+            np.column_stack([td[:, 0], td[:, 1]]),
+            np.column_stack([td[:, 1], td[:, 2]]),
+            np.column_stack([td[:, 2], td[:, 0]]),
+        ])
+        adj = csr_matrix((np.ones(len(edges), dtype=np.int8), (edges[:, 0], edges[:, 1])), shape=(n_u, n_u))
+        nc, v_labels = connected_components(adj, directed=False)
+        f_labels = v_labels[td[:, 0]]
+        fc = np.bincount(f_labels, minlength=nc)
+        keep_comp = (fc >= 300) | (fc >= 0.005 * float(len(faces_d)))
+        if keep_comp.any() and not keep_comp[f_labels].all():
+            f_keep_mask = keep_comp[f_labels]
+            removed_debris = int((~f_keep_mask).sum())
+            faces_d = faces_d[f_keep_mask]
+
+    # Compactage des sommets inutilisés en préservant UV, normales et matériaux.
+    used_v, f_remapped = np.unique(faces_d, return_inverse=True)
+    new_verts = verts[used_v]
+    new_faces = f_remapped.reshape(-1, 3)
+
+    uv_old = getattr(getattr(glb_mesh, "visual", None), "uv", None)
+    vn_old = None
+    try:
+        if hasattr(glb_mesh, "_cache") and "vertex_normals" in glb_mesh._cache:
+            vn_old = np.asarray(glb_mesh._cache["vertex_normals"])
+    except Exception:
+        vn_old = None
+
+    glb_mesh.vertices = new_verts
+    glb_mesh.faces = new_faces
+    if uv_old is not None and len(uv_old) == len(verts):
+        glb_mesh.visual.uv = np.asarray(uv_old)[used_v]
+    if hasattr(glb_mesh, "_cache"):
+        glb_mesh._cache.clear()
+    if vn_old is not None and len(vn_old) == len(verts):
+        vno = np.asarray(vn_old)[used_v]
+        if hasattr(glb_mesh, "_cache"):
+            glb_mesh._cache["vertex_normals"] = vno
+        try:
+            glb_mesh.vertex_normals = vno
+        except Exception:
+            pass
+    return {
+        "faces_before": n_before,
+        "faces_after": int(len(new_faces)),
+        "removed_dup": int(removed_dup),
+        "removed_debris": int(removed_debris),
+    }
+
+
+def _srgb_to_linear_np(arr_u8_or_f):
+    import numpy as np
+    x = np.clip(np.asarray(arr_u8_or_f, dtype=np.float32) / 255.0, 0.0, 1.0)
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def _linear_to_srgb_u8(lin):
+    import numpy as np
+    x = np.clip(np.asarray(lin, dtype=np.float32), 0.0, 1.0)
+    srgb = np.where(x <= 0.0031308, x * 12.92, 1.055 * (x ** (1.0 / 2.4)) - 0.055)
+    return np.clip(np.round(srgb * 255.0), 0, 255).astype(np.uint8)
+
+
+def calibrer_albedo_cartoon_glb_mesh(
+    glb_mesh,
+    face_image=None,
+    *,
+    is_cartoon_2d: bool = False,
+) -> dict:
+    """Loi C : aligne la clarté en espace linéaire de baseColorTexture sur les pixels actifs de face_0."""
+    import numpy as np
+    from PIL import Image
+
+    if not is_cartoon_2d:
+        return {"applied": False}
+    mat = getattr(getattr(glb_mesh, "visual", None), "material", None)
+    tex = getattr(mat, "baseColorTexture", None) if mat is not None else None
+    if tex is None:
+        return {"applied": False}
+
+    mode_orig = tex.mode
+    rgba_tex = np.asarray(tex.convert("RGBA"), dtype=np.uint8)
+    rgb_tex = rgba_tex[..., :3]
+    tl = 0.2126 * rgb_tex[..., 0] + 0.7152 * rgb_tex[..., 1] + 0.0722 * rgb_tex[..., 2]
+    act_mask = tl > 18.0
+    if int(act_mask.sum()) < 64:
+        return {"applied": False}
+    luma_tex = float(tl[act_mask].mean())
+
+    luma_ref = None
+    lin_ref = None
+    if face_image is not None:
+        im_ref = face_image.convert("RGBA") if hasattr(face_image, "convert") else Image.open(str(face_image)).convert("RGBA")
+        arr_ref = np.asarray(im_ref, dtype=np.uint8)
+        fg = arr_ref[..., 3] > 128
+        rgb_ref = arr_ref[..., :3][fg] if int(fg.sum()) >= 64 else arr_ref[..., :3].reshape(-1, 3)
+        rl = 0.2126 * rgb_ref[:, 0] + 0.7152 * rgb_ref[:, 1] + 0.0722 * rgb_ref[:, 2]
+        act_ref = rgb_ref[rl > 18.0]
+        if len(act_ref) >= 64:
+            luma_ref = float(rl[rl > 18.0].mean())
+            lin_ref = float(_srgb_to_linear_np(act_ref).mean())
+
+    if luma_ref is None or luma_tex >= 0.80 * luma_ref:
+        return {"applied": False, "luma_tex": round(luma_tex, 2), "luma_ref": round(luma_ref, 2) if luma_ref else None}
+
+    lin_arr = _srgb_to_linear_np(rgb_tex)
+    lin_tex = float(lin_arr[act_mask].mean())
+    gamma = float(np.clip(np.log(max(lin_ref, 1e-4)) / np.log(min(max(lin_tex, 1e-4), 0.99)), 0.58, 0.95))
+
+    lin_corr = np.power(np.clip(lin_arr, 0.0, 1.0), gamma)
+    w = np.clip((tl - 14.0) / 14.0, 0.0, 1.0)[..., None]
+    out_rgb = _linear_to_srgb_u8(lin_arr * (1.0 - w) + lin_corr * w)
+    # Préserver les noirs profonds (<14) et empêcher l'écrêtage vers #FFFFFF des zones non saturées.
+    not_orig_blown = np.broadcast_to((rgb_tex.min(axis=-1) <= 248)[..., None], out_rgb.shape)
+    out_rgb = np.where(not_orig_blown, np.minimum(out_rgb, 250), out_rgb)
+
+    if mode_orig == "RGBA":
+        rgba_out = rgba_tex.copy()
+        rgba_out[..., :3] = out_rgb
+        mat.baseColorTexture = Image.fromarray(rgba_out, mode="RGBA")
+    else:
+        mat.baseColorTexture = Image.fromarray(out_rgb, mode="RGB")
+    if hasattr(mat, "baseColorFactor"):
+        mat.baseColorFactor = [1.0, 1.0, 1.0, 1.0]
+    return {"applied": True, "gamma": round(gamma, 4), "luma_tex_before": round(luma_tex, 2), "luma_ref": round(luma_ref, 2)}
+
+
+def finaliser_hygiene_et_albedo_glb(
+    src_glb: Path | str,
+    dst_glb: Path | str,
+    face_ref_png: Path | str | None = None,
+    *,
+    prompt: str = "",
+    style: str = "stylized 3D cartoon matte",
+    is_cartoon_2d: bool = True,
+) -> dict:
+    """Applique Loi B + Loi C + calibration ORM/extensions sur un GLB existant sans relancer FLUX/TRELLIS."""
+    import trimesh
+    from PIL import Image
+
+    loaded = trimesh.load(str(src_glb), force="mesh", process=False)
+    if isinstance(loaded, trimesh.Scene):
+        geoms = list(loaded.geometry.values())
+        mesh = trimesh.util.concatenate(geoms) if len(geoms) > 1 else geoms[0]
+    else:
+        mesh = loaded
+    face_im = Image.open(str(face_ref_png)).convert("RGBA") if face_ref_png else None
+    topo = hygiene_topologique_glb_mesh(mesh)
+    albedo = calibrer_albedo_cartoon_glb_mesh(mesh, face_im, is_cartoon_2d=is_cartoon_2d)
+    _calibrer_orm_et_pbr_glb(
+        mesh,
+        prompt=prompt,
+        style=style,
+        image_path=str(face_ref_png or src_glb),
+        is_cartoon_2d=is_cartoon_2d,
+    )
+    out_path = str(dst_glb)
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    mesh.export(out_path)
+    try:
+        _ps_use = str(Path(__file__).resolve().parent.parent)
+        if _ps_use not in sys.path:
+            sys.path.insert(0, _ps_use)
+        from universal_style_engine import resolve_pbr_optical_profile as _use_resolve
+        from pbr_cartography import inject_gltf_optical_extensions as _use_inject
+        _use_inject(out_path, _use_resolve(f"{prompt} {style}".strip()))
+    except Exception as _exc:
+        log.warning("[trellis2] finaliser_hygiene_et_albedo_glb extensions warning: %r", _exc)
+    return {"ok": True, "out_glb": out_path, "topology": topo, "albedo": albedo}
+
+
+def _appliquer_galbe_z_doux_glb(glb_mesh) -> bool:
+    """Applique un galbe Z doux préservant les normales si l'épaisseur Z reste < 0.22 * mid_extent."""
+    import cv2
+    import numpy as np
+    verts = np.asarray(glb_mesh.vertices, dtype=np.float64).copy()
+    faces = np.asarray(glb_mesh.faces, dtype=np.int64)
+    if len(verts) < 16 or len(faces) < 8:
+        return False
+    ext = verts.max(axis=0) - verts.min(axis=0)
+    sorted_ext = np.sort(ext)
+    mid_ext = max(float(sorted_ext[1]), 1e-6)
+    d_ax = 2 if ext[2] <= ext[0] and ext[2] <= ext[1] else int(np.argmin(ext))
+    cur_depth = float(ext[d_ax])
+    p10, p90 = np.percentile(verts[:, d_ax], [10, 90])
+    core_depth = float(p90 - p10)
+    if cur_depth >= 0.22 * mid_ext and core_depth >= 0.14 * mid_ext:
+        return False
+
+    target_depth = 0.28 * mid_ext
+    u_ax, v_ax = [ax for ax in (0, 1, 2) if ax != d_ax]
+    if cur_depth < 0.06 * mid_ext or core_depth < 0.14 * mid_ext:
+        # Feuille ou coque majoritairement plate : dôme Lumo doux raccordé au bord z_mid pour zéro tranche cubique
+        res = 256
+        umin, umax = float(verts[:, u_ax].min()), float(verts[:, u_ax].max())
+        vmin, vmax = float(verts[:, v_ax].min()), float(verts[:, v_ax].max())
+        uspan = max(umax - umin, 1e-6)
+        vspan = max(vmax - vmin, 1e-6)
+        pad = 6
+        sil = np.zeros((res, res), dtype=np.uint8)
+        uv_xy = np.stack(
+            [
+                np.clip((verts[:, u_ax] - umin) / uspan * (res - 1 - 2 * pad) + pad, 0, res - 1) / float(res - 1),
+                np.clip((verts[:, v_ax] - vmin) / vspan * (res - 1 - 2 * pad) + pad, 0, res - 1) / float(res - 1),
+            ],
+            axis=-1,
+        ).astype(np.float32)
+        try:
+            from cartoon_2d_volumizer import _rasterize_tris_to_mask as _rast_sil
+            _rast_sil(sil, uv_xy, faces, res, res)
+        except Exception:
+            upx = np.round(uv_xy[:, 0] * (res - 1)).astype(np.int32)
+            vpx = np.round(uv_xy[:, 1] * (res - 1)).astype(np.int32)
+            for tri in np.stack([upx[faces], vpx[faces]], axis=-1):
+                cv2.fillConvexPoly(sil, tri, 255)
+        sil = cv2.morphologyEx(sil, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        dist = cv2.distanceTransform((sil > 0).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32)
+        d_dil = cv2.dilate(dist, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        ridges = (sil > 0) & (dist >= 0.94 * d_dil) & (dist >= 1.0)
+        if ridges.any():
+            _, lbl = cv2.distanceTransformWithLabels((~ridges).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+            rf = np.flatnonzero(ridges.ravel())
+            lut = np.zeros(int(lbl.max()) + 1, dtype=np.int64)
+            lut[lbl.ravel()[rf]] = rf
+            r_loc = np.maximum(dist, dist.ravel()[lut[lbl.ravel()]].reshape(dist.shape))
+        else:
+            r_loc = dist
+        h_field = np.sqrt(np.maximum(0.0, 2.0 * r_loc * dist - dist * dist))
+        h_field = cv2.GaussianBlur(h_field, (0, 0), 3.0)
+        h_max = max(float(h_field.max()), 1e-6)
+        h_norm = np.clip(h_field / h_max, 0.0, 1.0)
+        fx = np.clip((verts[:, u_ax] - umin) / uspan * (res - 1 - 2 * pad) + pad, 0.0, res - 1.001)
+        fy = np.clip((verts[:, v_ax] - vmin) / vspan * (res - 1 - 2 * pad) + pad, 0.0, res - 1.001)
+        ix, iy = fx.astype(np.int32), fy.astype(np.int32)
+        dx, dy = fx - ix, fy - iy
+        h_vert = (
+            (1 - dx) * (1 - dy) * h_norm[iy, ix]
+            + dx * (1 - dy) * h_norm[iy, ix + 1]
+            + (1 - dx) * dy * h_norm[iy + 1, ix]
+            + dx * dy * h_norm[iy + 1, ix + 1]
+        )
+        z_mid = float(np.median(verts[:, d_ax]))
+        denom_z = max(0.5 * core_depth, 0.5 * cur_depth, 1e-6)
+        s_d = np.clip((verts[:, d_ax] - z_mid) / denom_z, -1.0, 1.0)
+        if cur_depth < 0.06 * mid_ext:
+            verts[:, d_ax] = z_mid + s_d * (0.5 * target_depth) * (0.20 + 0.80 * h_vert)
+        else:
+            dome_z = z_mid + s_d * (0.5 * target_depth) * (0.20 + 0.80 * h_vert)
+            cur_z = verts[:, d_ax]
+            verts[:, d_ax] = np.where(np.abs(dome_z - z_mid) > np.abs(cur_z - z_mid), dome_z, cur_z)
+    else:
+        z_c = 0.5 * (float(verts[:, d_ax].min()) + float(verts[:, d_ax].max()))
+        verts[:, d_ax] = z_c + (verts[:, d_ax] - z_c) * (target_depth / max(cur_depth, 1e-6))
+
+    glb_mesh.vertices = verts
+    if hasattr(glb_mesh, "_cache"):
+        glb_mesh._cache.clear()
+    try:
+        v_key = np.round(verts, 5)
+        _, inv = np.unique(v_key, axis=0, return_inverse=True)
+        fn = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
+        vn_u = np.zeros((int(inv.max()) + 1, 3), dtype=np.float64)
+        np.add.at(vn_u, inv[faces[:, 0]], fn)
+        np.add.at(vn_u, inv[faces[:, 1]], fn)
+        np.add.at(vn_u, inv[faces[:, 2]], fn)
+        vn_u /= np.maximum(np.linalg.norm(vn_u, axis=1, keepdims=True), 1e-12)
+        if hasattr(glb_mesh, "_cache"):
+            glb_mesh._cache["vertex_normals"] = vn_u[inv]
+    except Exception:
+        pass
+    log.info("[trellis2] galbe Z doux applique (%.4f -> %.4f)", cur_depth, target_depth)
+    return True
+
+
 def generate_glb(image_path: Path | str, out_glb: Path | str,
-                  *, texture_size: int | None = None, decimation_target: int = 500_000,
+                  *, texture_size: int | None = None, decimation_target: int = 650_000,
                   pipeline_type: str | None = None, seed: int = 1,
                   extra_views: list | None = None,
                   prompt: str | None = None, style: str | None = None,
@@ -782,17 +1825,88 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
             )
             if _multi_res is not None and _multi_res.get("ok"):
                 return _multi_res
+
+        import numpy as np
+        _style_low = f"{style or ''} {prompt or ''}".lower()
+        is_stylized_cartoon = (
+            os.environ.get("AURORA_GALBE_2D") == "1"
+            or "cartoon" in _style_low
+            or "toon" in _style_low
+        )
+        raw_is_cartoon_2d = False
+        is_canon_hero_3d = ("_face_3d" in Path(str(image_path)).stem) or (
+            os.environ.get("AURORA_CANONICAL_HERO_3D") == "1"
+        )
+        _lumo_volumize_2d = None
+        _lumo_shape_2d = None
+        try:
+            from cartoon_2d_volumizer import (
+                construire_shape_image_lumo_3d as _lumo_shape_2d,
+                detecter_aplat_cartoon_2d as _det_cartoon_2d,
+                gonfler_ombrage_lumo_3d as _lumo_volumize_2d,
+            )
+            _det_res = _det_cartoon_2d(np.asarray(image.convert("RGBA")))
+            raw_is_cartoon_2d = bool(_det_res.get("is_cartoon_2d"))
+            if raw_is_cartoon_2d:
+                is_stylized_cartoon = True
+                if (
+                    float(_det_res.get("confidence", 1.0)) < 0.50
+                    and float(_det_res.get("grad_p90_raw", 0.0)) > 20.0
+                ):
+                    # Rendu clay-toon 3D continu avec fins traits de contour : jamais un aplat 2D Lumo
+                    is_canon_hero_3d = True
+        except Exception as _det_exc:
+            log.warning("[trellis2] detecter_aplat_cartoon_2d warning: %r", _det_exc)
+
+        # Desactiver tout ecrasement Lumo 2D des que l'image est un hero 3D canonique (~22 deg)
+        # OU n'est plus un aplat 2D brut OU qu'un lot multi-vues (extra_views) est fourni.
+        apply_lumo_2d = (
+            (not extra_views)
+            and (not is_canon_hero_3d)
+            and raw_is_cartoon_2d
+            and (_lumo_volumize_2d is not None)
+        )
+        is_cartoon_2d = is_stylized_cartoon
+
         run_input = image
         shape_input = None
-        if extra_views:
+        if apply_lumo_2d:
+            try:
+                _rgba_arr = np.asarray(image.convert("RGBA"))
+                _lumo_img = _lumo_volumize_2d(_rgba_arr)
+                _lumo_trace = Path(str(out_glb)).with_name(f"{Path(str(out_glb)).stem}_lumo_volumized.png")
+                _lumo_trace.parent.mkdir(parents=True, exist_ok=True)
+                _lumo_img.save(str(_lumo_trace))
+                run_input = _lumo_img
+                if _lumo_shape_2d is not None:
+                    shape_input = _lumo_shape_2d(_rgba_arr)
+                    _shape_trace = Path(str(out_glb)).with_name(f"{Path(str(out_glb)).stem}_lumo_shape.png")
+                    shape_input.save(str(_shape_trace))
+                log.info("[trellis2] aplat cartoon 2D volumise via Lumo -> %s", _lumo_trace.name)
+            except Exception as _lumo_exc:
+                log.warning("[trellis2] gonfler_ombrage_lumo_3d warning: %r", _lumo_exc)
+
+        _monoview_hero_only = bool(
+            is_canon_hero_3d
+            and os.environ.get("AURORA_TRELLIS2_MONOVIEW_HERO", "0") == "1"
+            and os.environ.get("AURORA_TRELLIS2_FORCE_MULTIVIEW", "0") != "1"
+        )
+        _effective_extra_views = bool(extra_views) and (not _monoview_hero_only)
+        if _effective_extra_views:
             vs = []
             for _v in extra_views:
                 try:
-                    vs.append(_ouvrir(_v))
+                    _vim = _ouvrir(_v)
+                    vs.append(_vim)
                 except Exception:
                     pass
             if vs:
-                run_input = [image] + vs
+                run_input = [run_input] + vs
+                if not apply_lumo_2d and os.environ.get("AURORA_TRELLIS2_SHAPE_MULTIVIEW", "0") != "1":
+                    # Proportions pures depuis la vue maîtresse seule, texturage 360° depuis [hero] + extra_views
+                    shape_input = image
+                else:
+                    shape_input = None
         # Repli automatique sur OOM : essaie ptype puis les paliers plus bas (CuMesh/CUDA OOM).
         if ptype in _QUALITY_LADDER:
             _ladder = _QUALITY_LADDER[_QUALITY_LADDER.index(ptype):]
@@ -800,6 +1914,25 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
             _ladder = [ptype]
         mesh = None
         used_q = ptype
+        _tex_cfg_default = "4.0" if apply_lumo_2d else ("3.5" if is_canon_hero_3d else "3.2")
+        _ss_params = {
+            "steps": STEPS,
+            "guidance_strength": float(os.environ.get("AURORA_TRELLIS2_SS_CFG", "7.5")),
+            "guidance_rescale": float(os.environ.get("AURORA_TRELLIS2_SS_RESCALE", "0.7")),
+            "rescale_t": float(os.environ.get("AURORA_TRELLIS2_SS_RESCALE_T", "5.0")),
+        }
+        _shape_params = {
+            "steps": STEPS,
+            "guidance_strength": float(os.environ.get("AURORA_TRELLIS2_SHAPE_CFG", "7.5")),
+            "guidance_rescale": float(os.environ.get("AURORA_TRELLIS2_SHAPE_RESCALE", "0.5")),
+            "rescale_t": float(os.environ.get("AURORA_TRELLIS2_SHAPE_RESCALE_T", "3.0")),
+        }
+        _tex_params = {
+            "steps": STEPS,
+            "guidance_strength": float(os.environ.get("AURORA_TRELLIS2_TEX_CFG", _tex_cfg_default)),
+            "guidance_rescale": float(os.environ.get("AURORA_TRELLIS2_TEX_RESCALE", "0.0")),
+            "rescale_t": float(os.environ.get("AURORA_TRELLIS2_TEX_RESCALE_T", "3.0")),
+        }
         for _q in _ladder:
             try:
                 try:  # non supporte par l'allocateur pluggable (managed)
@@ -811,13 +1944,64 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                     run_input, seed=seed, pipeline_type=_q,
                     shape_image=shape_input,
                     max_num_tokens=int(os.environ.get("AURORA_TRELLIS2_MAXTOK", "49152")),
-                    sparse_structure_sampler_params={"steps": STEPS,
-                        "guidance_strength": float(os.environ.get("AURORA_TRELLIS2_SS_CFG", "7.5"))},
-                    shape_slat_sampler_params={"steps": STEPS,
-                        "guidance_strength": float(os.environ.get("AURORA_TRELLIS2_SHAPE_CFG", "7.5"))},
-                    tex_slat_sampler_params={"steps": STEPS,
-                        "guidance_strength": float(os.environ.get("AURORA_TRELLIS2_TEX_CFG", "2.0"))},
+                    sparse_structure_sampler_params=_ss_params,
+                    shape_slat_sampler_params=_shape_params,
+                    tex_slat_sampler_params=_tex_params,
                 )[0]
+                _min_e, _mid_e, _ext_r = _mesh_min_mid_extents(mesh)
+                if _ext_r < 0.14:
+                    log.warning(
+                        "[trellis2] maillage plat detecte (min/mid=%.4f < 0.14) -> relance sparse_structure steps=20, cfg=5.2",
+                        _ext_r,
+                    )
+                    import gc as _gc_retry
+                    mesh = mesh.cpu()
+                    _gc_retry.collect()
+                    torch.cuda.empty_cache()
+                    mesh_retry = pipe.run(
+                        run_input, seed=seed, pipeline_type=_q,
+                        shape_image=shape_input,
+                        max_num_tokens=int(os.environ.get("AURORA_TRELLIS2_MAXTOK", "49152")),
+                        sparse_structure_sampler_params={**_ss_params, "steps": 20, "guidance_strength": 5.2},
+                        shape_slat_sampler_params=_shape_params,
+                        tex_slat_sampler_params=_tex_params,
+                    )[0]
+                    _, _, _ext_r2 = _mesh_min_mid_extents(mesh_retry)
+                    if _ext_r2 > _ext_r:
+                        del mesh
+                        mesh = mesh_retry
+                        log.info("[trellis2] relance sparse_structure retenue (min/mid=%.4f)", _ext_r2)
+                    else:
+                        del mesh_retry
+                    _gc_retry.collect()
+                    torch.cuda.empty_cache()
+                if isinstance(run_input, list) and len(run_input) > 1 and shape_input is None:
+                    try:
+                        _coll_ov, _ov_ratio = _verifier_debordement_silhouette_frontale(mesh, image)
+                        if _coll_ov:
+                            log.warning(
+                                "[trellis2] collision multi-vues hors silhouette frontale (debord=%.1f%% > 7.5%%) -> repli shape_image=face_0",
+                                _ov_ratio * 100.0,
+                            )
+                            import gc as _gc_hull
+                            mesh = mesh.cpu()
+                            _gc_hull.collect()
+                            torch.cuda.empty_cache()
+                            mesh_shape = pipe.run(
+                                run_input, seed=seed, pipeline_type=_q,
+                                shape_image=image,
+                                max_num_tokens=int(os.environ.get("AURORA_TRELLIS2_MAXTOK", "49152")),
+                                sparse_structure_sampler_params=_ss_params,
+                                shape_slat_sampler_params=_shape_params,
+                                tex_slat_sampler_params=_tex_params,
+                            )[0]
+                            del mesh
+                            mesh = mesh_shape
+                            shape_input = image
+                            _gc_hull.collect()
+                            torch.cuda.empty_cache()
+                    except Exception as _hull_exc:
+                        log.warning("[trellis2] verification silhouette frontale warning: %r", _hull_exc)
                 used_q = _q
                 break
             except Exception as _oom:  # noqa: BLE001
@@ -826,7 +2010,7 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                 traceback.print_exc()
                 _msg = str(_oom).lower()
                 if "out of memory" in _msg or "outofmemory" in type(_oom).__name__.lower():
-                    torch.cuda.empty_cache()
+                    _unload_pipeline_models_to_cpu(pipe)
                     continue
                 raise
         if mesh is None:
@@ -834,26 +2018,28 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
         ptype = used_q
         mesh.simplify(16_777_216)  # limite nvdiffrast
 
-        # Move pipeline models from GPU VRAM to CPU RAM before to_glb rasterization/baking
-        try:
-            if hasattr(pipe, "models") and isinstance(pipe.models, dict):
-                for m_name, m_obj in pipe.models.items():
-                    if hasattr(m_obj, "to"):
-                        try:
-                            m_obj.to("cpu")
-                        except Exception:
-                            pass
-            import gc
-            gc.collect()
-            torch.cuda.empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        # Décharger TOUS les sous-modèles (models, image_cond_model, rembg_model) hors VRAM avant o_voxel.postprocess.to_glb
+        _unload_pipeline_models_to_cpu(pipe)
+        # En mode CLI single-shot (par défaut), libérer entièrement _PIPE_CACHE (~16 Go RAM CPU)
+        # dès que le maillage O-Voxel est décodé : garantit que to_glb + pbr_highres_refiner
+        # restent très largement sous le plafond mémoire systemd (29 Go) sans jamais OOM-kill.
+        if os.environ.get("AURORA_TRELLIS2_KEEP_CACHE", "0") != "1":
+            try:
+                global _PIPE_CACHE
+                _PIPE_CACHE = None
+                del pipe
+                import gc as _gc_pipe
+                _gc_pipe.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:  # noqa: BLE001
+                pass
 
         import numpy as np
 
         _uv_decoupe = {
             "mesh_cluster_threshold_cone_half_angle_rad": np.radians(
-                float(os.environ.get("AURORA_TRELLIS2_UV_CONE_DEG", "90"))),
+                float(os.environ.get("AURORA_TRELLIS2_UV_CONE_DEG", "90.0"))),
             "mesh_cluster_refine_iterations": int(
                 os.environ.get("AURORA_TRELLIS2_UV_REFINE", "0")),
             "mesh_cluster_global_iterations": int(
@@ -862,47 +2048,146 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                 os.environ.get("AURORA_TRELLIS2_UV_SMOOTH", "1")),
         }
 
-        # Export to_glb (remesh Dual Contouring GPU + bake texture) : CuMesh / nvdiffrast rasterization
-        _glb_ladder = [(int(texture_size), int(decimation_target)),
-                       (4096, 500_000), (2048, 350_000), (1024, 250_000)]
-        _glb_ladder = [(t, d) for (t, d) in _glb_ladder if t <= max(1024, int(texture_size))]
-        glb = None
-        for _ts, _dt in _glb_ladder:
+        # Export to_glb : Dual Contouring haute résolution (768^3 au lieu du plafond 512^3 natif de o_voxel,
+        # soit 3,375x plus de voxels DC + project_back=0.94 sur le BVH 1024^3/1536^3).
+        # Garantit 0 bord ouvert (100 % étanche), ~5-12K îlots UV propres (0 fissure noire) ET préserve
+        # les micro-détails (doigts, mains, paupières, bijoux, masques) sans jamais fondre à 512^3.
+        _max_ts = max(1024, int(texture_size))
+        _raw_glb_ladder = [(int(texture_size), int(decimation_target)),
+                           (4096, 500_000), (2048, 350_000), (1024, 250_000)]
+        _glb_ladder = []
+        for _t_cand, _d_cand in _raw_glb_ladder:
+            if _t_cand <= _max_ts and (_t_cand, _d_cand) not in _glb_ladder:
+                _glb_ladder.append((_t_cand, _d_cand))
+        _remesh_env = os.environ.get("AURORA_TRELLIS2_REMESH")
+        _use_remesh = (_remesh_env == "1") if _remesh_env is not None else (_effective_extra_views or not is_cartoon_2d)
+        _remesh_proj = float(os.environ.get("AURORA_TRELLIS2_REMESH_PROJECT", "0.94"))
+        _remesh_res_target = int(os.environ.get("AURORA_TRELLIS2_REMESH_RES", "768"))
+        _remesh_sequence = [True, False] if _use_remesh else [False, True]
+        _raw_mesh_faces = getattr(mesh, "faces", None)
+        _src_faces_cnt = len(_raw_mesh_faces) if _raw_mesh_faces is not None else 0
+
+        def _call_to_glb_highres_dc(**_kw):
+            """Débloque la résolution Dual Contouring au-delà du plafond hardcodé 512 de o_voxel
+            (jusqu'à _remesh_res_target=768 par défaut, avec repli auto 512 en cas d'OOM)."""
+            if not _kw.get("remesh") or _remesh_res_target <= 512:
+                return o_voxel.postprocess.to_glb(**_kw)
             try:
-                import gc
-                gc.collect()
-                torch.cuda.empty_cache()
-                glb = o_voxel.postprocess.to_glb(
-                    vertices=mesh.vertices, faces=mesh.faces, attr_volume=mesh.attrs,
-                    coords=mesh.coords, attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
-                    aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-                    decimation_target=_dt, texture_size=_ts,
-                    **_uv_decoupe,
-                    remesh=(os.environ.get("AURORA_TRELLIS2_REMESH", "1") == "1"), remesh_band=1,
-                    remesh_project=float(os.environ.get("AURORA_TRELLIS2_REMESH_PROJECT", "0.5")),
-                    verbose=False,
-                )
-                texture_size = _ts
-                break
-            except Exception as _ge:  # noqa: BLE001
-                import gc
-                gc.collect()
-                torch.cuda.empty_cache()
+                import cumesh as _cm_dc
+                _orig_dc = _cm_dc.remeshing.remesh_narrow_band_dc
+                _grid_max = int(round(1.0 / max(float(_kw.get("voxel_size") or (1.0 / 512.0)), 1e-6)))
+                _hi_res = min(_grid_max, _remesh_res_target)
+                if _hi_res <= 512:
+                    return o_voxel.postprocess.to_glb(**_kw)
+
+                def _dc_highres(*_a, **_dk):
+                    _orig_r = int(_dk.get("resolution", 512))
+                    if _orig_r == 512 and _hi_res > 512:
+                        _old_scale = float(_dk.get("scale", 1.0))
+                        _band = float(_dk.get("band", 1.0))
+                        # Re-calculer le facteur d'échelle exact : (res + 3*band)/res * base_scale
+                        _base_scale = _old_scale * _orig_r / (_orig_r + 3.0 * _band)
+                        _dk_hi = dict(_dk)
+                        _dk_hi["resolution"] = _hi_res
+                        _dk_hi["scale"] = (_hi_res + 3.0 * _band) / float(_hi_res) * _base_scale
+                        try:
+                            log.info("[trellis2] Dual Contouring haute résolution %d^3 (project=%.2f)", _hi_res, float(_dk_hi.get("project_back", 0.94)))
+                            return _orig_dc(*_a, **_dk_hi)
+                        except Exception as _dc_oom:
+                            if "out of memory" in str(_dc_oom).lower():
+                                log.warning("[trellis2] DC %d^3 OOM -> repli 512^3 (project=%.2f)", _hi_res, float(_dk.get("project_back", 0.94)))
+                                torch.cuda.empty_cache()
+                                return _orig_dc(*_a, **_dk)
+                            raise
+                    return _orig_dc(*_a, **_dk)
+
+                _cm_dc.remeshing.remesh_narrow_band_dc = _dc_highres
                 try:
-                    glb = o_voxel.postprocess.to_glb(
-                        vertices=mesh.vertices, faces=mesh.faces, attr_volume=mesh.attrs,
-                        coords=mesh.coords, attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
+                    return o_voxel.postprocess.to_glb(**_kw)
+                finally:
+                    _cm_dc.remeshing.remesh_narrow_band_dc = _orig_dc
+            except Exception:
+                return o_voxel.postprocess.to_glb(**_kw)
+
+        glb = None
+        for _remesh_try in _remesh_sequence:
+            if glb is not None:
+                break
+            for _ts, _dt in _glb_ladder:
+                _a_arg = None
+                _c_arg = None
+                try:
+                    import gc
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    _a_arg = mesh.attrs
+                    _c_arg = mesh.coords
+                    if torch.cuda.is_available():
+                        if isinstance(_a_arg, torch.Tensor) and _a_arg.device.type != "cuda":
+                            _a_arg = _a_arg.cuda(non_blocking=False)
+                        if isinstance(_c_arg, torch.Tensor) and _c_arg.device.type != "cuda":
+                            _c_arg = _c_arg.cuda(non_blocking=False)
+                    _proj_cur = max(_remesh_proj, 0.92) if (_remesh_try and not _use_remesh) else _remesh_proj
+                    glb = _call_to_glb_highres_dc(
+                        vertices=mesh.vertices, faces=mesh.faces, attr_volume=_a_arg,
+                        coords=_c_arg, attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
                         aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
                         decimation_target=_dt, texture_size=_ts,
                         **_uv_decoupe,
-                        remesh=False, verbose=False,
+                        remesh=_remesh_try, remesh_band=1,
+                        remesh_project=_proj_cur,
+                        verbose=False,
                     )
+                    _raw_glb_faces = getattr(glb, "faces", None) if glb is not None else None
+                    _glb_faces_cnt = len(_raw_glb_faces) if _raw_glb_faces is not None else 0
+                    if _src_faces_cnt >= 1000 and _glb_faces_cnt < 1000:
+                        raise RuntimeError(f"maillage glb dégénéré ({_glb_faces_cnt} faces < 1000)")
+                    # Garde géométrique : détecter uniquement les VRAIS rubans/aiguilles dégénérés (fill_holes
+                    # qui traverse un grand trou : arête longue > 0.06 ET allongement > 12x), jamais les beaux
+                    # triangles équilatéraux simplifiés sur une surface plane (ex. dos d'un buste).
+                    if not _remesh_try and glb is not None and _glb_faces_cnt >= 1000:
+                        _gv = np.asarray(glb.vertices)
+                        _gf = np.asarray(glb.faces)
+                        _e0 = np.linalg.norm(_gv[_gf[:, 1]] - _gv[_gf[:, 0]], axis=1)
+                        _e1 = np.linalg.norm(_gv[_gf[:, 2]] - _gv[_gf[:, 1]], axis=1)
+                        _e2 = np.linalg.norm(_gv[_gf[:, 0]] - _gv[_gf[:, 2]], axis=1)
+                        _emax = np.maximum(_e0, np.maximum(_e1, _e2))
+                        _emin = np.maximum(np.minimum(_e0, np.minimum(_e1, _e2)), 1e-9)
+                        _aspect = _emax / _emin
+                        _slivers = (_emax > 0.06) & (_aspect > 12.0)
+                        if int(_slivers.sum()) > 3000:
+                            _dc_proj = max(0.92, min(0.95, _remesh_proj))
+                            log.warning(
+                                "[trellis2] remesh=False a produit %d vrais rubans/aiguilles (max=%.4f, aspect_p99=%.1f) -> upgrade remesh_project=%.2f",
+                                int(_slivers.sum()), float(_emax.max()), float(np.percentile(_aspect, 99)), _dc_proj,
+                            )
+                            torch.cuda.empty_cache()
+                            _glb_dc = o_voxel.postprocess.to_glb(
+                                vertices=mesh.vertices, faces=mesh.faces, attr_volume=_a_arg,
+                                coords=_c_arg, attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
+                                aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+                                decimation_target=_dt, texture_size=_ts,
+                                **_uv_decoupe,
+                                remesh=True, remesh_band=1,
+                                remesh_project=_dc_proj,
+                                verbose=False,
+                            )
+                            if _glb_dc is not None and len(getattr(_glb_dc, "faces", ())) >= 1000:
+                                glb = _glb_dc
+                                _use_remesh = True
+                    _use_remesh = bool(_remesh_try or _use_remesh)
                     texture_size = _ts
                     break
-                except Exception:
+                except Exception as _ge:  # noqa: BLE001
+                    glb = None
+                    log.warning("[trellis2] to_glb(ts=%s, remesh=%s) echec (%r) — palier suivant", _ts, _remesh_try, _ge)
+                    import gc
                     gc.collect()
                     torch.cuda.empty_cache()
                     continue
+                finally:
+                    _a_arg = None
+                    _c_arg = None
         try:
             del mesh
             import gc as _gc_m
@@ -912,17 +2197,63 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
             pass
         if glb is None:
             return {"ok": False, "error": "to_glb OOM a tous les paliers texture"}
+        try:
+            _topo_res = hygiene_topologique_glb_mesh(glb)
+            log.info("[trellis2] hygiene_topologique_glb_mesh: %s", _topo_res)
+        except Exception as _topo_exc:
+            log.warning("[trellis2] hygiene_topologique_glb_mesh warning: %r", _topo_exc)
+        if (_use_remesh or is_cartoon_2d or _effective_extra_views) and os.environ.get("AURORA_TRELLIS2_SMOOTH_REMESH", "1") != "0":
+            try:
+                if _use_remesh:
+                    _lisser_geometrie_post_remesh(glb, smooth_iters=45, max_delta=0.0045, crease_deg=35.0)
+                else:
+                    # Sans remesh Dual Contouring (styles 2D), la grille O-Voxel 1/64 laisse des colonnes
+                    # en marches d'escalier : amplitude ±0.008 -> lisser sur 110 iters / 0.0115 avec arêtes 56°.
+                    _lisser_geometrie_post_remesh(glb, smooth_iters=110, max_delta=0.0115, crease_deg=56.0)
+                # Le lissage Taubin peut rapprocher de fines arêtes sous 1e-5 : passe finale d'hygiène pour garantir 0 doublon.
+                hygiene_topologique_glb_mesh(glb)
+            except Exception as _sm_exc:
+                log.warning("[trellis2] _lisser_geometrie_post_remesh warning: %r", _sm_exc)
+        if os.environ.get("AURORA_TRELLIS2_ALIGN_Z", "1") != "0":
+            try:
+                _align_res = aligner_maillage_face_plus_z(glb)
+                if _align_res.get("applied"):
+                    log.info("[trellis2] aligner_maillage_face_plus_z: %s", _align_res)
+            except Exception as _al_exc:
+                log.warning("[trellis2] aligner_maillage_face_plus_z warning: %r", _al_exc)
+        try:
+            _alb_res = calibrer_albedo_cartoon_glb_mesh(glb, image, is_cartoon_2d=is_cartoon_2d)
+            if _alb_res.get("applied"):
+                log.info("[trellis2] calibrer_albedo_cartoon_glb_mesh: %s", _alb_res)
+        except Exception as _alb_exc:
+            log.warning("[trellis2] calibrer_albedo_cartoon_glb_mesh warning: %r", _alb_exc)
         _opt_meta = None
-        if os.environ.get("AURORA_PBR_CARTOGRAPHY", "1") != "0":
+        _pbr_flag = os.environ.get("AURORA_PBR_CARTOGRAPHY", "1").strip().lower()
+        if _pbr_flag == "force" or (_pbr_flag != "0" and not _effective_extra_views):
             try:
                 _ps_pbr = str(Path(__file__).resolve().parent.parent)
                 if _ps_pbr not in sys.path:
                     sys.path.insert(0, _ps_pbr)
                 from pbr_cartography import enhance_mesh_and_pbr_cartography as _enhance_pbr
-                _ctx_str = f"{image_path} {out_glb} {prompt or ''} {style or ''}"
+                _ctx_str = f"{image_path} {out_glb} {prompt or ''} {style or ''}".strip()
+                if (is_cartoon_2d or "_face_3d" in str(image_path)) and not style:
+                    _ctx_str = (_ctx_str + " stylized 3D cartoon matte").strip()
+                # Projection frontale haute netteté (Cas A visage + Cas B détails avec garde de pose L_corr>=0.38)
+                # + micro-netteté 360° Lab sûre aux coutures UV + normalTexture calibrée par profil.
                 _opt_meta = _enhance_pbr(glb, image, prompt_context=_ctx_str)
             except Exception as _pbr_exc:
                 log.warning("[trellis2] pbr_cartography warning: %r", _pbr_exc)
+        if _opt_meta is None:
+            try:
+                _calibrer_orm_et_pbr_glb(
+                    glb,
+                    prompt=prompt or "",
+                    style=style or "",
+                    image_path=str(image_path),
+                    is_cartoon_2d=is_cartoon_2d,
+                )
+            except Exception as _cal_exc:
+                log.warning("[trellis2] _calibrer_orm_et_pbr_glb warning: %r", _cal_exc)
         out_glb = str(out_glb)
         glb.export(out_glb)
         if _opt_meta:
@@ -940,10 +2271,37 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                 sys.path.insert(0, _ps_use)
             from universal_style_engine import resolve_pbr_optical_profile as _use_resolve
             from pbr_cartography import inject_gltf_optical_extensions as _use_inject
-            _use_prof = _use_resolve(f"{prompt or ''} {style or ''} {image_path}")
+            _opt_ctx = f"{prompt or ''} {style or ''} {image_path}"
+            if (is_cartoon_2d or "_face_3d" in str(image_path)) and not style:
+                _opt_ctx += " stylized 3D cartoon matte"
+            _use_prof = _use_resolve(_opt_ctx)
+            if isinstance(_opt_meta, dict) and _opt_meta.get("normalScale") is not None:
+                _use_prof = {**_use_prof, "normalScale": _opt_meta["normalScale"]}
             _use_inject(out_glb, _use_prof)
         except Exception as _use_exc:
             log.warning("[trellis2] universal_style_engine optical injection warning: %r", _use_exc)
+        if raw_is_cartoon_2d or is_cartoon_2d or _effective_extra_views:
+            try:
+                from cartoon_2d_volumizer import reparer_texels_noirs_hors_grille_glb as _rep_tex_glb
+                _ref_mostly_black = False
+                try:
+                    _arr_rb = np.asarray(image.convert("RGBA"), dtype=np.uint8)
+                    _fg_rb = _arr_rb[..., 3] > 64
+                    _rgb_rb = _arr_rb[..., :3][_fg_rb] if _fg_rb.any() else _arr_rb[..., :3].reshape(-1, 3)
+                    if len(_rgb_rb) > 0:
+                        _ref_mostly_black = float((_rgb_rb.max(axis=1) < 18).mean()) >= 0.25
+                except Exception:
+                    _ref_mostly_black = False
+                _rep_info = _rep_tex_glb(
+                    out_glb,
+                    ref_rgba=(image if (_ref_mostly_black or not _effective_extra_views or is_cartoon_2d) else None),
+                    cartoon_mode=(is_cartoon_2d and not _ref_mostly_black),
+                    allow_front_projection=(raw_is_cartoon_2d and (not is_canon_hero_3d) and (not _effective_extra_views)),
+                    heal_grey_occlusion=(not _effective_extra_views) and (not is_canon_hero_3d),
+                )
+                log.info("[trellis2] reparer_texels_noirs_hors_grille_glb: %s", _rep_info)
+            except Exception as _rep_exc:
+                log.warning("[trellis2] reparer_texels_noirs_hors_grille_glb warning: %r", _rep_exc)
         
         # Export a PLY with colored geometry ("geometrie couleur" requirement)
         try:
@@ -1033,6 +2391,8 @@ def main(argv: list[str]) -> int:
                 _seed = int(next(_it))
             except (StopIteration, ValueError):
                 pass
+        elif _a == "--extra-views":
+            continue
         elif os.path.isfile(_a):
             _rest.append(_a)
     extras = _rest

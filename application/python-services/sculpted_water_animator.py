@@ -176,55 +176,64 @@ rad = np.sqrt((co[:, 0] - cx) ** 2 + (co[:, 1] - cy) ** 2)
 
 if me.shape_keys is None:
     obj.shape_key_add(name="Basis", from_mix=False)
-K = 8
+K = 4
+noms_modes = ("Eau_00_sin1", "Eau_01_cos1", "Eau_02_sin2", "Eau_03_cos2")
 keys = []
 idx_water = np.where(water)[0]
+idx_flat = idx_water[flat[idx_water]]
+idx_steep = idx_water[steep[idx_water]]
+idx_mid = idx_water[~flat[idx_water] & ~steep[idx_water]]
+amp_flow_m = size * 0.002 * amp_scale
+amp_flow = size * 0.003 * amp_scale
+
+disps = [np.zeros((n_verts, 3), dtype=np.float64) for _ in range(K)]
+if len(idx_flat):
+    # 4 modes harmoniques en quadrature (<= 4 cibles max pour f3d 2.5.0) :
+    # w0*sin1 + w1*cos1 = sin(k*r - ph) (onde fondamentale qui avance),
+    # w2*sin2 + w3*cos2 = harmonique 2 (rides fines croisees).
+    rr = rad[idx_flat]
+    th_r1 = rr / lam * 2.0 * math.pi
+    th_x1 = co[idx_flat, 0] / (lam * 1.3) * 2.0 * math.pi
+    th_r2 = rr / (lam * 0.5) * 2.0 * math.pi
+    th_r3 = rr / (lam * 1.7) * 2.0 * math.pi
+    disps[0][idx_flat, 2] = amp_flat * (np.sin(th_r1) + 0.30 * np.sin(th_x1))
+    disps[1][idx_flat, 2] = amp_flat * (-np.cos(th_r1) - 0.30 * np.cos(th_x1))
+    disps[2][idx_flat, 2] = amp_flat * (0.45 * np.sin(th_r2) + 0.25 * np.sin(th_r3))
+    disps[3][idx_flat, 2] = amp_flat * (-0.45 * np.cos(th_r2) - 0.25 * np.cos(th_r3))
+if len(idx_mid):
+    # Transition bassin/cascade : ecoulement vertical descendant sin(kz + ph).
+    th_m = co[idx_mid, 2] / lam_z * 2.0 * math.pi
+    disps[0][idx_mid, 2] = -amp_flow_m * np.sin(th_m)
+    disps[1][idx_mid, 2] = -amp_flow_m * np.cos(th_m)
+if len(idx_steep):
+    # ECOULEMENT descendant COHERENT sur la 2e harmonique en quadrature : sin(kz + 2*ph).
+    th_s = co[idx_steep, 2] / (lam_z * 0.8) * 2.0 * math.pi
+    disps[2][idx_steep, 2] = -amp_flow * np.sin(th_s)
+    disps[3][idx_steep, 2] = -amp_flow * np.cos(th_s)
+
 for k in range(K):
-    ph = 2.0 * math.pi * k / K
-    sk = obj.shape_key_add(name="Eau_%02d" % k, from_mix=False)
-    disp = np.zeros((n_verts, 3), dtype=np.float64)
-    idx_flat = idx_water[flat[idx_water]]
-    idx_steep = idx_water[steep[idx_water]]
-    idx_mid = idx_water[~flat[idx_water] & ~steep[idx_water]]
-    if len(idx_flat):
-        # Vagues CONCENTRIQUES qui voyagent vers l'exterieur (le -ph fait avancer la
-        # crete quand la phase tourne) + 2e et 3e harmoniques croisees = surface d'eau
-        # riche et clairement en mouvement, + houle directionnelle lente pour l'ampleur.
-        rr = rad[idx_flat]
-        ripple = amp_flat * np.sin(rr / lam * 2.0 * math.pi - ph)
-        ripple += 0.45 * amp_flat * np.sin(rr / (lam * 0.5) * 2.0 * math.pi - ph * 2.0)
-        ripple += 0.25 * amp_flat * np.sin(rr / (lam * 1.7) * 2.0 * math.pi - ph * 0.5)
-        ripple += 0.30 * amp_flat * np.sin(co[idx_flat, 0] / (lam * 1.3) * 2.0 * math.pi - ph)
-        disp[idx_flat, 2] = ripple
-    if len(idx_mid):
-        # Transition bassin/cascade : ecoulement vertical doux (pas de par-normale).
-        amp_flow_m = size * 0.002 * amp_scale
-        ondm = np.sin(co[idx_mid, 2] / lam_z * 2.0 * math.pi + ph * 1.5)
-        disp[idx_mid, 2] = -amp_flow_m * (0.5 + 0.5 * ondm)
-    if len(idx_steep):
-        # ECOULEMENT descendant COHERENT : deplacement purement vertical (-Z), onde qui
-        # descend avec la hauteur -> les brins de cascade glissent tous ensemble vers le
-        # bas = flux, SANS composante par-normale qui dechire la dentelle. Amplitude
-        # moderee pour ne pas detacher les brins du rebord.
-        amp_flow = size * 0.003 * amp_scale
-        ondez = np.sin(co[idx_steep, 2] / (lam_z * 0.8) * 2.0 * math.pi + ph * 2.0)
-        disp[idx_steep, 2] = -amp_flow * (0.5 + 0.5 * ondez)
-    disp *= poids[:, None]
+    sk = obj.shape_key_add(name=noms_modes[k], from_mix=False)
+    sk.slider_min = -1.0
+    sk.slider_max = 1.0
+    disp = disps[k] * poids[:, None]
     new_co = (co + disp).reshape(-1)
     sk.data.foreach_set("co", new_co.astype(np.float32))
     keys.append(sk)
 
-frame_count = max(int(round(fps * loop_s / max(vitesse, 0.2))), K * 2)
+frame_count = max(int(round(fps * loop_s / max(vitesse, 0.2))) + 1, 25)
 sc = bpy.context.scene
-sc.frame_start = 1
-sc.frame_end = frame_count
-for k, sk in enumerate(keys):
-    for f in range(1, frame_count + 1):
-        t = (f - 1) / float(frame_count)
-        pos = (t * K) % K
-        d = min(abs(pos - k), K - abs(pos - k))
-        sk.value = max(0.0, 1.0 - d)
+sc.frame_start = 0
+sc.frame_end = frame_count - 1
+denom = float(max(frame_count - 1, 1))
+for f in range(frame_count):
+    t = f / denom
+    ph = 2.0 * math.pi * t
+    w_vals = (math.cos(ph), math.sin(ph), math.cos(2.0 * ph), math.sin(2.0 * ph))
+    for k, sk in enumerate(keys):
+        sk.value = w_vals[k] if f not in (0, frame_count - 1) else (1.0 if k in (0, 2) else 0.0)
         sk.keyframe_insert("value", frame=f)
+for k, sk in enumerate(keys):
+    sk.value = 1.0 if k in (0, 2) else 0.0
 
 # FLUX SHADER : on marque le materiau eau avec aurora_flow (extras glTF -> userData
 # three.js). Le viewer fait alors DEFILER la texture d'eau (masquee par la transmission)
@@ -248,7 +257,9 @@ def animate_sculpted_water(src, dst, fps=24, loop_s=3.0, timeout_s=1800, amp_sca
                            couleur_cible="bleu", vitesse=1.0):
     import shutil
     blender = _aurora_blender_exe()
-    with tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w", encoding="utf-8") as fp:
+    dst_parent = Path(dst).resolve().parent
+    dst_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w", encoding="utf-8", dir=dst_parent) as fp:
         fp.write(BLENDER_SCRIPT)
         script = fp.name
     try:

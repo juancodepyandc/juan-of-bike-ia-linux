@@ -469,9 +469,13 @@ function buildReferenceEditRules(editIntent: ParsedImageIntent | null | undefine
       'the replacement is fully integrated and the old element does not remain as a second version',
       'lighting, scale and material response match the reference scene',
     ],
+    replicate: [
+      'strict faithful reproduction: preserve 100% of the subject identity, facial proportions, markings, garments, pose, framing and original background exactly as shown in the reference',
+      'improve only optical sharpness, clean boundaries and texture clarity without altering content or inventing new scenery',
+    ],
     restyle: [
-      'change the visual medium while preserving the same composition and recognizable subject',
-      'style transformation is strong and intentional, not a weak filter',
+      'change the visual medium while preserving the same composition, facial proportions, distinctive markings and recognizable identity anchors of the reference',
+      'style transformation is strong and intentional, not a weak filter, while keeping the subject recognizable',
     ],
     background_change: [
       'foreground subject stays preserved while the environment changes',
@@ -728,6 +732,8 @@ export type FluxWorkflowOptions = {
   referenceImage?: {
     filename: string
     denoise?: number
+    naturalWidth?: number | null
+    naturalHeight?: number | null
   } | null
   referenceImage2?: {
     filename: string
@@ -735,6 +741,80 @@ export type FluxWorkflowOptions = {
   negativePrompt?: string
   editIntent?: ParsedImageIntent | null
   upscaleTargetMaxEdge?: number | null
+  /** True si l'appelant (ou le prompt) impose un format cible fixe différent du ratio naturel de la référence. */
+  lockOutputDimensions?: boolean
+}
+
+/**
+ * Calcule des dimensions FLUX multiples de 16 préservant le ratio d'aspect naturel
+ * d'une image de référence à < 1.5 % près, bornées dans [512, 1536] pour ~targetMegapixels.
+ */
+export function computeAspectPreservingFluxDims(
+  srcWidth: number,
+  srcHeight: number,
+  targetMegapixels = 1.048576,
+): { width: number; height: number } {
+  if (!Number.isFinite(srcWidth) || !Number.isFinite(srcHeight) || srcWidth <= 0 || srcHeight <= 0) {
+    return { width: 1024, height: 1024 }
+  }
+  const clampedMp = Math.max(0.262144, Math.min(2.359296, targetMegapixels))
+  const totalPixels = clampedMp * 1_000_000
+  const aspect = srcWidth / srcHeight
+  let rawW = Math.sqrt(totalPixels * aspect)
+  let rawH = Math.sqrt(totalPixels / aspect)
+
+  const maxEdge = Math.max(rawW, rawH)
+  if (maxEdge > 1536) {
+    const scale = 1536 / maxEdge
+    rawW *= scale
+    rawH *= scale
+  }
+  const minEdge = Math.min(rawW, rawH)
+  if (minEdge < 512) {
+    const scale = 512 / minEdge
+    rawW *= scale
+    rawH *= scale
+    const maxAfter = Math.max(rawW, rawH)
+    if (maxAfter > 1536) {
+      const cap = 1536 / maxAfter
+      rawW *= cap
+      rawH *= cap
+    }
+  }
+
+  const clamp16 = (v: number) => Math.max(512, Math.min(1536, Math.round(v / 16) * 16))
+  const baseW = clamp16(rawW)
+  const baseH = clamp16(rawH)
+  let bestW = baseW
+  let bestH = baseH
+  let bestScore = Number.POSITIVE_INFINITY
+  for (const dw of [-16, 0, 16]) {
+    for (const dh of [-16, 0, 16]) {
+      const cw = Math.max(512, Math.min(1536, baseW + dw))
+      const ch = Math.max(512, Math.min(1536, baseH + dh))
+      const ratioErr = Math.abs(cw / ch - aspect) / aspect
+      const areaErr = Math.abs(cw * ch - totalPixels) / totalPixels
+      const score = ratioErr * 10 + areaErr * 0.25
+      if (score < bestScore) {
+        bestScore = score
+        bestW = cw
+        bestH = ch
+      }
+    }
+  }
+  return { width: bestW, height: bestH }
+}
+
+/** Détecte si l'utilisateur demande explicitement un ratio cible différent dans son prompt. */
+export function detectPromptExplicitAspectDims(prompt: string): { width: number; height: number } | null {
+  const norm = prompt.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  if (/\b(?:21\s*[:/]\s*9|ultrawide|ultra[- ]?large)\b/.test(norm)) return { width: 1536, height: 640 }
+  if (/\b(?:16\s*[:/]\s*9|format\s+cinema|format\s+paysage\s+16\s*[:/]\s*9|en\s+16\s*[:/]\s*9)\b/.test(norm)) return { width: 1344, height: 768 }
+  if (/\b(?:9\s*[:/]\s*16|vertical\s+9\s*[:/]\s*16)\b/.test(norm)) return { width: 768, height: 1344 }
+  if (/\b(?:format\s+carre|en\s+carre|en\s+1\s*[:/]\s*1|ratio\s+1\s*[:/]\s*1)\b/.test(norm)) return { width: 1024, height: 1024 }
+  if (/\b(?:format\s+paysage|en\s+paysage|ratio\s+3\s*[:/]\s*2|en\s+3\s*[:/]\s*2)\b/.test(norm)) return { width: 1216, height: 832 }
+  if (/\b(?:format\s+portrait|en\s+portrait|ratio\s+2\s*[:/]\s*3|en\s+2\s*[:/]\s*3)\b/.test(norm)) return { width: 832, height: 1216 }
+  return null
 }
 
 /**
@@ -749,8 +829,8 @@ export type FluxWorkflowOptions = {
 export function createFluxWorkflow(options: FluxWorkflowOptions): Record<string, unknown> {
   const {
     prompt,
-    width,
-    height,
+    width: rawWidth,
+    height: rawHeight,
     steps,
     filenamePrefix,
     style = 'none',
@@ -760,6 +840,7 @@ export function createFluxWorkflow(options: FluxWorkflowOptions): Record<string,
     negativePrompt = '',
     editIntent = null,
     upscaleTargetMaxEdge = null,
+    lockOutputDimensions = false,
   } = options
   void IMAGE_CLIP_MODEL
   void IMAGE_PANO360_LORA_MODEL
@@ -771,6 +852,16 @@ export function createFluxWorkflow(options: FluxWorkflowOptions): Record<string,
   const effectiveSteps = baseSteps
   const styledPrompt = buildStyledPrompt(augmentedPrompt, style, Boolean(referenceImage), editIntent)
   const referenceDenoise = referenceImage?.denoise ?? (referenceImage ? editIntent?.editContract.denoise ?? styleConfig.editDenoise : 1.0)
+  const refNaturalW = Number(referenceImage?.naturalWidth || 0)
+  const refNaturalH = Number(referenceImage?.naturalHeight || 0)
+  const refAlignedDims = (refNaturalW > 0 && refNaturalH > 0)
+    ? computeAspectPreservingFluxDims(refNaturalW, refNaturalH, Math.max(rawWidth * rawHeight, 1_048_576) / 1_000_000)
+    : null
+  // Lorsque referenceDenoise < 0.30 (latent img2img direct) ou si le format n'est pas verrouillé sur un
+  // autre ratio explicite, on aligne strictement (width, height) sur le ratio naturel de la référence.
+  const shouldAlignToRef = Boolean(refAlignedDims && (!lockOutputDimensions || referenceDenoise < 0.30))
+  const width = shouldAlignToRef && refAlignedDims ? refAlignedDims.width : rawWidth
+  const height = shouldAlignToRef && refAlignedDims ? refAlignedDims.height : rawHeight
   const effectiveNegative = (negativePrompt || '').trim() ||
     'blurry, low detail, out of focus, plastic skin, airbrushed, waxy, deformed anatomy, extra fingers, mutated hands, watermark, signature, text overlay, split screen, multi-panel'
 
@@ -836,23 +927,23 @@ export function createFluxWorkflow(options: FluxWorkflowOptions): Record<string,
       inputs: { image: cleanRefName, upload: 'image' },
     }
     const scaleId = String(nextNodeId++)
-    const targetRefMax = referenceDenoise <= 0.52
-      ? Math.max(width, height)
+    // Préservation stricte du ratio d'aspect par ImageScaleToTotalPixels (jamais ImageScale crop:'disabled'
+    // qui étirait les portraits en carré, ni crop:'center' qui coupait les oreilles/pieds).
+    // En restyle modéré/morphologique, on garde au minimum 0.60 MP (vs 320x320 auparavant) pour préserver l'identité.
+    const targetRefMegapixels = referenceDenoise <= 0.52
+      ? Math.min(1.5, Math.max(1.0, (width * height) / 1_000_000))
       : isMorphologyRestyle
-        ? 320
+        ? 0.60
         : isMaterialOrStyleRestyle
-          ? 512
-          : 768
-    const refScaleW = referenceDenoise <= 0.52 ? width : Math.min(width, targetRefMax)
-    const refScaleH = referenceDenoise <= 0.52 ? height : Math.min(height, targetRefMax)
+          ? 0.75
+          : 0.90
     workflow[scaleId] = {
-      class_type: 'ImageScale',
+      class_type: 'ImageScaleToTotalPixels',
       inputs: {
         image: [loadId, 0],
-        width: refScaleW,
-        height: refScaleH,
         upscale_method: 'lanczos',
-        crop: referenceDenoise <= 0.20 ? 'disabled' : 'center',
+        megapixels: Number(targetRefMegapixels.toFixed(4)),
+        resolution_steps: 16,
       },
     }
     const encodeId = String(nextNodeId++)
@@ -867,8 +958,9 @@ export function createFluxWorkflow(options: FluxWorkflowOptions): Record<string,
 
     // En FLUX.2-dev, ReferenceLatent injecte déjà la structure et l'identité de l'image
     // de référence dans le conditionnement positif/négatif. On n'utilise le latent encodé
-    // direct (img2img BasicScheduler) que si denoise < 0.30 (micro-retouche locale),
-    // sinon on part d'un EmptyFlux2LatentImage + Flux2Scheduler guidé par ReferenceLatent.
+    // direct (img2img BasicScheduler) que si denoise < 0.30 (avec ratio de pixels identique
+    // à la référence grâce à ImageScaleToTotalPixels + resolution_steps: 16), sinon on part
+    // d'un EmptyFlux2LatentImage + Flux2Scheduler guidé par ReferenceLatent.
     if (referenceDenoise < 0.30) {
       latentNode = [encodeId, 0]
     } else {
@@ -897,13 +989,12 @@ export function createFluxWorkflow(options: FluxWorkflowOptions): Record<string,
     }
     const scale2Id = String(nextNodeId++)
     workflow[scale2Id] = {
-      class_type: 'ImageScale',
+      class_type: 'ImageScaleToTotalPixels',
       inputs: {
         image: [load2Id, 0],
-        width,
-        height,
         upscale_method: 'lanczos',
-        crop: 'center',
+        megapixels: Number(Math.min(1.0, Math.max(0.60, (width * height) / 1_000_000)).toFixed(4)),
+        resolution_steps: 16,
       },
     }
     const encode2Id = String(nextNodeId++)

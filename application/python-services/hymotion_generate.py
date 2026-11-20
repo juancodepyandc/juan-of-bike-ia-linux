@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -283,55 +284,58 @@ def generate(prompt: str, output_dir: str, *, duration: float = 4.0,
     # geste. La duree vient de la structure du geste (resolveur), pas d'une
     # constante.
     tmp = Path(tempfile.mkdtemp(prefix="hymotion_txt_"))
-    _ligne = " ".join(effective_prompt.strip().split())
-    if effective_duration and float(effective_duration) > 0:
-        # le suffixe est en FRAMES ENTIERES a 30 fps (int(split[1]) cote
-        # local_infer — "#6.0" levait ValueError et tuait la generation).
-        _ligne += "#%d" % int(round(max(1.0, min(float(effective_duration), 30.0)) * 30))
-    (tmp / "0.txt").write_text(_ligne + "\n", encoding="utf-8")
-
-    # Offload CPU par défaut pour l'encodeur Qwen3-8B en bfloat16 (0 risque d'OOM
-    # sur 16 Go VRAM à côté du DiT HY-Motion 4.17 Go + CLIP-L), même si le parent
-    # (ex: vite_bp_routes.py) a posé AURORA_LLM_4BIT=1 dans os.environ.
-    force_cuda = os.environ.get("AURORA_HYMOTION_FORCE_CUDA", "0") == "1"
-    env = {**os.environ,
-           "PYTHONPATH": str(HY_ROOT),
-           "AURORA_LLM_DEVICE": "cuda" if force_cuda else "cpu",
-           "AURORA_LLM_4BIT": "1" if force_cuda else "0",
-           "USE_HF_MODELS": os.environ.get("USE_HF_MODELS", "1"),
-           "HF_HOME": os.environ.get(
-               "HF_HOME", str(Path.home() / ".cache" / "huggingface"))}
-    cmd = [_python(), str(REPO_ROOT / "auto_rl" / "hymotion_infer.py"),
-           "--model_path", str(_model_path()),
-           "--input_text_dir", str(tmp),
-           "--output_dir", str(out),
-           "--cfg_scale", str(cfg_scale),
-           "--num_seeds", str(max(1, int(seeds))),
-           # sans ces deux drapeaux, un LLM supplementaire est charge
-           "--disable_rewrite", "--disable_duration_est"]
-
-    t0 = time.time()
     try:
-        proc = subprocess.run(cmd, cwd=str(HY_ROOT), env=env,
-                              capture_output=True, text=True, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "HY-Motion: delai depasse (%ds)" % timeout_s}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "HY-Motion: %r" % (exc,)}
+        _ligne = " ".join(effective_prompt.strip().split())
+        if effective_duration and float(effective_duration) > 0:
+            # le suffixe est en FRAMES ENTIERES a 30 fps (int(split[1]) cote
+            # local_infer — "#6.0" levait ValueError et tuait la generation).
+            _ligne += "#%d" % int(round(max(1.0, min(float(effective_duration), 30.0)) * 30))
+        (tmp / "0.txt").write_text(_ligne + "\n", encoding="utf-8")
 
-    files = sorted(str(p) for p in out.rglob("*")
-                   if p.is_file() and p.suffix.lower() in
-                   (".bvh", ".npy", ".npz", ".fbx", ".json"))
-    if proc.returncode != 0 and not files:
-        tail = (proc.stderr or proc.stdout or "")[-600:]
-        return {"ok": False, "error": "HY-Motion a echoue: %s" % tail,
-                "elapsed_s": round(time.time() - t0, 1)}
-    if not files:
-        return {"ok": False, "error": "HY-Motion n'a produit aucun fichier",
-                "elapsed_s": round(time.time() - t0, 1)}
-    return {"ok": True, "files": files, "prompt": prompt,
-            "effective_prompt_en": effective_prompt,
-            "duration_s": effective_duration, "elapsed_s": round(time.time() - t0, 1)}
+        # Offload CPU par défaut pour l'encodeur Qwen3-8B en bfloat16 (0 risque d'OOM
+        # sur 16 Go VRAM à côté du DiT HY-Motion 4.17 Go + CLIP-L), même si le parent
+        # (ex: vite_bp_routes.py) a posé AURORA_LLM_4BIT=1 dans os.environ.
+        force_cuda = os.environ.get("AURORA_HYMOTION_FORCE_CUDA", "0") == "1"
+        env = {**os.environ,
+               "PYTHONPATH": str(HY_ROOT),
+               "AURORA_LLM_DEVICE": "cuda" if force_cuda else "cpu",
+               "AURORA_LLM_4BIT": "1" if force_cuda else "0",
+               "USE_HF_MODELS": os.environ.get("USE_HF_MODELS", "1"),
+               "HF_HOME": os.environ.get(
+                   "HF_HOME", str(Path.home() / ".cache" / "huggingface"))}
+        cmd = [_python(), str(REPO_ROOT / "auto_rl" / "hymotion_infer.py"),
+               "--model_path", str(_model_path()),
+               "--input_text_dir", str(tmp),
+               "--output_dir", str(out),
+               "--cfg_scale", str(cfg_scale),
+               "--num_seeds", str(max(1, int(seeds))),
+               # sans ces deux drapeaux, un LLM supplementaire est charge
+               "--disable_rewrite", "--disable_duration_est"]
+
+        t0 = time.time()
+        try:
+            proc = subprocess.run(cmd, cwd=str(HY_ROOT), env=env,
+                                  capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "HY-Motion: delai depasse (%ds)" % timeout_s}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "HY-Motion: %r" % (exc,)}
+
+        files = sorted(str(p) for p in out.rglob("*")
+                       if p.is_file() and p.suffix.lower() in
+                       (".bvh", ".npy", ".npz", ".fbx", ".json"))
+        if proc.returncode != 0 and not files:
+            tail = (proc.stderr or proc.stdout or "")[-600:]
+            return {"ok": False, "error": "HY-Motion a echoue: %s" % tail,
+                    "elapsed_s": round(time.time() - t0, 1)}
+        if not files:
+            return {"ok": False, "error": "HY-Motion n'a produit aucun fichier",
+                    "elapsed_s": round(time.time() - t0, 1)}
+        return {"ok": True, "files": files, "prompt": prompt,
+                "effective_prompt_en": effective_prompt,
+                "duration_s": effective_duration, "elapsed_s": round(time.time() - t0, 1)}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> int:

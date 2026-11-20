@@ -1379,6 +1379,14 @@ export async function resolveOpenWorldEntityFrontend(
   ) {
     return null
   }
+  const deicticReferenceOnly =
+    /\b(?:cette\s+(?:photo|image|illustration|image\s+de\s+reference)|l['’]image|la\s+photo|ce\s+(?:portrait|dessin|personnage|sujet)|this\s+(?:photo|image|picture|portrait)|the\s+(?:photo|image|picture)|fidelement|haute\s+qualite|png\s+transparent|fond\s+transparent)\b/i.test(
+      normRawCheck,
+    ) && !/\b(?:de|du|des|d['’]|comme|like)\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]{2,}/.test(rawPrompt || '')
+  if (deicticReferenceOnly) {
+    return null
+  }
+
   let preCleaned = (styleClause.coreSubjectClean || rawPrompt || '')
     .replace(
       /\b(?:avec\s+)?(?:grav(?:er|é|ee|es|ure)|inscri(?:re|t|ption)|marqu(?:er|é)|[eé]crit)\s+(?:le\s+|la\s+|un\s+|une\s+)?(?:pr[eé]nom\s+|nom\s+|mot\s+|texte\s+)?[A-ZÀ-ÖØ-Þa-zà-öø-ÿ0-9'’-]+/gi,
@@ -1389,14 +1397,18 @@ export async function resolveOpenWorldEntityFrontend(
       ' ',
     )
     .replace(
-      /^(?:fais[- ]?moi|fait[- ]?moi|cree[- ]?moi|creer|genere[- ]?moi|generer|dessine[- ]?moi|modifie|change|transforme|reproduis|je\s+veux)\s+/i,
+      /^(?:fais[- ]?moi|fait[- ]?moi|cree[- ]?moi|creer|genere[- ]?moi|generer|dessine[- ]?moi|modifie|change|transforme|reproduis|detoure|refais|ameliore|je\s+veux)\s+/i,
+      '',
+    )
+    .replace(
+      /^(?:fid[eè]lement|exactement)\s+/i,
       '',
     )
     .replace(
       /^(?:une?\s+(?:image|illustration|photo|portrait|modele\s+3d|rendu\s+3d|personnage|perso|figurine)\s+(?:de|d[' ])\s*)/i,
       '',
     )
-    .split(/\b(?:avec|sans|pas\s+de|tenant|portant|qui\s+|en\s+train\s+de|dans\s+un|sur\s+fond|with\s+|without\s+|en\s+style|en\s+3d)\b|[,;.]/i)[0]
+    .split(/\b(?:avec|sans|pas\s+de|tenant|portant|qui\s+|en\s+train\s+de|dans\s+un|sur\s+fond|with\s+|without\s+|en\s+style|en\s+3d|en\s+haute)\b|[,;.]/i)[0]
     .trim()
 
   if (/^(?:un|une|des|a|an)\s+[a-zà-öø-ÿ]/.test(preCleaned)) {
@@ -1446,6 +1458,32 @@ export async function resolveOpenWorldEntityFrontend(
         const extract = String(top?.extract || '').trim()
         if (extract.length < 30) continue
         const title = String(top?.title || cleaned).trim()
+        const normTitleTokens = normalize(title).split(/\s+/).filter((t) => t.length >= 3)
+        const normQueryTokens = normalize(variant)
+          .split(/\s+/)
+          .filter(
+            (t) =>
+              t.length >= 3 &&
+              ![
+                'cette',
+                'photo',
+                'image',
+                'haute',
+                'qualite',
+                'style',
+                'avec',
+                'sans',
+                'pour',
+                'dans',
+                'fidelement',
+                'this',
+                'picture',
+                'high',
+                'quality',
+              ].includes(t),
+          )
+        const hasTitleTokenOverlap = normQueryTokens.some((qt) => normTitleTokens.includes(qt))
+        if (!hasTitleTokenOverlap) continue
         const desc = String(top?.description || '').trim()
         const summaryExtract = (desc ? `${title} (${desc}): ${extract}` : `${title}: ${extract}`).replace(/\s+/g, ' ').slice(0, 700)
         const normExt = normalize(summaryExtract)
@@ -1525,6 +1563,12 @@ export async function analyzePromptOntologyOpenWorld(
   options: Parameters<typeof analyzePromptOntologySync>[1] = {},
 ): Promise<CognitivePromptDecision> {
   const syncDecision = analyzePromptOntologySync(rawPrompt, options)
+  if (
+    options?.modeHint === 'reproduction' ||
+    (options?.hasReference && syncDecision.operationMode === 'reproduction')
+  ) {
+    return syncDecision
+  }
   const openWorld = await resolveOpenWorldEntityFrontend(rawPrompt)
   if (!openWorld) return syncDecision
 

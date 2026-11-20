@@ -127,17 +127,24 @@ def bake_front_to_uv_numba(
     cx: float,
     cy: float,
     z_eps: float,
+    nz_min: float = 0.45,
+    nz_full: float = 0.72,
 ) -> np.ndarray:
     """Cuit directement la vue frontale `target_front` pondérée par `conf_front` dans l'atlas UV `bct`
+    uniquement sur les texels face caméra (`dot(N, +Z) >= nz_min`, fondu smoothstep jusqu'à `nz_full`)
     par accumulation bilinéaire sur chaque triangle UV dilaté de ±1 px (zéro trou sub-pixel)."""
     th, tw = bct.shape[0], bct.shape[1]
     acc_rgb = np.zeros((th, tw, 3), dtype=np.float32)
     acc_w = np.zeros((th, tw), dtype=np.float32)
     max_w = np.zeros((th, tw), dtype=np.float32)
+    nz_tri_floor = min(0.15, nz_min * 0.5)
+    denom_nz = nz_full - nz_min
+    if denom_nz < 1e-4:
+        denom_nz = 1e-4
     for f in range(faces.shape[0]):
         i0, i1, i2 = faces[f, 0], faces[f, 1], faces[f, 2]
         n0, n1, n2 = v_norms[i0], v_norms[i1], v_norms[i2]
-        if n0[2] <= 0.08 and n1[2] <= 0.08 and n2[2] <= 0.08:
+        if n0[2] <= nz_tri_floor and n1[2] <= nz_tri_floor and n2[2] <= nz_tri_floor:
             continue
         v0, v1, v2 = verts[i0], verts[i1], verts[i2]
         uv0, uv1, uv2 = uvs[i0], uvs[i1], uvs[i2]
@@ -168,10 +175,10 @@ def bake_front_to_uv_numba(
                     cw1 /= s_w
                     cw2 /= s_w
                     nz = cw0 * n0[2] + cw1 * n1[2] + cw2 * n2[2]
-                    if nz <= 0.15:
+                    if nz <= nz_min:
                         continue
-                    w_face = min(1.0, (nz - 0.15) / 0.35)
-                    w_face = w_face * w_face
+                    t_nz = min(1.0, max(0.0, (nz - nz_min) / denom_nz))
+                    w_face = t_nz * t_nz * (3.0 - 2.0 * t_nz)
                     px = cw0 * v0[0] + cw1 * v1[0] + cw2 * v2[0]
                     py = cw0 * v0[1] + cw1 * v1[1] + cw2 * v2[1]
                     pz = cw0 * v0[2] + cw1 * v1[2] + cw2 * v2[2]
@@ -427,8 +434,9 @@ def refine_3d_curvature_and_materials_uv(
         255.0,
     )
 
-    # Accentuer les éclairs cyan d'énergie sur les plaques de chitine sans altérer l'or des bordures/cornes
-    if character_face_projected or ("chitine" in low_ctx) or ("irise" in low_ctx):
+    # Accentuer les reflets/veines irisées lorsque le profil optique le demande
+    is_iridescent = float(profile.get("iridescenceFactor") or 0.0) >= 0.45
+    if is_iridescent:
         ro, go, bo = out_f[..., 0], out_f[..., 1], out_f[..., 2]
         cyan_veins = (bo > ro + 32.0) & (go > ro + 22.0) & (bo > 125.0) & valid_uv
         if int(cyan_veins.sum()) > 100:
@@ -781,6 +789,314 @@ def _extract_fg_mask(rgb_u8: np.ndarray) -> np.ndarray:
     return fg_mask
 
 
+def _dilate_gutters_voronoi(img: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
+    """Propage les texels valides dans les gouttières UV par Voronoï L2 (zéro contamination de bord)."""
+    if valid_mask is None or not valid_mask.any() or valid_mask.all():
+        return img
+    inv = (~valid_mask).astype(np.uint8)
+    _, labels = cv2.distanceTransformWithLabels(
+        inv, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+    )
+    valid_flat = np.flatnonzero(valid_mask.ravel())
+    lut = np.zeros(int(labels.max()) + 1, dtype=np.int64)
+    lut[labels.ravel()[valid_flat]] = valid_flat
+    nn_idx = lut[labels.ravel()]
+    if img.ndim == 2:
+        return img.ravel()[nn_idx].reshape(img.shape)
+    return img.reshape(-1, img.shape[2])[nn_idx].reshape(img.shape)
+
+
+def sharpen_atlas_360_uv_safe(
+    rgb: np.ndarray,
+    valid_uv: np.ndarray,
+    seam_fade: np.ndarray,
+    curv_uv: np.ndarray | None = None,
+    *,
+    strength: float = 0.72,
+    curv_weight: float = 4.2,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Passe universelle 360° (face + côtés + dos) de micro-netteté en CIE Lab sur `L*` uniquement :
+    - Préserve 100 % la chroma (`a*, b*` inchangés -> zéro dérive de teinte).
+    - Dilate d'abord les gouttières UV avant filtrage multi-échelle et annule strictement le gain
+      sur les 2 px extérieurs de chaque îlot UV (`border_safe == 0` si `dist_uv <= 2`) pour zéro halo.
+    - Combine masque flou multi-échelle (`sigma = 0.90` & `2.40`) et micro-contraste de courbure 3D `curv_uv`."""
+    info: dict[str, Any] = {"sharpen_360_applied": False}
+    if rgb.ndim != 3 or min(rgb.shape[:2]) < 16 or valid_uv is None or not valid_uv.any():
+        return rgb, info
+
+    rgb_u8 = np.ascontiguousarray(rgb[..., :3], dtype=np.uint8)
+    valid_bool = np.asarray(valid_uv, dtype=bool)
+    dist_in = cv2.distanceTransform(valid_bool.astype(np.uint8), cv2.DIST_L2, 3)
+    border_safe = np.clip((dist_in - 2.0) / 4.0, 0.0, 1.0).astype(np.float32)
+    safe_fade = np.minimum(np.asarray(seam_fade, dtype=np.float32), border_safe) * valid_bool.astype(np.float32)
+    if not (safe_fade > 1e-4).any():
+        return rgb_u8, info
+
+    # Dilater les gouttières avant tout flou multi-échelle évite tout saut sombre aux coutures d'îlots UV
+    rgb_padded = _dilate_gutters_voronoi(rgb_u8, valid_bool)
+    lab = cv2.cvtColor(rgb_padded, cv2.COLOR_RGB2Lab).astype(np.float32)
+    L = lab[..., 0]
+
+    L_fine = cv2.GaussianBlur(L, (0, 0), 0.90)
+    L_med = cv2.GaussianBlur(L, (0, 0), 2.40)
+    hf_fine = L - L_fine
+    hf_med = L_fine - L_med
+    # Seuillage doux contre le micro-bruit de quantification (préserve les aplats lisses sans grain)
+    hf_fine_clean = np.sign(hf_fine) * np.maximum(0.0, np.abs(hf_fine) - 0.35)
+    hf_med_clean = np.sign(hf_med) * np.maximum(0.0, np.abs(hf_med) - 0.25)
+
+    curv_term = (np.asarray(curv_uv, dtype=np.float32) * float(curv_weight)) if curv_uv is not None else 0.0
+    delta_L = ((0.90 * hf_fine_clean + 0.42 * hf_med_clean) * float(strength) + curv_term) * safe_fade
+    delta_L = np.clip(delta_L, -16.0, 16.0)
+
+    lab_out = lab.copy()
+    lab_out[..., 0] = np.clip(L + delta_L, 0.0, 255.0)
+    rgb_sharp = cv2.cvtColor(np.clip(np.round(lab_out), 0.0, 255.0).astype(np.uint8), cv2.COLOR_Lab2RGB)
+
+    # Conserver strictement les texels de bordure UV d'origine (dist_uv <= 2 px) et re-dilater les gouttières
+    blend = (safe_fade > 0.0)[..., None]
+    out_rgb = np.where(blend, rgb_sharp, rgb_u8)
+    out_rgb = _dilate_gutters_voronoi(out_rgb, valid_bool)
+
+    info.update({
+        "sharpen_360_applied": True,
+        "sharpen_360_strength": round(float(strength), 3),
+        "sharpen_360_mean_abs_dL": round(float(np.abs(delta_L[valid_bool]).mean()), 3),
+    })
+    return np.ascontiguousarray(out_rgb, dtype=np.uint8), info
+
+
+def _fit_landmark_similarity(
+    src_pts: np.ndarray, dst_pts: np.ndarray
+) -> tuple[np.ndarray | None, float, float, float]:
+    """Calcule la transformation de similitude exacte (`scale`, `rotation`, `translation`) reliant deux visages."""
+    if len(src_pts) < 2 or len(dst_pts) < 2:
+        return None, 0.0, 0.0, 1e9
+    n_pts = min(len(src_pts), len(dst_pts))
+    s_pts = np.asarray(src_pts[:n_pts], dtype=np.float32)
+    d_pts = np.asarray(dst_pts[:n_pts], dtype=np.float32)
+    eye_dist_dst = float(np.linalg.norm(d_pts[1] - d_pts[0]))
+    eye_dist_src = float(np.linalg.norm(s_pts[1] - s_pts[0]))
+    if eye_dist_dst < 12.0 or eye_dist_src < 8.0:
+        return None, 0.0, 0.0, 1e9
+
+    M: np.ndarray | None = None
+    if n_pts >= 3:
+        M, _ = cv2.estimateAffinePartial2D(
+            s_pts.reshape(-1, 1, 2),
+            d_pts.reshape(-1, 1, 2),
+            method=cv2.LMEDS,
+        )
+    if M is None:
+        dv = d_pts[1] - d_pts[0]
+        sv = s_pts[1] - s_pts[0]
+        scale = eye_dist_dst / max(1e-5, eye_dist_src)
+        ang = float(np.arctan2(dv[1], dv[0]) - np.arctan2(sv[1], sv[0]))
+        ca, sa = scale * float(np.cos(ang)), scale * float(np.sin(ang))
+        tx = float(d_pts[0, 0] - (ca * s_pts[0, 0] - sa * s_pts[0, 1]))
+        ty = float(d_pts[0, 1] - (sa * s_pts[0, 0] + ca * s_pts[0, 1]))
+        M = np.array([[ca, -sa, tx], [sa, ca, ty]], dtype=np.float32)
+
+    scale_est = float(np.hypot(M[0, 0], M[1, 0]))
+    angle_deg = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+    proj = (M[:, :2] @ s_pts.T).T + M[:, 2]
+    rmse = float(np.sqrt(np.mean(np.sum((proj - d_pts) ** 2, axis=1))))
+    rel_rmse = rmse / max(1.0, eye_dist_dst)
+    return M.astype(np.float32), scale_est, angle_deg, rel_rmse
+
+
+def _apply_surgical_face_case_a(
+    verts: np.ndarray,
+    v_norms: np.ndarray,
+    faces: np.ndarray,
+    uvs: np.ndarray,
+    bct: np.ndarray,
+    vmin: np.ndarray,
+    vmax: np.ndarray,
+    ref_rgb: np.ndarray,
+    info: dict[str, Any],
+) -> tuple[np.ndarray, dict[str, Any] | None]:
+    """Case A universel (zéro mot-clé) : exécute `detect_face_bbox` sur la référence et sur le
+    maillage `+Z`, zoome en fenêtre tête `R=1024`, recale les repères YuNet par similitude + Lab,
+    et cuit les détails faciaux haute résolution dans l'atlas UV."""
+    try:
+        import face_restore
+    except Exception:
+        return bct, None
+
+    hit_ref = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp_f:
+            Image.fromarray(ref_rgb).save(tmp_f.name)
+            hit_ref = face_restore.detect_face_bbox(tmp_f.name, allow_silhouette=False)
+    except Exception:
+        hit_ref = None
+
+    if (
+        hit_ref is None
+        or getattr(hit_ref, "bbox", None) is None
+        or getattr(hit_ref, "landmarks", None) is None
+        or len(hit_ref.landmarks) < 2
+        or float(getattr(hit_ref, "score", 0.0)) < 0.52
+    ):
+        return bct, None
+
+    rbx, rby, rbw, rbh = [float(v) for v in hit_ref.bbox]
+    if rbw < 18.0 or rbh < 18.0:
+        return bct, None
+
+    # Localisation exacte de la tête du maillage sur la vue orthographique frontale (+Z)
+    R_full = 1024
+    center_full = 0.5 * (vmin + vmax)
+    span_full = float(max(vmax[0] - vmin[0], vmax[1] - vmin[1])) * 1.08
+    scale_full = R_full / max(span_full, 1e-5)
+    _, img_full, _ = rasterize_front_zbuf(
+        verts, faces, uvs, bct, R_full, scale_full, float(center_full[0]), float(center_full[1])
+    )
+    hit_mesh_full = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp_m:
+            Image.fromarray(img_full).save(tmp_m.name)
+            hit_mesh_full = face_restore.detect_face_bbox(tmp_m.name, allow_silhouette=False)
+    except Exception:
+        hit_mesh_full = None
+
+    if (
+        hit_mesh_full is None
+        or getattr(hit_mesh_full, "bbox", None) is None
+        or getattr(hit_mesh_full, "landmarks", None) is None
+        or len(hit_mesh_full.landmarks) < 2
+        or float(getattr(hit_mesh_full, "score", 0.0)) < 0.52
+    ):
+        return bct, None
+
+    mbx, mby, mbw, mbh = [float(v) for v in hit_mesh_full.bbox]
+    head_cx = float(center_full[0] + ((mbx + 0.5 * mbw) - 0.5 * R_full) / scale_full)
+    head_cy = float(center_full[1] - ((mby + 0.5 * mbh) - 0.5 * R_full) / scale_full)
+    head_span = float(max(2.6 * max(mbw, mbh) / scale_full, 0.14 * span_full))
+    R_head = 1024
+    scale_h = R_head / max(head_span, 1e-5)
+
+    zbuf_h, img_m_h, mask_m_h = rasterize_front_zbuf(
+        verts, faces, uvs, bct, R_head, scale_h, head_cx, head_cy
+    )
+    hit_head_m = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp_h:
+            Image.fromarray(img_m_h).save(tmp_h.name)
+            hit_head_m = face_restore.detect_face_bbox(tmp_h.name, allow_silhouette=False)
+    except Exception:
+        hit_head_m = None
+
+    if (
+        hit_head_m is not None
+        and getattr(hit_head_m, "landmarks", None)
+        and len(hit_head_m.landmarks) >= 2
+        and float(getattr(hit_head_m, "score", 0.0)) >= 0.55
+    ):
+        lmk_m = np.asarray(hit_head_m.landmarks, dtype=np.float32)
+        hbx, hby, hbw, hbh = [float(v) for v in hit_head_m.bbox]
+    else:
+        # Conversion géométrique directe des repères détectés sur img_full vers la fenêtre zoomée
+        lmk_full = np.asarray(hit_mesh_full.landmarks, dtype=np.float32)
+        pt_x_3d = center_full[0] + (lmk_full[:, 0] - 0.5 * R_full) / scale_full
+        pt_y_3d = center_full[1] - (lmk_full[:, 1] - 0.5 * R_full) / scale_full
+        lmk_m = np.stack(
+            [(pt_x_3d - head_cx) * scale_h + 0.5 * R_head, -(pt_y_3d - head_cy) * scale_h + 0.5 * R_head],
+            axis=-1,
+        ).astype(np.float32)
+        hbw = mbw * (scale_h / scale_full)
+        hbh = mbh * (scale_h / scale_full)
+        hbx = 0.5 * R_head - 0.5 * hbw
+        hby = 0.5 * R_head - 0.5 * hbh
+
+    lmk_r = np.asarray(hit_ref.landmarks, dtype=np.float32)
+    M_face, scale_est, angle_deg, rel_rmse = _fit_landmark_similarity(lmk_r, lmk_m)
+    if M_face is None or abs(angle_deg) > 18.0 or rel_rmse > 0.16:
+        return bct, None
+
+    ref_warped = cv2.warpAffine(
+        ref_rgb,
+        M_face,
+        (R_head, R_head),
+        flags=cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+    # Masque ovale anatomique doux autour des repères du visage (zéro seuil RGB de carnation)
+    oval_mask = np.zeros((R_head, R_head), dtype=np.uint8)
+    cx_o = int(round(hbx + 0.5 * hbw))
+    cy_o = int(round(hby + 0.52 * hbh))
+    ax_o = max(12, int(round(0.46 * hbw)))
+    ay_o = max(14, int(round(0.50 * hbh)))
+    cv2.ellipse(oval_mask, (cx_o, cy_o), (ax_o, ay_o), 0.0, 0.0, 360.0, 1, -1)
+
+    fg_m = (mask_m_h > 0) & (oval_mask > 0)
+    if int(fg_m.sum()) < 200:
+        return bct, None
+
+    # Égalisation colorimétrique douce en CIE Lab entre l'intérieur du visage de référence et celui du mesh
+    ref_lab = cv2.cvtColor(ref_warped, cv2.COLOR_RGB2Lab).astype(np.float32)
+    mesh_lab = cv2.cvtColor(img_m_h, cv2.COLOR_RGB2Lab).astype(np.float32)
+
+    inner_oval = np.zeros((R_head, R_head), dtype=np.uint8)
+    cv2.ellipse(inner_oval, (cx_o, cy_o), (max(8, int(ax_o * 0.72)), max(10, int(ay_o * 0.72))), 0.0, 0.0, 360.0, 1, -1)
+    sample_mask = (mask_m_h > 0) & (inner_oval > 0)
+    if int(sample_mask.sum()) >= 80:
+        med_r = np.median(ref_lab[sample_mask], axis=0)
+        med_m = np.median(mesh_lab[sample_mask], axis=0)
+        std_r = np.maximum(np.std(ref_lab[sample_mask], axis=0), 4.0)
+        std_m = np.maximum(np.std(mesh_lab[sample_mask], axis=0), 4.0)
+        # Conserver le contraste local naturel tout en raccordant l'exposition & la teinte au mesh
+        gain_L = float(np.clip(std_m[0] / std_r[0], 0.90, 1.10))
+        ref_lab[..., 0] = np.clip(med_m[0] + (ref_lab[..., 0] - med_r[0]) * gain_L + 0.25 * (med_r[0] - med_m[0]), 0.0, 255.0)
+        ref_lab[..., 1] = np.clip(ref_lab[..., 1] + 0.55 * (med_m[1] - med_r[1]), 0.0, 255.0)
+        ref_lab[..., 2] = np.clip(ref_lab[..., 2] + 0.55 * (med_m[2] - med_r[2]), 0.0, 255.0)
+
+    # Micro-netteté chirurgicale sur yeux, pupilles, sourcils, lèvres
+    L_f = ref_lab[..., 0]
+    L_face_sharp = np.clip(L_f + 0.34 * (L_f - cv2.GaussianBlur(L_f, (0, 0), 0.85)), 0.0, 255.0)
+    ref_lab[..., 0] = L_face_sharp
+    face_rgb_ready = cv2.cvtColor(np.clip(np.round(ref_lab), 0.0, 255.0).astype(np.uint8), cv2.COLOR_Lab2RGB).astype(np.float32)
+
+    # Fondu quintique C2 sans couture à l'intérieur de l'ovale facial visible
+    dist_f = cv2.distanceTransform(fg_m.astype(np.uint8), cv2.DIST_L2, 3)
+    feather_px = max(12.0, 0.24 * min(ax_o, ay_o))
+    t_f = np.clip((dist_f - 2.0) / feather_px, 0.0, 1.0).astype(np.float32)
+    w_conf = (t_f * t_f * t_f * (10.0 + t_f * (-15.0 + 6.0 * t_f))).astype(np.float32)
+
+    bct_new = bake_front_to_uv_numba(
+        verts,
+        v_norms,
+        faces,
+        uvs,
+        bct,
+        zbuf_h,
+        face_rgb_ready,
+        w_conf,
+        R_head,
+        scale_h,
+        head_cx,
+        head_cy,
+        float(0.014 * head_span),
+        0.45,
+        0.74,
+    )
+    info["character_face_projected"] = True
+    info["face_case_a_score_ref"] = round(float(hit_ref.score), 3)
+    info["face_case_a_score_mesh"] = round(float(hit_mesh_full.score), 3)
+    info["face_case_a_rel_rmse"] = round(float(rel_rmse), 4)
+    face_region_meta = {
+        "head_cx": head_cx,
+        "head_cy": head_cy,
+        "face_cx_3d": float(head_cx + (cx_o - 0.5 * R_head) / scale_h),
+        "face_cy_3d": float(head_cy - (cy_o - 0.5 * R_head) / scale_h),
+        "rx_3d": float(ax_o / scale_h),
+        "ry_3d": float(ay_o / scale_h),
+    }
+    return np.ascontiguousarray(bct_new, dtype=np.uint8), face_region_meta
+
+
 def apply_reference_guided_uv_refinement(
     mesh: trimesh.Trimesh,
     rgb: np.ndarray,
@@ -789,13 +1105,15 @@ def apply_reference_guided_uv_refinement(
     uv_px: np.ndarray,
     ref_image: Image.Image,
     prompt_context: str = "",
+    *,
+    flat_cartoon_single_hue: bool = False,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Applique la projection guidée par l'image de référence `ref_image` en CPU (0 VRAM) :
-    - Cas A : Visage de personnage détecté (`detect_face_bbox`) -> remplacement chirurgical
-      du pentagone facial interne en fenêtre haute résolution centrée sur la tête (`R=1024`).
-    - Cas B : Alignement global élevé (`sil_iou >= 0.87`, ex. hibou mécanique/vitrail) ->
-      projection haute netteté des engrenages thoraciques, ailes vitrail et filigrane frontal
-      tout en protégeant à 100 % les orbites oculaires, lunettes 3D et bec."""
+    """Projection guidée par l'image de référence `ref_image` 100 % CPU (0 VRAM, zéro hardcoding) :
+    - Cas A universel : `detect_face_bbox` systématique ; projection chirurgicale haute résolution du visage
+      en fenêtre tête `R=1024` avec égalisation CIE Lab et fondu C2 (`dot(N, +Z) >= 0.45`).
+    - Cas B universel : si `sil_iou >= 0.80` après Powell + flot DIS doux (`flow_sigma >= 18`, `flow_max <= 12`)
+      et cohérence structurelle frontale (`L_corr >= 0.38`), transfert des détails nets raccordés en basse fréquence
+      sur `dot(N, +Z) >= 0.45` (`dist_in >= 6 px`), puis éradication des coutures UV."""
     info: dict[str, Any] = {}
     verts = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
     faces = np.ascontiguousarray(mesh.faces, dtype=np.int32)
@@ -809,218 +1127,14 @@ def apply_reference_guided_uv_refinement(
 
     v_norms = compute_welded_vertex_normals(verts, faces)
     ref_rgb = np.asarray(ref_image.convert("RGB"), dtype=np.uint8)
-    rh0, rw0 = ref_rgb.shape[:2]
-    low_ctx_b = (prompt_context or "").lower()
-    is_samurai_a = ("samourai" in low_ctx_b) or ("chitine" in low_ctx_b)
 
-    # --- CAS A : Détection et projection chirurgicale du visage en fenêtre tête R=1024 (casque samouraï) ---
-    hit_ref = None
-    if is_samurai_a:
-        try:
-            import face_restore
+    # --- CAS A : Détection faciale systématique & projection chirurgicale R=1024 ---
+    bct, face_meta = _apply_surgical_face_case_a(
+        verts, v_norms, faces, uvs, bct, vmin, vmax, ref_rgb, info
+    )
+    rgb = bct
 
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp_f:
-                ref_image.convert("RGB").save(tmp_f.name)
-                hit_ref = face_restore.detect_face_bbox(tmp_f.name, allow_silhouette=False)
-        except Exception:
-            hit_ref = None
-
-    if (
-        hit_ref is not None
-        and getattr(hit_ref, "bbox", None) is not None
-        and getattr(hit_ref, "landmarks", None) is not None
-        and len(hit_ref.landmarks) >= 2
-    ):
-        bx, by, bw, bh = [float(v) for v in hit_ref.bbox]
-        h_score = float(getattr(hit_ref, "score", 0.0))
-        if (
-            h_score >= 0.35
-            and bw > 20.0
-            and bh > 20.0
-            and by < 0.35 * rh0
-            and abs((bx + 0.5 * bw) - 0.5 * rw0) < 0.18 * rw0
-        ):
-            R_head = 1024
-            head_cy = float(vmax[1] - 0.14 * (vmax[1] - vmin[1]))
-            head_cx = float(0.5 * (vmin[0] + vmax[0]))
-            head_span = float(0.32 * (vmax[1] - vmin[1]))
-            scale_h = R_head / max(head_span, 1e-5)
-
-            zbuf_h, img_m, mask_m = rasterize_front_zbuf(
-                verts, faces, uvs, bct, R_head, scale_h, head_cx, head_cy
-            )
-            ref_F = ref_rgb.astype(np.float32)
-            lmk_ref = np.array(hit_ref.landmarks, dtype=np.float32)
-            re_ref, le_ref = lmk_ref[0], lmk_ref[1]
-
-            patch_r = ref_F[
-                int(by + 0.35 * bh) : int(by + 0.85 * bh),
-                int(bx + 0.20 * bw) : int(bx + 0.80 * bw),
-            ].reshape(-1, 3)
-            if len(patch_r) > 20:
-                luma_p = 0.299 * patch_r[:, 0] + 0.587 * patch_r[:, 1] + 0.114 * patch_r[:, 2]
-                skin_color_ref = np.median(patch_r[luma_p > np.percentile(luma_p, 40)], axis=0)
-
-                roi_r = np.zeros(ref_rgb.shape[:2], dtype=np.uint8)
-                roi_r[
-                    max(0, int(by + 0.16 * bh)) : min(rh0, int(by + 1.06 * bh)),
-                    max(0, int(bx + 0.04 * bw)) : min(rw0, int(bx + 0.96 * bw)),
-                ] = 1
-                skin_r = (
-                    (np.linalg.norm(ref_F - skin_color_ref[None, None, :], axis=-1) < 62.0)
-                    & (roi_r > 0)
-                ).astype(np.uint8)
-                cnts_r, _ = cv2.findContours(skin_r, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                if cnts_r:
-                    face_hull_r = np.zeros(ref_rgb.shape[:2], dtype=np.uint8)
-                    cv2.fillConvexPoly(face_hull_r, cv2.convexHull(np.vstack(cnts_r)), 1)
-                    ys_r, xs_r = np.nonzero(skin_r)
-                    rx_min = float(np.percentile(xs_r, 1.5))
-                    rx_max = float(np.percentile(xs_r, 98.5))
-                    ry_eyes = float(0.5 * (re_ref[1] + le_ref[1]))
-                    ry_chin = float(np.percentile(ys_r, 99.0))
-
-                    # Détection du pentagone facial interne sur le maillage (strictement entre les pattes noires)
-                    m_F = img_m.astype(np.float32)
-                    roi_m = np.zeros((R_head, R_head), dtype=np.uint8)
-                    roi_m[
-                        int(R_head * 0.35) : int(R_head * 0.64),
-                        int(R_head * 0.38) : int(R_head * 0.62),
-                    ] = 1
-                    skin_m = (
-                        (m_F[..., 0] > 185.0)
-                        & (m_F[..., 0] - m_F[..., 2] > 35.0)
-                        & (roi_m > 0)
-                        & (mask_m > 0)
-                    ).astype(np.uint8)
-                    nl, lbl, stats, cents = cv2.connectedComponentsWithStats(skin_m, connectivity=8)
-                    if nl > 1:
-                        best_c = max(
-                            range(1, nl),
-                            key=lambda ci: stats[ci, cv2.CC_STAT_AREA]
-                            if abs(cents[ci, 0] - R_head * 0.5) < R_head * 0.08
-                            else -1,
-                        )
-                        skin_m_main = (lbl == best_c).astype(np.uint8)
-                        ys_m, xs_m = np.nonzero(skin_m_main)
-                        if len(xs_m) > 200:
-                            chin_y_m = float(ys_m.max())
-                            top_skin_y = float(ys_m.min())
-
-                            band_xs = xs_m[(ys_m >= top_skin_y + 45) & (ys_m <= top_skin_y + 110)]
-                            cx_m = float(np.median(band_xs if len(band_xs) > 10 else xs_m))
-                            y_mid = min(R_head - 1, int(top_skin_y + 75))
-                            mx_left, mx_right = cx_m - 40.0, cx_m + 40.0
-                            for x in range(int(cx_m), max(0, int(cx_m - 100)), -1):
-                                if skin_m_main[y_mid, x] > 0:
-                                    mx_left = float(x)
-                                else:
-                                    break
-                            for x in range(int(cx_m), min(R_head, int(cx_m + 100))):
-                                if skin_m_main[y_mid, x] > 0:
-                                    mx_right = float(x)
-                                else:
-                                    break
-                            half_w_m = min(cx_m - mx_left, mx_right - cx_m)
-                            mx_left, mx_right = cx_m - half_w_m, cx_m + half_w_m
-
-                            luma_m = (
-                                0.299 * m_F[..., 0] + 0.587 * m_F[..., 1] + 0.114 * m_F[..., 2]
-                            )
-                            eye_roi = np.zeros((R_head, R_head), dtype=np.uint8)
-                            eye_roi[
-                                int(top_skin_y + 4) : int(top_skin_y + 52),
-                                int(mx_left + 4) : int(mx_right - 4),
-                            ] = 1
-                            ey_all, _ = np.nonzero((luma_m < 135.0) & (eye_roi > 0))
-                            my_eyes = (
-                                float(np.median(ey_all))
-                                if len(ey_all) > 10
-                                else float(top_skin_y + 28.0)
-                            )
-
-                            inner_m = skin_m_main.copy()
-                            inner_m[:, : int(mx_left)] = 0
-                            inner_m[:, int(mx_right) + 1 :] = 0
-                            cnts_m, _ = cv2.findContours(
-                                inner_m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-                            )
-                            if cnts_m:
-                                hull_m = np.zeros((R_head, R_head), dtype=np.uint8)
-                                cv2.fillConvexPoly(hull_m, cv2.convexHull(np.vstack(cnts_m)), 1)
-                                hull_m[: int(top_skin_y + 2), :] = 0
-
-                                sx = (mx_right - mx_left) / max(1.0, (rx_max - rx_min))
-                                sy = (chin_y_m - my_eyes) / max(1.0, (ry_chin - ry_eyes))
-                                rx_c = 0.5 * (re_ref[0] + le_ref[0])
-                                tx = cx_m - sx * rx_c
-                                ty = my_eyes - sy * ry_eyes
-                                M_face = np.array([[sx, 0.0, tx], [0.0, sy, ty]], dtype=np.float32)
-
-                                skin_color_m = np.median(m_F[inner_m > 0], axis=0)
-                                dist_to_skin_r = np.linalg.norm(
-                                    ref_F - skin_color_ref[None, None, :], axis=-1
-                                )
-                                w_skin_r = np.clip((65.0 - dist_to_skin_r) / 35.0, 0.0, 1.0)[
-                                    ..., None
-                                ]
-                                ref_recolored = np.clip(
-                                    ref_F + w_skin_r * (skin_color_m - skin_color_ref)[None, None, :],
-                                    0.0,
-                                    255.0,
-                                )
-
-                                ref_warped = cv2.warpAffine(
-                                    ref_recolored,
-                                    M_face,
-                                    (R_head, R_head),
-                                    flags=cv2.INTER_LANCZOS4,
-                                    borderMode=cv2.BORDER_REPLICATE,
-                                )
-                                hull_r_warped = cv2.warpAffine(
-                                    face_hull_r,
-                                    M_face,
-                                    (R_head, R_head),
-                                    flags=cv2.INTER_NEAREST,
-                                )
-
-                                dist_r_in = cv2.distanceTransform(hull_r_warped, cv2.DIST_L2, 3)
-                                w_ref_in = np.clip((dist_r_in - 4.5) / 6.0, 0.0, 1.0)[..., None]
-                                clean_face_canvas = (
-                                    skin_color_m[None, None, :] * (1.0 - w_ref_in)
-                                    + ref_warped * w_ref_in
-                                )
-
-                                dist_m_in = cv2.distanceTransform(hull_m, cv2.DIST_L2, 3)
-                                w_conf = np.clip((dist_m_in - 1.5) / 5.0, 0.0, 1.0).astype(
-                                    np.float32
-                                )
-
-                                bct_new = bake_front_to_uv_numba(
-                                    verts,
-                                    v_norms,
-                                    faces,
-                                    uvs,
-                                    bct,
-                                    zbuf_h,
-                                    clean_face_canvas.astype(np.float32),
-                                    w_conf,
-                                    R_head,
-                                    scale_h,
-                                    head_cx,
-                                    head_cy,
-                                    float(0.04 * head_span),
-                                )
-                                info["character_face_projected"] = True
-                                low_ctx_a = (prompt_context or "").lower()
-                                if ("samourai" in low_ctx_a) or ("chitine" in low_ctx_a):
-                                    return bct_new, info
-                                bct = np.ascontiguousarray(bct_new, dtype=np.uint8)
-                                rgb = bct
-
-    # --- CAS B : Sujet mécanique / vitrail ou personnage cartoon/anime à fort recouvrement frontal ---
-    low_ctx_b = (prompt_context or "").lower()
-    is_owl_b = ("hibou" in low_ctx_b) or ("steampunk" in low_ctx_b) or ("owl" in low_ctx_b)
+    # --- CAS B : Alignement frontal global universel (Powell + DIS doux, sil_iou >= 0.80) ---
     R = 1536
     center = 0.5 * (vmin + vmax)
     span = float(max(vmax[0] - vmin[0], vmax[1] - vmin[1])) * 1.08
@@ -1050,156 +1164,246 @@ def apply_reference_guided_uv_refinement(
     )
     mask_w0 = cv2.warpAffine(mask_r, M0, (R, R), flags=cv2.INTER_NEAREST)
 
-    sx0 = float(mx1 - mx0) / max(1.0, float(rx1 - rx0))
-    sy0 = float(my1 - my0) / max(1.0, float(ry1 - ry0))
-    M0_bbox = np.array(
+    inter0 = float(((mask_m > 0) & (mask_w0 > 0)).sum())
+    union0 = float(((mask_m > 0) | (mask_w0 > 0)).sum()) + 1e-5
+    sil_iou0 = inter0 / union0
+    info["front_silhouette_iou_init"] = round(sil_iou0, 4)
+    if sil_iou0 < 0.62:
+        return rgb, info
+
+    S = 256
+    mm_s = cv2.resize(mask_m.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
+    mr_s = cv2.resize(mask_w0.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
+    gm_s = (
+        cv2.GaussianBlur(
+            cv2.cvtColor(cv2.resize(img_m, (S, S)), cv2.COLOR_RGB2GRAY).astype(np.float32),
+            (0, 0),
+            2.0,
+        )
+        * mm_s
+    )
+    gr_s = (
+        cv2.GaussianBlur(
+            cv2.cvtColor(cv2.resize(ref_w0, (S, S)), cv2.COLOR_RGB2GRAY).astype(np.float32),
+            (0, 0),
+            2.0,
+        )
+        * mr_s
+    )
+
+    def _loss_fn(p: np.ndarray) -> float:
+        dsx, dsy, dtx, dty = p
+        if abs(dsx - 1.0) > 0.16 or abs(dsy - 1.0) > 0.16 or abs(dtx) > 32.0 or abs(dty) > 32.0:
+            return 1e6
+        c_s = S * 0.5
+        M_d = np.array(
+            [[dsx, 0.0, (1.0 - dsx) * c_s + dtx], [0.0, dsy, (1.0 - dsy) * c_s + dty]],
+            dtype=np.float32,
+        )
+        mw = cv2.warpAffine(mr_s, M_d, (S, S), flags=cv2.INTER_LINEAR)
+        gw = cv2.warpAffine(gr_s, M_d, (S, S), flags=cv2.INTER_LINEAR)
+        return -(mm_s * mw).sum() / (np.maximum(mm_s, mw).sum() + 1e-5) + 0.35 * (
+            np.abs(gw - gm_s)[mm_s > 0.5].mean() / 255.0
+        )
+
+    res = minimize(
+        _loss_fn,
+        [1.0, 1.0, 0.0, 0.0],
+        method="Powell",
+        options={"maxiter": 80, "ftol": 1e-4},
+    )
+    dsx, dsy, dtx, dty = res.x
+    c = R * 0.5
+    M_refine = np.array(
         [
-            [sx0, 0.0, float(mx0) - sx0 * float(rx0)],
-            [0.0, sy0, float(my0) - sy0 * float(ry0)],
+            [dsx, 0.0, (1.0 - dsx) * c + dtx * (R / S)],
+            [0.0, dsy, (1.0 - dsy) * c + dty * (R / S)],
         ],
         dtype=np.float32,
     )
-    ref_w_bbox = cv2.warpAffine(
-        ref_rgb, M0_bbox, (R, R), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE
+    ref_w1 = cv2.warpAffine(
+        ref_w0, M_refine, (R, R), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE
     )
-    mask_w_bbox = cv2.warpAffine(mask_r, M0_bbox, (R, R), flags=cv2.INTER_NEAREST)
-    sil_iou_bbox = float(((mask_m > 0) & (mask_w_bbox > 0)).sum()) / (
-        float(((mask_m > 0) | (mask_w_bbox > 0)).sum()) + 1e-5
+    mask_w1 = cv2.warpAffine(mask_w0, M_refine, (R, R), flags=cv2.INTER_NEAREST)
+
+    g_m_raw = cv2.GaussianBlur(cv2.cvtColor(img_m, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 6.0)
+    g_r1_raw = cv2.GaussianBlur(cv2.cvtColor(ref_w1, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 6.0)
+
+    def _norm_u8_fg(arr_f: np.ndarray, m_u8: np.ndarray) -> np.ndarray:
+        fg_b = m_u8 > 0
+        out_u8 = np.zeros_like(arr_f, dtype=np.uint8)
+        if int(fg_b.sum()) < 64:
+            return np.clip(arr_f, 0.0, 255.0).astype(np.uint8)
+        vals = arr_f[fg_b]
+        mu = float(vals.mean())
+        sd = max(float(vals.std()), 8.0)
+        z = (arr_f - mu) / sd
+        scaled = np.clip(128.0 + 44.0 * z, 16.0, 240.0)
+        out_u8[fg_b] = np.round(scaled[fg_b]).astype(np.uint8)
+        return out_u8
+
+    g_m = _norm_u8_fg(g_m_raw, mask_m)
+    g_r1 = _norm_u8_fg(g_r1_raw, mask_w1)
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    flow = dis.calc(g_m, g_r1, None)
+    flow_sigma = 26.0
+    flow_max = 6.5
+    flow[..., 0] = cv2.GaussianBlur(flow[..., 0], (0, 0), flow_sigma)
+    flow[..., 1] = cv2.GaussianBlur(flow[..., 1], (0, 0), flow_sigma)
+    # Garde jacobienne : empêche tout étirement/cisaillement local sur peau, yeux, dents ou motifs textiles
+    du_dx = cv2.Sobel(flow[..., 0], cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    du_dy = cv2.Sobel(flow[..., 0], cv2.CV_32F, 0, 1, ksize=3) / 8.0
+    dv_dx = cv2.Sobel(flow[..., 1], cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    dv_dy = cv2.Sobel(flow[..., 1], cv2.CV_32F, 0, 1, ksize=3) / 8.0
+    strain = np.sqrt(du_dx * du_dx + du_dy * du_dy + dv_dx * dv_dx + dv_dy * dv_dy)
+    strain_damp = (1.0 / (1.0 + (strain / 0.10) ** 2)).astype(np.float32)
+    flow = np.clip(flow * strain_damp[..., None], -flow_max, flow_max)
+    grid_x, grid_y = np.meshgrid(np.arange(R, dtype=np.float32), np.arange(R, dtype=np.float32))
+    ref_flow = cv2.remap(
+        ref_w1,
+        grid_x + flow[..., 0],
+        grid_y + flow[..., 1],
+        cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_REPLICATE,
     )
+    mask_flow = cv2.remap(
+        mask_w1,
+        grid_x + flow[..., 0],
+        grid_y + flow[..., 1],
+        cv2.INTER_NEAREST,
+    )
+    # Garde photométrique locale : si le flot dégrade l'accord structurel local, conserver la similitude rigide ref_w1
+    gm_s8 = cv2.GaussianBlur(g_m.astype(np.float32), (0, 0), 5.0)
+    gr_rig = cv2.GaussianBlur(_norm_u8_fg(g_r1_raw, mask_w1).astype(np.float32), (0, 0), 5.0)
+    gr_flw = cv2.GaussianBlur(
+        _norm_u8_fg(cv2.GaussianBlur(cv2.cvtColor(ref_flow, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 6.0), mask_flow).astype(np.float32),
+        (0, 0),
+        5.0,
+    )
+    err_rig = cv2.GaussianBlur(np.abs(gr_rig - gm_s8), (0, 0), 10.0)
+    err_flw = cv2.GaussianBlur(np.abs(gr_flw - gm_s8), (0, 0), 10.0)
+    keep_flw = np.clip((err_rig - err_flw + 4.0) / 10.0, 0.0, 1.0)[..., None]
+    ref_aligned = np.clip(np.round(ref_w1.astype(np.float32) * (1.0 - keep_flw) + ref_flow.astype(np.float32) * keep_flw), 0, 255).astype(np.uint8)
+    mask_aligned = np.where(keep_flw[..., 0] >= 0.5, mask_flow, mask_w1)
 
-    inter0 = float(((mask_m > 0) & (mask_w0 > 0)).sum())
-    union0 = float(((mask_m > 0) | (mask_w0 > 0)).sum()) + 1e-5
-    sil_iou0 = max(inter0 / union0, sil_iou_bbox)
-    info["front_silhouette_iou"] = round(sil_iou0, 4)
-    min_iou0 = 0.78 if is_owl_b else 0.62
-    if sil_iou0 < min_iou0:
-        return rgb, info
+    inter1 = float(((mask_m > 0) & (mask_aligned > 0)).sum())
+    union1 = float(((mask_m > 0) | (mask_aligned > 0)).sum()) + 1e-5
+    sil_iou = inter1 / union1
+    info["front_silhouette_iou"] = round(sil_iou, 4)
 
-    if not is_owl_b and sil_iou_bbox >= 0.68:
-        ref_aligned = ref_w_bbox
-        mask_aligned = mask_w_bbox
-        info["front_silhouette_iou"] = round(sil_iou_bbox, 4)
-        info["character_face_projected"] = True
-    else:
-        S = 256
-        mm_s = cv2.resize(mask_m.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
-        mr_s = cv2.resize(mask_w0.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
-        gm_s = (
-            cv2.GaussianBlur(
-                cv2.cvtColor(cv2.resize(img_m, (S, S)), cv2.COLOR_RGB2GRAY).astype(np.float32),
-                (0, 0),
-                2.0,
-            )
-            * mm_s
-        )
-        gr_s = (
-            cv2.GaussianBlur(
-                cv2.cvtColor(cv2.resize(ref_w0, (S, S)), cv2.COLOR_RGB2GRAY).astype(np.float32),
-                (0, 0),
-                2.0,
-            )
-            * mr_s
-        )
+    both_fg = (mask_m > 0) & (mask_aligned > 0)
+    mesh_lab = cv2.cvtColor(img_m, cv2.COLOR_RGB2Lab).astype(np.float32)
+    ref_lab = cv2.cvtColor(ref_aligned, cv2.COLOR_RGB2Lab).astype(np.float32)
 
-        def _loss_fn(p: np.ndarray) -> float:
-            dsx, dsy, dtx, dty = p
-            if abs(dsx - 1.0) > 0.18 or abs(dsy - 1.0) > 0.18 or abs(dtx) > 35.0 or abs(dty) > 35.0:
-                return 1e6
-            c_s = S * 0.5
-            M_d = np.array(
-                [[dsx, 0.0, (1.0 - dsx) * c_s + dtx], [0.0, dsy, (1.0 - dsy) * c_s + dty]],
-                dtype=np.float32,
-            )
-            mw = cv2.warpAffine(mr_s, M_d, (S, S), flags=cv2.INTER_LINEAR)
-            gw = cv2.warpAffine(gr_s, M_d, (S, S), flags=cv2.INTER_LINEAR)
-            return -(mm_s * mw).sum() / (np.maximum(mm_s, mw).sum() + 1e-5) + 0.35 * (
-                np.abs(gw - gm_s)[mm_s > 0.5].mean() / 255.0
-            )
+    # Cohérence frontale double : corrélation globale L + corrélation structurelle passe-haut/gradients
+    # (invariant à l'éclairage directionnel sur bustes/visages partiellement masqués, rejette toujours les 3/4 tournés)
+    lm_fg = mesh_lab[..., 0][both_fg]
+    lr_fg = ref_lab[..., 0][both_fg]
+    l_corr = float(np.corrcoef(lm_fg, lr_fg)[0, 1]) if len(lm_fg) > 200 and float(lm_fg.std()) > 1.0 and float(lr_fg.std()) > 1.0 else 0.0
+    info["front_luminance_corr"] = round(l_corr, 4)
 
-        res = minimize(
-            _loss_fn,
-            [1.0, 1.0, 0.0, 0.0],
-            method="Powell",
-            options={"maxiter": 80, "ftol": 1e-4},
-        )
-        dsx, dsy, dtx, dty = res.x
-        c = R * 0.5
-        M_refine = np.array(
-            [
-                [dsx, 0.0, (1.0 - dsx) * c + dtx * (R / S)],
-                [0.0, dsy, (1.0 - dsy) * c + dty * (R / S)],
-            ],
-            dtype=np.float32,
-        )
-        ref_w1 = cv2.warpAffine(
-            ref_w0, M_refine, (R, R), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE
-        )
-        mask_w1 = cv2.warpAffine(mask_w0, M_refine, (R, R), flags=cv2.INTER_NEAREST)
-        inter1 = float(((mask_m > 0) & (mask_w1 > 0)).sum())
-        union1 = float(((mask_m > 0) | (mask_w1 > 0)).sum()) + 1e-5
-        sil_iou1 = inter1 / union1
-        info["front_silhouette_iou"] = round(sil_iou1, 4)
-        min_iou1 = 0.85 if is_owl_b else 0.68
-        if sil_iou1 < min_iou1:
-            return rgb, info
+    dist_in_pre = cv2.distanceTransform(both_fg.astype(np.uint8), cv2.DIST_L2, 3)
+    int_fg = both_fg & (dist_in_pre >= 6.0)
+    sigma_hp = max(8.0, 0.015 * float(R))
+    hp_m = mesh_lab[..., 0] - cv2.GaussianBlur(mesh_lab[..., 0], (0, 0), sigma_hp)
+    hp_r = ref_lab[..., 0] - cv2.GaussianBlur(ref_lab[..., 0], (0, 0), sigma_hp)
+    gx_m = cv2.Sobel(mesh_lab[..., 0], cv2.CV_32F, 1, 0, ksize=3)
+    gy_m = cv2.Sobel(mesh_lab[..., 0], cv2.CV_32F, 0, 1, ksize=3)
+    gx_r = cv2.Sobel(ref_lab[..., 0], cv2.CV_32F, 1, 0, ksize=3)
+    gy_r = cv2.Sobel(ref_lab[..., 0], cv2.CV_32F, 0, 1, ksize=3)
+    grad_m = cv2.GaussianBlur(np.hypot(gx_m, gy_m), (0, 0), 2.0)
+    grad_r = cv2.GaussianBlur(np.hypot(gx_r, gy_r), (0, 0), 2.0)
+    hp_corr = (
+        float(np.corrcoef(hp_m[int_fg], hp_r[int_fg])[0, 1])
+        if int(int_fg.sum()) > 200 and float(hp_m[int_fg].std()) > 0.5 and float(hp_r[int_fg].std()) > 0.5
+        else 0.0
+    )
+    grad_corr = (
+        float(np.corrcoef(grad_m[int_fg], grad_r[int_fg])[0, 1])
+        if int(int_fg.sum()) > 200 and float(grad_m[int_fg].std()) > 0.5 and float(grad_r[int_fg].std()) > 0.5
+        else 0.0
+    )
+    struct_corr = float(max(hp_corr, grad_corr))
+    info["front_struct_corr"] = round(struct_corr, 4)
 
-        g_m = cv2.GaussianBlur(cv2.cvtColor(img_m, cv2.COLOR_RGB2GRAY), (0, 0), 8.0) * mask_m
-        g_r1 = cv2.GaussianBlur(cv2.cvtColor(ref_w1, cv2.COLOR_RGB2GRAY), (0, 0), 8.0) * mask_w1
-        dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-        flow = dis.calc(g_m, g_r1, None)
-        flow_sigma = 16.0 if is_owl_b else 24.0
-        flow_max = 36.0 if is_owl_b else 10.0
-        flow[..., 0] = cv2.GaussianBlur(flow[..., 0], (0, 0), flow_sigma)
-        flow[..., 1] = cv2.GaussianBlur(flow[..., 1], (0, 0), flow_sigma)
-        flow = np.clip(flow, -flow_max, flow_max)
-        grid_x, grid_y = np.meshgrid(np.arange(R, dtype=np.float32), np.arange(R, dtype=np.float32))
-        ref_aligned = cv2.remap(
-            ref_w1,
-            grid_x + flow[..., 0],
-            grid_y + flow[..., 1],
-            cv2.INTER_LANCZOS4,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-        mask_aligned = cv2.remap(
-            mask_w1,
-            grid_x + flow[..., 0],
-            grid_y + flow[..., 1],
-            cv2.INTER_NEAREST,
-        )
+    sil_ok = (sil_iou >= 0.80) or (sil_iou >= 0.74 and struct_corr >= 0.34)
+    if not sil_ok:
+        if face_meta is not None:
+            try:
+                from pixel_perfect_optical_engine import eradicate_uv_mipmap_seams
+                bct = eradicate_uv_mipmap_seams(bct, valid_mask=valid_uv, passes=4)
+                info["uv_mipmap_seams_eradicated_pull_push"] = True
+            except Exception:
+                bct = _dilate_gutters_voronoi(bct, valid_uv)
+        return bct, info
 
-    m_F = img_m.astype(np.float32)
-    r_F = ref_aligned.astype(np.float32)
-    luma_m = 0.299 * m_F[..., 0] + 0.587 * m_F[..., 1] + 0.114 * m_F[..., 2]
-    luma_r = 0.299 * r_F[..., 0] + 0.587 * r_F[..., 1] + 0.114 * r_F[..., 2]
+    pose_ok = (l_corr >= 0.34) or (sil_iou >= 0.80 and struct_corr >= 0.30 and l_corr >= 0.18)
+    if not pose_ok:
+        info["front_projection_skipped_pose_mismatch"] = True
+        if face_meta is not None:
+            try:
+                from pixel_perfect_optical_engine import eradicate_uv_mipmap_seams
+                bct = eradicate_uv_mipmap_seams(bct, valid_mask=valid_uv, passes=4)
+                info["uv_mipmap_seams_eradicated_pull_push"] = True
+            except Exception:
+                bct = _dilate_gutters_voronoi(bct, valid_uv)
+        return bct, info
 
-    if is_owl_b:
-        # Protéger à 100 % la zone des lunettes 3D, rivets, orbites vertes et bec sur la tête du hibou
+    # Raccordement basse fréquence préservant les frontières matière (sigma réduit + filtre bilatéral)
+    mesh_lf = cv2.GaussianBlur(mesh_lab, (0, 0), 10.0)
+    ref_lf = cv2.GaussianBlur(ref_lab, (0, 0), 10.0)
+    ref_hf = np.clip(ref_lab - ref_lf, -28.0, 28.0)
+
+    ab_dist = np.hypot(ref_lab[..., 1] - mesh_lab[..., 1], ref_lab[..., 2] - mesh_lab[..., 2])
+    ab_dist_smooth = cv2.GaussianBlur(ab_dist, (0, 0), 6.0)
+    w_chroma = np.clip((46.0 - ab_dist_smooth) / 26.0, 0.0, 1.0)
+
+    # Atténuer les sauts d'ombre brutaux sur doigts/plis rasants (ex. écart de pose entre photo et maillage)
+    l_drop = np.maximum(0.0, mesh_lab[..., 0] - ref_lab[..., 0])
+    w_shadow_guard = np.clip((34.0 - l_drop) / 18.0, 0.15, 1.0)
+
+    target_lab = mesh_lab.copy()
+    raw_L = mesh_lf[..., 0] + 0.56 * (ref_lf[..., 0] - mesh_lf[..., 0]) * w_chroma + 1.02 * ref_hf[..., 0]
+    target_lab[..., 0] = np.clip(
+        np.maximum(raw_L, mesh_lab[..., 0] - 26.0),
+        0.0,
+        255.0,
+    )
+    target_lab[..., 1] = np.clip(
+        mesh_lab[..., 1] + w_chroma * w_shadow_guard * (0.68 * (ref_lab[..., 1] - mesh_lab[..., 1]) + 0.42 * ref_hf[..., 1]),
+        0.0,
+        255.0,
+    )
+    target_lab[..., 2] = np.clip(
+        mesh_lab[..., 2] + w_chroma * w_shadow_guard * (0.68 * (ref_lab[..., 2] - mesh_lab[..., 2]) + 0.42 * ref_hf[..., 2]),
+        0.0,
+        255.0,
+    )
+    target_front = cv2.cvtColor(np.clip(np.round(target_lab), 0.0, 255.0).astype(np.uint8), cv2.COLOR_Lab2RGB).astype(np.float32)
+
+    # Marge intérieure >= 8 px excluant les traits/franges externes de silhouette et bordures fines (doigts/flancs)
+    dist_in = dist_in_pre
+    luma_r = 0.299 * ref_aligned[..., 0].astype(np.float32) + 0.587 * ref_aligned[..., 1].astype(np.float32) + 0.114 * ref_aligned[..., 2].astype(np.float32)
+    rim_w = 16.0 if flat_cartoon_single_hue else 10.0
+    rim_l = 118.0 if flat_cartoon_single_hue else 88.0
+    is_silhouette_rim = (dist_in < rim_w) & (luma_r < rim_l)
+    w_sil = np.where(
+        (dist_in < 8.0) | is_silhouette_rim,
+        0.0,
+        np.clip((dist_in - 8.0) / 10.0, 0.0, 1.0) * (0.35 + 0.65 * w_chroma) * w_shadow_guard,
+    ).astype(np.float32)
+
+    # Préserver la résolution supérieure du visage déjà projeté en Cas A (fenêtre tête R=1024)
+    if face_meta is not None:
         yy, xx = np.mgrid[0:R, 0:R].astype(np.float32)
-        in_v_crest = (
-            (yy < (R * 0.242 - 1.18 * np.abs(xx - R * 0.5)))
-            & (yy > R * 0.075)
-            & (m_F[..., 0] < 152.0)
-        )
-        in_lower_or_wings = (yy >= R * 0.448) | (np.abs(xx - R * 0.5) >= R * 0.295)
-        allow_region = (in_v_crest | in_lower_or_wings).astype(np.float32)
-        allow_region = cv2.GaussianBlur(allow_region, (0, 0), 5.0)
-
-        head_band = yy < R * 0.46
-        eye_or_beak_m = head_band & ((luma_m < 65.0) | (m_F[..., 1] > m_F[..., 0] + 25.0))
-        bright_brass_r = (r_F[..., 0] > 140.0) & (r_F[..., 1] > 110.0) & (r_F[..., 0] > r_F[..., 2] + 30.0)
-        mismatch_eye_rim = eye_or_beak_m & bright_brass_r
-        both_fg = ((mask_m > 0) & (mask_aligned > 0) & (~mismatch_eye_rim)).astype(np.uint8)
-        dist_in = cv2.distanceTransform(both_fg, cv2.DIST_L2, 3)
-        w_sil = (np.clip((dist_in - 1.5) / 5.0, 0.0, 1.0) * allow_region).astype(np.float32)
-    else:
-        both_fg = ((mask_m > 0) & (mask_aligned > 0)).astype(np.uint8)
-        dist_in = cv2.distanceTransform(both_fg, cv2.DIST_L2, 3)
-        # Exclure le trait de contour noir 2D de la silhouette externe pour ne pas le projeter sur les joues rasantes 3D
-        is_silhouette_ink = (dist_in < 16.0) & (luma_r < 125.0)
-        w_sil = np.where(is_silhouette_ink, 0.0, np.clip((dist_in - 2.5) / 6.0, 0.0, 1.0)).astype(np.float32)
-
-    fine_r = r_F - cv2.GaussianBlur(r_F, (0, 0), 1.3)
-    target_front = np.clip(r_F + 0.28 * fine_r, 0.0, 255.0).astype(np.float32)
+        fcx = float((face_meta["face_cx_3d"] - center[0]) * scale + 0.5 * R)
+        fcy = float(-(face_meta["face_cy_3d"] - center[1]) * scale + 0.5 * R)
+        frx = max(8.0, float(face_meta["rx_3d"] * scale * 0.92))
+        fry = max(8.0, float(face_meta["ry_3d"] * scale * 0.92))
+        ell = ((xx - fcx) / frx) ** 2 + ((yy - fcy) / fry) ** 2
+        keep_case_a = np.clip((ell - 0.65) / 0.55, 0.0, 1.0).astype(np.float32)
+        w_sil *= keep_case_a
+        info["face_uv_rect"] = face_meta
 
     bct_new = bake_front_to_uv_numba(
         verts,
@@ -1214,16 +1418,92 @@ def apply_reference_guided_uv_refinement(
         scale,
         float(center[0]),
         float(center[1]),
-        float(0.025 * span),
+        float(0.008 * span),
+        0.48,
+        0.74,
     )
-    if not is_owl_b:
+    if flat_cartoon_single_hue:
         bct_new = propagate_clean_component_colors_3d(verts, v_norms, faces, uvs, bct_new)
         info["per_component_kdtree_propagated"] = True
     try:
         from pixel_perfect_optical_engine import eradicate_uv_mipmap_seams
-        bct_new = eradicate_uv_mipmap_seams(bct_new, passes=4)
+        bct_new = eradicate_uv_mipmap_seams(bct_new, valid_mask=valid_uv, passes=4)
         info["uv_mipmap_seams_eradicated_pull_push"] = True
     except Exception:
-        pass
-    info["high_iou_mechanism_projected"] = True
-    return bct_new, info
+        bct_new = _dilate_gutters_voronoi(bct_new, valid_uv)
+    info["high_iou_front_projected"] = True
+    return np.ascontiguousarray(bct_new, dtype=np.uint8), info
+
+
+def compute_adaptive_skin_hf_normal_mask(
+    rgb: np.ndarray,
+    valid_uv: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, float]]:
+    """Masquage adaptatif peau vs haute-fréquence purement optique (zéro hardcoding).
+
+    Combine :
+    1) Une vraisemblance chromatique continue de carnation humaine en espaces perceptuels
+       CIE Lab + YCrCb (valable pour toutes les carnations, sans seuils RGB figés ni nom d'objet) ;
+    2) Une détection multi-échelles d'énergie haute fréquence locale (écart-type local + gradient
+       Scharr sur la luminance perceptuelle L).
+
+    Objectif :
+    - Sur la peau lisse à faible variance locale (joues, front, cou, bras), amortit les micro-reliefs
+      pour éviter tout effet plastique granuleux (amortissement doux jusqu'à 0.22).
+    - Sur les hautes fréquences (cheveux, cils/yeux/lèvres, broderies, tissages textiles, bijoux,
+      gravures et reliefs de masque), maintient un facteur proche de 1.0 pour sculpter nettement.
+    """
+    arr = np.asarray(rgb, dtype=np.uint8)
+    h, w = arr.shape[:2]
+    if arr.ndim != 3 or arr.shape[2] < 3 or h == 0 or w == 0:
+        return np.ones((h, w), dtype=np.float32), {"skin_fraction": 0.0, "skin_hf_preserved_fraction": 0.0, "mean_damp": 1.0}
+    rgb3 = arr[..., :3]
+    valid = np.ones((h, w), dtype=bool) if valid_uv is None else np.asarray(valid_uv, dtype=bool)
+
+    lab = cv2.cvtColor(rgb3, cv2.COLOR_RGB2Lab).astype(np.float32)
+    ycrcb = cv2.cvtColor(rgb3, cv2.COLOR_RGB2YCrCb).astype(np.float32)
+
+    L_pct = lab[..., 0] * (100.0 / 255.0)
+    a_c = lab[..., 1] - 128.0
+    b_c = lab[..., 2] - 128.0
+    chroma_ab = np.hypot(a_c, b_c)
+    Cr = ycrcb[..., 1]
+    Cb = ycrcb[..., 2]
+
+    # Vraisemblance optique continue de carnation (spectroscopie mélanine/hémoglobine, toutes carnations)
+    w_cr_cb = np.exp(-0.5 * (((Cr - 150.0) / 19.0) ** 2 + ((Cb - 106.0) / 22.0) ** 2))
+    w_lab_warm = np.exp(-0.5 * (((a_c - 12.0) / 12.0) ** 2 + ((b_c - 16.0) / 15.0) ** 2))
+    # Exclut gris/chrome neutres (chroma_ab < 5), pigments néon/saturés (> 42) et sclera/cils extrêmes
+    w_chroma_gate = np.clip((chroma_ab - 4.5) / 6.0, 0.0, 1.0) * np.clip((44.0 - chroma_ab) / 14.0, 0.0, 1.0)
+    w_luma_gate = np.clip((L_pct - 14.0) / 12.0, 0.0, 1.0) * np.clip((94.0 - L_pct) / 10.0, 0.0, 1.0)
+    skin_prob = np.clip(np.sqrt(np.maximum(0.0, w_cr_cb * w_lab_warm)) * w_chroma_gate * w_luma_gate * 1.35, 0.0, 1.0)
+    skin_prob = cv2.GaussianBlur(skin_prob.astype(np.float32), (0, 0), 1.6)
+    skin_prob = np.where(valid, skin_prob, 0.0)
+
+    # Énergie haute fréquence locale : préserve cils, yeux, lèvres, mèches de cheveux, broderies, tissus, bijoux, masques
+    L_smooth = cv2.GaussianBlur(L_pct, (0, 0), 2.4)
+    local_var = np.maximum(0.0, cv2.GaussianBlur((L_pct - L_smooth) ** 2, (0, 0), 2.8))
+    local_std = np.sqrt(local_var)
+
+    L_grad_src = cv2.GaussianBlur(L_pct, (0, 0), 0.75)
+    gx = cv2.Scharr(L_grad_src, cv2.CV_32F, 1, 0) / 16.0
+    gy = cv2.Scharr(L_grad_src, cv2.CV_32F, 0, 1) / 16.0
+    grad_mag = np.hypot(gx, gy)
+
+    hf_std = np.clip((local_std - 1.6) / 3.8, 0.0, 1.0)
+    hf_grad = np.clip((grad_mag - 3.6) / 9.5, 0.0, 1.0)
+    hf_mask = np.maximum(hf_std, hf_grad)
+    hf_mask = cv2.GaussianBlur(hf_mask.astype(np.float32), (0, 0), 1.0)
+
+    smooth_skin_weight = skin_prob * (1.0 - hf_mask)
+    local_damp = np.clip(1.0 - 0.78 * smooth_skin_weight, 0.22, 1.0).astype(np.float32)
+
+    v_cnt = max(1, int(valid.sum()))
+    skin_mask = valid & (skin_prob >= 0.40)
+    skin_hf_mask = skin_mask & (hf_mask >= 0.35)
+    stats = {
+        "skin_fraction": round(float(skin_mask.sum()) / float(v_cnt), 4),
+        "skin_hf_preserved_fraction": round(float(skin_hf_mask.sum()) / float(max(1, int(skin_mask.sum()))), 4),
+        "mean_damp": round(float(local_damp[valid].mean()) if valid.any() else 1.0, 4),
+    }
+    return local_damp, stats

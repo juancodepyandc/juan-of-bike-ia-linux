@@ -45,6 +45,9 @@ def _preparer(maillage: trimesh.Trimesh, cle: str, resolution: int, rendu: str =
     uv = getattr(maillage.visual, "uv", None)
     uv = np.zeros((len(m.vertices), 2)) if uv is None else np.asarray(uv, dtype=np.float64) / spec["taille_m"]
     m.visual = TextureVisuals(uv=uv, material=materiaux.materiau_trimesh(cle, resolution, rendu))
+    c0 = getattr(maillage, "vertex_attributes", {}).get("COLOR_0")
+    if c0 is not None and len(c0) == len(m.vertices):
+        m.vertex_attributes["COLOR_0"] = np.asarray(c0, dtype=np.float32)
     return m
 
 
@@ -91,6 +94,11 @@ def _matrices_en_trs(arbre: dict, extras_par_nom: dict[str, dict] | None = None,
     (catégorie, pivot et angle d'ouverture d'une porte…) sont écrits ici : trimesh ne les exporte pas
     (0 nœud sur 223 les portait, maison du 15/11/2026) ; three.js les lit dans `userData`."""
     _extras_materiaux(arbre, extras_par_materiau)
+    for mesh in arbre.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            attrs = prim.get("attributes")
+            if isinstance(attrs, dict) and "_COLOR_0" in attrs and "COLOR_0" not in attrs:
+                attrs["COLOR_0"] = attrs.pop("_COLOR_0")
     for noeud in arbre.get("nodes", []):
         extras = (extras_par_nom or {}).get(noeud.get("name", ""))
         if extras:

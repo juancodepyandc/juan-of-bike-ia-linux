@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -218,39 +219,41 @@ def _build_test_glb(path):
 
 def _selftest():
     tmp = tempfile.mkdtemp(prefix="aurora_roughness_selftest_")
-    glb = os.path.join(tmp, "test.glb")
-    _build_test_glb(glb)
-    out_png = os.path.join(tmp, "rough.png")
-    out_glb = os.path.join(tmp, "test_rough.glb")
-    a = argparse.Namespace(glb=glb, output=out_png, base=0.6, jitter=0.08, cavity=0.25, dark=0.07, size=256, seed=7, apply=out_glb)
-    res = _run(a)
-    rough = cv2.imread(out_png, cv2.IMREAD_GRAYSCALE).astype(np.float32) / 255.0
-    mid = rough[8:150, 72:120]
-    dark = rough[8:150, 8:56]
-    bump = rough[170:250, 140:250]
-    checks = {
-        "non_uniform": bool(rough.std() > 0.01),
-        "dark_rougher": bool(dark.mean() > mid.mean() + 0.02),
-        "cavity_rougher": bool(bump.mean() > mid.mean() + 0.05),
-        "base_respected": bool(abs(float(mid.mean()) - 0.6) < 0.1),
-    }
-    g2 = GLTF2().load(out_glb)
-    pbr = g2.materials[0].pbrMetallicRoughness
-    checks["mr_texture_attached"] = bool(pbr.metallicRoughnessTexture is not None)
-    checks["roughness_factor_reset"] = bool(abs((pbr.roughnessFactor or 0.0) - 1.0) < 1e-6)
-    blob2 = g2.binary_blob()
-    src = g2.textures[pbr.metallicRoughnessTexture.index].source
-    bv = g2.bufferViews[g2.images[src].bufferView]
-    off = bv.byteOffset or 0
-    mr_img = cv2.imdecode(np.frombuffer(blob2[off: off + bv.byteLength], np.uint8), cv2.IMREAD_COLOR)
-    g_chan = mr_img[..., 1].astype(np.float32) / 255.0
-    checks["g_channel_matches"] = bool(np.abs(g_chan - rough).max() <= 1.0 / 255.0)
-    checks["b_channel_full"] = bool(int(mr_img[..., 0].min()) == 255)
-    if not all(checks.values()):
-        raise RuntimeError("selftest failed: " + json.dumps(checks))
-    res["selftest"] = checks
-    res["tmpdir"] = tmp
-    return res
+    try:
+        glb = os.path.join(tmp, "test.glb")
+        _build_test_glb(glb)
+        out_png = os.path.join(tmp, "rough.png")
+        out_glb = os.path.join(tmp, "test_rough.glb")
+        a = argparse.Namespace(glb=glb, output=out_png, base=0.6, jitter=0.08, cavity=0.25, dark=0.07, size=256, seed=7, apply=out_glb)
+        res = _run(a)
+        rough = cv2.imread(out_png, cv2.IMREAD_GRAYSCALE).astype(np.float32) / 255.0
+        mid = rough[8:150, 72:120]
+        dark = rough[8:150, 8:56]
+        bump = rough[170:250, 140:250]
+        checks = {
+            "non_uniform": bool(rough.std() > 0.01),
+            "dark_rougher": bool(dark.mean() > mid.mean() + 0.02),
+            "cavity_rougher": bool(bump.mean() > mid.mean() + 0.05),
+            "base_respected": bool(abs(float(mid.mean()) - 0.6) < 0.1),
+        }
+        g2 = GLTF2().load(out_glb)
+        pbr = g2.materials[0].pbrMetallicRoughness
+        checks["mr_texture_attached"] = bool(pbr.metallicRoughnessTexture is not None)
+        checks["roughness_factor_reset"] = bool(abs((pbr.roughnessFactor or 0.0) - 1.0) < 1e-6)
+        blob2 = g2.binary_blob()
+        src = g2.textures[pbr.metallicRoughnessTexture.index].source
+        bv = g2.bufferViews[g2.images[src].bufferView]
+        off = bv.byteOffset or 0
+        mr_img = cv2.imdecode(np.frombuffer(blob2[off: off + bv.byteLength], np.uint8), cv2.IMREAD_COLOR)
+        g_chan = mr_img[..., 1].astype(np.float32) / 255.0
+        checks["g_channel_matches"] = bool(np.abs(g_chan - rough).max() <= 1.0 / 255.0)
+        checks["b_channel_full"] = bool(int(mr_img[..., 0].min()) == 255)
+        if not all(checks.values()):
+            raise RuntimeError("selftest failed: " + json.dumps(checks))
+        res["selftest"] = checks
+        return res
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main():

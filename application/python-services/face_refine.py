@@ -847,8 +847,13 @@ def _run_blender(script: str, args: list[str], tag: str) -> str:
         f.write(script)
         sp = f.name
     cmd = [blender, "-b", "--factory-startup", "-noaudio", "-P", sp, "--"] + args
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
-    os.unlink(sp)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    finally:
+        try:
+            os.unlink(sp)
+        except OSError:
+            pass
     log = (r.stdout or "") + (r.stderr or "")
     keep = [l for l in log.splitlines() if any(
         k in l for k in ("_INFO", "_OK", "_FAIL", "Error", "Traceback"))]
@@ -1130,6 +1135,8 @@ def main() -> int:
                         not a.no_relief, a.normal_strength)
     except Exception as exc:
         r = {"ok": False, "error": str(exc)}
+    if a.workdir is None and isinstance(r, dict) and r.get("workdir"):
+        shutil.rmtree(str(r["workdir"]), ignore_errors=True)
     print("AURORA_FACE_REFINE_RESULT " + json.dumps(r))
     return 0 if r.get("ok") else 1
 

@@ -134,6 +134,549 @@
       "env": {
         "PYTHONIOENCODING": "utf-8"
       }
+    },
+    "aurora-3d-studio": {
+      "command": "/home/juan/AuroraIA/application/.venv/bin/python",
+      "args": [
+        "/home/juan/AuroraIA/application/python-services/aurora_3d_mcp_server.py"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      },
+      "persistent": true,
+      "tools": [
+        {
+          "name": "plan_3d_strategy",
+          "description": "Planifie la stratégie de génération 3D optimale (procédural, CAO paramétrique, TRELLIS.2 ou scène multi-entités) à partir du prompt.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "description": "Description complète de l'objet ou scène 3D à générer."
+              },
+              "contrat": {
+                "type": "object",
+                "description": "Contrat structuré optionnel aurora.lecture-demande.v2."
+              },
+              "animation_mode": {
+                "type": "string",
+                "description": "Mode d'animation (auto, on, off)."
+              },
+              "reference_images": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Chemins d'images de référence optionnelles."
+              },
+              "style_profile": {
+                "type": "object",
+                "description": "Profil stylistique structuré issu de universal_style_engine."
+              },
+              "available_engines": {
+                "type": "object",
+                "description": "Carte des moteurs disponibles ({moteur: bool})."
+              },
+              "style": {
+                "type": "string",
+                "description": "Famille stylistique souhaitée (realiste, cartoon_2d_flat, anime_cel, voxel, cad, etc.)."
+              },
+              "target_engine": {
+                "type": "string",
+                "description": "Moteur cible optionnel (aurora, blender, unity, unreal, godot, fusion360)."
+              },
+              "mode": {
+                "type": "string",
+                "description": "Alias d'animation_mode (auto, on, off, cad, procedural, trellis, multi_entity)."
+              },
+              "constraints": {
+                "type": "object",
+                "description": "Contraintes dimensionnelles, polybudget, articulation ou matériaux."
+              },
+              "options": {
+                "type": "object",
+                "description": "Options additionnelles passées au planificateur."
+              },
+              "workspace": {
+                "type": "string",
+                "description": "Racine de workspace optionnelle."
+              }
+            },
+            "required": [
+              "prompt"
+            ]
+          }
+        },
+        {
+          "name": "generate_procedural_or_cad_3d",
+          "description": "Génère une entité 3D procédurale ou CAO paramétrique exacte (.glb, .step, .stl) via `three_d_strategy_planner.generate_procedural_or_cad_entity`.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "description": "Description de la pièce mécanique, architecture ou entité procédurale (optionnel si entity_spec est fourni)."
+              },
+              "entity_spec": {
+                "type": "object",
+                "description": "Spécification structurée (ex: procedural_kind, label, params) issue de `plan_3d_strategy`."
+              },
+              "output_path": {
+                "type": "string",
+                "description": "Chemin de sortie cible (.glb, .step, .stl)."
+              },
+              "engine": {
+                "type": "string",
+                "description": "Solveur cible (auto, cad, procedural, freecad, openscad, blender)."
+              },
+              "format": {
+                "type": "string",
+                "description": "Format de sortie souhaité (glb, step, stl, obj)."
+              },
+              "params": {
+                "type": "object",
+                "description": "Paramètres géométriques explicites (cotes, rayons, épaisseurs)."
+              }
+            }
+          }
+        },
+        {
+          "name": "compose_multi_entity_scene",
+          "description": "Résout le placement spatial sans collision (`solve_scene_layout`) et compose une scène glTF 2.0 multi-entités (`compose_multi_entity_gltf_scene`).",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "description": "Description globale de la scène multi-personnages ou multi-objets."
+              },
+              "entities": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "Liste des entités (glb_path/path/glb, rôles, dimensions, ancrages)."
+              },
+              "layout": {
+                "type": [
+                  "string",
+                  "object",
+                  "array"
+                ],
+                "description": "Relation spatiale (string) ou plan/placements optionnels (object ou array)."
+              },
+              "relation_hint": {
+                "type": "string",
+                "description": "Contrainte spatiale explicite (auto, side_by_side, face_to_face, stacked, etc.)."
+              },
+              "output_glb": {
+                "type": "string",
+                "description": "Chemin cible du fichier .glb composé."
+              },
+              "scene_bounds": {
+                "type": "object",
+                "description": "Bornes de la scène [x, y, z] optionnelles."
+              },
+              "options": {
+                "type": "object",
+                "description": "Options additionnelles pour le solveur et le compositeur glTF."
+              }
+            }
+          }
+        },
+        {
+          "name": "rig_glb_universal",
+          "description": "Injecte un squelette glTF 2.0 complet (skins, joints, JOINTS_0, WEIGHTS_0 normalisés) adapté à toute famille morphologique via `universal_gltf_rigger.rig_glb_universally`.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "input_glb": {
+                "type": "string",
+                "description": "Chemin du fichier .glb d'entrée à rigger."
+              },
+              "output_glb": {
+                "type": "string",
+                "description": "Chemin du fichier .glb riggé de sortie (défaut: *_rigged.glb)."
+              },
+              "prompt": {
+                "type": "string",
+                "description": "Contexte sémantique du sujet pour affiner l'anatomie du squelette."
+              },
+              "subject_kind": {
+                "type": "string",
+                "description": "Type de sujet (auto, humanoid, creature, quadruped, vehicle, mechanical, tree, generic)."
+              },
+              "rig_only": {
+                "type": "boolean",
+                "description": "Ne produire que le squelette sans animation si true (défaut: true)."
+              },
+              "prefer_blender": {
+                "type": "boolean",
+                "description": "Autoriser Blender pour le binding squelettique si disponible (défaut: true)."
+              },
+              "reference_static_glb": {
+                "type": "string",
+                "description": "GLB statique de référence pour vérifier l'intégrité de la pose de repos."
+              }
+            },
+            "required": [
+              "input_glb"
+            ]
+          }
+        },
+        {
+          "name": "animate_glb_multiphysics",
+          "description": "Génère une animation glTF 2.0 multiphysique et cinématique via `aurora_gltf_animator.animate_glb_multiphysics`.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "input_glb": {
+                "type": "string",
+                "description": "Chemin du fichier .glb d'entrée (riggé ou multi-pièces)."
+              },
+              "output_glb": {
+                "type": "string",
+                "description": "Chemin du fichier .glb animé de sortie (défaut: *_animated.glb)."
+              },
+              "prompt": {
+                "type": "string",
+                "description": "Description de l'action ou physique attendue."
+              },
+              "solvers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Solveurs multiphysiques explicites (skeletal, morph, particles, mechanics, choreography)."
+              },
+              "duration": {
+                "type": "number",
+                "minimum": 0.1,
+                "description": "Durée du clip en secondes (défaut: 2.8)."
+              },
+              "duration_seconds": {
+                "type": "number",
+                "minimum": 0.1,
+                "description": "Alias de duration en secondes."
+              },
+              "motion_kind": {
+                "type": "string",
+                "description": "Alias optionnel mappé vers solvers si fourni."
+              },
+              "subject_kind": {
+                "type": "string",
+                "description": "Famille du sujet (auto, humanoid, quadruped, vehicle, generic)."
+              },
+              "fps": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Fréquence d'échantillonnage (défaut: 24)."
+              },
+              "interpolation": {
+                "type": "string",
+                "description": "Mode d'interpolation glTF (CUBICSPLINE, LINEAR, STEP)."
+              },
+              "choreography": {
+                "type": "string",
+                "description": "Mode de chorégraphie multi-entités (défaut: auto)."
+              },
+              "loop": {
+                "type": "boolean",
+                "description": "Bouclage continu de l'animation."
+              },
+              "physics_params": {
+                "type": "object",
+                "description": "Paramètres physiques (gravité, raideur, amortissement, vent)."
+              },
+              "options": {
+                "type": "object",
+                "description": "Options additionnelles passées à l'animateur."
+              }
+            },
+            "required": [
+              "input_glb"
+            ]
+          }
+        },
+        {
+          "name": "render_f3d_multiview",
+          "description": "Rend un .glb en 4 vues cardinales (face, dos, gauche, droite) via OpenGL PBR `f3d` avec métriques déterministes anti-blowout #FFFFFF et couverture de silhouette.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "glb_path": {
+                "type": "string",
+                "description": "Chemin du fichier .glb à rendre sous f3d."
+              },
+              "path": {
+                "type": "string",
+                "description": "Alias optionnel de glb_path."
+              },
+              "output_dir": {
+                "type": "string",
+                "description": "Dossier de destination pour face.png, dos.png, gauche.png et droite.png."
+              },
+              "resolution": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "Résolution [largeur, hauteur] en pixels (défaut: [900, 900])."
+              },
+              "max_white_blowout_ratio": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 1.0,
+                "description": "Seuil max de pixels saturés #FFFFFF (>=253) dans la silhouette (défaut: 0.02)."
+              },
+              "min_silhouette_coverage": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 1.0,
+                "description": "Couverture minimale de la silhouette sur chaque vue (défaut: 0.005)."
+              },
+              "camera_elevation": {
+                "type": "number",
+                "description": "Composante Y de direction caméra f3d (défaut: -0.24)."
+              },
+              "timeout_seconds": {
+                "type": "number",
+                "minimum": 1.0,
+                "description": "Timeout par vue en secondes (défaut: 30)."
+              }
+            },
+            "required": [
+              "glb_path"
+            ]
+          }
+        },
+        {
+          "name": "inspect_3d_quality_full",
+          "description": "Exécute l'audit 3D complet (`aurora_3d_mcp`: `t_summarize_quality`, `t_inspect_geometry`, `t_inspect_motion`, `t_inspect_components`) sur un maillage .glb.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Chemin du fichier .glb à inspecter."
+              },
+              "glb_path": {
+                "type": "string",
+                "description": "Alias optionnel de path."
+              },
+              "expected_kind": {
+                "type": "string",
+                "description": "Famille attendue (generic, character, humanoid, creature, quadruped, pc_tower, case, vehicle, sphere)."
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Sous-ensemble optionnel (summary, geometry, motion, components)."
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "name": "dcc_discover_and_manage",
+          "description": "Pilote la découverte multi-OS, l'installation/désinstallation en espace utilisateur, le déploiement de ponts DCC, la vérification SHA-256 et la traçabilité utilisateur via `DCCBridgeManager`.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "discover_all",
+                  "inspect_app",
+                  "install_app",
+                  "uninstall_app",
+                  "deploy_bridge",
+                  "deploy_connector",
+                  "connect_app",
+                  "verify_audit_chain",
+                  "format_user_traceability_summary"
+                ],
+                "description": "Opération DCC à exécuter."
+              },
+              "app_id": {
+                "type": "string",
+                "description": "Identifiant DCC (blender, unity, unreal, fusion360, freecad, openscad, godot, houdini, maya, cinema4d, krita, ...)."
+              },
+              "app_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Liste filtrée d'identifiants DCC pour discover_all."
+              },
+              "fast": {
+                "type": "boolean",
+                "description": "Mode rapide sans sondage réseau complet."
+              },
+              "record_audit": {
+                "type": "boolean",
+                "description": "Journaliser la découverte dans dcc_audit.jsonl."
+              },
+              "mission_id": {
+                "type": "string",
+                "description": "Identifiant de mission pour filtrer/tracer l'audit."
+              },
+              "project_path": {
+                "type": "string",
+                "description": "Chemin du projet cible (Unity/Unreal/Godot/Fusion)."
+              },
+              "port": {
+                "type": "integer",
+                "description": "Port TCP/HTTP explicite pour le pont live."
+              },
+              "connector_only": {
+                "type": "boolean",
+                "description": "Ne déployer que le connecteur lors d'install_app."
+              },
+              "purge_connector": {
+                "type": "boolean",
+                "description": "Supprimer aussi les connecteurs lors d'uninstall_app (défaut: true)."
+              },
+              "archive_url": {
+                "type": "string",
+                "description": "URL d'archive portable à installer."
+              },
+              "archive_path": {
+                "type": "string",
+                "description": "Chemin d'archive locale à installer."
+              },
+              "expected_sha256": {
+                "type": "string",
+                "description": "Empreinte SHA-256 attendue de l'archive."
+              },
+              "version": {
+                "type": "string",
+                "description": "Version attendue."
+              },
+              "force": {
+                "type": "boolean",
+                "description": "Forcer la réinstallation."
+              },
+              "since_ts": {
+                "type": "number",
+                "description": "Horodatage Unix minimal pour format_user_traceability_summary."
+              },
+              "launch_live": {
+                "type": "boolean",
+                "description": "Lancer le serveur live Blender lors de connect_app."
+              },
+              "workspace": {
+                "type": "string",
+                "description": "Workspace cible optionnel."
+              },
+              "apps_root": {
+                "type": "string",
+                "description": "Répertoire racine d'installation isolée user-space optionnel."
+              },
+              "bin_dir": {
+                "type": "string",
+                "description": "Répertoire de liens symboliques binaires optionnel."
+              },
+              "audit_log_path": {
+                "type": "string",
+                "description": "Chemin explicite du journal d'audit SHA-256 optionnel."
+              }
+            },
+            "required": [
+              "action"
+            ]
+          }
+        },
+        {
+          "name": "dcc_execute_bridge",
+          "description": "Exécute une tâche sur une application DCC / moteur 3D via `DCCBridgeManager.execute_task` (pont live HTTP, CLI headless, connecteur ou cycle éphémère).",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "app_id": {
+                "type": "string",
+                "description": "Identifiant de l'application DCC cible."
+              },
+              "task": {
+                "type": "string",
+                "description": "Nom de la tâche ou action à exécuter (défaut: health)."
+              },
+              "payload": {
+                "type": "object",
+                "description": "Paramètres JSON de la tâche."
+              },
+              "project_path": {
+                "type": "string",
+                "description": "Dossier projet cible optionnel."
+              },
+              "input_path": {
+                "type": "string",
+                "description": "Fichier 3D d'entrée."
+              },
+              "output_path": {
+                "type": "string",
+                "description": "Fichier 3D de sortie."
+              },
+              "ephemeral": {
+                "type": "boolean",
+                "description": "Installer à la volée si absent puis désinstaller ensuite."
+              },
+              "keep_installed": {
+                "type": "boolean",
+                "description": "Conserver l'application installée après exécution éphémère."
+              },
+              "install_kwargs": {
+                "type": "object",
+                "description": "Arguments d'installation si ephemeral=true."
+              },
+              "timeout_seconds": {
+                "type": "number",
+                "minimum": 1.0,
+                "description": "Timeout d'exécution en secondes."
+              },
+              "mission_id": {
+                "type": "string",
+                "description": "Identifiant de mission pour la traçabilité."
+              },
+              "workspace": {
+                "type": "string",
+                "description": "Workspace cible optionnel."
+              },
+              "apps_root": {
+                "type": "string",
+                "description": "Répertoire racine d'installation isolée user-space optionnel."
+              },
+              "bin_dir": {
+                "type": "string",
+                "description": "Répertoire de liens symboliques binaires optionnel."
+              },
+              "audit_log_path": {
+                "type": "string",
+                "description": "Chemin explicite du journal d'audit SHA-256 optionnel."
+              }
+            },
+            "required": [
+              "app_id"
+            ]
+          }
+        }
+      ]
     }
   }
 }

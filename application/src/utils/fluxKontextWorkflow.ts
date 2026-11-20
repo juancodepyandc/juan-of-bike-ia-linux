@@ -11,6 +11,7 @@ import {
   IMAGE_T5_MODEL,
   IMAGE_VAE_MODEL,
 } from '../config/models.ts'
+import { computeAspectPreservingFluxDims } from './fluxWorkflow.ts'
 import { hasHumanRemovalTarget, isHumanRemovalTarget, type ParsedImageIntent } from './imagePromptParser.ts'
 
 /** Noms de fichiers UNET kontext reconnus, par ordre de preference. */
@@ -910,6 +911,11 @@ export type FluxKontextWorkflowOptions = {
   /** Canvas de sortie. Doit suivre le ratio de reference pour eviter les deformations. */
   width?: number
   height?: number
+  /** Dimensions naturelles de la référence pour alignement automatique sur son ratio (~1.05 MP, multiples de 16). */
+  referenceNaturalWidth?: number | null
+  referenceNaturalHeight?: number | null
+  /** True si l'utilisateur a explicitement forcé un ratio cible différent dans l'UI/prompt. */
+  forceTargetDimensions?: boolean
 }
 
 export function createFluxKontextWorkflow(options: FluxKontextWorkflowOptions): Record<string, unknown> {
@@ -923,9 +929,17 @@ export function createFluxKontextWorkflow(options: FluxKontextWorkflowOptions): 
     seed: seedOpt = null,
     steps = 20,
     guidance = 2.5,
-    width = 1024,
-    height = 1024,
+    width: rawWidth = 1024,
+    height: rawHeight = 1024,
+    referenceNaturalWidth = null,
+    referenceNaturalHeight = null,
+    forceTargetDimensions = false,
   } = options
+  const alignedRef = (!forceTargetDimensions && referenceNaturalWidth && referenceNaturalHeight)
+    ? computeAspectPreservingFluxDims(referenceNaturalWidth, referenceNaturalHeight, 1.048576)
+    : null
+  const width = alignedRef ? alignedRef.width : rawWidth
+  const height = alignedRef ? alignedRef.height : rawHeight
   const seed = seedOpt ?? Math.floor(Math.random() * 2 ** 32)
   const imageName = referenceFilename.replace(/\\/g, '/').split('/').pop()!
   const secondImageName = secondReferenceFilename

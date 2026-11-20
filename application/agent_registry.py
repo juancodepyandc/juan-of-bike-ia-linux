@@ -2737,6 +2737,75 @@ AGENTS: dict[str, dict] = {
 }
 
 
+def _derive_agent_cognitive_fields(name: str, details: dict) -> tuple[str, str, str]:
+    """Déduit (cognitive_phase, effort_level, preferred_model) depuis la spécialité d'un agent."""
+    n = name.lower()
+    role_type = str(details.get("role_type") or "subagent").lower()
+    mod = str(details.get("module") or details.get("domain") or "").lower()
+    blob = " ".join(
+        str(details.get(k) or "")
+        for k in ("feature", "description", "role", "verification_focus")
+    ).lower()
+
+    is_visual_mod = mod in {"3d", "image", "drawing", "video"}
+
+    # 1. Phase correction (patchers, rescuers, recovery)
+    if any(k in n for k in ("-patcher", "-rescuer", "-corrector", "-recovery")):
+        effort = "max" if any(k in n for k in ("-rescuer", "-patcher", "-recovery")) else "high"
+        model = "qwen3-vl:30b" if is_visual_mod else "qwen3-coder:30b"
+        return "correction", effort, model
+
+    # 2. Phase test (auditors, verifiers, validators, critics, risk, sandbox, probers, formal oracle)
+    if any(
+        k in n
+        for k in (
+            "-auditor", "-verifier", "-validator", "-evaluator", "-critic",
+            "-risk", "-sandbox", "-prober", "-oracle", "zeroday",
+        )
+    ):
+        model = "deepseek-r1:32b" if any(k in n for k in ("-oracle", "-critic", "-risk", "zeroday")) else "qwen3-coder:30b"
+        return "test", "high", model
+
+    # 3. Phase research (recon, research, discovery, extractor, reader, factchecker, router, context-injector)
+    if any(
+        k in n
+        for k in (
+            "-research", "-recon", "-discover", "-extractor", "-factchecker",
+            "-interpreter", "-transcriber", "-curator", "-router", "-keeper",
+            "context-injector", "-telemetry",
+        )
+    ):
+        effort = "medium" if any(k in n for k in ("-research", "-factchecker", "-interpreter", "-extractor")) else "low"
+        model = "qwen3-vl:8b-instruct" if "vision" not in n and not is_visual_mod else "qwen3-vl:8b"
+        return "research", effort, model
+
+    # 4. Phase reflection (orchestrator, masters/leads, planners, architects, directors, builders, quants)
+    if role_type == "orchestrator":
+        return "reflection", "max", "deepseek-r1:32b"
+    if role_type == "master" or n.endswith(("-lead", "-ceo", "-doctor")):
+        model = "qwen3-vl:30b" if is_visual_mod else "orcarouter/Qwen3.8-27B-Uncensored:latest"
+        return "reflection", "high", model
+    if any(k in n for k in ("-planner", "-architect", "-director", "-quant", "-economist", "-entrepreneur", "-cad-")):
+        model = "deepseek-r1:32b" if any(k in n for k in ("-architect", "-planner", "-quant", "-economist", "-cad-")) else "orcarouter/Qwen3.8-27B-Uncensored:latest"
+        return "reflection", "high", model
+
+    # 5. Autres sous-agents exécutifs ou de production (selon permissions et contenu)
+    if details.get("permissions") == "SAFE" and "verify" not in blob:
+        return "research", "medium", "qwen3-vl:8b-instruct"
+    if is_visual_mod:
+        return "reflection", "high", "qwen3-vl:30b"
+    if mod in {"code", "cyber", "cli", "bridge", "missions", "mcp"}:
+        return "reflection", "high", "qwen3-coder:30b"
+    return "reflection", "medium", "orcarouter/Qwen3.8-27B-Uncensored:latest"
+
+
+for _agent_name, _agent_details in AGENTS.items():
+    _c_phase, _c_effort, _c_model = _derive_agent_cognitive_fields(_agent_name, _agent_details)
+    _agent_details.setdefault("cognitive_phase", _c_phase)
+    _agent_details.setdefault("effort_level", _c_effort)
+    _agent_details.setdefault("preferred_model", _c_model)
+
+
 MODULE_PRIMARY_AGENTS: dict[str, str] = {
     "orchestration": "aurora-orchestrator",
     "chat": "chat-lead",

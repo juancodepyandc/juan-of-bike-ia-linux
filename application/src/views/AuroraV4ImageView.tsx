@@ -719,12 +719,24 @@ export default function AuroraV4ImageView() {
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
               <span style={{ ...mono, width: 52, flexShrink: 0, marginTop: 6 }}>format</span>
               <div style={{ display: 'flex', gap: 6, flex: 1, flexWrap: 'wrap' }}>
-                {(['square', 'portrait', 'landscape', 'cinema', 'panorama', 'uhd_4k', 'master_8k', 'landscape_8k'] as DimensionId[]).map((d) => (
-                  <Chip key={d} active={I.dimensions === d} disabled={I.generating}
-                    onClick={() => I.setDimensions(d)} title={`${DIMENSIONS[d].w}×${DIMENSIONS[d].h}`}>
-                    {DIMENSIONS[d].label}
-                  </Chip>
-                ))}
+                {(['auto_ref', 'square', 'portrait', 'landscape', 'cinema', 'panorama', 'uhd_4k', 'master_8k', 'landscape_8k'] as DimensionId[]).map((d) => {
+                  const isAutoRef = d === 'auto_ref'
+                  const tip = isAutoRef
+                    ? (I.refNaturalSize
+                        ? `Ratio Photo (${I.refNaturalSize.width}×${I.refNaturalSize.height} → ${I.resolvedDimensions.width}×${I.resolvedDimensions.height})`
+                        : 'Conserve automatiquement le ratio de l\'image de référence')
+                    : `${DIMENSIONS[d].w}×${DIMENSIONS[d].h}`
+                  const label = isAutoRef && I.refNaturalSize && I.dimensions === 'auto_ref'
+                    ? `Ratio Photo (${I.resolvedDimensions.width}×${I.resolvedDimensions.height})`
+                    : DIMENSIONS[d].label
+                  return (
+                    <Chip key={d} active={I.dimensions === d}
+                      disabled={I.generating || (isAutoRef && !I.refNaturalSize && !I.refFilename)}
+                      onClick={() => I.setDimensions(d)} title={tip}>
+                      {label}
+                    </Chip>
+                  )
+                })}
               </div>
             </div>
           </div>
@@ -742,7 +754,7 @@ export default function AuroraV4ImageView() {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ ...mono, fontSize: 9, letterSpacing: '.12em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
                     title={I.refFilename ?? undefined}>
-                    référence · denoise {I.refDenoise.toFixed(2)}
+                    référence{I.refNaturalSize ? ` · ${I.refNaturalSize.width}×${I.refNaturalSize.height}` : ''} · denoise {I.refDenoise.toFixed(2)}
                   </div>
                   <input className="av4img-range" type="range" min={0.3} max={0.95} step={0.05}
                     value={I.refDenoise} onChange={(e) => I.setRefDenoise(Number(e.target.value))}
@@ -977,6 +989,9 @@ export default function AuroraV4ImageView() {
                     <div style={{ position: 'absolute', top: 10, right: 10, display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       <OverlayBtn onClick={I.downloadCurrent} title="Télécharger en PNG">
                         <Icon name="download" size={12} /> PNG
+                      </OverlayBtn>
+                      <OverlayBtn disabled={I.cuttingOut} onClick={() => void I.cutoutCurrent()} title="Détourer le sujet en PNG à fond transparent">
+                        {I.cuttingOut ? 'Détourage…' : 'Détourer PNG'}
                       </OverlayBtn>
                       <OverlayBtn onClick={() => I.setInpaintOpen(true)} title="Retouche par masque (inpainting)">
                         <Icon name="brush" size={12} /> Retouche

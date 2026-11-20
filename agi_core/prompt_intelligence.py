@@ -753,6 +753,9 @@ _GENERIC_NON_ENTITY_WORDS = {
     "feathers", "plumes", "scales", "ecailles", "armor", "helm", "sword", "blade", "lame", "shield",
     "turret", "tourelle", "drone", "rover", "engine", "moteur", "hand", "main", "arm", "bras", "astrolabe",
     "drawbridge", "enclosure", "boitier", "nautilus", "submarine", "sous-marin", "phoenix", "phenix",
+    "image", "photo", "illustration", "dessin", "rendu", "modele", "sujet", "objet", "scene", "fond",
+    "fidele", "fidelement", "identique", "exacte", "exactement", "haute", "qualite", "nette", "net", "claire",
+    "cette", "cet", "ce", "picture", "faithful", "faithfully", "high", "quality", "sharp", "clear",
     "griffin", "griffon", "gargoyle", "gargouille", "leviathan", "seraphim", "seraphin", "archangel",
     "archange", "valkyrie", "samurai", "shinobi", "paladin", "sorceress", "mage", "creature", "animal",
     "quadruped", "quadrupede", "biped", "bipede", "queues", "tails", "blanc", "blanche", "noir", "noire",
@@ -2032,7 +2035,8 @@ def analyze_and_direct_prompt(
     )
 
     open_world_entity: dict[str, Any] | None = None
-    if use_open_world and not is_mechanical_cad and not is_inanimate_vessel_or_object:
+    _has_proper_noun = bool(re.search(r"\b[A-ZÀ-ÖØ-Þ][a-zA-ZÀ-ÿ0-9'’-]{2,}", clean_raw))
+    if use_open_world and not is_mechanical_cad and not is_inanimate_vessel_or_object and not (has_reference and is_reproduction and not _has_proper_noun):
         open_world_entity = resolve_open_world_entity(clean_raw)
         if not open_world_entity and conversation_context.strip():
             ctx_head = conversation_context.split("—")[0].split("\n")[0].strip()

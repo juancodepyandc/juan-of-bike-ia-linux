@@ -689,11 +689,14 @@ def run_mocap_bake(
     # joints stretches the swing WITHOUT changing rotation axes, which is
     # unambiguous (unlike quaternion component scaling at the pose level).
     # See ``amplify_bvh_arm_swing`` docstring.
+    _tmp_bvh_files: list[str] = []
     _arm_amp = float(os.environ.get("AURORA_MOCAP_BVH_ARM_AMP", "1.6"))
     if _arm_amp > 1.001:
         try:
             import tempfile as _tf
-            amplified = _tf.NamedTemporaryFile(suffix="_armswing.bvh", delete=False).name
+            with _tf.NamedTemporaryFile(suffix="_armswing.bvh", delete=False) as _tfh:
+                amplified = _tfh.name
+            _tmp_bvh_files.append(amplified)
             _rep = amplify_bvh_arm_swing(bvh_path, amplified, factor=_arm_amp)
             bvh_path = amplified
             report["steps"]["bvh_arm_swing_amp"] = _rep
@@ -714,7 +717,9 @@ def run_mocap_bake(
         report["steps"]["sanitize_bvh"] = "root_translation_KEPT (mixamo anti-skate)" if _is_mixamo else "root_translation_kept (env)"
     if not _keep_root:
         import tempfile as _tf
-        sanitized = _tf.NamedTemporaryFile(suffix="_inplace.bvh", delete=False).name
+        with _tf.NamedTemporaryFile(suffix="_inplace.bvh", delete=False) as _tfh2:
+            sanitized = _tfh2.name
+        _tmp_bvh_files.append(sanitized)
         try:
             lock_yaw = os.environ.get("AURORA_MOCAP_LOCK_YAW", "1") != "0"
             sanitize_bvh_root(bvh_path, sanitized, lock_yaw=lock_yaw)
@@ -725,8 +730,15 @@ def run_mocap_bake(
         except Exception as exc:
             report["steps"]["sanitize_bvh_error"] = str(exc)
 
-    _load_and_retarget(rig, bvh_path, use_nla=False,
-                       target_rig="Mixamo" if _is_mixamo else "")
+    try:
+        _load_and_retarget(rig, bvh_path, use_nla=False,
+                           target_rig="Mixamo" if _is_mixamo else "")
+    finally:
+        for _tmp_bvh in _tmp_bvh_files:
+            try:
+                os.unlink(_tmp_bvh)
+            except OSError:
+                pass
     report["steps"]["retarget"] = "ok"
 
     # Mixamo spine clamp (fixes waist shatter when a MoMask BVH is retargeted

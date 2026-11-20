@@ -182,6 +182,7 @@ class Batiment:
     # maison VISITABLE (monde.univers) : un logement planifié et meublé, aux vrais murs percés, remplace
     # l'enveloppe ; seule la couverture reste dessinée ici
     visitable: bool = False
+    style: str = ""
 
     @property
     def emprise(self) -> Polygon:
@@ -814,7 +815,7 @@ def _concevoir_batiment(lot: Polygon, ilot: Polygon, zone: str, style_cle: str, 
         for pp in morceaux:
             x0, z0, x1, z1 = pp.bounds
             vols.append(Volume(float(pp.centroid.x), float(pp.centroid.y), 0.0, x1 - x0, z1 - z0, base, haut, toit, pp))
-        return Batiment(vols, etages, he, hrdc, facade, style["toiture"], toit, commerce, forme, base)
+        return Batiment(vols, etages, he, hrdc, facade, style["toiture"], toit, commerce, forme, base, style=style_cle)
     # Rectangle de base dans le cadre de la façade.
     u0, u1 = umin + ecart, umax - ecart
     if gab.get("largeur_max") and u1 - u0 > gab["largeur_max"]:
@@ -896,7 +897,7 @@ def _concevoir_batiment(lot: Polygon, ilot: Polygon, zone: str, style_cle: str, 
         cu, cv = 0.5 * (a0 + a1), 0.5 * (b0 + b1)
         centre = m + cu * t + cv * n
         vols.append(Volume(float(centre[0]), float(centre[1]), theta, a1 - a0, b1 - b0, y0, y1, tt))
-    return Batiment(vols, etages, he, hrdc, facade, style["toiture"], toit, commerce, forme, base)
+    return Batiment(vols, etages, he, hrdc, facade, style["toiture"], toit, commerce, forme, base, style=style_cle)
 
 
 # ── Conception ─────────────────────────────────────────────────────────────────────────────────────
@@ -1406,13 +1407,287 @@ def _courses(anneau: np.ndarray) -> list[list[int]]:
     return courses
 
 
-def _murs_volume(v: Volume, b: Batiment, mat_facade: str) -> dict[str, list[trimesh.Trimesh]]:
-    """Murs d'un volume (pavé ou polygone libre, cours comprises).
+def _profil_archi(b: Batiment, *, detail: str = "riche") -> dict[str, Any]:
+    """Profil architectural complet déduit uniquement du style et des matériaux du vocabulaire."""
+    base_fac, _, _ = b.facade.partition(":")
+    style_cle = b.style or ""
+    if base_fac == "facade_pierre" or style_cle == "haussmannien":
+        classe = "classique"
+        trim, soub, menuis, gc, porte, chem = (
+            "pierre", "pierre", "bois_peint:blanc_casse", "fonte", "bois_noyer", "pierre",
+        )
+    elif base_fac == "facade_brique" or style_cle == "industriel":
+        classe = "brique"
+        trim, soub, menuis, gc, porte, chem = (
+            "pierre", "pierre", "bois_peint:blanc_casse" if b.etages <= 6 else "metal_noir",
+            "metal_noir", "bois_chene", "brique",
+        )
+    elif base_fac in ("facade_beton", "mur_rideau") or style_cle in ("moderne", "futuriste"):
+        classe = "contemporain"
+        trim = "metal_noir" if base_fac == "mur_rideau" else "beton_cire:gris_clair"
+        soub = "pierre" if b.commerce else "beton_cire:anthracite"
+        menuis, gc, porte, chem = "metal_noir", "inox", "metal_noir", "beton_cire"
+    elif base_fac == "facade_bois" or style_cle in ("medieval", "scandinave"):
+        classe = "traditionnel"
+        trim = "pierre" if style_cle == "medieval" else "bois_noyer"
+        soub, menuis, gc, porte, chem = "pierre", "bois_noyer", "bois_noyer", "bois_chene", "pierre"
+    else:
+        classe = "traditionnel"
+        trim, soub, menuis, gc, porte, chem = (
+            "pierre", "pierre", "bois_peint:blanc_casse", "metal_noir", "bois_chene", "brique",
+        )
 
-    UV de façade (exception documentée en tête de module) : v = (y − y_ref) × taille_m / hauteur d'étage, et u
-    part de 0 à chaque coin de façade puis court le long de la façade (même courbe), mis à l'échelle pour
-    que la façade compte un nombre entier de travées : les fenêtres tombent sur les étages et aucune
-    travée n'est coupée à un angle."""
+    return {
+        "classe": classe,
+        "base_fac": base_fac,
+        "trim": trim,
+        "soubassement": soub,
+        "menuiserie": menuis,
+        "garde_corps": gc,
+        "porte": porte,
+        "cheminee": chem,
+        "rive": "zinc" if b.toiture == "zinc" else ("bois_noyer" if classe in ("traditionnel", "brique") else trim),
+        "avec_balcons": b.etages >= 2 and classe in ("classique", "contemporain", "brique"),
+        "avec_chaines": detail == "riche" and classe in ("classique", "brique", "traditionnel") and b.etages >= 2,
+        "avec_marquise": (not b.commerce) and detail == "riche" and classe in ("classique", "brique", "contemporain"),
+    }
+
+
+def _quads_en_maillage(quads: list[tuple[Any, Any, Any, Any, np.ndarray, list[tuple[float, float]]]]) -> trimesh.Trimesh:
+    """Assemble efficacement une liste de quads (p0, p1, p2, p3, normale, uv4) en un seul Trimesh."""
+    if not quads:
+        return trimesh.Trimesh()
+    n_q = len(quads)
+    verts = np.empty((4 * n_q, 3), dtype=np.float64)
+    nrms = np.empty((4 * n_q, 3), dtype=np.float64)
+    uvs = np.empty((4 * n_q, 2), dtype=np.float64)
+    faces = np.empty((2 * n_q, 3), dtype=np.int64)
+    for idx, (p0, p1, p2, p3, nrm, uv) in enumerate(quads):
+        b = 4 * idx
+        verts[b] = p0
+        verts[b + 1] = p1
+        verts[b + 2] = p2
+        verts[b + 3] = p3
+        nrm_arr = np.asarray(nrm, dtype=np.float64)
+        nrms[b:b + 4] = nrm_arr
+        uvs[b:b + 4] = np.asarray(uv, dtype=np.float64)
+        cr = np.cross(verts[b + 1] - verts[b], verts[b + 2] - verts[b])
+        if float(cr @ nrm_arr) >= 0.0:
+            faces[2 * idx] = (b, b + 1, b + 2)
+            faces[2 * idx + 1] = (b, b + 2, b + 3)
+        else:
+            faces[2 * idx] = (b, b + 2, b + 1)
+            faces[2 * idx + 1] = (b, b + 3, b + 2)
+    return maillage_brut(verts, faces, nrms, uvs)
+
+
+def _boites_repere(specs: list[tuple[float, float, float, float, float, float]],
+                   origine: np.ndarray, axe_u: np.ndarray, normale: np.ndarray) -> trimesh.Trimesh:
+    """Génère en vectorisé N boîtes (u0, u1, y0, y1, d0, d1) dans le repère d'une arête de façade."""
+    if not specs:
+        return trimesh.Trimesh()
+    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    det_pos = float(np.cross(axe_u, up) @ normale) >= 0.0
+    R = np.column_stack([axe_u, up, normale])  # 3 x 3
+    n_b = len(specs)
+    verts = np.empty((n_b, 24, 3), dtype=np.float64)
+    nrms = np.empty((n_b, 24, 3), dtype=np.float64)
+    uvs = np.empty((n_b, 24, 2), dtype=np.float64)
+
+    # 6 faces par boîte : +D, -D, +U, -U, +Y, -Y (normales exactes en repère local)
+    loc_n = np.repeat(
+        np.array([[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]], dtype=np.float64),
+        4,
+        axis=0,
+    )
+    world_n = loc_n @ R.T
+    base_tris = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    if not det_pos:
+        base_tris = base_tris[:, [0, 2, 1]]
+    box_tris = np.vstack([base_tris + 4 * f_i for f_i in range(6)])  # (12, 3)
+
+    for i, (u0, u1, y0, y1, d0, d1) in enumerate(specs):
+        if u1 < u0:
+            u0, u1 = u1, u0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        if d1 < d0:
+            d0, d1 = d1, d0
+        loc_v = np.array([
+            # +D
+            [u0, y0, d1], [u1, y0, d1], [u1, y1, d1], [u0, y1, d1],
+            # -D
+            [u1, y0, d0], [u0, y0, d0], [u0, y1, d0], [u1, y1, d0],
+            # +U
+            [u1, y0, d1], [u1, y0, d0], [u1, y1, d0], [u1, y1, d1],
+            # -U
+            [u0, y0, d0], [u0, y0, d1], [u0, y1, d1], [u0, y1, d0],
+            # +Y
+            [u0, y1, d1], [u1, y1, d1], [u1, y1, d0], [u0, y1, d0],
+            # -Y
+            [u0, y0, d0], [u1, y0, d0], [u1, y0, d1], [u0, y0, d1],
+        ], dtype=np.float64)
+        verts[i] = loc_v @ R.T + origine
+        nrms[i] = world_n
+        uvs[i] = np.array([
+            [u0, y0], [u1, y0], [u1, y1], [u0, y1],
+            [-u1, y0], [-u0, y0], [-u0, y1], [-u1, y1],
+            [-d1, y0], [-d0, y0], [-d0, y1], [-d1, y1],
+            [d0, y0], [d1, y0], [d1, y1], [d0, y1],
+            [u0, -d1], [u1, -d1], [u1, -d0], [u0, -d0],
+            [u0, d0], [u1, d0], [u1, d1], [u0, d1],
+        ], dtype=np.float64)
+
+    offsets = (np.arange(n_b, dtype=np.int64) * 24)[:, None, None]
+    faces = (box_tris[None, :, :] + offsets).reshape(-1, 3)
+    return maillage_brut(verts.reshape(-1, 3), faces, nrms.reshape(-1, 3), uvs.reshape(-1, 2))
+
+
+def _quads_face_repere(specs: list[tuple[float, float, float, float, float]],
+                       origine: np.ndarray, axe_u: np.ndarray, normale: np.ndarray) -> trimesh.Trimesh:
+    """Génère en vectorisé N quads frontaux (+normale) (u0, u1, y0, y1, d) dans le repère d'une arête."""
+    if not specs:
+        return trimesh.Trimesh()
+    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    det_pos = float(np.cross(axe_u, up) @ normale) >= 0.0
+    R = np.column_stack([axe_u, up, normale])
+    n_q = len(specs)
+    verts = np.empty((n_q, 4, 3), dtype=np.float64)
+    nrms = np.broadcast_to(normale, (n_q, 4, 3)).copy()
+    uvs = np.empty((n_q, 4, 2), dtype=np.float64)
+    base_tris = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    if not det_pos:
+        base_tris = base_tris[:, [0, 2, 1]]
+    for i, (u0, u1, y0, y1, d) in enumerate(specs):
+        if u1 < u0:
+            u0, u1 = u1, u0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        loc_v = np.array([[u0, y0, d], [u1, y0, d], [u1, y1, d], [u0, y1, d]], dtype=np.float64)
+        verts[i] = loc_v @ R.T + origine
+        uvs[i] = np.array([[u0, y0], [u1, y0], [u1, y1], [u0, y1]], dtype=np.float64)
+    offsets = (np.arange(n_q, dtype=np.int64) * 4)[:, None, None]
+    faces = (base_tris[None, :, :] + offsets).reshape(-1, 3)
+    return maillage_brut(verts.reshape(-1, 3), faces, nrms.reshape(-1, 3), uvs.reshape(-1, 2))
+
+
+def _etages_bande(y0: float, y1: float, y_ref: float, h_etage: float) -> list[tuple[int, float, float]]:
+    """Découpe une bande verticale [y0, y1] en niveaux d'étage cohérents avec `y_ref`."""
+    if y1 - y0 < 1e-3:
+        return []
+    niveaux: list[tuple[int, float, float]] = []
+    f_start = math.floor((y0 - y_ref) / max(h_etage, 1e-3) + 1e-6)
+    ya = y0
+    f_idx = f_start
+    while ya < y1 - 1e-3:
+        yb_nom = y_ref + (f_idx + 1) * h_etage
+        yb = min(y1, yb_nom)
+        if yb - ya < 0.05 and yb < y1 - 1e-3:
+            f_idx += 1
+            continue
+        if y1 - yb < 0.12:
+            yb = y1
+        niveaux.append((f_idx, ya, yb))
+        ya = yb
+        f_idx += 1
+    return niveaux
+
+
+def _baies_arete(u_debut_course: float, L_edge: float, L_course: float, taille: float,
+                 yf0: float, yf1: float, mat: str, b: Batiment, *,
+                 est_rdc: bool, est_entree_edge: bool, avec_balcons: bool) -> list[dict[str, Any]]:
+    """Calcule les baies architecturales (fenêtres, portes-fenêtres, vitrines, entrée) le long d'une arête."""
+    h_n = yf1 - yf0
+    if L_edge < 1.1 or h_n < 1.85:
+        return []
+    n_bays = max(1, int(round(L_course / taille)))
+    bay_w = L_course / n_bays
+    echelle_u = (n_bays * taille) / L_course
+    marge_bord = 0.16
+    baies: list[dict[str, Any]] = []
+
+    b0_idx = max(0, int(math.floor(u_debut_course / bay_w)) - 1)
+    b1_idx = min(n_bays - 1, int(math.ceil((u_debut_course + L_edge) / bay_w)))
+    bays_dans_arete: list[tuple[int, float, float]] = []
+    for bi in range(b0_idx, b1_idx + 1):
+        if mat == "vitrine":
+            f0, f1 = 0.08, 0.92
+        elif mat == "mur_rideau":
+            f0, f1 = 0.07, 0.93
+        else:
+            f0, f1 = 0.29, 0.71
+        w0 = (bi + f0) * bay_w - u_debut_course
+        w1 = (bi + f1) * bay_w - u_debut_course
+        if w0 >= marge_bord and w1 <= L_edge - marge_bord and (w1 - w0) >= 0.44:
+            bays_dans_arete.append((bi, w0, w1))
+
+    if not bays_dans_arete:
+        return []
+
+    idx_entree = len(bays_dans_arete) // 2 if (est_rdc and est_entree_edge and not b.commerce) else -1
+    base_fac = b.facade.partition(":")[0]
+    niv_rel = round((yf0 - b.base) / max(b.hauteur_etage, 1e-3))
+
+    for pos, (bi, w0, w1) in enumerate(bays_dans_arete):
+        est_entree = (pos == idx_entree)
+        balcon_filant = (
+            avec_balcons and (mat not in ("vitrine", "mur_rideau"))
+            and b.etages >= 3 and niv_rel == 1
+        )
+        balconnet = (
+            avec_balcons and (mat not in ("vitrine", "mur_rideau"))
+            and base_fac == "facade_pierre" and niv_rel >= 2 and (niv_rel % 2 == 1) and niv_rel < b.etages
+        )
+        if mat == "vitrine":
+            yw0 = yf0 + 0.14
+            yw1 = min(yf1 - 0.52, yf0 + 0.78 * h_n)
+            kind = "vitrine"
+        elif mat == "mur_rideau":
+            yw0 = yf0 + 0.58
+            yw1 = yf1 - 0.18
+            kind = "mur_rideau"
+        elif est_entree:
+            yw0 = yf0 + 0.04
+            yw1 = min(yf1 - 0.36, yf0 + 2.55)
+            kind = "entree"
+        elif balcon_filant or (base_fac == "facade_pierre" and balconnet):
+            yw0 = yf0 + 0.16
+            yw1 = min(yf1 - 0.36, yf0 + 0.82 * h_n)
+            kind = "porte_fenetre"
+        else:
+            yw0 = yf0 + 0.82
+            yw1 = min(yf1 - 0.34, yf0 + 0.82 * h_n)
+            kind = "fenetre"
+        if yw1 - yw0 < 0.70:
+            continue
+        baies.append({
+            "bi": bi,
+            "bay_w": bay_w,
+            "echelle_u": echelle_u,
+            "w0": w0,
+            "w1": w1,
+            "yw0": yw0,
+            "yw1": yw1,
+            "kind": kind,
+            "balcon_filant": balcon_filant,
+            "balconnet": balconnet,
+        })
+    return baies
+
+
+def _choisir_arete_entree(longueurs: np.ndarray, normales: np.ndarray, course: list[int]) -> int:
+    """Choisit l'arête d'entrée principale : la plus longue arête (>= 2.6 m), orientée vers +Z en cas d'égalité."""
+    cands = [
+        (round(float(longueurs[k]), 3), float(normales[k][1]), k)
+        for k in course
+        if longueurs[k] >= 2.6
+    ]
+    return max(cands)[2] if cands else -1
+
+
+def _murs_volume(v: Volume, b: Batiment, mat_facade: str, *, detail: str = "riche") -> dict[str, list[trimesh.Trimesh]]:
+    """Murs 3D d'un volume : façades percées de vraies embrasures en retrait (14-18 cm), normales sortantes,
+    et UV métriques d'étage exacts (compatibles à 100 % avec le contrôle travées × étages)."""
     sortie: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
     poly = v.polygone
     t_fac = voc.materiau(mat_facade)["taille_m"]
@@ -1424,18 +1699,36 @@ def _murs_volume(v: Volume, b: Batiment, mat_facade: str) -> dict[str, list[trim
         bandes.append((b.base + b.hauteur_rdc, v.y1, mat_facade, t_fac, lambda y: (y - y_ref) * t_fac / b.hauteur_etage))
     else:
         bandes.append((v.y0, v.y1, mat_facade, t_fac, lambda y: (y - y_ref) * t_fac / b.hauteur_etage))
-    for anneau in _anneaux(poly):
+
+    prof_emb = min(0.16, 0.25 * min(max(v.lu, 0.4), max(v.lv, 0.4)))
+    if prof_emb < 0.08:
+        prof_emb = 0.0
+
+    profil = _profil_archi(b, detail=detail)
+    avec_balc = profil["avec_balcons"]
+
+    for r_idx, anneau in enumerate(_anneaux(poly)):
         if len(anneau) < 3:
             continue
         normales = _normales_dehors(poly, anneau)
         longueurs = np.hypot(*(np.roll(anneau, -1, axis=0) - anneau).T)
-        for course in _courses(anneau):
+        courses = _courses(anneau)
+        # L'arête d'entrée est la plus longue arête d'au moins 2.6 m (préfère +Z en cas d'égalité)
+        entree_k = (
+            _choisir_arete_entree(longueurs, normales, list(range(len(anneau))))
+            if (r_idx == 0 and v.y0 <= b.base + 1e-6 and not b.commerce)
+            else -1
+        )
+
+        for course in courses:
             L_course = float(sum(longueurs[k] for k in course))
             if L_course < 1e-3:
                 continue
             for y0, y1, mat, taille, fv in bandes:
                 if y1 - y0 < 1e-3:
                     continue
+                h_etage = b.hauteur_rdc if mat == "vitrine" else b.hauteur_etage
+                is_curtain = (mat.partition(":")[0] == "mur_rideau")
                 echelle_u = max(1, int(round(L_course / taille))) * taille / L_course
                 u = 0.0
                 for k in course:
@@ -1443,11 +1736,497 @@ def _murs_volume(v: Volume, b: Batiment, mat_facade: str) -> dict[str, list[trim
                     L = float(longueurs[k])
                     if L < 1e-4:
                         continue
-                    normale = np.array([normales[k][0], 0.0, normales[k][1]])
+                    t_dir = (q - p) / L
+                    n2 = normales[k]
+                    normale = np.array([n2[0], 0.0, n2[1]], dtype=np.float64)
                     ua, ub = u * echelle_u, (u + L) * echelle_u
-                    sortie[mat].append(_quad((p[0], y0, p[1]), (q[0], y0, q[1]), (q[0], y1, q[1]), (p[0], y1, p[1]),
-                                             normale, [(ua, fv(y0)), (ub, fv(y0)), (ub, fv(y1)), (ua, fv(y1))]))
+                    quads: list[tuple[Any, Any, Any, Any, np.ndarray, list[tuple[float, float]]]] = []
+
+                    def pt(dist_s: float, y_val: float, d_val: float = 0.0) -> tuple[float, float, float]:
+                        px = p[0] + t_dir[0] * dist_s + n2[0] * d_val
+                        pz = p[1] + t_dir[1] * dist_s + n2[1] * d_val
+                        return (float(px), float(y_val), float(pz))
+
+                    def u_clair(baie: dict[str, Any]) -> tuple[float, float]:
+                        # Mappe allèges/linteaux/jouées dans la bande pure de trumeau pour éviter tout artefact 2D
+                        u0_pur = ua + ((baie["bi"] + 0.03) * baie["bay_w"] - u) * echelle_u
+                        u1_pur = ua + ((baie["bi"] + 0.21) * baie["bay_w"] - u) * echelle_u
+                        u0_c = min(ub, max(ua, u0_pur))
+                        u1_c = min(ub, max(u0_c + 1e-3, u1_pur))
+                        if u1_c > ub:
+                            u1_c = ub
+                            u0_c = max(ua, ub - 0.12 * taille)
+                        return float(u0_c), float(u1_c)
+
+                    niveaux = _etages_bande(y0, y1, b.base if mat == "vitrine" else y_ref, h_etage)
+                    if not niveaux:
+                        niveaux = [(0, y0, y1)]
+
+                    for _, yf0, yf1 in niveaux:
+                        est_rdc_band = (yf0 <= b.base + 0.35)
+                        niv_rel = round((yf0 - b.base) / max(b.hauteur_etage, 1e-3))
+                        percer = (
+                            (prof_emb >= 0.08)
+                            and (not is_curtain)
+                            and (
+                                detail == "riche"
+                                or (detail == "allege" and (b.etages <= 8 or niv_rel <= 5))
+                                or (detail == "urbain" and (mat == "vitrine" or est_rdc_band))
+                            )
+                        )
+                        baies = _baies_arete(
+                            u, L, L_course, taille, yf0, yf1, mat, b,
+                            est_rdc=est_rdc_band, est_entree_edge=(k == entree_k), avec_balcons=avec_balc,
+                        ) if percer else []
+
+                        if not baies:
+                            va, vb = float(fv(yf0)), float(fv(yf1))
+                            quads.append((
+                                pt(0.0, yf0), pt(L, yf0), pt(L, yf1), pt(0.0, yf1),
+                                normale, [(ua, va), (ub, va), (ub, vb), (ua, vb)],
+                            ))
+                            continue
+
+                        # Premier quad GARANTI sur le plan extérieur (normale sortante exacte pour face 0)
+                        marge_pur = 0.07 if mat == "vitrine" else 0.18
+                        s_cur = 0.0
+                        bi_prev: int | None = None
+                        for idx_b, baie in enumerate(baies):
+                            w0, w1 = baie["w0"], baie["w1"]
+                            yw0, yw1 = baie["yw0"], baie["yw1"]
+                            prof_b = min(0.22, 0.30 * min(v.lu, v.lv)) if baie["kind"] == "entree" else prof_emb
+                            if w0 - s_cur > 1e-4:
+                                u_s = float(ua) if bi_prev is None else float((bi_prev + 1.0 - marge_pur) * taille)
+                                u_w0 = float((baie["bi"] + marge_pur) * taille)
+                                if u_w0 <= u_s + 1e-4:
+                                    u_s = max(float(ua), u_w0 - 0.12 * taille)
+                                ym_p = 0.5 * (yf0 + yf1)
+                                # Deux quads verticaux sur le trumeau (UV 100 % en maçonnerie pure sans faux décor 2D)
+                                quads.append((
+                                    pt(s_cur, yf0), pt(w0, yf0), pt(w0, ym_p), pt(s_cur, ym_p),
+                                    normale, [(u_s, float(fv(yf0))), (u_w0, float(fv(yf0))),
+                                              (u_w0, float(fv(ym_p))), (u_s, float(fv(ym_p)))],
+                                ))
+                                quads.append((
+                                    pt(s_cur, ym_p), pt(w0, ym_p), pt(w0, yf1), pt(s_cur, yf1),
+                                    normale, [(u_s, float(fv(ym_p))), (u_w0, float(fv(ym_p))),
+                                              (u_w0, float(fv(yf1))), (u_s, float(fv(yf1)))],
+                                ))
+
+                            uc0, uc1 = u_clair(baie)
+                            # Allège (sous l'ouverture), scindée en 2 quads horizontaux pour préserver c + 0.05n dehors
+                            if yw0 - yf0 > 1e-4:
+                                wm = 0.5 * (w0 + w1)
+                                um = 0.5 * (uc0 + uc1)
+                                va0, va1 = float(fv(yf0)), float(fv(yw0))
+                                quads.append((
+                                    pt(w0, yf0), pt(wm, yf0), pt(wm, yw0), pt(w0, yw0),
+                                    normale, [(uc0, va0), (um, va0), (um, va1), (uc0, va1)],
+                                ))
+                                quads.append((
+                                    pt(wm, yf0), pt(w1, yf0), pt(w1, yw0), pt(wm, yw0),
+                                    normale, [(um, va0), (uc1, va0), (uc1, va1), (um, va1)],
+                                ))
+                            # Linteau (au-dessus de l'ouverture), scindé en 2 quads
+                            if yf1 - yw1 > 1e-4:
+                                wm = 0.5 * (w0 + w1)
+                                um = 0.5 * (uc0 + uc1)
+                                vl0, vl1 = float(fv(yw1)), float(fv(yf1))
+                                quads.append((
+                                    pt(w0, yw1), pt(wm, yw1), pt(wm, yf1), pt(w0, yf1),
+                                    normale, [(uc0, vl0), (um, vl0), (um, vl1), (uc0, vl1)],
+                                ))
+                                quads.append((
+                                    pt(wm, yw1), pt(w1, yw1), pt(w1, yf1), pt(wm, yf1),
+                                    normale, [(um, vl0), (uc1, vl0), (uc1, vl1), (um, vl1)],
+                                ))
+
+                            # Jouées verticales d'embrasure 3D dans `_murs_volume` (`y` varie → UV exact et non dégénéré) ;
+                            # appuis & sous-linteaux horizontaux mappés en profondeur `z_local` dans `_modenature_volume`.
+                            n_g = np.array([t_dir[0], 0.0, t_dir[1]], dtype=np.float64)
+                            n_d = -n_g
+                            vj0, vj1 = float(fv(yw0)), float(fv(yw1))
+                            # Tableau gauche (regarde +t_dir)
+                            quads.append((
+                                pt(w0, yw0, -prof_b), pt(w0, yw0, 0.0), pt(w0, yw1, 0.0), pt(w0, yw1, -prof_b),
+                                n_g, [(uc0, vj0), (uc1, vj0), (uc1, vj1), (uc0, vj1)],
+                            ))
+                            # Tableau droit (regarde -t_dir)
+                            quads.append((
+                                pt(w1, yw0, 0.0), pt(w1, yw0, -prof_b), pt(w1, yw1, -prof_b), pt(w1, yw1, 0.0),
+                                n_d, [(uc0, vj0), (uc1, vj0), (uc1, vj1), (uc0, vj1)],
+                            ))
+                            s_cur = w1
+                            bi_prev = int(baie["bi"])
+
+                        if L - s_cur > 1e-4:
+                            u_s = float(ua) if bi_prev is None else min(float(ub) - 1e-3, float((bi_prev + 1.0 - marge_pur) * taille))
+                            ym_p = 0.5 * (yf0 + yf1)
+                            quads.append((
+                                pt(s_cur, yf0), pt(L, yf0), pt(L, ym_p), pt(s_cur, ym_p),
+                                normale, [(u_s, float(fv(yf0))), (ub, float(fv(yf0))),
+                                          (ub, float(fv(ym_p))), (u_s, float(fv(ym_p)))],
+                            ))
+                            quads.append((
+                                pt(s_cur, ym_p), pt(L, ym_p), pt(L, yf1), pt(s_cur, yf1),
+                                normale, [(u_s, float(fv(ym_p))), (ub, float(fv(ym_p))),
+                                          (ub, float(fv(yf1))), (u_s, float(fv(yf1)))],
+                            ))
+
+                    if quads:
+                        sortie[mat].append(_quads_en_maillage(quads))
                     u += L
+    return sortie
+
+
+def _modenature_volume(v: Volume, b: Batiment, mat_facade: str, *, detail: str = "riche") -> dict[str, list[trimesh.Trimesh]]:
+    """Modénatures architecturales 3D autour des façades et dans les embrasures :
+    soubassement RDC, portes + marquises, vitrages PBR verre + menuiseries, appuis/linteaux,
+    bandeaux d'étage, chaînages d'angle, balcons à garde-corps ajourés, corniches sommitales."""
+    sortie: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
+    poly = v.polygone
+    t_fac = voc.materiau(mat_facade)["taille_m"]
+    t_vit = voc.materiau("vitrine")["taille_m"]
+    y_ref = b.base + (b.hauteur_rdc if b.commerce else 0.0)
+    prof_emb = min(0.16, 0.25 * min(max(v.lu, 0.4), max(v.lv, 0.4)))
+    if prof_emb < 0.08:
+        return sortie
+
+    cfg = _profil_archi(b, detail=detail)
+    richesse = (detail == "riche")
+    trim_m = cfg["trim"]
+    soub_m = cfg["soubassement"]
+    menu_m = cfg["menuiserie"]
+    gc_m = cfg["garde_corps"]
+    porte_m = cfg["porte"]
+    fond_m = "beton_cire:anthracite"
+
+    bandes = []
+    if b.commerce and v.y0 <= b.base + 1e-6:
+        bandes.append((v.y0, b.base + b.hauteur_rdc, "vitrine", t_vit))
+        bandes.append((b.base + b.hauteur_rdc, v.y1, mat_facade, t_fac))
+    else:
+        bandes.append((v.y0, v.y1, mat_facade, t_fac))
+
+    for r_idx, anneau in enumerate(_anneaux(poly)):
+        if len(anneau) < 3:
+            continue
+        normales = _normales_dehors(poly, anneau)
+        longueurs = np.hypot(*(np.roll(anneau, -1, axis=0) - anneau).T)
+        courses = _courses(anneau)
+
+        # Indices des arêtes situées à un coin franc (début de chaque course)
+        coins_aretes = {course[0] for course in courses} if len(courses) > 1 else set()
+        entree_k = (
+            _choisir_arete_entree(longueurs, normales, list(range(len(anneau))))
+            if (r_idx == 0 and v.y0 <= b.base + 1e-6 and not b.commerce)
+            else -1
+        )
+
+        for course in courses:
+            L_course = float(sum(longueurs[k] for k in course))
+            if L_course < 1e-3:
+                continue
+            u_cumul = 0.0
+            for k in course:
+                p, q = anneau[k], anneau[(k + 1) % len(anneau)]
+                L = float(longueurs[k])
+                if L < 1e-4:
+                    continue
+                t2 = (q - p) / L
+                n2 = normales[k]
+                origine = np.array([p[0], 0.0, p[1]], dtype=np.float64)
+                axe_u = np.array([t2[0], 0.0, t2[1]], dtype=np.float64)
+                n_3d = np.array([n2[0], 0.0, n2[1]], dtype=np.float64)
+
+                par_mat_boxes: dict[str, list[tuple[float, float, float, float, float, float]]] = defaultdict(list)
+                par_mat_quads: dict[str, list[tuple[float, float, float, float, float]]] = defaultdict(list)
+                par_mat_horiz_quads: dict[str, list[tuple[Any, Any, Any, Any, np.ndarray, list[tuple[float, float]]]]] = defaultdict(list)
+
+                # 1. Corniche sommitale moulurée en saillie sous le toit
+                y_haut = v.y1
+                if y_haut - v.y0 >= 1.2:
+                    proj_c = 0.22 if richesse else 0.16
+                    par_mat_boxes[trim_m].append((-0.10, L + 0.10, y_haut - 0.24, y_haut - 0.14, -0.01, 0.10))
+                    par_mat_boxes[trim_m].append((-proj_c, L + proj_c, y_haut - 0.14, y_haut, -0.01, proj_c))
+                    if richesse and b.etages >= 3 and (y_haut - v.y0) > 6.0:
+                        par_mat_boxes[trim_m].append((-0.05, L + 0.05, y_haut - 0.42, y_haut - 0.34, -0.01, 0.05))
+
+                # 2. Soubassement RDC + bandeau d'étage + chaînages d'angle
+                plinthe_traitee = False
+                if v.y0 <= b.base + 1e-6 and (v.y1 - v.y0) >= 2.0:
+                    y_plinthe = min(v.y0 + 0.56, v.y1 - 0.5)
+                    if not b.commerce and k != entree_k:
+                        par_mat_boxes[soub_m].append((-0.05, L + 0.05, v.y0, y_plinthe, -0.01, 0.050))
+                        par_mat_boxes[trim_m].append((-0.06, L + 0.06, y_plinthe, y_plinthe + 0.065, -0.01, 0.068))
+                        plinthe_traitee = True
+                    y_band_rdc = v.y0 + b.hauteur_rdc
+                    if y_band_rdc < v.y1 - 0.6:
+                        par_mat_boxes[trim_m].append((-0.06, L + 0.06, y_band_rdc - 0.07, y_band_rdc + 0.06, -0.01, 0.075))
+                        if b.commerce:
+                            par_mat_boxes[menu_m].append((-0.05, L + 0.05, y_band_rdc - 0.44, y_band_rdc - 0.09, -0.01, 0.065))
+
+                # Chaînes d'angle (harpage pierre aux coins) sur arêtes assez longues
+                if cfg["avec_chaines"] and r_idx == 0 and L >= 2.5 and k in coins_aretes:
+                    y_c0 = v.y0 + 0.62 if v.y0 <= b.base + 1e-6 else v.y0
+                    y_c1 = v.y1 - 0.25
+                    if y_c1 - y_c0 > 1.0:
+                        yc = y_c0
+                        grand = True
+                        while yc + 0.28 < y_c1:
+                            yh = min(y_c1, yc + 0.36)
+                            w_q = 0.34 if grand else 0.22
+                            par_mat_boxes[trim_m].append((-0.04, w_q, yc, yh, -0.005, 0.042))
+                            yc = yh + 0.04
+                            grand = not grand
+
+                # 3. Baies, murs-rideaux continus, balcons et porte d'entrée
+                for y0, y1, mat, taille in bandes:
+                    if y1 - y0 < 1e-3:
+                        continue
+                    h_etage = b.hauteur_rdc if mat == "vitrine" else b.hauteur_etage
+                    mat_base = mat.partition(":")[0]
+                    niveaux = _etages_bande(y0, y1, b.base if mat == "vitrine" else y_ref, h_etage)
+                    if not niveaux:
+                        niveaux = [(0, y0, y1)]
+
+                    # Mur-rideau : vitrage continu + meneaux verticaux pleine hauteur + allèges continues
+                    if mat_base == "mur_rideau":
+                        if L >= 1.2 and (y1 - y0) >= 1.5:
+                            n_bays = max(1, int(round(L_course / taille)))
+                            bay_w = L_course / n_bays
+                            pas_col = 2 if detail == "urbain" else 1
+                            b0_i = max(0, int(math.floor(u_cumul / bay_w)))
+                            b1_i = min(n_bays, int(math.ceil((u_cumul + L) / bay_w)))
+                            for bi in range(b0_i, b1_i + 1, pas_col):
+                                xm = bi * bay_w - u_cumul
+                                if 0.05 <= xm <= L - 0.05:
+                                    par_mat_boxes[trim_m].append((xm - 0.035, xm + 0.035, y0, y1, -0.005, 0.068))
+                            par_mat_quads["verre"].append((0.02, L - 0.02, y0 + 0.05, y1 - 0.05, 0.012))
+                            for n_i, (_, yf0, yf1) in enumerate(niveaux):
+                                if detail == "urbain" and n_i > 0 and (n_i % 2 == 1) and len(niveaux) > 6:
+                                    continue
+                                par_mat_boxes[trim_m].append((-0.02, L + 0.02, yf0, min(yf1, yf0 + 0.36), -0.005, 0.072))
+                                if richesse and yf1 - yf0 >= 2.1:
+                                    yt = yf0 + 0.68 * (yf1 - yf0)
+                                    par_mat_boxes[menu_m].append((0.02, L - 0.02, yt - 0.018, yt + 0.018, 0.0, 0.038))
+                        continue
+
+                    for niv_i, yf0, yf1 in niveaux:
+                        est_rdc_band = (yf0 <= b.base + 0.35)
+                        niv_rel = round((yf0 - b.base) / max(b.hauteur_etage, 1e-3))
+
+                        # Bandeaux horizontaux sur niveaux courants lorsque détaillés au niveau urbain/allégé
+                        if detail == "urbain" and not est_rdc_band and mat != "vitrine":
+                            if (niv_rel == 1 and cfg["avec_balcons"]) and L >= 2.4:
+                                bu0, bu1 = 0.25, L - 0.25
+                                par_mat_boxes[trim_m].append((bu0, bu1, yf0 - 0.04, yf0 + 0.10, -0.01, 0.36))
+                                yg0, yg1 = yf0 + 0.10, yf0 + 1.00
+                                par_mat_boxes[gc_m].extend([
+                                    (bu0 + 0.02, bu1 - 0.02, yg1 - 0.035, yg1, 0.32, 0.355),
+                                    (bu0 + 0.02, bu0 + 0.055, yg0, yg1, 0.0, 0.355),
+                                    (bu1 - 0.055, bu1 - 0.02, yg0, yg1, 0.0, 0.355),
+                                ])
+                            elif niv_i > 0 and (niv_rel % 2 == 0 or cfg["classe"] == "classique"):
+                                par_mat_boxes[trim_m].append((-0.03, L + 0.03, yf0 - 0.04, yf0 + 0.04, 0.0, 0.042))
+                            continue
+
+                        if detail == "allege" and b.etages > 8 and niv_rel > 5 and mat != "vitrine":
+                            if niv_rel % 2 == 0:
+                                par_mat_boxes[trim_m].append((-0.03, L + 0.03, yf0 - 0.04, yf0 + 0.04, 0.0, 0.042))
+                            continue
+
+                        baies = _baies_arete(
+                            u_cumul, L, L_course, taille, yf0, yf1, mat, b,
+                            est_rdc=est_rdc_band, est_entree_edge=(k == entree_k), avec_balcons=cfg["avec_balcons"],
+                        )
+                        if est_rdc_band and not b.commerce and (v.y1 - v.y0) >= 2.0:
+                            y_plinthe = min(v.y0 + 0.56, v.y1 - 0.5)
+                            if not plinthe_traitee:
+                                ent_baies = [ba for ba in baies if ba["kind"] == "entree"]
+                                s_p = -0.05
+                                for eb in ent_baies:
+                                    u_stop = eb["w0"] - 0.16
+                                    if u_stop > s_p + 0.05:
+                                        par_mat_boxes[soub_m].append((s_p, u_stop, v.y0, y_plinthe, -0.01, 0.050))
+                                        par_mat_boxes[trim_m].append((s_p, u_stop, y_plinthe, y_plinthe + 0.065, -0.01, 0.068))
+                                    s_p = eb["w1"] + 0.16
+                                if L + 0.05 > s_p + 0.05:
+                                    par_mat_boxes[soub_m].append((s_p, L + 0.05, v.y0, y_plinthe, -0.01, 0.050))
+                                    par_mat_boxes[trim_m].append((s_p, L + 0.05, y_plinthe, y_plinthe + 0.065, -0.01, 0.068))
+                                plinthe_traitee = True
+                            if richesse and detail != "urbain" and cfg["classe"] in ("classique", "brique") and b.hauteur_rdc >= 2.6:
+                                s_r = -0.025
+                                segs_ref: list[tuple[float, float]] = []
+                                for ba_r in baies:
+                                    mrg_r = 0.16 if ba_r["kind"] == "entree" else 0.075
+                                    if ba_r["w0"] - mrg_r > s_r + 0.08:
+                                        segs_ref.append((s_r, ba_r["w0"] - mrg_r))
+                                    s_r = ba_r["w1"] + mrg_r
+                                if L + 0.025 > s_r + 0.08:
+                                    segs_ref.append((s_r, L + 0.025))
+                                for y_refend in (v.y0 + 1.15, v.y0 + 1.85, v.y0 + 2.55):
+                                    if y_refend + 0.06 < v.y0 + b.hauteur_rdc - 0.20:
+                                        for sa_r, sb_r in segs_ref:
+                                            par_mat_boxes[soub_m].append((sa_r, sb_r, y_refend, y_refend + 0.045, 0.0, 0.025))
+                        if not baies:
+                            continue
+
+                        # Balcon filant continu sur l'arête si ce niveau en porte un
+                        if any(ba["balcon_filant"] for ba in baies) and L >= 2.4:
+                            bu0 = max(0.20, baies[0]["w0"] - 0.35)
+                            bu1 = min(L - 0.20, baies[-1]["w1"] + 0.35)
+                            d_balc = 0.44 if richesse else 0.36
+                            par_mat_boxes[trim_m].append((bu0, bu1, yf0 - 0.04, yf0 + 0.11, -0.01, d_balc))
+                            if richesse:
+                                par_mat_boxes[trim_m].append((bu0 - 0.03, bu1 + 0.03, yf0 + 0.08, yf0 + 0.125, -0.01, d_balc + 0.03))
+                                for ba in baies:
+                                    for cs in (ba["w0"] - 0.10, ba["w1"] + 0.02):
+                                        par_mat_boxes[trim_m].append((cs, cs + 0.08, yf0 - 0.24, yf0 - 0.04, 0.0, d_balc * 0.72))
+                            yg0, yg1 = yf0 + 0.125, yf0 + 1.04
+                            par_mat_boxes[gc_m].extend([
+                                (bu0 + 0.02, bu1 - 0.02, yg1 - 0.035, yg1, d_balc - 0.045, d_balc - 0.005),
+                                (bu0 + 0.02, bu1 - 0.02, yg0 + 0.04, yg0 + 0.065, d_balc - 0.040, d_balc - 0.010),
+                                (bu0 + 0.02, bu0 + 0.055, yg0, yg1, 0.0, d_balc - 0.010),
+                                (bu1 - 0.055, bu1 - 0.02, yg0, yg1, 0.0, d_balc - 0.010),
+                            ])
+                            if richesse:
+                                xb = bu0 + 0.14
+                                while xb < bu1 - 0.10:
+                                    par_mat_boxes[gc_m].append((xb - 0.009, xb + 0.009, yg0 + 0.06, yg1 - 0.03, d_balc - 0.035, d_balc - 0.015))
+                                    xb += 0.16
+                            else:
+                                ym_gc = 0.5 * (yg0 + yg1)
+                                par_mat_boxes[gc_m].append((bu0 + 0.03, bu1 - 0.03, ym_gc - 0.012, ym_gc + 0.012, d_balc - 0.035, d_balc - 0.015))
+
+                        for ba in baies:
+                            w0, w1 = ba["w0"], ba["w1"]
+                            yw0, yw1 = ba["yw0"], ba["yw1"]
+                            wb = w1 - w0
+                            hb = yw1 - yw0
+                            kind = ba["kind"]
+                            prof_b = min(0.22, 0.30 * min(v.lu, v.lv)) if kind == "entree" else prof_emb
+
+                            # Jouées horizontales d'embrasure (appui bas + sous-linteau) : UV sur profondeur `z_local`
+                            # dans la bande de maçonnerie pure -> det(dUV) > 0 partout (aucune dérivée UV nulle).
+                            u_h0, u_h1 = 0.02 * taille, 0.17 * taille
+                            v_h0, v_h1 = 0.02 * taille, min(0.18 * taille, 0.02 * taille + prof_b)
+
+                            def pt_h(dist_s: float, yy: float, dd: float) -> tuple[float, float, float]:
+                                vec = origine + axe_u * dist_s + n_3d * dd
+                                return (float(vec[0]), float(yy), float(vec[2]))
+
+                            par_mat_horiz_quads[mat].extend([
+                                (
+                                    pt_h(w0, yw0, -prof_b), pt_h(w1, yw0, -prof_b), pt_h(w1, yw0, 0.0), pt_h(w0, yw0, 0.0),
+                                    np.array([0.0, 1.0, 0.0], dtype=np.float64),
+                                    [(u_h0, v_h0), (u_h1, v_h0), (u_h1, v_h1), (u_h0, v_h1)],
+                                ),
+                                (
+                                    pt_h(w0, yw1, 0.0), pt_h(w1, yw1, 0.0), pt_h(w1, yw1, -prof_b), pt_h(w0, yw1, -prof_b),
+                                    np.array([0.0, -1.0, 0.0], dtype=np.float64),
+                                    [(u_h0, v_h1), (u_h1, v_h1), (u_h1, v_h0), (u_h0, v_h0)],
+                                ),
+                            ])
+
+                            if kind == "entree":
+                                prof_b = min(0.22, 0.30 * min(v.lu, v.lv))
+                                d_p = -prof_b
+                                par_mat_boxes[trim_m].append((w0 - 0.16, w1 + 0.16, yf0, yf0 + 0.12, -0.02, 0.42))
+                                y_imp = max(yw0 + 1.85, yw1 - 0.42)
+                                par_mat_boxes[porte_m].append((w0 + 0.03, w1 - 0.03, yw0, y_imp, d_p + 0.005, d_p + 0.060))
+                                par_mat_quads[fond_m].append((w0 + 0.005, w1 - 0.005, y_imp, yw1, d_p + 0.002))
+                                par_mat_quads["verre"].append((w0 + 0.04, w1 - 0.04, y_imp + 0.03, yw1 - 0.03, d_p + 0.018))
+                                par_mat_boxes[menu_m].extend([
+                                    (w0, w0 + 0.05, yw0, yw1, d_p + 0.005, d_p + 0.045),
+                                    (w1 - 0.05, w1, yw0, yw1, d_p + 0.005, d_p + 0.045),
+                                    (w0, w1, y_imp - 0.02, y_imp + 0.04, d_p + 0.005, d_p + 0.055),
+                                    (w0, w1, yw1 - 0.05, yw1, d_p + 0.005, d_p + 0.045),
+                                ])
+                                xm = 0.5 * (w0 + w1)
+                                if detail != "urbain":
+                                    par_mat_boxes["laiton"].append((xm + 0.18, xm + 0.30, yw0 + 0.96, yw0 + 1.04, d_p + 0.06, d_p + 0.10))
+                                par_mat_boxes[trim_m].extend([
+                                    (w0 - 0.16, w0, yf0 + 0.12, yw1, -0.01, 0.085),
+                                    (w1, w1 + 0.16, yf0 + 0.12, yw1, -0.01, 0.085),
+                                    (w0 - 0.22, w1 + 0.22, yw1, yw1 + 0.18, -0.01, 0.10),
+                                ])
+                                if cfg["avec_marquise"]:
+                                    ymq = yw1 + 0.19
+                                    par_mat_boxes["metal_noir"].extend([
+                                        (w0 - 0.18, w1 + 0.18, ymq, ymq + 0.04, 0.0, 0.72),
+                                        (w0 - 0.15, w0 - 0.09, ymq - 0.22, ymq, 0.0, 0.45),
+                                        (w1 + 0.09, w1 + 0.15, ymq - 0.22, ymq, 0.0, 0.45),
+                                    ])
+                                    par_mat_boxes["verre"].append((w0 - 0.14, w1 + 0.14, ymq + 0.035, ymq + 0.055, 0.04, 0.68))
+                                continue
+
+                            # Baies vitrées standards / portes-fenêtres / vitrines
+                            d_v = -prof_emb + 0.020
+                            par_mat_quads[fond_m].append((w0 + 0.002, w1 - 0.002, yw0 + 0.002, yw1 - 0.002, -prof_emb + 0.001))
+                            par_mat_quads["verre"].append((w0 + 0.025, w1 - 0.025, yw0 + 0.025, yw1 - 0.025, d_v + 0.004))
+
+                            cad = 0.050
+                            par_mat_boxes[menu_m].extend([
+                                (w0, w0 + cad, yw0, yw1, d_v - 0.008, d_v + 0.024),
+                                (w1 - cad, w1, yw0, yw1, d_v - 0.008, d_v + 0.024),
+                                (w0 + cad, w1 - cad, yw0, yw0 + cad, d_v - 0.008, d_v + 0.024),
+                                (w0 + cad, w1 - cad, yw1 - cad, yw1, d_v - 0.008, d_v + 0.024),
+                            ])
+                            if detail != "urbain":
+                                if wb >= 0.75:
+                                    wm = 0.5 * (w0 + w1)
+                                    par_mat_boxes[menu_m].append((wm - 0.022, wm + 0.022, yw0 + cad, yw1 - cad, d_v - 0.006, d_v + 0.028))
+                                if hb >= 0.95:
+                                    yt = yw0 + 0.66 * hb
+                                    par_mat_boxes[menu_m].append((w0 + cad, w1 - cad, yt - 0.014, yt + 0.014, d_v - 0.004, d_v + 0.022))
+                                if richesse and kind != "vitrine" and wb >= 1.0 and hb >= 1.15:
+                                    yt2 = yw0 + 0.34 * hb
+                                    par_mat_boxes[menu_m].append((w0 + cad, w1 - cad, yt2 - 0.010, yt2 + 0.010, d_v - 0.002, d_v + 0.018))
+
+                            if not ba["balcon_filant"] and kind != "vitrine":
+                                par_mat_boxes[trim_m].append((w0 - 0.065, w1 + 0.065, yw0 - 0.055, yw0 + 0.002, -0.02, 0.068))
+                                if richesse:
+                                    par_mat_boxes[trim_m].append((w0 - 0.045, w1 + 0.045, yw0 - 0.082, yw0 - 0.055, 0.0, 0.045))
+
+                            if kind != "vitrine" and detail != "urbain":
+                                par_mat_boxes[trim_m].append((w0 - 0.075, w1 + 0.075, yw1 - 0.005, yw1 + 0.095, -0.01, 0.052))
+                                if richesse and cfg["classe"] in ("classique", "brique"):
+                                    par_mat_boxes[trim_m].append((w0 - 0.105, w1 + 0.105, yw1 + 0.095, yw1 + 0.145, 0.0, 0.078))
+                                    xm = 0.5 * (w0 + w1)
+                                    par_mat_boxes[trim_m].append((xm - 0.06, xm + 0.06, yw1 + 0.01, yw1 + 0.13, 0.04, 0.085))
+                                    par_mat_boxes[trim_m].extend([
+                                        (w0 - 0.075, w0, yw0, yw1, -0.01, 0.032),
+                                        (w1, w1 + 0.075, yw0, yw1, -0.01, 0.032),
+                                    ])
+
+                            if ba["balconnet"] and not ba["balcon_filant"] and detail != "urbain":
+                                bu0, bu1 = w0 - 0.12, w1 + 0.12
+                                d_bal = 0.28
+                                par_mat_boxes[trim_m].append((bu0, bu1, yw0 - 0.06, yw0 + 0.03, -0.01, d_bal))
+                                yg0, yg1 = yw0 + 0.03, yw0 + 0.98
+                                par_mat_boxes[gc_m].extend([
+                                    (bu0 + 0.02, bu1 - 0.02, yg1 - 0.03, yg1, d_bal - 0.04, d_bal - 0.008),
+                                    (bu0 + 0.02, bu1 - 0.02, yg0 + 0.04, yg0 + 0.065, d_bal - 0.04, d_bal - 0.008),
+                                    (bu0 + 0.02, bu0 + 0.05, yg0, yg1, 0.0, d_bal - 0.01),
+                                    (bu1 - 0.05, bu1 - 0.02, yg0, yg1, 0.0, d_bal - 0.01),
+                                ])
+                                if richesse:
+                                    xb = bu0 + 0.13
+                                    while xb < bu1 - 0.09:
+                                        par_mat_boxes[gc_m].append((xb - 0.008, xb + 0.008, yg0 + 0.06, yg1 - 0.03, d_bal - 0.03, d_bal - 0.015))
+                                        xb += 0.15
+
+                for mat_b, boxes in par_mat_boxes.items():
+                    if boxes:
+                        sortie[mat_b].append(_boites_repere(boxes, origine, axe_u, n_3d))
+                for mat_q, q_specs in par_mat_quads.items():
+                    if q_specs:
+                        sortie[mat_q].append(_quads_face_repere(q_specs, origine, axe_u, n_3d))
+                for mat_h, h_quads in par_mat_horiz_quads.items():
+                    if h_quads:
+                        sortie[mat_h].append(_quads_en_maillage(h_quads))
+                u_cumul += L
     return sortie
 
 
@@ -1462,23 +2241,176 @@ def _decaler_anneau(poly: Polygon, anneau: np.ndarray, r: float) -> np.ndarray:
     return anneau + s * longueur[:, None]
 
 
-def _toit_libre(v: Volume, b: Batiment, rng: np.random.Generator) -> dict[str, list[trimesh.Trimesh]]:
-    """Toit plat, terrasse (acrotère) ou mansarde (brisis en onglet + terrasson + lucarnes par travée) sur un
-    polygone quelconque, en coordonnées monde."""
+def _lucarne_3d(largeur: float = 1.05, hauteur: float = 1.45, prof: float = 1.15,
+                *, mat_corps: str = "zinc", mat_toit: str = "zinc",
+                mat_menuis: str = "bois_peint:blanc_casse", detail: str = "riche") -> dict[str, list[trimesh.Trimesh]]:
+    """Lucarne architecturale 3D réelle : jouées latérales, fenêtre vitrée en retrait avec meneau,
+    appui saillant et toiture à deux pans débordants (+Z = face vitrée vers l'extérieur)."""
+    out: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
+    richesse = (detail == "riche")
+    hw = largeur / 2.0
+    h_mur = hauteur * 0.72
+    ep_joue = 0.08
+    z_av = 0.0
+    z_ar = -prof
+    recess = 0.14
+
+    # Jouées latérales, linteau avant et appui bas (dans mat_corps)
+    out[mat_corps].extend([
+        g.boite(ep_joue, h_mur, prof, x=-hw + ep_joue / 2.0, y=0.0, z=-prof / 2.0),
+        g.boite(ep_joue, h_mur, prof, x=hw - ep_joue / 2.0, y=0.0, z=-prof / 2.0),
+        g.boite(largeur, 0.14, 0.14, x=0.0, y=h_mur - 0.14, z=z_av - 0.07),
+        g.boite(largeur + 0.12, 0.08, 0.16, x=0.0, y=0.0, z=z_av - 0.03),
+    ])
+
+    # Fond sombre + vitrage PBR verre + menuiserie en retrait de 14 cm
+    w_v = max(0.32, largeur - 2.0 * ep_joue - 0.04)
+    h_v = max(0.45, h_mur - 0.24)
+    z_v = z_av - recess
+    out["beton_cire:anthracite"].append(g.boite(w_v + 0.02, h_v + 0.02, 0.02, x=0.0, y=0.08, z=z_v - 0.02))
+    out["verre"].append(g.boite(w_v - 0.04, h_v - 0.04, 0.012, x=0.0, y=0.10, z=z_v))
+    cad = 0.045
+    menu_boxes = [
+        g.boite(cad, h_v, 0.035, x=-w_v / 2.0 + cad / 2.0, y=0.08, z=z_v + 0.01),
+        g.boite(cad, h_v, 0.035, x=w_v / 2.0 - cad / 2.0, y=0.08, z=z_v + 0.01),
+        g.boite(w_v, cad, 0.035, x=0.0, y=0.08, z=z_v + 0.01),
+        g.boite(w_v, cad, 0.035, x=0.0, y=0.08 + h_v - cad, z=z_v + 0.01),
+        g.boite(0.032, h_v - 2.0 * cad, 0.032, x=0.0, y=0.08 + cad, z=z_v + 0.012),
+    ]
+    if richesse and h_v >= 0.70:
+        menu_boxes.append(g.boite(w_v - 2.0 * cad, 0.022, 0.024, x=0.0, y=0.08 + h_v * 0.60, z=z_v + 0.012))
+    out[mat_menuis].append(g.fusionner(menu_boxes))
+
+    # Fronton triangulaire et toit à 2 pans débordants au-dessus de la lucarne
+    deb_x, deb_z = 0.14, 0.16
+    ex_l = hw + deb_x
+    ez_av = z_av + deb_z
+    ez_ar = z_ar - 0.10
+    h_fait = h_mur + hauteur * 0.28
+    ep_t = 0.06
+    # Tympan pignon avant (dans mat_corps)
+    pts_tymp = np.array([(-hw, h_mur, z_av), (hw, h_mur, z_av), (0.0, h_fait, z_av)], dtype=np.float64)
+    n_tymp = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    out[mat_corps].append(maillage_brut(pts_tymp, _orienter_up(np.array([[0, 1, 2]]), pts_tymp, n_tymp),
+                                        np.tile(n_tymp, (3, 1)), pts_tymp[:, [0, 1]]))
+    # Deux pans inclinés épais de la toiture de lucarne (débord avant + latéral)
+    for sx in (-1.0, 1.0):
+        bx = sx * ex_l
+        x_f = 0.0
+        n_pan = np.array([sx * (h_fait - h_mur), ex_l, 0.0], dtype=np.float64)
+        n_pan /= max(np.linalg.norm(n_pan), 1e-9)
+        top_q = [
+            (bx, h_mur + ep_t, ez_av), (x_f, h_fait + ep_t, ez_av),
+            (x_f, h_fait + ep_t, ez_ar), (bx, h_mur + ep_t, ez_ar),
+        ]
+        bot_q = [
+            (bx, h_mur, ez_ar), (x_f, h_fait, ez_ar),
+            (x_f, h_fait, ez_av), (bx, h_mur, ez_av),
+        ]
+        out[mat_toit].append(_quads_en_maillage([
+            (top_q[0], top_q[1], top_q[2], top_q[3], n_pan, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            (bot_q[0], bot_q[1], bot_q[2], bot_q[3], -n_pan, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+            # Rive avant + rive latérale
+            (bot_q[3], bot_q[2], top_q[1], top_q[0], np.array([0.0, 0.0, 1.0]), [(0.0, 0.0), (1.0, 0.0), (1.0, 0.1), (0.0, 0.1)]),
+            (bot_q[0], bot_q[3], top_q[0], top_q[3], np.array([sx, 0.0, 0.0]), [(0.0, 0.0), (1.0, 0.0), (1.0, 0.1), (0.0, 0.1)]),
+        ]))
+    return out
+
+
+def _souche_cheminee_3d(x: float, y_base: float, z: float, hauteur: float,
+                        *, mat_corps: str = "brique", mat_chapeau: str = "pierre",
+                        pots: int = 2, detail: str = "riche") -> dict[str, list[trimesh.Trimesh]]:
+    """Souche de cheminée architecturale avec couronnement mouluré en pierre et mitres en terre cuite."""
+    out: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
+    w, d = 0.72, 0.48
+    out[mat_corps].append(g.boite(w, hauteur, d, x=x, y=y_base, z=z))
+    y_top = y_base + hauteur
+    out[mat_chapeau].append(g.boite(w + 0.14, 0.09, d + 0.14, x=x, y=y_top, z=z))
+    if detail == "riche":
+        out[mat_chapeau].append(g.boite(w + 0.06, 0.06, d + 0.06, x=x, y=y_top + 0.09, z=z))
+        y_mitre = y_top + 0.15
+    else:
+        y_mitre = y_top + 0.09
+    n_pots = max(1, pots) if detail == "riche" else 1
+    xs = [x] if n_pots == 1 else [x - 0.16, x + 0.16]
+    for xp in xs:
+        out["terre_cuite"].append(g.tronc_de_cone(0.11, 0.085, 0.28, x=xp, y=y_mitre, z=z, sections=10))
+    return out
+
+
+def _poser_local_monde(local_dict: dict[str, list[trimesh.Trimesh]],
+                       cx: float, cy: float, cz: float,
+                       u_dir: np.ndarray, nrm_out: np.ndarray) -> dict[str, list[trimesh.Trimesh]]:
+    """Transforme un dictionnaire de maillages locaux (+Z = vers nrm_out) vers le monde."""
+    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    n3 = np.array([nrm_out[0], 0.0, nrm_out[1]], dtype=np.float64)
+    x3 = np.cross(up, n3)
+    x3 /= max(np.linalg.norm(x3), 1e-9)
+    M = np.eye(4)
+    M[:3, 0] = x3
+    M[:3, 1] = up
+    M[:3, 2] = n3
+    M[:3, 3] = [cx, cy, cz]
+    del u_dir
+    out: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
+    for mat, ms in local_dict.items():
+        for m in ms:
+            if m is not None and len(m.faces):
+                out[mat].append(g.transformer(m, M))
+    return out
+
+
+def _toit_libre(v: Volume, b: Batiment, rng: np.random.Generator, *, detail: str = "riche") -> dict[str, list[trimesh.Trimesh]]:
+    """Toit plat/terrasse (acrotère à couvertine, garde-corps, édicule technique travaillé) ou mansarde
+    (brisis + moulure de terrasson + lucarnes vitrées 3D + souches de cheminées)."""
     out: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
     poly, y = v.polygone, v.y1
+    cfg = _profil_archi(b, detail=detail)
+    richesse = (detail == "riche")
+
+    # Vérifie qu'aucun volume supérieur (fût de tour) n'occupe le toit
+    a_volume_dessus = any(
+        other is not v and other.y0 >= v.y1 - 0.1 and other.polygone.intersects(poly.buffer(-0.2))
+        for other in b.volumes
+    )
+
     if v.toit in ("plat", "terrasse"):
         out["terrasse"].append(dalle_plate(poly, y))
         h_ac = 1.0 if v.toit == "terrasse" else 0.45
         anneau = poly.difference(poly.buffer(-0.25, join_style=2))
         for pp in _polygones(anneau):
             out["uni"].append(g.extrusion(pp, h_ac, y=y))
-        if b.etages >= 4 and poly.area > 150.0:
-            c = poly.buffer(-4.0).representative_point() if not poly.buffer(-4.0).is_empty else None
+        # Couvertine métallique/pierre en saillie au sommet de l'acrotère
+        couv = poly.buffer(0.04, join_style=2).difference(poly.buffer(-0.29, join_style=2))
+        for pp in _polygones(couv):
+            out["zinc"].append(g.extrusion(pp, 0.06, y=y + h_ac))
+        if v.toit == "terrasse" and richesse:
+            # Garde-corps périphérique ajouré (lisse haute)
+            rail = poly.buffer(-0.09, join_style=2).difference(poly.buffer(-0.14, join_style=2))
+            for pp in _polygones(rail):
+                out[cfg["garde_corps"]].append(g.extrusion(pp, 0.04, y=y + h_ac + 0.14))
+
+        if b.etages >= 4 and poly.area > 150.0 and not a_volume_dessus:
+            zone_ed = poly.buffer(-3.8)
+            c = zone_ed.representative_point() if not zone_ed.is_empty else None
             if c is not None:
-                out["uni"].append(g.boite(4.0, 2.6, 3.5, x=c.x, y=y, z=c.y))
+                ew, ed, eh = 3.8, 3.2, 2.5
+                out["uni"].append(g.boite(ew, eh, ed, x=c.x, y=y, z=c.y))
+                out["zinc"].append(g.boite(ew + 0.28, 0.10, ed + 0.28, x=c.x, y=y + eh, z=c.y))
+                # Porte d'accès technique + ventelles 3D + unité CVC voisine
+                out["metal_noir"].append(g.boite(0.95, 2.05, 0.08, x=c.x, y=y, z=c.y + ed / 2.0 + 0.02))
+                for lv in range(4):
+                    out["metal_noir"].append(g.boite(1.2, 0.05, 0.08, x=c.x + ew / 2.0 + 0.02, y=y + 1.15 + lv * 0.18, z=c.y))
+                if richesse and not zone_ed.difference(Point(c).buffer(4.0)).is_empty:
+                    # Unité CVC compacte
+                    cvc_x, cvc_z = c.x - 2.6, c.y
+                    if poly.buffer(-2.2).contains(Point(cvc_x, cvc_z)):
+                        out["inox"].append(g.boite(1.4, 1.05, 0.9, x=cvc_x, y=y, z=cvc_z))
+                        out["metal_noir"].append(g.cylindre(0.32, 0.06, x=cvc_x - 0.3, y=y + 1.05, z=cvc_z, sections=12))
+                        out["metal_noir"].append(g.cylindre(0.32, 0.06, x=cvc_x + 0.3, y=y + 1.05, z=cvc_z, sections=12))
         return out
-    # Mansarde.
+
+    # Mansarde : brisis, terrasson, moulure de couronnement, lucarnes vitrées 3D et cheminées
     h_m = 0.9 * b.hauteur_etage
     r = float(min(1.6, 0.18 * math.sqrt(poly.area) / 2.0 + 0.6))
     anneaux_bas = _anneaux(poly)
@@ -1507,9 +2439,21 @@ def _toit_libre(v: Volume, b: Batiment, rng: np.random.Generator) -> dict[str, l
         if not dessus.is_valid:
             dessus = dessus.buffer(0)
         out["toiture"].append(dalle_plate(dessus, y + h_m))
+        # Moulure zinc en couronnement du brisis
+        bord_t = dessus.buffer(0.08, join_style=2).difference(dessus.buffer(-0.14, join_style=2))
+        for pp in _polygones(bord_t):
+            out["zinc"].append(g.extrusion(pp, 0.08, y=y + h_m - 0.02))
+        if poly.area > 35.0 and not a_volume_dessus:
+            ch_pt = dessus.representative_point() if not dessus.is_empty else None
+            if ch_pt is not None:
+                for mc, ms in _souche_cheminee_3d(ch_pt.x, y + h_m - 0.1, ch_pt.y, 1.35,
+                                                  mat_corps=cfg["cheminee"], mat_chapeau=cfg["trim"],
+                                                  pots=2, detail=detail).items():
+                    out[mc].extend(ms)
     except Exception:  # noqa: BLE001 — terrasson dégénéré (parcelle en pointe) : brisis seul
         pass
-    # Lucarnes : une par travée sur chaque arête assez longue des façades sur rue et sur cour.
+
+    # Lucarnes architecturales 3D (jouées, vitrage verre, menuiserie, toit à 2 pans débordant)
     travee = voc.materiau(b.facade)["taille_m"]
     for anneau in anneaux_bas:
         normales = _normales_dehors(poly, anneau)
@@ -1517,16 +2461,22 @@ def _toit_libre(v: Volume, b: Batiment, rng: np.random.Generator) -> dict[str, l
             p, q = anneau[k], anneau[(k + 1) % len(anneau)]
             L = float(np.hypot(*(q - p)))
             n_l = int((L - 1.5) // travee)
+            if detail == "urbain":
+                n_l = min(2, n_l)
             if n_l < 1:
                 continue
-            d = (q - p) / L
+            d_e = (q - p) / L
             nrm = normales[k]
-            theta = math.atan2(d[1], d[0])
+            luc_loc = _lucarne_3d(
+                largeur=1.02, hauteur=min(1.48, h_m * 0.68), prof=min(1.42, r + 0.65),
+                mat_corps="zinc", mat_toit="zinc",
+                mat_menuis=cfg["menuiserie"], detail=detail,
+            )
             for j in range(n_l):
                 s = (L - n_l * travee) / 2.0 + travee * (j + 0.5)
-                c = p + d * s - nrm * 0.55
-                boite = g.boite(1.1, 1.5, 0.9, y=y + 0.2)
-                out["uni"].append(_repere(boite, float(c[0]), float(c[1]), theta))
+                c_pos = p + d_e * s - nrm * 0.22
+                for ml, ms_l in _poser_local_monde(luc_loc, float(c_pos[0]), y + 0.16, float(c_pos[1]), d_e, nrm).items():
+                    out[ml].extend(ms_l)
     return out
 
 
@@ -1540,10 +2490,12 @@ def _pente_toit(toiture: str, rng: np.random.Generator) -> float:
 
 
 def _pans(L: float, D: float, y: float, pente: float, debord: float, croupe: bool) -> tuple[list, list]:
-    """Toit à deux pans (croupe=False) ou quatre pans, faîtage selon x (L ≥ D), repère local centré.
-    Rend (pans de toiture, pignons) en maillages locaux ; dessous fermé (vu d'en bas)."""
+    """Toit à deux pans (croupe=False) ou quatre pans à vraie épaisseur (rives fermées + débords 30–40 cm),
+    faîtage selon x (L ≥ D), repère local centré. Rend (pans de toiture, pignons)."""
+    debord = max(0.30, float(debord))
     h = D / 2.0 * math.tan(pente)
     ye = y - debord * math.tan(pente)
+    ep = 0.11
     ex, ez = L / 2.0 + debord, D / 2.0 + debord
     r = (L - D) / 2.0 if croupe else ex
     toit, pignons = [], []
@@ -1556,7 +2508,6 @@ def _pans(L: float, D: float, y: float, pente: float, debord: float, croupe: boo
             nrm = -nrm
         f = np.array([[0, k, k + 1] for k in range(1, len(pts) - 1)])
         f = _orienter_up(f, pts, nrm)
-        # UV : u le long de l'égout, v le long de la pente (en mètres)
         axe_u = pts[1] - pts[0]
         axe_u /= max(np.linalg.norm(axe_u), 1e-12)
         axe_v = np.cross(nrm, axe_u)
@@ -1564,17 +2515,54 @@ def _pans(L: float, D: float, y: float, pente: float, debord: float, croupe: boo
         return maillage_brut(pts, f, np.tile(nrm, (len(pts), 1)), uv)
 
     if croupe and r <= 0.0:
-        sommet = (0.0, y + h, 0.0)
-        coins = [(-ex, ye, -ez), (ex, ye, -ez), (ex, ye, ez), (-ex, ye, ez)]
+        sommet_h = (0.0, y + h + ep, 0.0)
+        sommet_b = (0.0, y + h, 0.0)
+        coins_h = [(-ex, ye + ep, -ez), (ex, ye + ep, -ez), (ex, ye + ep, ez), (-ex, ye + ep, ez)]
+        coins_b = [(-ex, ye, -ez), (ex, ye, -ez), (ex, ye, ez), (-ex, ye, ez)]
         for k in range(4):
-            toit.append(poly_plan([coins[k], coins[(k + 1) % 4], sommet]))
+            a_h, b_h = coins_h[k], coins_h[(k + 1) % 4]
+            a_b, b_b = coins_b[k], coins_b[(k + 1) % 4]
+            toit.append(poly_plan([a_h, b_h, sommet_h], True))
+            toit.append(poly_plan([b_b, a_b, sommet_b], False))
+            toit.append(poly_plan([a_b, b_b, b_h, a_h], True))
     else:
-        toit.append(poly_plan([(-ex, ye, -ez), (ex, ye, -ez), (r, y + h, 0.0), (-r, y + h, 0.0)]))
-        toit.append(poly_plan([(ex, ye, ez), (-ex, ye, ez), (-r, y + h, 0.0), (r, y + h, 0.0)]))
+        # Pans nord (-Z) et sud (+Z) avec épaisseur réelle + rives fermées aux égouts/pignons
+        pan_n_h = [(-ex, ye + ep, -ez), (ex, ye + ep, -ez), (r, y + h + ep, 0.0), (-r, y + h + ep, 0.0)]
+        pan_n_b = [(-ex, ye, -ez), (ex, ye, -ez), (r, y + h, 0.0), (-r, y + h, 0.0)]
+        pan_s_h = [(ex, ye + ep, ez), (-ex, ye + ep, ez), (-r, y + h + ep, 0.0), (r, y + h + ep, 0.0)]
+        pan_s_b = [(ex, ye, ez), (-ex, ye, ez), (-r, y + h, 0.0), (r, y + h, 0.0)]
+        toit.append(poly_plan(pan_n_h, True))
+        toit.append(poly_plan(pan_n_b, False))
+        toit.append(poly_plan(pan_s_h, True))
+        toit.append(poly_plan(pan_s_b, False))
+        # Rive égout nord (-Z) et sud (+Z)
+        rive_n_n = np.array([0.0, 0.0, -1.0])
+        rive_s_n = np.array([0.0, 0.0, 1.0])
+        toit.append(_quads_en_maillage([
+            (pan_n_b[0], pan_n_b[1], pan_n_h[1], pan_n_h[0], rive_n_n, [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+            (pan_s_b[0], pan_s_b[1], pan_s_h[1], pan_s_h[0], rive_s_n, [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+        ]))
         if croupe:
-            toit.append(poly_plan([(ex, ye, -ez), (ex, ye, ez), (r, y + h, 0.0)]))
-            toit.append(poly_plan([(-ex, ye, ez), (-ex, ye, -ez), (-r, y + h, 0.0)]))
+            cr_e_h = [(ex, ye + ep, -ez), (ex, ye + ep, ez), (r, y + h + ep, 0.0)]
+            cr_e_b = [(ex, ye, -ez), (ex, ye, ez), (r, y + h, 0.0)]
+            cr_o_h = [(-ex, ye + ep, ez), (-ex, ye + ep, -ez), (-r, y + h + ep, 0.0)]
+            cr_o_b = [(-ex, ye, ez), (-ex, ye, -ez), (-r, y + h, 0.0)]
+            toit.extend([
+                poly_plan(cr_e_h, True), poly_plan(cr_e_b, False),
+                poly_plan(cr_o_h, True), poly_plan(cr_o_b, False),
+            ])
+            toit.append(_quads_en_maillage([
+                (cr_e_b[0], cr_e_b[1], cr_e_h[1], cr_e_h[0], np.array([1.0, 0.0, 0.0]), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+                (cr_o_b[0], cr_o_b[1], cr_o_h[1], cr_o_h[0], np.array([-1.0, 0.0, 0.0]), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+            ]))
         else:
+            # Pignons triangulaires + planches de rive rampantes aux 2 pignons
+            toit.append(_quads_en_maillage([
+                (pan_n_b[1], pan_n_b[2], pan_n_h[2], pan_n_h[1], np.array([1.0, 0.0, 0.0]), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+                (pan_s_b[3], pan_s_b[0], pan_s_h[0], pan_s_h[3], np.array([1.0, 0.0, 0.0]), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+                (pan_n_b[3], pan_n_b[0], pan_n_h[0], pan_n_h[3], np.array([-1.0, 0.0, 0.0]), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+                (pan_s_b[1], pan_s_b[2], pan_s_h[2], pan_s_h[1], np.array([-1.0, 0.0, 0.0]), [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]),
+            ]))
             for sx in (-1.0, 1.0):
                 x = sx * L / 2.0
                 pts = np.array([(x, y, -D / 2.0), (x, y, D / 2.0), (x, y + h, 0.0)])
@@ -1593,31 +2581,105 @@ def _tourner_local(m: trimesh.Trimesh) -> trimesh.Trimesh:
     return maillage_brut(np.asarray(m.vertices) @ R.T, m.faces, np.asarray(m.vertex_normals) @ R.T, m.visual.uv)
 
 
-def _toit_volume(v: Volume, b: Batiment, rng: np.random.Generator) -> dict[str, list[trimesh.Trimesh]]:
-    """Couverture d'un volume dans son repère local (x le long de u), puis passage au monde."""
+def _toit_volume(v: Volume, b: Batiment, rng: np.random.Generator, *, detail: str = "riche") -> dict[str, list[trimesh.Trimesh]]:
+    """Couverture haute définition : débords d'avant-toit, planches de rive, faîtage/arêtiers,
+    gouttières + descentes EP, lucarnes 3D vitrées et souches de cheminées."""
     out: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
     if v.toit is None:
         return out
     if v.libre is not None or v.toit in ("plat", "terrasse", "mansarde"):
-        return _toit_libre(v, b, rng)
+        return _toit_libre(v, b, rng, detail=detail)
+
     L, D, y = v.lu, v.lv, v.y1
-    uni = "uni"
+    cfg = _profil_archi(b, detail=detail)
+    richesse = (detail == "riche")
     if v.toit in ("deux_pans", "quatre_pans"):
         tourne = D > L
         LL, DD = (D, L) if tourne else (L, D)
-        toit, pignons = _pans(LL, DD, y, _pente_toit(b.toiture, rng), 0.4, v.toit == "quatre_pans")
-        if tourne:
-            toit, pignons = [_tourner_local(m) for m in toit], [_tourner_local(m) for m in pignons]
+        pente = _pente_toit(b.toiture, rng)
+        debord = 0.36
+        croupe = (v.toit == "quatre_pans")
+        toit, pignons = _pans(LL, DD, y, pente, debord, croupe)
         out["toiture"].extend(toit)
-        out[uni].extend(pignons)
+        out["uni"].extend(pignons)
+
+        h_f = DD / 2.0 * math.tan(pente)
+        ye = y - debord * math.tan(pente)
+        ex, ez = LL / 2.0 + debord, DD / 2.0 + debord
+        r_f = max(0.0, (LL - DD) / 2.0) if croupe else ex
+        ep = 0.11
+
+        # 1. Faîtage & arêtiers 3D en saillie
+        fait_mat = "zinc" if b.toiture in ("ardoise", "zinc") else b.toiture
+        if r_f > 0.05:
+            out[fait_mat].append(g.segment((-r_f, y + h_f + ep + 0.03, 0.0), (r_f, y + h_f + ep + 0.03, 0.0),
+                                           0.055, sections=6))
+        if croupe:
+            for sx in (-1.0, 1.0):
+                for sz in (-1.0, 1.0):
+                    out[fait_mat].append(g.segment(
+                        (sx * r_f, y + h_f + ep + 0.02, 0.0), (sx * ex, ye + ep + 0.02, sz * ez),
+                        0.042, sections=6,
+                    ))
+
+        # 2. Planche de rive / bandeau sous égouts + gouttières demi-rondes & descentes EP
+        for sz in (-1.0, 1.0):
+            z_g = sz * (ez + 0.03)
+            out[cfg["rive"]].append(g.boite(2.0 * ex, 0.13, 0.03, x=0.0, y=ye - 0.02, z=sz * ez))
+            out["zinc"].append(g.segment((-ex, ye - 0.035, z_g), (ex, ye - 0.035, z_g), 0.042, sections=6))
+        if richesse:
+            h_desc = max(0.5, ye - b.base - 0.05)
+            for sx in (-1.0, 1.0):
+                for sz in (-1.0, 1.0):
+                    xw, zw = sx * (LL / 2.0 + 0.045), sz * (DD / 2.0 + 0.045)
+                    zg_e = sz * (ez + 0.03)
+                    out["zinc"].append(g.cylindre(0.036, h_desc, x=xw, y=b.base + 0.05, z=zw, sections=8))
+                    out["zinc"].append(g.segment((xw, ye - 0.04, zg_e), (xw, ye - 0.18, zw), 0.034, sections=6))
+
+        # 3. Souche de cheminée avec couronnement pierre et mitres terre cuite
+        if LL >= 5.0 and DD >= 4.0:
+            x_ch = min(LL * 0.24, r_f * 0.65) if r_f > 1.0 else 0.0
+            z_ch = min(0.65, DD * 0.12)
+            y_surf = y + (DD / 2.0 - z_ch) * math.tan(pente)
+            y_sommet_voulu = max(y_surf + 0.85, y + h_f + 0.45)
+            y_ancrage = y_surf - 0.45
+            for mc, ms_c in _souche_cheminee_3d(
+                x_ch, y_ancrage, z_ch, y_sommet_voulu - y_ancrage,
+                mat_corps=cfg["cheminee"], mat_chapeau=cfg["trim"], pots=2, detail=detail,
+            ).items():
+                out[mc].extend(ms_c)
+
+        # 4. Lucarnes architecturales vitrées sur les grands pans de toiture
+        if LL >= 7.2 and DD >= 5.5 and b.etages >= 1:
+            n_luc = min(1 if detail == "urbain" else 3, max(1, int((LL - 2.5) // 4.5)))
+            z_luc = DD * 0.34
+            y_luc = y + (DD / 2.0 - z_luc) * math.tan(pente)
+            luc = _lucarne_3d(
+                largeur=0.98, hauteur=1.25, prof=1.10,
+                mat_corps=cfg["trim"] if richesse else cfg["rive"],
+                mat_toit=b.toiture, mat_menuis=cfg["menuiserie"], detail=detail,
+            )
+            for j in range(n_luc):
+                xl = (j - (n_luc - 1) / 2.0) * min(3.6, LL / (n_luc + 0.4))
+                for sz in (-1.0, 1.0):
+                    for ml, ms_l in luc.items():
+                        for m_item in ms_l:
+                            mm = m_item if sz > 0 else g.transformer(m_item, g.rotation_y(math.pi))
+                            out[ml].append(g.translation(mm, dx=xl, dy=y_luc - 0.08, dz=sz * z_luc))
+
+        if tourne:
+            for role in list(out):
+                out[role] = [_tourner_local(m) for m in out[role] if m is not None and len(m.faces)]
+
     monde: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
     for role, ms in out.items():
         monde[role].extend(_repere(m, v.cx, v.cz, v.theta) for m in ms if m is not None and len(m.faces))
     return monde
 
 
-def maillage_batiment(b: Batiment, graine: int = 0) -> list[Partie]:
-    """Parties d'un bâtiment : façades (UV d'étage), vitrines, couverture, toit-terrasse, matériau uni."""
+def maillage_batiment(b: Batiment, graine: int = 0, *, detail: str = "riche") -> list[Partie]:
+    """Parties d'un bâtiment : façades à embrasures 3D, modénatures architecturales, vitrines,
+    couverture haute définition, toit-terrasse et matériau uni."""
     rng = np.random.default_rng(graine)
     base, _, teinte = b.facade.partition(":")
     uni = MATERIAU_UNI.get(base, "beton_cire")
@@ -1627,10 +2689,12 @@ def maillage_batiment(b: Batiment, graine: int = 0) -> list[Partie]:
     par_mat: dict[str, list[trimesh.Trimesh]] = defaultdict(list)
     for v in b.volumes:
         if not b.visitable:
-            for mat, ms in _murs_volume(v, b, b.facade).items():
+            for mat, ms in _murs_volume(v, b, b.facade, detail=detail).items():
                 par_mat[mat].extend(ms)
-        for role, ms in _toit_volume(v, b, rng).items():
-            par_mat[roles[role]].extend(ms)
+            for mat, ms in _modenature_volume(v, b, b.facade, detail=detail).items():
+                par_mat[roles.get(mat, mat)].extend(ms)
+        for role, ms in _toit_volume(v, b, rng, detail=detail).items():
+            par_mat[roles.get(role, role)].extend(ms)
     return [Partie(g.fusionner(ms), mat, mat) for mat, ms in par_mat.items() if ms]
 
 
@@ -1708,10 +2772,23 @@ def construire_ville(plan: PlanVille, *, fabrique: Fabrique = objet_provisoire,
         murs = plan.eau.buffer(0.6, join_style=2).difference(plan.eau).intersection(rect).difference(plan.emprise_rues)
         eau.append(Partie(dalle(murs, HAUT_TROTTOIR + 0.02, HAUT_TROTTOIR + 0.02 - FOND_RIVIERE), "pierre", "murs_de_quai"))
         enfants.append(Noeud("eau", parties=eau, fusion=True))
-    # Bâtiments, un nœud par zone.
+    # Bâtiments, un nœud par zone (LOD adaptatif piloté par la charge architecturale vs budget_triangles).
+    batiments_liste = plan.batiments()
+    n_bati = len(batiments_liste)
+    charge_bati = sum(
+        max(1, b.etages) * sum(len(v.polygone.exterior.coords) for v in b.volumes)
+        for _, _, b in batiments_liste
+    )
+    budget_bati = 0.45 * budget_triangles
+    if n_bati <= 18 and charge_bati * 180 <= budget_bati:
+        detail_bati = "riche"
+    elif n_bati <= 45 and charge_bati * 90 <= budget_bati:
+        detail_bati = "allege"
+    else:
+        detail_bati = "urbain"
     par_zone: dict[str, list[Partie]] = defaultdict(list)
-    for k, (ilot, lot, b) in enumerate(plan.batiments()):
-        par_zone[ilot.zone].extend(maillage_batiment(b, graine=_graine(plan.graine, "toit", k)))
+    for k, (ilot, lot, b) in enumerate(batiments_liste):
+        par_zone[ilot.zone].extend(maillage_batiment(b, graine=_graine(plan.graine, "toit", k), detail=detail_bati))
     for zone, parties in par_zone.items():
         enfants.append(Noeud(f"batiments_{zone}", parties=parties, fusion=True))
     tri_fixes = sum(len(p.maillage.faces) for n in enfants for p in n.parties)

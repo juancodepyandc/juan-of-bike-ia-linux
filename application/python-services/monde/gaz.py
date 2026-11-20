@@ -68,7 +68,9 @@ MILIEUX: dict[str, Milieu] = {
     # brume de vaporisateur : gouttelettes de 10 à 50 µm qui s'évaporent en ~1 s ; diffusion de Mie vers l'avant
     # brume de vaporisateur : depuis le 17/11, des GOUTTELETTES (monde.pulverisation) ; le champ simulé est
     # directement leur coefficient d'extinction (m⁻¹), d'où une extinction unitaire ; Mie : diffusion vers l'avant
-    "brume": Milieu("brume de vaporisateur", 0.85, 0.7, 1.5, 0.004, 0.5, (0.95, 0.96, 1.0), 1.0, 0.6,
+    # Mie de gouttes de 10 à 50 µm : g ≈ 0,87 et Q_ext = 2 dont la moitié en lobe de diffraction ; sans ce lobe,
+    # mise à l'échelle delta : σ/2 et g' ≈ 0,78 ; diffusion spectralement plate : blanc neutre
+    "brume": Milieu("brume de vaporisateur", 0.85, 0.7, 1.5, 0.004, 0.5, (1.0, 1.0, 1.0), 0.5, 0.78,
                     longueur_injection=1.5, freinage_s=0.22),
     # fumée : suie grise, se dilue lentement, monte tant qu'elle est chaude
     "fumee": Milieu("fumée", 7.0, 2.5, 2.8, 0.10, 0.14, (0.40, 0.41, 0.43), 16.0, 0.25),
@@ -95,6 +97,7 @@ class VolumeAnime:
     echelle: float = 1.0                  # rapport taille du modèle / taille réelle
     densite_max: float = 1.0              # densité codée par 255 (l'opacité réelle en dépend)
     direction: tuple[float, float, float] = (0.0, 1.0, 0.0)   # sens d'émission (le viewer y fait dériver le détail)
+    nature: str = "gaz"
 
     @property
     def boite(self) -> tuple[list[float], list[float]]:
@@ -121,14 +124,16 @@ class VolumeAnime:
 
 # ── domaine ─────────────────────────────────────────────────────────────────────────────────────────
 def _boite_de_la_loi(type_: str, direction: np.ndarray, graine: int) -> tuple[np.ndarray, np.ndarray]:
-    """Boîte qu'occupe l'émission d'après sa loi cinématique (trajectoires des parcelles ± leur rayon)."""
-    _, pistes, _ = emetteurs.construire(emetteurs.Emission(type_, origine=(0.0, 0.0, 0.0),
-                                                            direction=tuple(direction), graine=graine))
+    """Boîte qu'occupe l'émission d'après sa loi cinématique (trajectoires des parcelles ± leur rayon réel)."""
+    noeud, pistes, _ = emetteurs.construire(emetteurs.Emission(type_, origine=(0.0, 0.0, 0.0),
+                                                                direction=tuple(direction), graine=graine))
+    r_base = 0.5 * float(noeud.instances[0].objet.largeur) if noeud.instances else 1.0
     points = []
     for piste in pistes.values():
         pos = np.asarray(piste["translation"])
-        r = np.asarray(piste["scale"])[:, :1]
-        vivant = r[:, 0] > 1e-3
+        sc = np.asarray(piste["scale"])[:, :1]
+        r = sc * r_base
+        vivant = sc[:, 0] > 5e-4
         points.append(pos[vivant] - r[vivant])
         points.append(pos[vivant] + r[vivant])
     p = np.concatenate(points) if points else np.zeros((1, 3))

@@ -18,8 +18,12 @@ export async function recoverModelDelivery(workspace: string, sessionId: string,
   runs.sort((a, b) => Number(b.id.slice(10)) - Number(a.id.slice(10)))
   for (const run of runs) {
     let manifest: { session_id?: string } | null = null
-    for (const path of ['journal/manifest.json', 'audits/manifest.json']) {
-      try { manifest = JSON.parse(await files.text(`${run.root}/${path}`)); break } catch { /* Try older layout. */ }
+    for (const path of ['journal/rapport_final.json', 'journal/rapport.json', 'journal/manifest.json', 'audits/manifest.json']) {
+      try {
+        const parsed = JSON.parse(await files.text(`${run.root}/${path}`)) as { session_id?: string; manifest?: { session_id?: string } }
+        const sid = parsed?.session_id ?? parsed?.manifest?.session_id
+        if (sid) { manifest = { session_id: sid }; break }
+      } catch { /* Try older layout. */ }
     }
     if (manifest?.session_id !== sessionId) continue
     let report: Report | null = null

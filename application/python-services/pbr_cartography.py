@@ -662,14 +662,123 @@ def calibrer_orm_fidele(mesh: trimesh.Trimesh) -> dict[str, Any]:
     }
 
 
+def _resolve_normal_and_sharpen_params(
+    profile: dict[str, Any],
+    prompt_context: str,
+    character_face_projected: bool = False,
+) -> dict[str, float]:
+    """Calibre `normalScale`, `normal_strength` et `sharpen_strength` selon le style optique (zéro hardcoding)."""
+    style_id = str(profile.get("style_id", "realistic_pbr")).lower()
+    low_ctx = (prompt_context or "").lower()
+    is_stylized = any(
+        tok in style_id
+        for tok in ("cartoon", "anime", "comic", "watercolor", "cel", "chibi", "animatique", "manga")
+    ) or bool(re.search(r"\b(animatique|cartoon|anime|cel[- ]?shad|bd|comics?|chibi|manga)\b", low_ctx))
+    if is_stylized:
+        normal_scale = 0.38
+        normal_strength = max(float(profile.get("normal_strength", 0.014)), 0.014)
+        sharpen_strength = 0.58
+    else:
+        normal_scale = 0.80 if character_face_projected else 0.88
+        normal_strength = max(float(profile.get("normal_strength", 0.022)), 0.022)
+        sharpen_strength = 0.84
+    return {
+        "normal_scale": float(normal_scale),
+        "normal_strength": float(normal_strength),
+        "sharpen_strength": float(sharpen_strength),
+        "is_stylized": 1.0 if is_stylized else 0.0,
+    }
+
+
+def _build_uv_validity_and_seam_fade(
+    mesh: trimesh.Trimesh, h: int, w: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Construit `uv_px`, le masque booléen d'îlots UV `valid_uv` et l'atténuation de bordure `seam_fade`."""
+    uv_np = np.asarray(mesh.visual.uv, dtype=np.float32)
+    faces_np = np.asarray(mesh.faces, dtype=np.int32)
+    uv_mask = np.zeros((h, w), dtype=np.uint8)
+    px = np.clip(np.round(uv_np[:, 0] * (w - 1)).astype(np.int32), 0, w - 1)
+    py = np.clip(np.round((1.0 - uv_np[:, 1]) * (h - 1)).astype(np.int32), 0, h - 1)
+    uv_px = np.stack([uv_np[:, 0] * (w - 1), (1.0 - uv_np[:, 1]) * (h - 1)], axis=-1).astype(np.float32)
+    tri_pts = np.stack([px[faces_np], py[faces_np]], axis=-1)
+    cv2.drawContours(uv_mask, list(tri_pts), -1, 255, thickness=cv2.FILLED)
+    uv_mask[py, px] = 255
+    uv_mask = cv2.morphologyEx(uv_mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    valid_uv = uv_mask > 0
+    dist_uv = cv2.distanceTransform(uv_mask, cv2.DIST_L2, 3)
+    seam_fade = np.clip((dist_uv - 2.0) / 5.0, 0.0, 1.0).astype(np.float32)
+    return uv_px, valid_uv, seam_fade
+
+
+def _synthesize_tangent_normal_texture(
+    rgb: np.ndarray,
+    curv_uv: np.ndarray,
+    seam_fade: np.ndarray,
+    valid_uv: np.ndarray,
+    *,
+    normal_strength: float,
+    curv_weight: float = 5.5,
+    soften_skin_relief: bool = False,
+) -> tuple[Image.Image, np.ndarray, np.ndarray]:
+    """Synthétise une vraie `normalTexture` tangentielle multi-échelles (bande micro-relief Scharr 3×3 +
+    Sobel 5×5 + courbure 3D lissée) protégée aux coutures UV, sans facettes polygonales ni grain sur la peau."""
+    h, w = rgb.shape[:2]
+    rgb_pad = _voronoi_dilate_uv_gutters(rgb, valid_uv).astype(np.float32)
+    luma = 0.299 * rgb_pad[..., 0] + 0.587 * rgb_pad[..., 1] + 0.114 * rgb_pad[..., 2]
+    # Hauteur passe-bande (conserve tissage/écailles/rivets/boutons, supprime gradients d'éclairage larges)
+    luma_fine = cv2.GaussianBlur(luma, (0, 0), 0.95)
+    luma_broad = cv2.GaussianBlur(luma, (0, 0), 6.5)
+    luma_micro = luma_fine - 0.70 * luma_broad
+
+    curv_pad = _voronoi_dilate_uv_gutters(np.asarray(curv_uv, dtype=np.float32), valid_uv)
+    curv_smooth = cv2.GaussianBlur(curv_pad, (5, 5), 1.35)
+    height_field = luma_micro + float(curv_weight) * curv_smooth
+    gx_fine = cv2.Scharr(height_field, cv2.CV_32F, 1, 0) / 16.0
+    gy_fine = cv2.Scharr(height_field, cv2.CV_32F, 0, 1) / 16.0
+    gx_med = cv2.Sobel(height_field, cv2.CV_32F, 1, 0, ksize=5) / 48.0
+    gy_med = cv2.Sobel(height_field, cv2.CV_32F, 0, 1, ksize=5) / 48.0
+
+    local_damp = np.ones((h, w), dtype=np.float32)
+    if soften_skin_relief:
+        # Masquage optique adaptatif peau lisse vs haute fréquence (cheveux, yeux, broderies, tissus, bijoux, masques)
+        try:
+            from pbr_highres_refiner import compute_adaptive_skin_hf_normal_mask as _skin_hf_mask
+
+            local_damp, _ = _skin_hf_mask(rgb_pad.astype(np.uint8), valid_uv=valid_uv)
+        except Exception:
+            r_p, g_p, b_p = rgb_pad[..., 0], rgb_pad[..., 1], rgb_pad[..., 2]
+            is_skin_uv = (r_p > 125.0) & (g_p > 75.0) & (r_p > b_p + 14.0) & ((r_p - b_p) < 88.0) & valid_uv
+            if is_skin_uv.any():
+                skin_f = cv2.GaussianBlur(is_skin_uv.astype(np.float32), (0, 0), 3.0)
+                local_damp = 1.0 - 0.78 * skin_f
+
+    strength = float(normal_strength) * seam_fade * local_damp
+    nx = -(0.65 * gx_fine + 0.35 * gx_med) * strength
+    ny = (0.65 * gy_fine + 0.35 * gy_med) * strength
+    nz = np.ones_like(nx, dtype=np.float32)
+    n_len = np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    nx /= n_len
+    ny /= n_len
+    nz /= n_len
+
+    nrm_map = np.empty((h, w, 3), dtype=np.uint8)
+    nrm_map[..., 0] = np.clip(np.round((nx * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    nrm_map[..., 1] = np.clip(np.round((ny * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    nrm_map[..., 2] = np.clip(np.round((nz * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    nrm_dil = _voronoi_dilate_uv_gutters(nrm_map, valid_uv)
+    return Image.fromarray(nrm_dil, mode="RGB"), gx_fine, gy_fine
+
+
 def enhance_mesh_and_pbr_cartography(
     mesh: trimesh.Trimesh,
     ref_image: Image.Image | None = None,
     prompt_context: str = "",
+    *,
+    flat_cartoon_single_hue: bool = False,
 ) -> dict[str, Any]:
-    """Enrichit universellement les cartes PBR (NormalMap tangentielle sans couture + ORM
-    multi-zones par texel avec Occlusion Ambiante en R) selon le style détecté ou synthétisé
-    et retourne les métadonnées optiques glTF 2.0."""
+    """Enrichit universellement les cartes PBR (projection frontale/visage de haute précision sans
+    hardcoding, micro-netteté 360° Lab préservant les coutures UV, NormalMap tangentielle multi-échelles
+    `normalTexture` + calibration ORM) et retourne les métadonnées optiques glTF 2.0."""
     profile = resolve_pbr_optical_profile(prompt_context)
     meta: dict[str, Any] = {
         "style_id": profile.get("style_id", "realistic_pbr"),
@@ -737,49 +846,106 @@ def enhance_mesh_and_pbr_cartography(
     if mesh is None or not hasattr(mesh, "visual") or mesh.visual is None:
         return meta
 
-    # Mode par défaut : FIDÈLE. La voie « heuristique » ci-dessous repeint l'albédo (projection
-    # de la référence, propagation de couleurs par composante, veines d'« or » par seuil de teinte)
-    # et la carte ORM par seuils de couleur, avec des branches par sujet (samouraï, kintsugi,
-    # hibou). Mesuré le 15/11/2026 sur un personnage (gilet noir, pantalon blanc) : la sortie brute
-    # de TRELLIS.2 comptait 31,7 % de texels sombres, la version retouchée 2,1 % ; les tons peau
-    # passaient de 21,9 % à 80,9 % — pantalon couleur peau, gilet jaune. La couleur produite par le
-    # générateur fait foi ; seule une loi physique touche encore la métallicité.
-    if os.environ.get("AURORA_PBR_CARTOGRAPHIE", "fidele") != "heuristique":
-        meta.update(calibrer_orm_fidele(mesh))
-        return meta
-
-    _prune_disconnected_micro_crumbs(mesh)
+    is_fidele = os.environ.get("AURORA_PBR_CARTOGRAPHIE", "fidele") != "heuristique"
+    if not is_fidele:
+        _prune_disconnected_micro_crumbs(mesh)
 
     mat = getattr(mesh.visual, "material", None)
     uv = getattr(mesh.visual, "uv", None)
-    if mat is None or uv is None or len(mesh.faces) == 0:
+    if mat is None:
         return meta
 
     bct = getattr(mat, "baseColorTexture", None)
     if bct is None:
+        if is_fidele:
+            meta.update(calibrer_orm_fidele(mesh))
         return meta
 
     albedo_rgba = np.asarray(bct.convert("RGBA"), dtype=np.uint8).copy()
     h, w = albedo_rgba.shape[:2]
     rgb = albedo_rgba[..., :3]
 
-    # Construction du masque UV actif par rastérisation rapide des triangles UV
-    uv_np = np.asarray(uv, dtype=np.float32)
+    if is_fidele:
+        meta.update(calibrer_orm_fidele(mesh))
+        is_real_atlas = uv is not None and len(mesh.faces) >= 100 and min(h, w) >= 64
+        if is_real_atlas:
+            uv_px, valid_uv, seam_fade = _build_uv_validity_and_seam_fade(mesh, h, w)
+            verts_np = np.asarray(mesh.vertices, dtype=np.float32)
+            faces_np = np.asarray(mesh.faces, dtype=np.int32)
+            curv_uv = np.zeros((h, w), dtype=np.float32)
+            try:
+                from pbr_highres_refiner import (
+                    apply_reference_guided_uv_refinement,
+                    compute_welded_curvature_and_nz_uv,
+                    sharpen_atlas_360_uv_safe,
+                )
+                if ref_image is not None:
+                    rgb, ref_info = apply_reference_guided_uv_refinement(
+                        mesh,
+                        rgb,
+                        valid_uv,
+                        seam_fade,
+                        uv_px,
+                        ref_image,
+                        prompt_context=prompt_context,
+                        flat_cartoon_single_hue=flat_cartoon_single_hue,
+                    )
+                    meta.update(ref_info)
+                    if meta.get("character_face_projected"):
+                        meta.pop("clearcoatFactor", None)
+                        meta.pop("clearcoatRoughnessFactor", None)
+                        meta.pop("transmissionFactor", None)
+                        meta["specularFactor"] = min(float(meta.get("specularFactor", 0.35)), 0.32)
+
+                curv_uv, _ = compute_welded_curvature_and_nz_uv(verts_np, faces_np, uv_px, h, w)
+                nrm_params = _resolve_normal_and_sharpen_params(
+                    profile, prompt_context, bool(meta.get("character_face_projected"))
+                )
+                rgb, sharp_info = sharpen_atlas_360_uv_safe(
+                    rgb,
+                    valid_uv,
+                    seam_fade,
+                    curv_uv=curv_uv,
+                    strength=(0.56 if meta.get("high_iou_front_projected") else nrm_params["sharpen_strength"]),
+                    curv_weight=2.8,
+                )
+                meta.update(sharp_info)
+            except Exception as exc:
+                meta["pbr_refine_warning"] = str(exc)
+                nrm_params = _resolve_normal_and_sharpen_params(
+                    profile, prompt_context, bool(meta.get("character_face_projected"))
+                )
+
+            rgb_dil = _voronoi_dilate_uv_gutters(rgb, valid_uv)
+            albedo_rgba[..., :3] = rgb_dil
+            mat.baseColorTexture = Image.fromarray(albedo_rgba, mode="RGBA")
+        else:
+            valid_uv = np.ones((h, w), dtype=bool)
+            seam_fade = np.ones((h, w), dtype=np.float32)
+            curv_uv = np.zeros((h, w), dtype=np.float32)
+            nrm_params = _resolve_normal_and_sharpen_params(profile, prompt_context, False)
+
+        nrm_img, _, _ = _synthesize_tangent_normal_texture(
+            rgb if is_real_atlas else albedo_rgba[..., :3],
+            curv_uv,
+            seam_fade,
+            valid_uv,
+            normal_strength=nrm_params["normal_strength"],
+            curv_weight=4.0 if meta.get("character_face_projected") else 5.5,
+            soften_skin_relief=(not bool(nrm_params.get("is_stylized"))),
+        )
+        mat.normalTexture = nrm_img
+        meta["normalScale"] = nrm_params["normal_scale"]
+        meta["has_normalTexture"] = True
+        meta.pop("face_uv_rect", None)
+        return meta
+
+    if uv is None or len(mesh.faces) == 0:
+        return meta
+
+    uv_px, valid_uv, seam_fade = _build_uv_validity_and_seam_fade(mesh, h, w)
     faces_np = np.asarray(mesh.faces, dtype=np.int32)
     verts_np = np.asarray(mesh.vertices, dtype=np.float32)
-    uv_mask = np.zeros((h, w), dtype=np.uint8)
-    px = np.clip(np.round(uv_np[:, 0] * (w - 1)).astype(np.int32), 0, w - 1)
-    py = np.clip(np.round((1.0 - uv_np[:, 1]) * (h - 1)).astype(np.int32), 0, h - 1)
-    uv_px = np.stack([uv_np[:, 0] * (w - 1), (1.0 - uv_np[:, 1]) * (h - 1)], axis=-1).astype(np.float32)
-    tri_pts = np.stack([px[faces_np], py[faces_np]], axis=-1)
-    cv2.drawContours(uv_mask, list(tri_pts), -1, 255, thickness=cv2.FILLED)
-    uv_mask[py, px] = 255
-    uv_mask = cv2.morphologyEx(uv_mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    valid_uv = uv_mask > 0
-
-    # Atténuation continue près des coutures UV pour garantir zéro saut de normale
-    dist_uv = cv2.distanceTransform(uv_mask, cv2.DIST_L2, 3)
-    seam_fade = np.clip((dist_uv - 1.5) / 5.0, 0.0, 1.0).astype(np.float32)
 
     # Raffinement haute résolution 0-VRAM (Courbure 3D soudée + Kintsugi 24K + Projection Visage/Mécanismes)
     curv_uv = np.zeros((h, w), dtype=np.float32)
@@ -789,11 +955,19 @@ def enhance_mesh_and_pbr_cartography(
             compute_welded_curvature_and_nz_uv,
             refine_3d_curvature_and_materials_uv,
             apply_reference_guided_uv_refinement,
+            sharpen_atlas_360_uv_safe,
         )
         if len(verts_np) >= 100 and len(faces_np) >= 100:
             if ref_image is not None:
                 rgb, ref_info = apply_reference_guided_uv_refinement(
-                    mesh, rgb, valid_uv, seam_fade, uv_px, ref_image, prompt_context=prompt_context
+                    mesh,
+                    rgb,
+                    valid_uv,
+                    seam_fade,
+                    uv_px,
+                    ref_image,
+                    prompt_context=prompt_context,
+                    flat_cartoon_single_hue=flat_cartoon_single_hue,
                 )
                 meta.update(ref_info)
                 if meta.get("character_face_projected"):
@@ -813,47 +987,41 @@ def enhance_mesh_and_pbr_cartography(
                 character_face_projected=bool(meta.get("character_face_projected")),
             )
             meta.update(curv_info)
+            if not meta.get("kintsugi_24k_refined"):
+                nrm_params_h = _resolve_normal_and_sharpen_params(
+                    profile, prompt_context, bool(meta.get("character_face_projected"))
+                )
+                rgb, sharp_info = sharpen_atlas_360_uv_safe(
+                    rgb,
+                    valid_uv,
+                    seam_fade,
+                    curv_uv=curv_uv,
+                    strength=nrm_params_h["sharpen_strength"],
+                    curv_weight=3.2,
+                )
+                meta.update(sharp_info)
     except Exception:
         pass
 
-    # Luminance et restauration de micro-netteté intra-îlot UV (compensant le filtrage bilinéaire)
-    # strictement pondérée par seam_fade (0 aux coutures -> aucun artefact de bord d'îlot)
+    nrm_params = _resolve_normal_and_sharpen_params(
+        profile, prompt_context, bool(meta.get("character_face_projected"))
+    )
     rgb_f = rgb.astype(np.float32)
-    sharp_amount = float(profile.get("albedo_sharpen", 0.28))
-    if sharp_amount > 0.0 and not meta.get("curvature_3d_refined"):
-        blur_fine = cv2.GaussianBlur(rgb_f, (0, 0), 1.15)
-        high_freq = (rgb_f - blur_fine) * (sharp_amount * seam_fade[..., None])
-        rgb_f = np.clip(rgb_f + high_freq, 0.0, 255.0)
-        rgb = np.round(rgb_f).astype(np.uint8)
-
     luma = 0.299 * rgb_f[..., 0] + 0.587 * rgb_f[..., 1] + 0.114 * rgb_f[..., 2]
-    luma_smooth = cv2.GaussianBlur(luma, (5, 5), 1.0)
 
-    # Synthèse de carte de normales tangentielle multi-échelles (Scharr 3×3 + Sobel 5×5 + Courbure 3D)
-    curv_nrm_w = 4.0 if meta.get("character_face_projected") else 18.0
-    height_field = luma_smooth + curv_nrm_w * curv_uv
-    gx_fine = cv2.Scharr(height_field, cv2.CV_32F, 1, 0) / 16.0
-    gy_fine = cv2.Scharr(height_field, cv2.CV_32F, 0, 1) / 16.0
-    gx_med = cv2.Sobel(height_field, cv2.CV_32F, 1, 0, ksize=5) / 48.0
-    gy_med = cv2.Sobel(height_field, cv2.CV_32F, 0, 1, ksize=5) / 48.0
-
-    nrm_strength = float(profile.get("normal_strength", 0.018))
-    if meta.get("character_face_projected"):
-        nrm_strength = min(nrm_strength, 0.0035)
-    strength = nrm_strength * seam_fade
-    nx = -(0.65 * gx_fine + 0.35 * gx_med) * strength
-    ny = (0.65 * gy_fine + 0.35 * gy_med) * strength
-    nz = np.ones_like(nx, dtype=np.float32)
-    n_len = np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
-    nx /= n_len
-    ny /= n_len
-    nz /= n_len
-
-    nrm_map = np.empty((h, w, 3), dtype=np.uint8)
-    nrm_map[..., 0] = np.clip(np.round((nx * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
-    nrm_map[..., 1] = np.clip(np.round((ny * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
-    nrm_map[..., 2] = np.clip(np.round((nz * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
-    mat.normalTexture = Image.fromarray(nrm_map, mode="RGB")
+    curv_nrm_w = 4.0 if meta.get("character_face_projected") else 5.5
+    nrm_map_img, gx_fine, gy_fine = _synthesize_tangent_normal_texture(
+        rgb,
+        curv_uv,
+        seam_fade,
+        valid_uv,
+        normal_strength=(min(nrm_params["normal_strength"], 0.016) if meta.get("character_face_projected") else nrm_params["normal_strength"]),
+        curv_weight=curv_nrm_w,
+        soften_skin_relief=(not bool(nrm_params.get("is_stylized"))),
+    )
+    mat.normalTexture = nrm_map_img
+    meta["normalScale"] = nrm_params["normal_scale"]
+    meta["has_normalTexture"] = True
 
     # Calibration physique du pack ORM (R = Occlusion, G = Roughness, B = Metallic)
     mrt = getattr(mat, "metallicRoughnessTexture", None)
@@ -1029,6 +1197,8 @@ def inject_gltf_optical_extensions(glb_path: str | Path, meta: dict[str, Any] | 
             return False
 
         for mat in materials:
+            if "normalTexture" in mat and isinstance(mat["normalTexture"], dict) and "normalScale" in meta:
+                mat["normalTexture"]["scale"] = float(meta["normalScale"])
             pbr = mat.get("pbrMetallicRoughness") or {}
             if "baseColorTexture" in pbr:
                 if meta.get("is_optical_crystal_glass"):
