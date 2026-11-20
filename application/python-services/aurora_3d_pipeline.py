@@ -6874,67 +6874,35 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 if (_tr.get("ok") and mesh_path.is_file()
                         and os.environ.get("AURORA_VOLUME_MESURE", "1") == "1"):
                     try:
-                        from juge_3d import attente as _attente_forme
-                        from juge_3d import solidite as _solidite
+                        import volume_multivues as _volume_multivues
                         try:
                             _reference_forme = str(_tr_src)
                         except NameError:      # voie a plusieurs personnages: pas de source unique
                             _reference_forme = str(front_ref)
-                        _mesure_forme = _solidite.mesurer(str(mesh_path))
-                        _attendue = {"forme": "volume", "source": "non demandee",
-                                     "justification": "le fichier mesure est deja un volume"}
-                        if _mesure_forme.get("forme") in ("coque", "plaque"):
-                            _attendue = _attente_forme.forme_attendue(
-                                etre_vivant=bool(_is_real_human or _corps_articule), reference=_reference_forme)
-                        audit.append({"stage": "volume_mesure", "forme": _mesure_forme.get("forme"),
-                                      "attente": _attendue,
-                                      "epaisseur": {k: v for k, v in (_mesure_forme.get("epaisseur") or {}).items() if k != "axes"},
-                                      "bords": _mesure_forme.get("bords"),
-                                      "flottants": (_mesure_forme.get("morceaux") or {}).get("flottants")})
-                        if _attente_forme.a_reconstruire_en_volume(_mesure_forme.get("forme"), _attendue):
-                            print("PROGRESS:shape:forme mesuree: %s (epaisseur %.2f %% de la largeur) — "
-                                  "reconstruction du volume par plusieurs vues"
-                                  % (_mesure_forme.get("forme"),
-                                     100.0 * float((_mesure_forme.get("epaisseur") or {}).get("epaisseur_sur_largeur") or 0.0)),
-                                  flush=True)
-                            _vol_sortie = mesh_path.with_name(mesh_path.stem + "_volume.glb")
-                            _vol_cmd = [trellis_python(), str(Path(__file__).with_name("volume_multivues.py")),
-                                        "--face", _reference_forme, "--sortie", str(_vol_sortie),
-                                        "--cadrage", str(_framing_type or "")]
-                            if _is_real_human:
-                                _vol_cmd.append("--photo-reelle")
-                            # Les photos de profil et de dos donnees par l'utilisateur remplacent les vues inventees.
-                            try:
-                                for _nom_vue, _etiquette in (("gauche", "left"), ("dos", "back"), ("droite", "right")):
-                                    _photo_vue = (tagged_images or {}).get(_etiquette)
-                                    if _photo_vue and Path(str(_photo_vue)).is_file():
-                                        _vol_cmd += ["--vue", "%s=%s" % (_nom_vue, _photo_vue)]
-                            except NameError:
-                                pass
-                            _pv = run_neural_process(_vol_cmd, env=_tr_env,
-                                                     timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")),
-                                                     progress_label="Reconstruction du volume en cours")
-                            _vol = {}
-                            for _line in reversed((_pv.stdout or "").splitlines()):
-                                if _line.startswith("AURORA_VOLUME_RESULT:"):
-                                    _vol = json.loads(_line[len("AURORA_VOLUME_RESULT:"):]); break
-                            audit.append({"stage": "volume_multivues", "ok": bool(_vol.get("ok")),
-                                          "forme": _vol.get("forme"), "error": _vol.get("erreur"),
-                                          "duree_s": _vol.get("duree_s"), "etapes": _vol.get("etapes")})
-                            if _vol.get("ok") and _vol_sortie.is_file():
-                                mesh_path.replace(mesh_path.with_name(mesh_path.stem + "_monovue_coque.glb"))
-                                _vol_sortie.replace(mesh_path)
-                                _tr["volume_multivues"] = True
-                                _tr["faces"] = ((_vol.get("etapes") or {}).get("toilette") or {}).get("faces_apres", _tr.get("faces"))
-                                print("PROGRESS:shape:volume ferme reconstruit en %s s (vues: %s)"
-                                      % (_vol.get("duree_s"),
-                                         ", ".join("%s %s" % kv for kv in sorted((((_vol.get("etapes") or {}).get("vues") or {}).get("provenance") or {}).items()))),
-                                      flush=True)
-                            else:
-                                _motif_vol = _vol.get("erreur") or (_pv.stderr or _pv.stdout or "aucune sortie")[-400:]
-                                print("PROGRESS:shape:reconstruction du volume impossible — %s" % str(_motif_vol)[:200], flush=True)
-                                _tr = {"ok": False, "error": "forme mesuree: %s, et reconstruction du volume impossible: %s"
-                                                             % (_mesure_forme.get("forme"), _motif_vol)}
+                        # Les photos de profil et de dos donnees par l'utilisateur remplacent les vues inventees.
+                        _vues_fournies = {}
+                        try:
+                            for _nom_vue, _etiquette in (("gauche", "left"), ("dos", "back"), ("droite", "right")):
+                                _photo_vue = (tagged_images or {}).get(_etiquette)
+                                if _photo_vue:
+                                    _vues_fournies[_nom_vue] = str(_photo_vue)
+                        except NameError:
+                            pass
+                        _bilan_volume = _volume_multivues.assurer_le_volume(
+                            mesh_path, _reference_forme,
+                            etre_vivant=bool(_is_real_human or _corps_articule),
+                            cadrage=str(_framing_type or ""), photo_reelle=bool(_is_real_human),
+                            vues_fournies=_vues_fournies, python=trellis_python(), environnement=_tr_env,
+                            lancer=lambda _cmd, _env: run_neural_process(
+                                _cmd, env=_env, timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")),
+                                progress_label="Reconstruction du volume en cours"),
+                            dire=lambda _message: print("PROGRESS:shape:%s" % _message, flush=True))
+                        audit.append({"stage": "volume_mesure", **_bilan_volume})
+                        if not _bilan_volume["ok"]:
+                            _tr = {"ok": False, "error": _bilan_volume["erreur"]}
+                        elif _bilan_volume["action"] == "reconstruit":
+                            _tr["volume_multivues"] = True
+                            _tr["faces"] = _bilan_volume.get("faces") or _tr.get("faces")
                     except Exception as _vme:  # noqa: BLE001
                         # Une mesure qui echoue n'est pas un succes: elle est ecrite dans l'audit et dite.
                         audit.append({"stage": "volume_mesure", "ok": False, "error": repr(_vme)})

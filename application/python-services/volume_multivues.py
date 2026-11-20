@@ -289,6 +289,79 @@ def reconstruire(face: str | Path, sortie: str | Path, *, vues: dict[str, Path] 
     return rapport
 
 
+def _lancer_par_defaut(commande: list[str], environnement: dict[str, str] | None):
+    import subprocess
+
+    return subprocess.run(commande, env=environnement, capture_output=True, text=True)
+
+
+def assurer_le_volume(maillage: str | Path, reference: str | Path, *, etre_vivant: bool | None = None,
+                      cadrage: str = "", photo_reelle: bool = False, vues_fournies: dict[str, Any] | None = None,
+                      python: str | None = None, environnement: dict[str, str] | None = None,
+                      lancer=None, dire=None, interroger=None) -> dict[str, Any]:
+    """Mesure le maillage livré par la voie mono-vue et, s'il est mince sans raison, le reconstruit en volume.
+
+    C'est la décision que prend le pipeline après chaque reconstruction, et elle tient ici en un seul endroit :
+      - le fichier est un volume                           -> gardé tel quel ;
+      - il est mince et le sujet l'est aussi (coque, plaque) -> gardé tel quel ;
+      - il est mince sans que rien ne l'explique           -> reconstruit par plusieurs vues ; le fichier mince
+        est conservé à côté sous `<nom>_monovue_<forme>.glb` et le volume prend sa place ;
+      - la reconstruction échoue                           -> `ok` faux et le motif ; rien n'est remplacé.
+
+    `lancer(commande, environnement)` exécute le sous-processus de reconstruction et rend un objet portant
+    `stdout` et `stderr` (le pipeline y met son lanceur surveillé) ; `dire(message)` reçoit les étapes.
+    """
+    from juge_3d import attente, solidite
+
+    maillage, reference = Path(maillage), Path(reference)
+    dire = dire or (lambda message: None)
+    mesure = solidite.mesurer(maillage)
+    forme = mesure.get("forme")
+    bilan: dict[str, Any] = {
+        "ok": True, "action": "garde", "forme_mesuree": forme,
+        "epaisseur": {k: v for k, v in (mesure.get("epaisseur") or {}).items() if k != "axes"},
+        "bords": mesure.get("bords"), "flottants": (mesure.get("morceaux") or {}).get("flottants"),
+        "attente": None}
+    if forme not in ("coque", "plaque"):
+        return bilan
+    bilan["attente"] = attente.forme_attendue(etre_vivant=etre_vivant, reference=reference, interroger=interroger)
+    if not attente.a_reconstruire_en_volume(forme, bilan["attente"]):
+        return bilan
+    dire("forme mesuree: %s (epaisseur %.2f %% de la largeur) — reconstruction du volume par plusieurs vues"
+         % (forme, 100.0 * float(bilan["epaisseur"].get("epaisseur_sur_largeur") or 0.0)))
+    sortie = maillage.with_name(maillage.stem + "_volume.glb")
+    commande = [python or sys.executable, str(Path(__file__).resolve()), "--face", str(reference),
+                "--sortie", str(sortie), "--cadrage", str(cadrage or "")]
+    if photo_reelle:
+        commande.append("--photo-reelle")
+    for nom, chemin in (vues_fournies or {}).items():
+        if chemin and Path(str(chemin)).is_file():
+            commande += ["--vue", "%s=%s" % (nom, chemin)]
+    processus = (lancer or _lancer_par_defaut)(commande, environnement)
+    rapport: dict[str, Any] = {}
+    for ligne in reversed((getattr(processus, "stdout", "") or "").splitlines()):
+        if ligne.startswith(MARQUE):
+            rapport = json.loads(ligne[len(MARQUE):])
+            break
+    bilan["reconstruction"] = {k: rapport.get(k) for k in ("ok", "forme", "erreur", "duree_s", "etapes")}
+    if rapport.get("ok") and sortie.is_file():
+        garde = maillage.with_name("%s_monovue_%s.glb" % (maillage.stem, forme))
+        maillage.replace(garde)
+        sortie.replace(maillage)
+        bilan.update({"action": "reconstruit", "mono_vue_conservee": str(garde),
+                      "faces": ((rapport.get("etapes") or {}).get("toilette") or {}).get("faces_apres")})
+        provenance = (((rapport.get("etapes") or {}).get("vues") or {}).get("provenance") or {})
+        dire("volume ferme reconstruit en %s s (vues: %s)"
+             % (rapport.get("duree_s"), ", ".join("%s %s" % paire for paire in sorted(provenance.items()))))
+        return bilan
+    motif = rapport.get("erreur") or (getattr(processus, "stderr", "") or getattr(processus, "stdout", "")
+                                      or "aucune sortie")[-400:]
+    dire("reconstruction du volume impossible — %s" % str(motif)[:200])
+    bilan.update({"ok": False, "action": "echec",
+                  "erreur": "forme mesuree: %s, et reconstruction du volume impossible: %s" % (forme, motif)})
+    return bilan
+
+
 def _vues_de_la_ligne(valeurs: list[str]) -> dict[str, Path]:
     vues = {}
     for valeur in valeurs:
@@ -302,7 +375,9 @@ def _vues_de_la_ligne(valeurs: list[str]) -> dict[str, Path]:
 def main(arguments: list[str] | None = None) -> int:
     analyse = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     analyse.add_argument("--face", required=True)
-    analyse.add_argument("--sortie", required=True)
+    analyse.add_argument("--sortie", help="fichier du volume à écrire")
+    analyse.add_argument("--assurer", help="maillage existant à mesurer et, s'il est mince sans raison, à remplacer")
+    analyse.add_argument("--etre-vivant", action="store_true", help="avec --assurer : le sujet est un être vivant")
     analyse.add_argument("--vue", action="append", default=[], help="vue fournie : gauche=F, dos=F ou droite=F")
     analyse.add_argument("--cadrage", default="")
     analyse.add_argument("--photo-reelle", action="store_true")
@@ -311,6 +386,14 @@ def main(arguments: list[str] | None = None) -> int:
     a = analyse.parse_args(arguments)
     # Génération 100 % locale : les poids sont lus dans les caches, aucune requête vers le dépôt de modèles.
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    if a.assurer:
+        bilan = assurer_le_volume(a.assurer, a.face, etre_vivant=a.etre_vivant or None, cadrage=a.cadrage,
+                                  photo_reelle=a.photo_reelle, vues_fournies=_vues_de_la_ligne(a.vue),
+                                  dire=lambda message: print("PROGRESS:shape:%s" % message, flush=True))
+        print("AURORA_VOLUME_BILAN:" + json.dumps(bilan, ensure_ascii=False), flush=True)
+        return 0 if bilan["ok"] else 1
+    if not a.sortie:
+        analyse.error("--sortie est requis sans --assurer")
     rapport = reconstruire(a.face, a.sortie, vues=_vues_de_la_ligne(a.vue), cadrage=a.cadrage,
                            photo_reelle=a.photo_reelle, graine=a.graine, cible_faces=a.faces)
     Path(a.sortie).with_name(Path(a.sortie).stem + "_volume_multivues.json").write_text(

@@ -128,3 +128,100 @@ def test_la_ligne_de_commande_lit_les_vues_nommees():
     assert vues == {"gauche": Path("/a/g.png"), "dos": Path("/a/d.png")}
     with pytest.raises(Exception):
         vm._vues_de_la_ligne(["sans_egal"])
+
+
+# --- La décision prise après chaque reconstruction mono-vue : garder, reconstruire, ou échouer en le disant ---
+
+def _ecrire_glb(chemin: Path, sommets, faces) -> Path:
+    import trimesh
+
+    chemin.write_bytes(trimesh.Trimesh(sommets, faces, process=False).export(file_type="glb"))
+    return chemin
+
+
+def _feuille_emboutie():
+    """Surface fermée mais sans volume : deux nappes de même relief séparées de quelques millièmes."""
+    n = 64
+    x, y = np.meshgrid(np.linspace(-1, 1, n), np.linspace(-1, 1, n), indexing="ij")
+    h = 0.35 * np.exp(-((x - 0.2) ** 2 + (y + 0.1) ** 2) / 0.08) + 0.1 * np.sin(3 * x) * np.cos(2 * y)
+
+    def nappe(z, vers_le_haut):
+        sommets = np.stack([x, y, z], axis=-1).reshape(-1, 3)
+        faces = []
+        for i in range(n - 1):
+            for j in range(n - 1):
+                a, b, c, d = i * n + j, (i + 1) * n + j, (i + 1) * n + j + 1, i * n + j + 1
+                faces += [(a, b, c), (a, c, d)] if vers_le_haut else [(a, c, b), (a, d, c)]
+        return sommets, np.asarray(faces)
+
+    s1, f1 = nappe(h, True)
+    s2, f2 = nappe(h - 0.004, False)
+    return np.concatenate([s1, s2]), np.concatenate([f1, f2 + len(s1)])
+
+
+class _Processus:
+    def __init__(self, stdout="", stderr=""):
+        self.stdout, self.stderr = stdout, stderr
+
+
+def test_un_volume_est_garde_sans_rien_lancer(tmp_path):
+    def interdit(*_):
+        raise AssertionError("rien ne doit être lancé pour un volume")
+
+    maillage = _ecrire_glb(tmp_path / "objet.glb", *_pave(1, 1, 1, (0, 0, 0)))
+    bilan = vm.assurer_le_volume(maillage, tmp_path / "ref.png", etre_vivant=True, lancer=interdit)
+    assert bilan["ok"] is True and bilan["action"] == "garde" and bilan["forme_mesuree"] == "volume"
+    assert bilan["attente"] is None
+
+
+def test_une_coque_attendue_est_gardee(tmp_path):
+    def interdit(*_):
+        raise AssertionError("une coque attendue n'est pas reconstruite")
+
+    reference = tmp_path / "ref.png"
+    reference.write_bytes(b"\x89PNG\r\n\x1a\n")
+    maillage = _ecrire_glb(tmp_path / "objet.glb", *_feuille_emboutie())
+    bilan = vm.assurer_le_volume(maillage, reference, etre_vivant=False, lancer=interdit,
+                                 interroger=lambda *_: {"forme": "coque", "justification": "paroi mince"})
+    assert bilan["action"] == "garde" and bilan["forme_mesuree"] == "coque"
+    assert bilan["attente"]["forme"] == "coque"
+
+
+def test_une_coque_inexpliquee_est_remplacee_par_le_volume_et_conservee_a_cote(tmp_path):
+    maillage = _ecrire_glb(tmp_path / "objet.glb", *_feuille_emboutie())
+    appels = []
+
+    def lancer(commande, environnement):
+        appels.append(commande)
+        sortie = Path(commande[commande.index("--sortie") + 1])
+        _ecrire_glb(sortie, *_pave(1, 1, 1, (0, 0, 0)))
+        rapport = {"ok": True, "forme": "volume", "duree_s": 1.0,
+                   "etapes": {"toilette": {"faces_apres": 12}, "vues": {"provenance": {"face": "référence", "dos": "dérivée"}}}}
+        return _Processus(stdout="bruit\n" + vm.MARQUE + __import__("json").dumps(rapport) + "\n")
+
+    messages = []
+    bilan = vm.assurer_le_volume(maillage, tmp_path / "ref.png", etre_vivant=True, cadrage="buste",
+                                 photo_reelle=True, vues_fournies={"dos": str(maillage), "gauche": "/absent.png"},
+                                 lancer=lancer, dire=messages.append)
+    assert bilan["ok"] is True and bilan["action"] == "reconstruit" and bilan["faces"] == 12
+    commande = appels[0]
+    assert "--photo-reelle" in commande and commande[commande.index("--cadrage") + 1] == "buste"
+    assert "dos=%s" % maillage in commande and not any("absent" in c for c in commande)
+    garde = Path(bilan["mono_vue_conservee"])
+    assert garde.name == "objet_monovue_coque.glb" and garde.is_file()
+    from juge_3d import solidite
+    assert solidite.mesurer(maillage)["forme"] == "volume", "le fichier livré est désormais le volume"
+    assert solidite.mesurer(garde)["forme"] == "coque"
+    assert not (tmp_path / "objet_volume.glb").exists()
+    assert any("reconstruction du volume" in m for m in messages) and any("volume ferme reconstruit" in m for m in messages)
+
+
+def test_une_reconstruction_qui_echoue_est_un_echec_dit_et_ne_remplace_rien(tmp_path):
+    maillage = _ecrire_glb(tmp_path / "objet.glb", *_feuille_emboutie())
+    avant = maillage.read_bytes()
+    bilan = vm.assurer_le_volume(maillage, tmp_path / "ref.png", etre_vivant=True,
+                                 lancer=lambda *_: _Processus(stderr="CUDA out of memory"))
+    assert bilan["ok"] is False and bilan["action"] == "echec"
+    assert "coque" in bilan["erreur"] and "CUDA out of memory" in bilan["erreur"]
+    assert maillage.read_bytes() == avant
+    assert not (tmp_path / "objet_monovue_coque.glb").exists()
