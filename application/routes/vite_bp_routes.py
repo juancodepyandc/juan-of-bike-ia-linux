@@ -654,14 +654,17 @@ def three_d_run_pipeline():
         if _mod_from:
             _run_env["AURORA_MODIFY_FROM_GLB"] = _mod_from
         if bool(data.get("max_precision")):
-            # Mode PRECISION MAX : 1024_cascade + GPU Dual-Contouring Remesh + 16 pas Flow-Matching
-            # + super-resolution PBR 16K tuilee (tient a 100% dans les 16 Go VRAM RTX 5070 Ti sans OOM).
-            _run_env["AURORA_TRELLIS2_MANAGED"] = os.environ.get("AURORA_TRELLIS2_MANAGED", "0")
-            _run_env["AURORA_TRELLIS2_QUALITY"] = os.environ.get("AURORA_TRELLIS2_QUALITY", "1024_cascade")
-            _run_env["AURORA_TRELLIS2_STEPS"] = os.environ.get("AURORA_TRELLIS2_STEPS", "16")
-            _run_env["AURORA_TRELLIS2_REMESH"] = os.environ.get("AURORA_TRELLIS2_REMESH", "1")
-            _run_env["AURORA_TRELLIS2_REMESH_PROJECT"] = os.environ.get("AURORA_TRELLIS2_REMESH_PROJECT", "0.5")
-            _run_env["AURORA_NORMAL_RES"] = os.environ.get("AURORA_NORMAL_RES", "4096")
+            # PRECISION MAXIMALE: le meme profil que l'interface native et la ligne de commande. Cette route
+            # posait ses propres valeurs (1024_cascade, 16 pas, projection 0,5): par le tunnel, la meme
+            # demande donnait un modele plus pauvre (audit du 20/11/2026). L'option est aussi transmise au
+            # pipeline, qui applique ce profil a tout ce qu'il lance.
+            _py_srv_profil = os.path.join(os.path.realpath(WORKSPACE), "python-services")
+            if _py_srv_profil not in sys.path:
+                sys.path.insert(0, _py_srv_profil)
+            import profil_qualite_3d
+            profil_qualite_3d.appliquer(_run_env)
+            if "--max-precision" not in cmd:
+                cmd.append("--max-precision")
             _run_env["AURORA_TAUBIN_ITERS"] = "16"
             _run_env["AURORA_VLM_CRITIC"] = "1"
             _run_env["AURORA_VLM_MATERIALS"] = "1"

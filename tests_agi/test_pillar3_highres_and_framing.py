@@ -208,7 +208,7 @@ class TestPillar3HighResAndFraming(unittest.TestCase):
         self.assertEqual(out[0].attrs.device.type, "cpu")
         self.assertEqual(out[0].coords.device.type, "cpu")
 
-    def test_generate_glb_unloads_all_models_remesh_false_default_and_fallback_092(self) -> None:
+    def test_generate_glb_unloads_all_models_then_remeshes_at_high_projection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
             img_p = td_p / "hero.png"
@@ -281,20 +281,19 @@ class TestPillar3HighResAndFraming(unittest.TestCase):
 
             self.assertTrue(res.get("ok"), res)
             # Tous les modèles déchargés AVANT le premier appel à to_glb
-            first_glb_idx = call_order.index("to_glb:remesh=False")
+            first_glb_idx = call_order.index("to_glb:remesh=True")
             self.assertLess(call_order.index("cpu:m0"), first_glb_idx)
             self.assertLess(call_order.index("cpu:image_cond_model"), first_glb_idx)
             self.assertLess(call_order.index("cpu:rembg_model"), first_glb_idx)
 
-            # Essai #1 : remesh=False par défaut, cone=72°, decimation=650_000 ;
-            # comme healthy>=1000 input a produit <1000 faces sur les paliers remesh=False,
-            # repli automatique vers remesh=True (project>=0.92).
-            self.assertGreaterEqual(len(to_glb_calls), 2)
-            self.assertIs(to_glb_calls[0]["remesh"], False)
+            # Défaut actuel du wrapper pour un sujet non dessiné : remaillage d'emblée, projection 0,94,
+            # cône UV de 90°, 650 000 faces. Le remaillage coupé laissait des milliers de bords ouverts et
+            # des fissures noires aux coutures (§ 1.47 du document maître) ; il n'est plus que le repli.
+            self.assertGreaterEqual(len(to_glb_calls), 1)
+            self.assertIs(to_glb_calls[0]["remesh"], True)
             self.assertEqual(to_glb_calls[0]["decimation_target"], 650_000)
-            self.assertAlmostEqual(to_glb_calls[0]["mesh_cluster_threshold_cone_half_angle_rad"], np.radians(72.0), places=5)
-            self.assertIs(to_glb_calls[-1]["remesh"], True)
-            self.assertGreaterEqual(float(to_glb_calls[-1]["remesh_project"]), 0.92)
+            self.assertAlmostEqual(to_glb_calls[0]["mesh_cluster_threshold_cone_half_angle_rad"], np.radians(90.0), places=5)
+            self.assertGreaterEqual(float(to_glb_calls[0]["remesh_project"]), 0.92)
 
     def test_high_curvature_lock_protects_finger_tip_while_smoothing_staircase(self) -> None:
         mesh, tip_mask, plane_mask = _make_dense_plane_with_finger_tip()
@@ -353,11 +352,15 @@ class TestPillar3HighResAndFraming(unittest.TestCase):
         self.assertIn("close-up head and shoulders portrait framing", p_head)
         self.assertNotIn("full body entirely visible", p_head)
 
-        src = (SERVICES_DIR / "aurora_3d_pipeline.py").read_text(encoding="utf-8")
-        self.assertIn('os.environ.setdefault("AURORA_TRELLIS2_QUALITY", "1536_cascade")', src)
-        self.assertIn('os.environ.setdefault("AURORA_TRELLIS2_STEPS", "20")', src)
-        self.assertIn('os.environ.setdefault("AURORA_TRELLIS2_REMESH", "0")', src)
-        self.assertIn('os.environ.setdefault("AURORA_TRELLIS2_REMESH_PROJECT", "0.92")', src)
+        # Le profil « précision maximale » est lu là où il est défini, pas recopié du texte source : ce test
+        # comparait quatre lignes du pipeline à des valeurs périmées (remaillage coupé, projection 0,92).
+        import profil_qualite_3d
+        profil = profil_qualite_3d.PRECISION_MAXIMALE
+        self.assertEqual(profil["AURORA_TRELLIS2_QUALITY"], "1536_cascade")
+        self.assertEqual(profil["AURORA_TRELLIS2_STEPS"], "20")
+        self.assertEqual(profil["AURORA_TRELLIS2_REMESH"], "1")
+        self.assertEqual(profil["AURORA_TRELLIS2_REMESH_RES"], "768")
+        self.assertGreaterEqual(float(profil["AURORA_TRELLIS2_REMESH_PROJECT"]), 0.92)
 
 
 if __name__ == "__main__":
