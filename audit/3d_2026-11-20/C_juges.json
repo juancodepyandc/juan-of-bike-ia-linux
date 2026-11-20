@@ -1,0 +1,798 @@
+{
+ "domaine": "juges",
+ "date": "2026-11-20",
+ "portes": [
+  {
+   "nom": "perfection_gate.porte / juger (porte de perfection)",
+   "fichier": "application/python-services/perfection_gate.py",
+   "mesure": "AUCUNE mesure geometrique dans le verdict. 4 rendus Blender (az 270/0/90/180, orient_rendu_bpy.py, pose par defaut) colles en planche 2x2 puis reduits a <=768 px par vlm_judge (soit ~384 px par vue) ; un VLM local (qwen3-vl:8b) repond OUI/NON a trous / morceaux_manquants / eclate / taches / conforme_demande et donne un score 0-100 auto-declare. parfait = aucun de {trous, morceaux_manquants, eclate, non_conforme} a la majorite ET score median >= 75. Pre-controle : fraction de pixels > 28/255 < 8 % du cadre => refus sans VLM. audit_trous (bords ouverts apres soudure 4e-4*diag) ne sert qu'a DECLENCHER un rebouchage Blender si > 200 bords ; il n'entre pas dans le verdict. preuves() ecrit faces/ilots(body_count)/ratio sommets-faces dans le journal sans verdict.",
+   "seuils": "score median >= 75 (L663) ; 3 votes, majorite, >= 2 votes exploitables sinon refus (L641) ; rendu illisible < 8 % (L566) ; rebouchage si bords > 200 (L722) ; fond selon luma < 60 / > 190 (L141-145).",
+   "origine_seuils": "arbitraire",
+   "appel": "aurora_3d_pipeline.py:8184-8260 (porte() sur le GLB statique ; porte_structure() sur le GLB riggé), dans la branche AURORA_ORGANISER=1 (L8148)",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Bloque via return ok:False (L8231-8255) sauf si AURORA_PERFECTION_STRICTE=0. Absente des voies procedurale (aurora_3d_pipeline.py:4888-4975), photogrammetrie (4992-5075), monde (4650-4672) et scene_orchestrator (juge seulement via 'refus' lu dans l'audit). Boucle de regeneration dans main() uniquement (L8648-8733) : 4 essais en CLI par defaut, 2 via les routes pont (routes/vite_bp_routes.py:652, python_bp_routes.py:89). Garde la DERNIERE tentative, pas la meilleure (archive essais_<run>)."
+  },
+  {
+   "nom": "perfection_gate.verifier_coherence (juge du fichier anime)",
+   "fichier": "application/python-services/perfection_gate.py",
+   "mesure": "3 votes VLM identiques sur 4 rendus a la pose par defaut (aucune frame fixee) : trous / eclate / taches. Aucune mesure sur le mouvement.",
+   "seuils": "majorite sur 3 votes ; >=2 votes ; sujet < 8 % du cadre => refus",
+   "origine_seuils": "arbitraire",
+   "appel": "perfection_gate.py:465-503 <- aurora_3d_pipeline.py:8212",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ]
+  },
+  {
+   "nom": "mesh_acceptance_gate.evaluate_acceptance (acceptation finale « engineer_grade »)",
+   "fichier": "application/python-services/mesh_acceptance_gate.py",
+   "mesure": "engineer_grade = 0.55*visual_grade + 0.45*quality_score (L788). visual_grade = 100 moins 20 par absence de : materiau, UV, texture, >1 sous-maillage, palette non monochrome ; + sommets noirs (vertex colors seulement). quality_score = score_mesh 5 axes (ou max(base, moyenne sans couleur)). Plus des hard_failures par REGEX sur le prompt (texture requise, fidelite humaine : >= 30000 sommets, noms de noeuds finger/hand/face, mouvement : comptage de canaux glTF, macarena/floss/locomotion par noms d'os, Strimer Plus V2 ~450 lignes) et boite englobante quasi cubique < 100 k faces.",
+   "seuils": "70 de base, 72 texture/realisme, 74 surface dure ou mouvement, 76 organique realiste (L649-659) ; cube si ecart normalise < 0.15 (L764) ; humain >= 30 000 sommets (L831).",
+   "origine_seuils": "arbitraire",
+   "appel": "aurora_3d_pipeline.py:7987 (via run_final_acceptance L2062) ; aussi 4888 et 4992 (voies procedurale/photogrammetrie) ; auto_rescue_mesh.py:467 ; UI : application/src/views/ModelView.tsx:7158 (relance independante avec un `kind` derive en TypeScript)",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Bloque (return ok:False, aurora_3d_pipeline.py:8030-8140) apres une passe auto_rescue (L8002-8027). Sur le run kitsune : engineer_grade 84.2 >= 72, acceptation OK malgre la coque creuse."
+  },
+  {
+   "nom": "mesh_quality_score.score_mesh (scoreur 5 axes, ecrit score_history.jsonl)",
+   "fichier": "application/python-services/mesh_quality_score.py",
+   "mesure": "color_richness = nombre de couleurs uniques + variance (atlas/sommets/materiaux) ; geometric_density = sommets / plancher par classe (KIND_VERTEX_FLOOR) ; silhouette_aspect = distance L1 des 3 extents normalises a un gabarit de classe ou aux ratios largeur/hauteur MESURES sur la reference (bbox, pas silhouette) ; manifold_health = 60 si watertight (apres soudure 4e-4*diag) + 40 si 0 face cassee, soit 40 ou 100 uniquement ; surface_quality = coefficient de variation des aires de faces. overall = .20/.20/.30/.15/.15.",
+   "seuils": "RETRY_THRESHOLD 60 ; planchers par axe : color 25, silhouette 40, manifold 30, densite 20 (L82-100). manifold_health ne descend jamais sous 40 sans face cassee, donc le plancher 30 ne se declenche jamais.",
+   "origine_seuils": "arbitraire",
+   "appel": "auto_rescue_mesh.py:188 (initial), :223/:257/:334/:448 ; mesh_acceptance_gate.py:634 ; aurora_3d_pipeline.py:7134 (auto_rescue)",
+   "bloquant": false,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Indicatif en soi : n'a de poids que via engineer_grade (<= ~5 points de swing pour un maillage non etanche) et le declenchement de l'auto_rescue. score_history.jsonl : 28 evenements, overall min 78.2 / mediane 88.6, AUCUN < 60, manifold_health in {40,100}, failed_axes non vide dans 4 cas (tous color_richness). Rien ne lit l'historique pour durcir quoi que ce soit."
+  },
+  {
+   "nom": "mesh_visual_audit.audit",
+   "fichier": "application/python-services/mesh_visual_audit.py",
+   "mesure": "Presence/absence de metadonnees glTF : materiaux, TEXCOORD_0, textures, nombre de sous-maillages (<=1 = -20), % sommets sombres (vertex colors uniquement ; -1 si texture), palette monochrome.",
+   "seuils": "-20 par defaut binaire ; sombres >= 5 % (L148)",
+   "origine_seuils": "arbitraire",
+   "appel": "mesh_acceptance_gate.py:641-645",
+   "bloquant": false,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Penalise systematiquement tout sortie TRELLIS monobloc (parts_count==1 -> -20 ; ~ -11 points d'engineer_grade) tout en ne mesurant aucune qualite de surface."
+  },
+  {
+   "nom": "auto_rescue_mesh.auto_rescue (chaine de sauvetage mono-passe)",
+   "fichier": "application/python-services/auto_rescue_mesh.py",
+   "mesure": "Re-score 5 axes apres bake couleur / manifold fix / reshape d'aspect ; etapes optionnelles bake_to_texture et mesh_part_split acceptees si l'« engineer_grade » de aurora_3d_mcp.t_summarize_quality augmente (autre definition que celle de la porte d'acceptation).",
+   "seuils": "manifold fix si manifold < 80 et PAS de texture (L239-246) ; anatomie : revert si 'crushed' ou largeur/profondeur > 1.3*hauteur (L305)",
+   "origine_seuils": "ajustee_sur_un_objet",
+   "appel": "aurora_3d_pipeline.py:7134 et 8007 ; ModelView.tsx:7189 (/api/3d/auto-rescue)",
+   "bloquant": false,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Aucune boucle : une seule passe. Dans l'UI, apres rescue le motif de rejet est efface SANS re-juger (ModelView.tsx:7192-7210)."
+  },
+  {
+   "nom": "aurora_3d_mcp.t_summarize_quality (second « engineer_grade »)",
+   "fichier": "application/python-services/aurora_3d_mcp.py",
+   "mesure": "100 moins 8 par diagnostic (geometrie, texture, anatomie k-means k=6, mouvement, composants) et moins 6 pour composants/squash.",
+   "seuils": "Meshy-grade >= 90 ; acceptable >= 70 (L668-671)",
+   "origine_seuils": "arbitraire",
+   "appel": "auto_rescue_mesh.py:357 et 406 (decision de garder une etape) ; expose aussi par le MCP aurora-3d-audit",
+   "bloquant": false,
+   "parcours": [
+    "cli"
+   ],
+   "notes": "Meme nom 'engineer_grade' que mesh_acceptance_gate.py:788, definition et echelle differentes."
+  },
+  {
+   "nom": "porte_anti_masque.mesurer",
+   "fichier": "application/python-services/porte_anti_masque.py",
+   "mesure": "Masque si >= 2 votes sur 3 (ou M1 < 0.05) : M1 aplatissement PCA sqrt(e3/e2) < 0.18 ; M2 epaisseur : si watertight 2V/A/diag < 0.02, SINON ratio aretes de bord/aretes totales apres soudure > 0.02 ; M3 part d'aire des faces regardant -Z (nz < -0.5) > 0.30 ET RMS en z < 1.5 % de la diagonale.",
+   "seuils": "0.18 / 0.05 / 0.02 / 0.30 / 0.015",
+   "origine_seuils": "ajustee_sur_un_objet",
+   "appel": "aurora_3d_pipeline.py:6879-6930 (mono-vue) et :6731 (multi-personnages)",
+   "bloquant": false,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Declenche seulement un re-essai de graine (1014 puis 2027 + bascule mono/multi-vue) ; au 3e constat : « maillage conserve et livre » et _tr['ok']=True (L6921-6925). Exempte par mots-cles FR (relief, plaque, masque...) L6874-6879. Mesure STATIQUE du run kitsune (modele_geometrie.glb) : masque=False, 0 vote sur 3 (e3/e2 0.396 ; M2 en mode bords_soudes 0.0004 ; part_dos_plat 0.274 < 0.30)."
+  },
+  {
+   "nom": "stage_quality_gate.gate (regression relative avant/apres etape)",
+   "fichier": "application/python-services/stage_quality_gate.py",
+   "mesure": "Rendus Blender avant/apres une etape ; saturation, nettete (Laplacien), luminance moyennes ; degrade si saturation < 0.6x, nettete < 0.55x ou luma > 1.6x avec saturation < 0.8x.",
+   "seuils": "0.6 / 0.55 / 1.6 / 0.8",
+   "origine_seuils": "arbitraire",
+   "appel": "aurora_3d_pipeline.py:7022 (texture_fidelity) et :7733 (material_write)",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Annule l'etape (revert), ne bloque pas la livraison. FAIL-OPEN : 'rendu impossible' => ok/skipped (L84) ; AURORA_STAGE_GATE=0 coupe tout (L76)."
+  },
+  {
+   "nom": "juge_identite.juger_reference / juger_modele",
+   "fichier": "application/python-services/juge_identite.py",
+   "mesure": "Plongements DINOv2 (attribution biunivoque par marge sur la 2e permutation) puis votes VLM decorreles (candidat et ancres permutes a chaque vote) sur identite, plan du corps, vetement ajoute, nature, style ; un juge muet = vote None = jamais un accord.",
+   "seuils": "votes requis 2/3 -> 3/3 et marge d'attribution 0.02 -> 0.08 selon le cliquet (famille identite, 12 pas) ; identite toujours a l'unanimite (L91).",
+   "origine_seuils": "mesuree",
+   "appel": "aurora_3d_pipeline.py:4024 et :4099 (reference generee, sujets NOMMES) ; :4221-4223 (modele, uniquement architecture)",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Porte la meilleure discipline du depot (injectable, unanimite, jamais d'acceptation par defaut) mais juge la REFERENCE, pas le modele livre. juger_modele n'est appele que pour l'architecture. avancer_cliquet (L214) n'a AUCUN appelant en production ; l'etat modele/renforce/judge_ratchet_identite.json est a 79 (4 runs) sans trace d'ou."
+  },
+  {
+   "nom": "monde.porte.juger (scenes « monde » : interieur / ville / nature)",
+   "fichier": "application/python-services/monde/porte.py",
+   "mesure": "Comptes durs doivent valoir 0 (chevauchements, hors piece, portes/fenetres bloquees, inaccessibles, batiments sur voirie, vegetation dans l'eau...) ; couverture du programme (meubles places / demandes) ; triangles ; rendus f3d (part de blanc pur #FFFFFF, plan non vide). Mesures absentes = refus.",
+   "seuils": "part_places 0.85->1.0 ; blanc_pur 1 % -> 0.2 % ; contenu_plan 0.10->0.25 ; triangles 3 M -> 1.5 M ; ecart_zones 0.15->0.08 ; 12 pas (L24-33)",
+   "origine_seuils": "arbitraire",
+   "appel": "monde/composer.py (juger) ; cliquet avance a monde/composer.py:389 ; aurora_3d_pipeline.py:4650-4672",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Seule porte MESUREE en production pour les scenes ; cliquet reel mais compte les livraisons acceptees, pas une marge mesuree. Etat actuel 91 => pas 16 >= 12 : tous les seuils sont au plafond. Le retour est ok:False sans boucle de regeneration (main() ne relance que sur perfection_gate/final acceptance)."
+  },
+  {
+   "nom": "milieu_scene.porte_milieu",
+   "fichier": "application/python-services/milieu_scene.py",
+   "mesure": "Fichier compose : M1 volume liquide present, ferme (aretes de bord/non-manifold via fermeture()), translucide (alpha ET lisible par f3d) ; M2 part de surface immergee >= tau_imm a CHAQUE instant (>=24) ; M4 intrusion des autres sujets <= tau_x ; M5 surface mobile ; M6 <= 4 cibles morph, 1 animation, w(0)=w(T), defaut=w(0).",
+   "seuils": "tau_imm 0.95 -> 0.99 ; tau_x 0.02 -> 0.005 ; 8 crans (L97-99)",
+   "origine_seuils": "arbitraire",
+   "appel": "milieu_scene.py:675 <- animation_multi_sujets.py:451,469 (uniquement l'animation multi-sujets avec milieu)",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "durcir_cliquet_milieu (L517) n'a aucun appelant ; le fichier modele/renforce/judge_ratchet_milieu.json n'existe pas : les seuils restent au depart."
+  },
+  {
+   "nom": "vlm_judge.ask_vlm + _run_vlm_critic",
+   "fichier": "application/python-services/vlm_judge.py",
+   "mesure": "Infrastructure : Ollama /api/chat, format json, temperature 0, num_ctx 16384, 4 images max (les autres jetees avec un simple message stderr), redimension a 768 px, 2 tentatives. _run_vlm_critic : 4 vues + question ouverte.",
+   "seuils": "n/a",
+   "origine_seuils": "arbitraire",
+   "appel": "perfection_gate.py (juger, verifier_coherence, orienter_face_viewer) ; juge_identite.py:376 ; aurora_3d_pipeline.py:2142 (critic, si AURORA_VLM_CRITIC=1)",
+   "bloquant": false,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "_run_vlm_critic est FAIL-OPEN (ran:False, ok:True, aurora_3d_pipeline.py:2152) et n'est active que par AURORA_VLM_CRITIC=1 (jamais en CLI par defaut ; routes pont seulement en max_precision, vite_bp_routes.py:666). Hook AURORA_VLM_MOCK (vlm_judge.py:16-25,77-79) : si la variable est posee, toute question recoit l'entree 'default' du fichier."
+  },
+  {
+   "nom": "anim_metrics.evaluate + motion_autocorrect",
+   "fichier": "application/python-services/anim_metrics.py",
+   "mesure": "18 metriques par famille (humanoide, creature, mecha_rigid, ecran, lumineux) sur les sommets deformes image par image : etirement d'aretes p99, amplitude de mouvement, hauteur de pied, roulement talon-pointe, balancement des bras, penetration de capsules, rigidite, flottement...",
+   "seuils": "table THRESHOLDS (L87-110) : edge_stretch 1.50, motion_amplitude 0.005, foot_ground 0.02, self_intersection 0.006...",
+   "origine_seuils": "arbitraire",
+   "appel": "nulle part (motion_autocorrect.py:29 l'importe ; motion_autocorrect n'est importe par aucun fichier de generation ; test seulement)",
+   "bloquant": false,
+   "parcours": [],
+   "notes": "Meilleur materiau de juge d'animation du depot, jamais branche."
+  },
+  {
+   "nom": "motion_clay_render (variation du mouvement)",
+   "fichier": "application/python-services/motion_clay_render.py",
+   "mesure": "Ecart moyen absolu entre la frame 0 et la frame mediane d'une planche argile de 8 instants ; < 0.5/255 => 'animation invisible'.",
+   "seuils": "0.5/255 (L211)",
+   "origine_seuils": "arbitraire",
+   "appel": "aurora_3d_pipeline.py:7650-7666",
+   "bloquant": false,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Resultat ecrit dans l'audit et un PROGRESS ; aucun return."
+  },
+  {
+   "nom": "universal_gltf_rigger.verify_gltf_rig",
+   "fichier": "application/python-services/universal_gltf_rigger.py",
+   "mesure": "Integrite glTF du skinning : quaternions unitaires, IBM, JOINTS/WEIGHTS types et bornes, somme des poids ~1 (1e-5), poids >= 0, couverture des sommets, deplacement en pose de repos.",
+   "seuils": "1e-3 (quaternion), 1e-5 (somme des poids), -1e-6 (poids negatifs)",
+   "origine_seuils": "mesuree",
+   "appel": "mesh_acceptance_gate.py:387 (dans try/except Exception: pass, L391-392)",
+   "bloquant": true,
+   "parcours": [
+    "interface",
+    "cli",
+    "tunnel"
+   ],
+   "notes": "Valide la FORME du rig, pas la QUALITE des poids (fuite entre membres, dechirure sous pose). Si l'import echoue l'erreur est avalee."
+  },
+  {
+   "nom": "agi_core/judge_ratchet.judge_ratchet + judge_independent_holdout_evidence",
+   "fichier": "agi_core/judge_ratchet.py",
+   "mesure": "Compteur persistant verrouille (ratchet_level, history_runs) ; derive required_holdout_cases = level+1 et max_error_probability = 1/(level+1) ; la porte d'evidence exige >= level+1 cas executes independants avec recus sha256.",
+   "seuils": "BASE_LEVEL 75 ; etat global au niveau 884 / 810 runs => 885 cas exiges",
+   "origine_seuils": "arbitraire",
+   "appel": "auto_rl/remote_lab.py:137 (avec une liste vide : echoue toujours) ; auto_rl/dual_vm_orchestrator.py:665 ; agi_core/anti_hallucination_guard.py:398,1072 ; mcp/hub.py:398. Aucun appel dans le parcours de generation 3D.",
+   "bloquant": false,
+   "parcours": [],
+   "notes": "Le mecanisme (monotone, verrou fichier, etat corrompu preserve) est sain ; ce qu'on lui fait porter ne l'est pas."
+  },
+  {
+   "nom": "agi_core/anti_hallucination_guard (contrat de prompt + references)",
+   "fichier": "agi_core/anti_hallucination_guard.py",
+   "mesure": "Decomposition du prompt par ~50 regex (vase, cristal, coeur, gravure, humain...) et verification d'une image de reference (objet scinde, peau parasite, remplissage opaque).",
+   "seuils": "n/a",
+   "origine_seuils": "ajustee_sur_un_objet",
+   "appel": "auto_rl/dual_vm_orchestrator.py:73 ; representative_judge_oracle.py ; nulle part dans python-services de generation",
+   "bloquant": false,
+   "parcours": [],
+   "notes": "Regex L63-90 et L413-569 calibrees sur le cas « vase en forme de coeur ... Rayen »."
+  },
+  {
+   "nom": "auto_rl/judges.MeshJudge + render_mesh.py + mesh_metrics.py",
+   "fichier": "auto_rl/judges.py",
+   "mesure": "Fractions MESUREES sur maillage soude (aretes non-manifold, aretes de bord, aire hors plus grosse composante, faces degenerees, auto-intersections exactes de triangles via auto_rl/mesh_metrics.py) + CLIP moyen et pire vue sur 4 rendus Blender vs prompt. score = 0.45*topologie + 0.35*CLIP moyen + 0.2*CLIP min.",
+   "seuils": "valid si degenerees < 0.1 et non-manifold < 0.1 ; la fraction d'aretes de bord n'entre pas dans `valid` (L141)",
+   "origine_seuils": "arbitraire",
+   "appel": "auto_rl/runner.py:114, preference_cycle.py:21 (entrainement/evaluation uniquement)",
+   "bloquant": false,
+   "parcours": [],
+   "notes": "Le scoreur le plus proche de ce qu'on veut, hors du parcours de generation. CLIP compare au prompt, jamais a la reference."
+  },
+  {
+   "nom": "representative_judge_oracle (13 modules)",
+   "fichier": "application/python-services/representative_judge_oracle.py",
+   "mesure": "Voir section oracle.",
+   "seuils": "advance_and_get_progressive_judge_ratchet : min(plafond, base + pas*(level-75)) ; 27 seuils lineaires tous satures au niveau 310 (etat reel 884).",
+   "origine_seuils": "ajustee_sur_un_objet",
+   "appel": "nulle part dans la generation (seulement auto_rl/dual_vm_orchestrator.py:666 et tests_agi/test_judge_ratchet_persistence.py)",
+   "bloquant": false,
+   "parcours": []
+  }
+ ],
+ "angles_morts": [
+  {
+   "defaut": "Dos creux / coque mince 2.5D (relief double-peau)",
+   "detecte_par": "perfection_gate (VLM, par chance)",
+   "preuve": "MESURE de cet audit sur application/output/3d/preuves_frontiere/1_photo1_kitsune_1536/modele/modele_geometrie.glb (634 551 faces) : 1071 rayons -Z touchent le maillage, 978 ont exactement 2 impacts ; epaisseur entree-sortie mediane 0.1 % de l'etendue en z (0.0002 de la diagonale) ; correlation z_avant/z_arriere 0.987 ; 370 aretes ouvertes sur 946 522 (0.04 %) et 3 791 aretes non-manifold (jamais comptees). porte_anti_masque.mesurer = masque False, 0 vote ; manifold_health 40 ; acceptation 84.2 >= 72. Seul le VLM (30-35/100) a refuse. porte_anti_masque.py:46-62 : l'epaisseur n'est calculee que si watertight, sinon proxy ratio de bords.",
+   "mesure_possible": "Epaisseur de paroi par tir de rayons (entree->sortie) depuis 6 directions + correlation des surfaces avant/arriere ; mediane et p10 d'epaisseur / diagonale ; fraction de rayons a 2 impacts. Prototype ci-dessus : ~2 s sur 634 k faces avec trimesh.ray."
+  },
+  {
+   "defaut": "Fragments flottants / confettis",
+   "detecte_par": "aucune (VLM 'eclate' seulement)",
+   "preuve": "perfection_gate.py:685-694 calcule body_count (18 483 pour le kitsune, rapport.json) mais n'en tire aucun verdict ; le mesh natif TRELLIS saute mesh_sanitize (rapport kitsune : 'mesh_sanitize skipped'). auto_rl/judges.py:88-95 sait mesurer la fraction d'aire hors plus grosse composante.",
+   "mesure_possible": "Part d'aire hors composante principale + nombre de composantes d'aire > 1e-4 de l'aire totale, par graphe d'adjacence des faces (sans split, cf. trimesh-split-recopie-atlas)."
+  },
+  {
+   "defaut": "Texture etiree / non peinte sur les faces non vues",
+   "detecte_par": "aucune mesure ; VLM sur 384 px/vue",
+   "preuve": "Aucun jacobien UV, aucune densite de texels dans le perimetre. mesh_visual_audit.py:127-134 : % sommets sombres seulement sur vertex colors (-1 des qu'il y a une texture). representative_judge_oracle.py:326-389 mesure l'isotropie du gradient (anti-etirement) sur rendus f3d mais n'est pas branche.",
+   "mesure_possible": "Par triangle : anisotropie du jacobien UV->3D (rapport des valeurs singulieres) et densite de texels, pondérees par l'aire ; part d'aire dont les texels sont non peints/inpaints (masque de l'atlas) ; isotropie du gradient sur rendus f3d (oracle L326)."
+  },
+  {
+   "defaut": "Echelle ou orientation fausse (haut, face)",
+   "detecte_par": "perfection_gate.orienter_face_viewer (lacet seulement, VLM)",
+   "preuve": "perfection_gate.py:359-384 : lacet par index VLM, ignore si preserve_native (chemin natif TRELLIS : le run kitsune dit 'orientation ... natifs conserves') ; aucune verification apres rotation ; 'debout = hauteur sur Y' annonce en docstring (L12-15) mais jamais code ; echelle absente (aurora_3d_mcp.py:179-182 : diagnostics >10 m / <0.1 m dans un scoreur annexe).",
+   "mesure_possible": "Axe haut = direction ou le centre de masse est le mieux supporte (contact au sol, marge de basculement) ; face = vote VLM decorrele apres rotation ; echelle = metres vs prior mesure sur references."
+  },
+  {
+   "defaut": "Doigts fusionnes / mains en moufles",
+   "detecte_par": "aucune",
+   "preuve": "mesh_acceptance_gate.py:842-849 teste le MOT 'finger' dans les noms de noeuds ou >= 30 000 sommets ; les prompts VLM de perfection_gate.py:609-635 ne parlent pas des doigts.",
+   "mesure_possible": "Rendu f3d recadre sur chaque main (reperes du rig ou detecteur), comptage des defauts de convexite de la silhouette + votes VLM decorreles 'combien de doigts'."
+  },
+  {
+   "defaut": "Membres en trop ou manquants",
+   "detecte_par": "perfection_gate (VLM vs reference) ; aurora_3d_mcp.t_inspect_anatomy (k-means, regles par classe, usage auto_rescue)",
+   "preuve": "perfection_gate.py:615-618 ; aurora_3d_mcp.py:315-411 (regles 'wings too large', 'crushed humanoid' par classe) ; aucune comparaison quantitative a la reference.",
+   "mesure_possible": "Nombre de branches de l'axe median du maillage vs nombre de branches de la silhouette de reference ; chaine de joints du rig vs morphologie lue."
+  },
+  {
+   "defaut": "Auto-intersections du maillage",
+   "detecte_par": "aucune en production",
+   "preuve": "auto_rl/mesh_metrics.py:219 (exact_intersections) et auto_rl/judges.py:107-114 : evaluation/entrainement seulement.",
+   "mesure_possible": "Taux de faces auto-intersectees exact (mesh_metrics.exact_intersections) sur maillage soude."
+  },
+  {
+   "defaut": "Non-etancheite pour l'impression / aretes non-manifold / normales inversees",
+   "detecte_par": "aucune pour la livraison (audit_trous compte les bords ; l'etancheite n'est qu'un 60/100 binaire)",
+   "preuve": "mesh_quality_score.py:436-443 ; perfection_gate.py:150-169 ne compte que c==1 (jamais c>2) ; milieu_scene.py:434-461 (fermeture) fait mieux mais ne sert qu'aux volumes liquides ; aucun STL livre par la chaine principale.",
+   "mesure_possible": "milieu_scene.fermeture : bords, non-manifold, orientation coherente, volume signe, Euler."
+  },
+  {
+   "defaut": "Epaisseur de paroi (impression / coque)",
+   "detecte_par": "aucune en production",
+   "preuve": "Seul representative_judge_oracle.py:8298-8311 mesure des bandes de paroi, sur le vase coeur uniquement.",
+   "mesure_possible": "Distribution des epaisseurs par rayons ou SDF ; p1/p5 en mm apres mise a l'echelle reelle."
+  },
+  {
+   "defaut": "Qualite des poids de rig (fuite, dechirure sous pose)",
+   "detecte_par": "verify_gltf_rig (integrite seulement)",
+   "preuve": "universal_gltf_rigger.py:2515-2700 ; l'etirement d'aretes sous pose n'existe que dans anim_metrics.m_edge_stretch (non branche) ; perfection_gate.verifier_coherence juge la pose de repos (orient_rendu_bpy.py ne fixe aucune frame).",
+   "mesure_possible": "Etirement p99 des aretes sur N poses extremes echantillonnees ; accord entre joint dominant et os le plus proche (geodesique) ; fuite de poids entre branches non adjacentes."
+  },
+  {
+   "defaut": "Animation sur place / mouvement nul",
+   "detecte_par": "aucune porte bloquante",
+   "preuve": "mesh_acceptance_gate.py:234-236 : 'mouvement reel' = comptage de canaux et de noeuds cibles, jamais des valeurs ; motion_clay_render.py:208-213 detecte une variation < 0.5/255 mais le pipeline ne fait que journaliser (aurora_3d_pipeline.py:7650-7666).",
+   "mesure_possible": "Deplacement max / diagonale par cycle (anim_metrics.m_motion_amplitude), deplacement de la racine par cycle, fermeture de boucle."
+  },
+  {
+   "defaut": "Glissement des pieds",
+   "detecte_par": "aucune",
+   "preuve": "grep : seule semantic_animation.py:474,710 pretend l'eviter (par construction, sans verification) ; anim_metrics.m_foot_ground (L513) mesure la hauteur d'appui, pas la vitesse de contact.",
+   "mesure_possible": "Vitesse horizontale monde des sommets de pied en phase d'appui (hauteur < eps) ; cible 0."
+  },
+  {
+   "defaut": "Derive d'identite (modele livre, fichier anime)",
+   "detecte_par": "juge_identite sur la REFERENCE seulement",
+   "preuve": "aurora_3d_pipeline.py:4221-4223 : juger_modele n'est appele que pour l'architecture ; perfection_gate compare le modele a front_ref, qui est elle-meme la reference synthetique pour un sujet non nomme (L8185).",
+   "mesure_possible": "Memes votes decorreles que juge_identite sur des rendus f3d du modele livre et de plusieurs frames du fichier anime."
+  },
+  {
+   "defaut": "Style demande non respecte (photo / dessin anime / figurine) sur le modele",
+   "detecte_par": "juge_identite (axe style) sur la reference ; perfection_gate 'conforme_demande' texte libre sur le modele",
+   "preuve": "juge_identite.py:97-115 (_STYLE) ; perfection_gate.py:626-628.",
+   "mesure_possible": "Contrat de style ferme (photo, cel_2d, cgi_3d, figurine) vs statistiques de rendu f3d (bandes de teinte, rugosite, contours) + vote VLM."
+  },
+  {
+   "defaut": "Scene multi-objets incoherente (contact, echelle, interpenetration)",
+   "detecte_par": "monde.porte pour les scenes 'monde' ; aucune pour scene_orchestrator",
+   "preuve": "scene_orchestrator.py:286-325 : echelle demandee a un LLM ; 1075-1135 composition sans mesure de contact ; refus = chaines lues dans l'audit (L640-690).",
+   "mesure_possible": "Intersection volumique par paires, distance de contact support-objet, ratio d'echelle vs references, comptage des exemplaires vs contrat."
+  },
+  {
+   "defaut": "Silhouette rendue != silhouette de la reference",
+   "detecte_par": "aucune (le gabarit bbox seulement)",
+   "preuve": "mesh_quality_score.py:361-401 compare des ratios d'etendues 3D a des ratios de bbox 2D ; l'IoU de silhouette n'existe que dans l'oracle (min_2d_fidelity_silhouette_iou).",
+   "mesure_possible": "Rendu f3d depuis le point de vue de la reference, IoU de masque + distance de Chamfer des contours."
+  },
+  {
+   "defaut": "Export moteur de jeu (validite glTF, budgets, influences <= 4, tailles de texture)",
+   "detecte_par": "aucune",
+   "preuve": "aucun validateur Khronos dans python-services ; monde/porte.py:31,144 ne borne que les triangles.",
+   "mesure_possible": "gltf-validator + budgets (triangles, materiaux, taille de texture, influences par sommet, joints) lus dans le fichier."
+  }
+ ],
+ "oracle": {
+  "contenu": "41 703 lignes, 10 fonctions de haut niveau. Une seule, run_all_13_modules_representative_truth_audit (L10871-41696), pese 30 826 lignes (74 %) et contient ~3 950 appels z3 : des « preuves » codees en dur de formules SaaS (NDR/GRR, magic number, payback sur des constantes), d'integrateurs symplectiques (PEFRL, Yoshida, Henon-Heiles), de theoremes de geometrie (Feuerbach, Soddy-Descartes, Pascal-Brianchon...) sans lien avec la qualite d'un maillage. judge_3d_glb_representative_truth (L668-4450, 3 783 lignes) mesure entropie azimutale des normales, rondeur de coupes, cavite par rayon axial, extensions KHR_materials_*. judge_11_color_paired_animation_anchors (L4453-7801) juge 11 ancres humanoides. judge_real_size_printable_stl_and_heart_morphology (L8231-10764) juge un STL de vase a 180 mm. Le cliquet (L77-150) est une table de 60 seuils fonction du niveau.",
+  "sujets_cibles": [
+   "vase en forme de coeur, cristal rose, grave « Rayen » (47 occurrences ; run application/output/3d/conversations/vase_forme_coeur_graver_4d04e8a2-.../juan_bike_1793316431686 code en dur L10871+)",
+   "STL de coeur 180 mm (emoji / anatomique) : min_stl_solid_volume_cm3 plafonne a 271.28, min_wall_thickness_mm a 5.1799, min_rose_exterior_ratio a 0.8795715662",
+   "personnage a 11 ancres colorees (head, shoulder_l/r, elbow, wrist, pelvis, knee, foot)",
+   "modules hors 3D : SaaS, mecanique hamiltonienne, geometrie du triangle (preuves Z3)"
+  ],
+  "reutilisable": [
+   "_analyze_single_f3d_view (L326-389): blanc pur, gradient de relief, isotropie du gradient (anti-etirement), ecart chromatique sur un rendu f3d — a re-seuiller sur mesures, pas sur la valeur du vase",
+   "verify_glb_in_f3d_opengl_viewer / _render_f3d_single_view_if_missing (L392-571): rendu f3d multi-vues independant",
+   "judge_3d_glb_representative_truth (L668): entropie azimutale des normales + rondeur de coupes + profondeur/largeur = detecteurs de feuille epaissie, apres avoir retire les seuils du vase et le gabarit « cavite de recipient »",
+   "judge_real_size_printable_stl... (L8231): bandes d'epaisseur de paroi, largeur de contact au lit, marge de basculement, volume — extraire sans la morphologie coeur",
+   "verify_identity_rig_and_dcc_ratchet_invariants (L153-323): couverture des sommets par le rig, derive de somme des poids, deplacement en pose de repos",
+   "inspect_glb_json_chunk (L58): trivial, deja dans glb_io"
+  ],
+  "a_abandonner": "run_all_13_modules_representative_truth_audit en entier (30 826 lignes : ritualisation sans rapport avec la qualite ; chemins et prompts du vase codes en dur), advance_and_get_progressive_judge_ratchet (seuils lineaires saturés depuis le niveau 310 ; plafonds = mesure d'un objet), tout le code sur ancres humanoides colorees (humanoide seulement), les preuves Z3/symplectiques/geometrie. Le fichier n'est importe par aucun module de generation : l'archiver ne change aucun comportement observable.",
+  "saturation": "27 seuils lineaires : saturation entre le niveau 115 (min_non_degenerate_uv_ratio) et 310 (min_clay_geometry_f3d_relief_gradient) ; etat global 884 => 574 niveaux sans effet. max_f3d_white_blowout_ratio -> 5e-18 (equivalent de zero pixel blanc sur n'importe quel rendu)."
+ },
+ "failles": [
+  {
+   "id": "C-01",
+   "gravite": "critique",
+   "titre": "Le verdict qui bloque la livraison est purement perceptif, faiblement fiable et sans rapport avec les mesures deja calculees",
+   "constat": "perfection_gate.juger decide par un VLM 8B qui voit une planche 2x2 reduite a ~384 px par vue. Les 3 « votes » sont 3 appels identiques (meme images, meme question, temperature 0) : la majorite n'apporte pas d'independance (sorties identiques attendues a temperature 0, hors non-determinisme GPU ; le rapport kitsune affiche « votes: 3 »). Une cle absente du JSON vaut « pas de defaut » : seule 'score' est exigee (L637), donc {\"score\": 90} sans autres cles passe. Le score 0-100 est auto-declare par le meme modele, seuil 75 arbitraire. Les mesures geometriques (bords ouverts, ilots, ratio sommets/faces) sont calculees (audit_trous L150, preuves L670) mais n'entrent pas dans le verdict.",
+   "preuve": [
+    "application/python-services/perfection_gate.py:586-667",
+    "application/python-services/perfection_gate.py:150-169",
+    "application/python-services/perfection_gate.py:685-694",
+    "application/python-services/vlm_judge.py:60-73",
+    "application/python-services/vlm_judge.py:28-57"
+   ],
+   "cause_racine": "Le juge a ete construit comme un oeil (doctrine « c'est a mon IA de dire ») et jamais comme un instrument : pas de mesure, pas de decorrelation, pas de calibration contre des cas connus.",
+   "piste_generale": "Verdict = conjonction d'invariants MESURES (section invariants_juge_general) ; le VLM ne garde que ce qui ne se mesure pas (ressemblance, style), avec votes decorreles (permutation d'images, rendus differents), cles obligatoires et refus si une cle manque."
+  },
+  {
+   "id": "C-02",
+   "gravite": "critique",
+   "titre": "Le scoreur 5 axes et l'acceptation « engineer_grade » sont aveugles a la geometrie",
+   "constat": "manifold_health ne prend que 40 ou 100 (60 si etanche + 40 si aucune face cassee) ; le plancher est 30 : un maillage non etanche ne declenche donc jamais le plancher. 28/28 evenements de score_history.jsonl valent >= 78.2 (mediane 88.6) ; aucun < 60 ; manifold_health in {40,100}. engineer_grade = 55 % de cases de metadonnees (materiau/UV/texture/>1 sous-maillage) + 45 % scoreur ; l'etancheite pese au plus ~5 points. Le run kitsune (coque double-peau epaisse de 0.2 % de la diagonale) est note 84.2/72 accepte.",
+   "preuve": [
+    "application/python-services/mesh_quality_score.py:404-443",
+    "application/python-services/mesh_quality_score.py:82-100",
+    "application/python-services/mesh_quality_score.py:516-537",
+    "application/python-services/mesh_acceptance_gate.py:662-685",
+    "application/python-services/mesh_acceptance_gate.py:788-791",
+    "application/python-services/mesh_visual_audit.py:138-179",
+    "application/output/3d/_historique/score_history.jsonl"
+   ],
+   "cause_racine": "Des proxys de presence (compte de couleurs uniques, ratio de bbox, ratio de faces) ont ete additionnes comme s'ils mesuraient la qualite ; chaque correctif ajoute une case, aucun ne mesure une grandeur physique (epaisseur, fragmentation, etirement).",
+   "piste_generale": "Remplacer les axes par des grandeurs continues avec seuils mesures sur un corpus ; ne plus melanger presence de metadonnees et geometrie ; un seul grade."
+  },
+  {
+   "id": "C-03",
+   "gravite": "critique",
+   "titre": "porte_anti_masque est aveugle a la coque mince fermee et ne bloque jamais",
+   "constat": "M2 (epaisseur) bascule sur le ratio d'aretes ouvertes des qu'il existe UNE arete ouverte (is_watertight faux) : une double-peau fermee a 370 aretes ouvertes sur 946 522 donne 0.0004, donc « epais ». Mesure statique : masque False, 0 vote, alors que l'epaisseur entree-sortie mediane est de 0.0002 de la diagonale (correlation avant/arriere 0.987). M3 est a 0.274 contre un seuil 0.30 et suppose que l'avant est +Z. Meme en cas de detection : au 3e echec le maillage est conserve et livre (_tr['ok']=True). Exemptions par mots-cles FR (relief, plaque, masque...). Dans l'audit_trail du run kitsune aucune etape porte_anti_masque n'apparait (cause non etablie).",
+   "preuve": [
+    "application/python-services/porte_anti_masque.py:37-62",
+    "application/python-services/porte_anti_masque.py:66-85",
+    "application/python-services/aurora_3d_pipeline.py:6874-6881",
+    "application/python-services/aurora_3d_pipeline.py:6919-6925",
+    "application/output/3d/preuves_frontiere/1_photo1_kitsune_1536/journal/pipeline.log (audit_trail)"
+   ],
+   "cause_racine": "Mesure d'epaisseur reconstruite par proxy (volume/aire ou bords) au lieu d'etre mesuree par rayon ; verdict traite comme une relance de graine, pas comme un refus.",
+   "piste_generale": "Epaisseur par rayons entree/sortie (6 directions), toujours calculable ; verdict bloquant avec re-essai tracé ; plus d'exemption par mots du prompt (la demande de bas-relief se lit dans le contrat de demande)."
+  },
+  {
+   "id": "C-04",
+   "gravite": "critique",
+   "titre": "Le « cliquet » est un compteur de runs, sans lien avec une mesure, sature, et absent des portes qui bloquent",
+   "constat": "Oracle : seuils = min(plafond, base + pas*(niveau-75)) ; 27 seuils lineaires sont satures entre les niveaux 115 et 310 ; etat reel 884 => le cliquet n'a plus aucun effet depuis 574 niveaux. Plusieurs plafonds sont la mesure d'un objet : 271.28 cm3, 5.1799 mm, 0.8795715662 (vase coeur), 5e-18 de blanc pur. Les portes de production (perfection_gate, mesh_acceptance_gate, mesh_quality_score, porte_anti_masque, stage_quality_gate, vlm_judge) n'ont AUCUN cliquet. Cliquets de famille : identite (avancer_cliquet sans appelant ; etat 79/4 runs d'origine inconnue), milieu (durcir_cliquet_milieu sans appelant ; fichier absent), monde (+1 par scene acceptee, sature a 12 pas, etat 91 -> tout au plafond). Aucun ne se resserre sur une mesure (marge reelle, p5 des livraisons) : ils comptent des acceptations. judge_ratchet derive aussi required_holdout_cases = level+1 = 885, jamais satisfaisable (remote_lab appelle avec []).",
+   "preuve": [
+    "agi_core/judge_ratchet.py:40-79",
+    "application/python-services/representative_judge_oracle.py:77-150",
+    "application/python-services/juge_identite.py:214-224",
+    "application/python-services/milieu_scene.py:517-543",
+    "application/python-services/monde/porte.py:24-33,83-88",
+    "application/python-services/monde/composer.py:389",
+    "modele/renforce/judge_ratchet_state.json (884/810)",
+    "modele/renforce/judge_ratchet_identite.json (79/4)",
+    "modele/renforce/judge_ratchet_monde.json (91/16)",
+    "auto_rl/remote_lab.py:137"
+   ],
+   "cause_racine": "Le durcissement a ete implemente comme une fonction du temps (niveau) et non comme une fonction d'une grandeur mesuree ; il a ete accroche a l'oracle, hors du parcours de generation.",
+   "piste_generale": "Cliquet par invariant : seuil_{t+1} = max(seuil_t, quantile bas des valeurs mesurees sur les livraisons acceptees - marge), persiste avec la valeur mesuree et son recu ; jamais de relachement ; saturation = butee physique justifiee, pas un nombre ; applique a la porte unique."
+  },
+  {
+   "id": "C-05",
+   "gravite": "majeure",
+   "titre": "representative_judge_oracle : 41 703 lignes calibrees sur un objet et orphelines",
+   "constat": "Non importe par la generation. 74 % du fichier est une fonction de 30 826 lignes de preuves sans rapport avec la qualite 3D. Chemins de run et prompt du vase 'Rayen' codes en dur (47 occurrences). Les plafonds du cliquet reprennent des mesures du vase.",
+   "preuve": [
+    "application/python-services/representative_judge_oracle.py:10871-41696",
+    "application/python-services/representative_judge_oracle.py:10871-10960",
+    "application/python-services/representative_judge_oracle.py:77-150"
+   ],
+   "cause_racine": "Un artefact de demonstration est devenu le « juge ».",
+   "piste_generale": "Archiver ; extraire 5-6 fonctions de mesure (voir oracle.reutilisable) en invariants sans sujet."
+  },
+  {
+   "id": "C-06",
+   "gravite": "majeure",
+   "titre": "Gardes fail-open et desactivables par variable d'environnement sans trace dans le verdict",
+   "constat": "_run_vlm_critic rend ok:True quand le VLM est muet ; orienter_face_viewer en echec est ignore ; stage_quality_gate rend ok/skipped si le rendu echoue ; verify_gltf_rig dont l'erreur d'import est avalee (except: pass) ; AURORA_PERFECTION_STRICTE=0, AURORA_ORGANISER=0 (supprime porte ET rangement), AURORA_STAGE_GATE=0, AURORA_ANTI_MASQUE=0 ; AURORA_VLM_MOCK fait repondre n'importe quelle question par une entree fixe. Le verdict ne mentionne pas quelles gardes etaient coupees.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:2151-2152",
+    "application/python-services/perfection_gate.py:379-380",
+    "application/python-services/stage_quality_gate.py:76-84",
+    "application/python-services/mesh_acceptance_gate.py:391-392",
+    "application/python-services/aurora_3d_pipeline.py:8148,8231-8232",
+    "application/python-services/vlm_judge.py:16-25,77-79"
+   ],
+   "cause_racine": "Chaque garde a ete ajoutee avec son interrupteur de debug, sans etat 'garde active' enregistre dans le recu de livraison.",
+   "piste_generale": "Verdict unique qui liste les invariants EVALUES et ceux NON EVALUES (jamais comptes comme succes) ; interrupteurs reserves aux tests et inscrits dans le recu."
+  },
+  {
+   "id": "C-07",
+   "gravite": "majeure",
+   "titre": "Parite incomplete : voies sans porte de perfection, essais differents, rejet efface par l'UI, derniere tentative gardee",
+   "constat": "L'UI, le tunnel et le CLI lancent tous aurora_3d_pipeline.py (donc memes portes) mais : voies procedurale et photogrammetrie sortent apres final_acceptance sans perfection_gate ; monde et scene_orchestrator ont leurs propres regles ; essais de regeneration = 4 en CLI (main L8648) contre 2 par les routes pont (vite_bp_routes.py:652, python_bp_routes.py:89) ; l'UI relance mesh_acceptance_gate avec un `kind` derive en TypeScript puis, apres auto-rescue, vide finalAcceptanceRejectedReason SANS re-juger (ModelView.tsx:7185-7210) ; la boucle de regeneration ne garde que la derniere tentative (la meilleure est archivee dans essais_<run>) ; scene_orchestrator appelle run_pipeline en processus, donc sans boucle ; AURORA_VLM_CRITIC n'est actif que via max_precision des routes.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:4888-4975",
+    "application/python-services/aurora_3d_pipeline.py:4992-5075",
+    "application/python-services/aurora_3d_pipeline.py:8648-8733",
+    "application/routes/vite_bp_routes.py:652,666",
+    "application/routes/python_bp_routes.py:89",
+    "application/src/views/ModelView.tsx:7158-7215",
+    "application/python-services/scene_orchestrator.py:618"
+   ],
+   "cause_racine": "La porte est cousue au milieu de _run_pipeline_core, pas appelee sur le livrable par un point d'entree commun.",
+   "piste_generale": "Un point d'entree 'juger(livrable, contrat)' appele par tous les parcours sur le fichier final, et la regeneration choisit le meilleur essai par mesure."
+  },
+  {
+   "id": "C-08",
+   "gravite": "majeure",
+   "titre": "Aucune porte mesuree sur l'animation ; le meilleur materiau est orphelin",
+   "constat": "anim_metrics (1 354 lignes, 18 metriques) et motion_autocorrect n'ont aucun appelant de production. 'Mouvement reel' = comptage de canaux glTF et de noeuds cibles, jamais de valeurs ; la variation de la planche argile (< 0.5/255) est journalisee, non bloquante ; la dechirure/poids sous pose est jugee par un VLM sur la pose de repos (aucune frame fixee dans orient_rendu_bpy.py) ; pas de mesure de glissement de pieds ni de boucle.",
+   "preuve": [
+    "application/python-services/anim_metrics.py:87-110",
+    "application/python-services/motion_autocorrect.py:29,114-123",
+    "application/python-services/mesh_acceptance_gate.py:190-306",
+    "application/python-services/motion_clay_render.py:195-213",
+    "application/python-services/aurora_3d_pipeline.py:7650-7666",
+    "application/python-services/orient_rendu_bpy.py:139-160"
+   ],
+   "cause_racine": "Les gardes d'animation se sont accumulees comme des interdictions ciblees (macarena, floss) au lieu d'invariants cinematiques.",
+   "piste_generale": "Echantillonner N poses/frames du GLB final (sans Blender interactif : skinning numpy) et calculer amplitude, etirement, glissement, fermeture de boucle."
+  },
+  {
+   "id": "C-09",
+   "gravite": "majeure",
+   "titre": "Regles propres a un sujet ou a une classe a l'interieur des portes",
+   "constat": "mesh_acceptance_gate : ~450 lignes Strimer Plus V2 (noms de noeuds strimerv2_*, 12 gardes, jeu de couche 0.6 mm), macarena/floss avec jeu de noms d'os, locomotion par jetons d'os, fidelite humaine par mots du prompt et noms de noeuds, ensembles de classes HARD_SURFACE/ORGANIC. mesh_quality_score : gabarits (0.30,1.00,0.20) pour character, (0.45,1.00,0.55) pc_tower... et planchers de sommets par classe ; classe lue par regex incluant des marques (tesla, porsche, bmw...). aurora_3d_pipeline : repli « Abraham Lincoln » (HISTORICAL_PERSON_FALLBACK_RE, masque de vie Smithsonian). porte_anti_masque : exemptions par mots FR. anti_hallucination_guard : ~50 regex vase/cristal/coeur/gravure. Oracle : vase Rayen. (Attenuation deja en place : la silhouette est mesuree sur les references quand elles existent.)",
+   "preuve": [
+    "application/python-services/mesh_acceptance_gate.py:114,486-551,880-920",
+    "application/python-services/mesh_acceptance_gate.py:85-102,862-878",
+    "application/python-services/mesh_quality_score.py:45-80,320-358",
+    "application/python-services/subject_kind_extractor.py:25-60",
+    "application/python-services/aurora_3d_pipeline.py:2165-2192,2282",
+    "application/python-services/porte_anti_masque.py (via aurora_3d_pipeline.py:6874-6879)",
+    "agi_core/anti_hallucination_guard.py:63-90,413-569"
+   ],
+   "cause_racine": "Chaque echec observe a ete corrige par une regle locale dans la porte, pas par une loi mesurable.",
+   "piste_generale": "Supprimer les regles par sujet ; ce qui dependait du sujet devient une propriete mesuree (par ex. silhouette de reference, cardinalite lue du contrat de demande) ou sort du juge."
+  },
+  {
+   "id": "C-10",
+   "gravite": "majeure",
+   "titre": "Seuils arbitraires, aucun corpus de cas connus pour les calibrer",
+   "constat": "75, 70-76, 60, 8 %, 200 bords, 0.18/0.05/0.02/0.30, 0.6/0.55/1.6 : aucun n'est accompagne d'une distribution mesuree ; aucun test ne couvre perfection_gate ni porte_anti_masque avec des coques/fragments/trous connus. Le seul seuil justifie par une mesure est le plancher de densite (26 GLB reels, mesh_quality_score.py:93-100).",
+   "preuve": [
+    "application/python-services/mesh_quality_score.py:82-100",
+    "application/python-services/perfection_gate.py:566,663,722",
+    "tests_agi (aucun test de perfection_gate/porte_anti_masque)"
+   ],
+   "cause_racine": "Pas de jeu de reference positif/negatif ; les seuils sont fixes pour que le dernier objet reussisse.",
+   "piste_generale": "Corpus etiquete (kitsune coque, confettis TRELLIS, mains en moufle, texture etiree...) + regle : un seuil se resserre uniquement si le corpus le permet encore (rappel 100 % sur les negatifs, 0 faux refus sur les positifs)."
+  },
+  {
+   "id": "C-11",
+   "gravite": "majeure",
+   "titre": "Definitions incompatibles pour la meme grandeur (grade, soudure, classe)",
+   "constat": "Deux 'engineer_grade' (0.55*visual+0.45*quality en echelle 0-100 vs 100-8*diagnostics) circulent dans les memes journaux ; trois tolerances de soudure pour 'fermeture' (4e-4*diag dans perfection_gate/mesh_quality_score/porte_anti_masque, 1e-6*diag dans milieu_scene.fermeture, 0.0004 absolu dans le rebouchage Blender) donnent des comptes de bords differents ; la classe de sujet est calculee par regex en Python (subject_kind_extractor) et par intention en TypeScript (ModelView.acceptanceKindForIntent).",
+   "preuve": [
+    "application/python-services/mesh_acceptance_gate.py:788",
+    "application/python-services/aurora_3d_mcp.py:634-641",
+    "application/python-services/perfection_gate.py:162,188",
+    "application/python-services/mesh_quality_score.py:416",
+    "application/python-services/porte_anti_masque.py:57",
+    "application/python-services/milieu_scene.py:434-461",
+    "application/src/views/ModelView.tsx:7165"
+   ],
+   "cause_racine": "Copier-coller de la mesure a chaque nouvelle porte.",
+   "piste_generale": "Une bibliotheque de mesures partagee (une soudure, une fermeture, une epaisseur) et un seul grade."
+  },
+  {
+   "id": "C-12",
+   "gravite": "majeure",
+   "titre": "Circularite de la reference et juge d'identite non applique au modele livre",
+   "constat": "La porte de perfection compare le modele a front_ref, c.-a-d. a l'image qui a servi a le reconstruire (synthetique pour un sujet decrit en texte). Pour les sujets nommes, juge_identite corrige cela mais seulement sur la reference generee ; juger_modele n'est appele que pour l'architecture. Il n'existe pas de juge de ressemblance du modele a une preuve externe.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:8185",
+    "application/python-services/aurora_3d_pipeline.py:4221-4223",
+    "application/python-services/juge_identite.py:10-23"
+   ],
+   "cause_racine": "Le juge d'identite a ete branche a l'etape reference (ou le correctif etait le moins cher), pas sur le livrable.",
+   "piste_generale": "Appliquer les memes votes decorreles aux rendus f3d du modele final et du fichier anime."
+  },
+  {
+   "id": "C-13",
+   "gravite": "mineure",
+   "titre": "Le VLM voit trop peu pour juger des trous : 384 px par vue et images jetees en silence",
+   "constat": "vlm_judge reduit a 768 px, jette au-dela de 4 images avec un simple message stderr ; la planche 2x2 donne 384 px par vue ; une perforation de quelques pixels disparait. _cand_tex (juge du texture) est du code mort : _cand_final et final_delivery_mesh sont le meme objet.",
+   "preuve": [
+    "application/python-services/vlm_judge.py:28-57",
+    "application/python-services/perfection_gate.py:572-585",
+    "application/python-services/aurora_3d_pipeline.py:8187-8198"
+   ],
+   "cause_racine": "Contrainte du modele de vision (4 images) contournee par une planche, sans mesurer ce qui devient invisible.",
+   "piste_generale": "Les defauts de maille se mesurent ; le VLM ne recoit que des vues ciblees (dos, mains) a pleine resolution."
+  },
+  {
+   "id": "C-14",
+   "gravite": "mineure",
+   "titre": "color_richness recompense le bruit et ignore la fidelite a la reference",
+   "constat": "score = couleurs uniques/20 (<=65) + variance (<=35) + bonus de cartes ; une texture parasitee marque autant qu'une texture fidele ; aucun histogramme/SSIM contre la reference ; jamais la couleur des faces non vues.",
+   "preuve": [
+    "application/python-services/mesh_quality_score.py:198-262"
+   ],
+   "cause_racine": "Proxy de richesse pris pour de la fidelite.",
+   "piste_generale": "Distance de couleur (Lab) entre rendu et reference au point de vue de reference ; densite de texels et couverture peinte pour les autres."
+  }
+ ],
+ "invariants_juge_general": [
+  {
+   "classe": "maillage statique",
+   "grandeur": "Fermeture : aretes de bord, aretes non-manifold (>2), orientation coherente, volume signe, nombre d'Euler (apres soudure unique a tolerance relative declaree)",
+   "methode": "Comptage d'aretes oriente apres soudure par position",
+   "existant": "application/python-services/milieu_scene.py:fermeture (complet) ; perfection_gate.py:audit_trous (bords seulement)"
+  },
+  {
+   "classe": "maillage statique",
+   "grandeur": "Epaisseur de paroi : mediane, p5, fraction de rayons a 2 impacts, correlation des surfaces avant/arriere (coque mince 2.5D, dos creux)",
+   "methode": "Rayons entree->sortie depuis 6 directions (trimesh.ray, ~2 s / 634 k faces mesures dans cet audit) ou SDF ; normalisation par diagonale ET en metres",
+   "existant": "a ecrire (porte_anti_masque.py:mesurer en est une version par proxy ; representative_judge_oracle.py:judge_real_size_printable_stl_and_heart_morphology:_measure_band_wall_mm par bandes, specifique au vase)"
+  },
+  {
+   "classe": "maillage statique",
+   "grandeur": "Fragmentation : part d'aire hors composante principale, nombre de composantes d'aire significative, taille du plus gros confetti",
+   "methode": "Composantes sur graphe d'adjacence des faces (sans split ; cf. trimesh-split-recopie-atlas)",
+   "existant": "auto_rl/judges.py:MeshJudge.score (fragment_area_fraction) ; perfection_gate.py:preuves (body_count, non juge)"
+  },
+  {
+   "classe": "maillage statique",
+   "grandeur": "Auto-intersections exactes (taux de faces) et faces degenerees",
+   "methode": "Test triangle-triangle de Moller vectorise sur maillage soude",
+   "existant": "auto_rl/mesh_metrics.py:exact_intersections ; auto_rl/judges.py (degenerate_face_fraction)"
+  },
+  {
+   "classe": "maillage statique",
+   "grandeur": "Fidelite de silhouette : IoU + Chamfer des contours du rendu depuis le point de vue de la reference (et des vues auxiliaires)",
+   "methode": "Rendu f3d/Blender masque vs masque de reference (alpha ou distance au fond)",
+   "existant": "a ecrire (rendu : monde/rendu.py:rendre_vues, orient_rendu_bpy.py ; masque de reference : mesh_quality_score.py:_bbox_sujet)"
+  },
+  {
+   "classe": "maillage statique",
+   "grandeur": "Stabilite posee / orientation : contact au sol, marge de basculement (centre de masse dans le polygone d'appui), axe haut",
+   "methode": "Enveloppe convexe du contact + centre de masse par volume signe",
+   "existant": "a ecrire (representative_judge_oracle.py:8231 calcule marge de basculement et largeur de contact pour le STL du vase)"
+  },
+  {
+   "classe": "maillage texturé",
+   "grandeur": "Qualite d'atlas : anisotropie du jacobien UV->3D, densite de texels (ecart-type du log, pondere par l'aire), part de surface sur texels non peints/inpaints, UV degeneres",
+   "methode": "Valeurs singulieres par triangle, masque de peinture de l'atlas, pondere par aire 3D",
+   "existant": "a ecrire (atlas_dilate.py/texture_despeckle_atlas.py ont les masques de peinture ; oracle: seuil min_non_degenerate_uv_ratio sans fonction reutilisable)"
+  },
+  {
+   "classe": "maillage texturé",
+   "grandeur": "Rendu sain : part de blanc pur (#FFFFFF), saturation, nettete, isotropie du gradient interne (anti-etirement), ecart chromatique, depuis >= 4 points de vue dont le dos",
+   "methode": "Rendus f3d (independants) puis statistiques par vue ; comparaison RELATIVE a l'etape precedente quand elle existe",
+   "existant": "representative_judge_oracle.py:_analyze_single_f3d_view ; stage_quality_gate.py:_view_metrics/gate ; monde/rendu.py (part_blanc_pur)"
+  },
+  {
+   "classe": "maillage texturé",
+   "grandeur": "Fidelite de couleur : distance Lab / EMD entre le rendu et la reference au point de vue de reference ; separation avant/arriere",
+   "methode": "Histogrammes Lab masques + SSIM sur zone commune",
+   "existant": "a ecrire (mesh_quality_score.py:score_color_richness mesure la richesse, pas la fidelite)"
+  },
+  {
+   "classe": "riggé",
+   "grandeur": "Integrite du skinning : somme des poids, poids negatifs, couverture, <= 4 influences, IBM, deplacement de la pose de repos",
+   "methode": "Lecture accessors glTF",
+   "existant": "universal_gltf_rigger.py:verify_gltf_rig ; mesh_acceptance_gate.py:_skin_rig_markers"
+  },
+  {
+   "classe": "riggé",
+   "grandeur": "Qualite des poids : etirement p99 d'aretes sur N poses extremes ; accord joint dominant / os le plus proche (geodesique) ; fuite entre branches non adjacentes ; joints a l'interieur du volume",
+   "methode": "Linear blend skinning numpy sur poses echantillonnees ; test d'inclusion par nombre d'enroulement",
+   "existant": "anim_metrics.py:m_edge_stretch, _part_penetration (non branches, entree `take` via sample_take_from_blender) ; representative_judge_oracle.py:judge_11_color_paired_animation_anchors (interiorite medianne, humanoide seulement)"
+  },
+  {
+   "classe": "animé",
+   "grandeur": "Amplitude par cycle (deplacement max / diagonale), deplacement de la racine par cycle, fermeture de boucle w(0)=w(T), nombre de cibles morph <= 4",
+   "methode": "Echantillonnage du GLB final aux instants de chaque canal",
+   "existant": "anim_metrics.py:m_motion_amplitude ; milieu_scene.py:porte_milieu (M6) ; motion_clay_render.py:render (variation)"
+  },
+  {
+   "classe": "animé",
+   "grandeur": "Glissement des pieds : vitesse horizontale monde des sommets d'appui pendant la phase de contact ; penetration du sol",
+   "methode": "Seuil de hauteur pour la phase d'appui puis vitesse mediane",
+   "existant": "a ecrire (anim_metrics.py:m_foot_ground ne mesure que la hauteur d'appui)"
+  },
+  {
+   "classe": "animé",
+   "grandeur": "Dechirure et auto-collision sous pose : etirement d'aretes p99, penetration de capsules par parties",
+   "methode": "Deformation numpy des sommets, graphe d'aretes du repos",
+   "existant": "anim_metrics.py:m_edge_stretch, m_self_intersection"
+  },
+  {
+   "classe": "scène",
+   "grandeur": "Comptes durs a zero : chevauchements, hors zone, portes/fenetres bloquees, inaccessibles ; couverture du programme (objets demandes vs presents) ; budget de triangles",
+   "methode": "Mesures du solveur de disposition + comptage dans le GLB final",
+   "existant": "monde/porte.py:juger ; monde/disposition.py"
+  },
+  {
+   "classe": "scène",
+   "grandeur": "Contact support-objet, interpenetration volumique par paires, ratio d'echelle (vs references mesurees, pas un LLM)",
+   "methode": "Distance signee entre maillages, volumes d'intersection, comparaison de hauteurs",
+   "existant": "a ecrire (scene_orchestrator.py:real_heights demande l'echelle a un LLM, L286)"
+  },
+  {
+   "classe": "fluide / volume",
+   "grandeur": "Volume ferme et translucide (lisible par f3d), immersion >= tau a chaque instant, intrusion <= tau_x, surface mobile, boucle",
+   "methode": "fermeture() + echantillonnage de la geometrie animee",
+   "existant": "milieu_scene.py:porte_milieu (M1-M6) ; monde/gaz.py (conservation internes, non verifie par un juge)"
+  },
+  {
+   "classe": "STL imprimable",
+   "grandeur": "Etancheite, orientation coherente, epaisseur de paroi minimale (mm), taille reelle, surplombs, aire de contact au lit, marge de basculement, volume",
+   "methode": "fermeture + rayons + enveloppe convexe, apres mise a l'echelle en mm",
+   "existant": "representative_judge_oracle.py:judge_real_size_printable_stl_and_heart_morphology (a debarrasser de la morphologie coeur) ; milieu_scene.py:fermeture"
+  },
+  {
+   "classe": "export moteur de jeu",
+   "grandeur": "Validite glTF (validateur Khronos), triangles/materiaux/draw calls, taille et puissance de 2 des textures, <= 4 influences, nombre de joints, extensions supportees, frequence d'animation",
+   "methode": "gltf-validator + lecture JSON/accessors",
+   "existant": "a ecrire (monde/porte.py:triangles_max ; universal_gltf_rigger.py:verify_gltf_rig pour le skinning)"
+  },
+  {
+   "classe": "tous livrables",
+   "grandeur": "Rapport d'invariants : chaque grandeur avec valeur, seuil, provenance du seuil (mesuree/corpus), marge, ET liste des invariants non evalues (jamais comptes comme succes) ; cliquet par invariant (seuil = max(seuil, bas des livraisons acceptees - marge), jamais relache)",
+   "methode": "Un seul point d'entree juger(livrable, contrat) appele par UI/CLI/tunnel/scene ; regeneration = meilleur essai par mesure",
+   "existant": "a ecrire (modeles : monde/porte.py:juger pour la forme d'un verdict a raisons/mesures/seuils ; juge_identite.py pour les votes decorreles ; agi_core/judge_ratchet.py:judge_ratchet pour la persistance verrouillee)"
+  }
+ ],
+ "questions_ouvertes": [
+  "Pourquoi le run kitsune n'a-t-il aucune etape porte_anti_masque dans son audit_trail alors que les conditions de aurora_3d_pipeline.py:6879-6881 semblent remplies (prompt sans mot d'exemption, is_real_human=True) ? AURORA_ANTI_MASQUE etait-il pose par le banc preuves_frontiere ? Non tranche par lecture.",
+  "Qui a avance les etats judge_ratchet_identite.json (79, 4 runs) et judge_ratchet_state.json (884, 810 runs) le 20/11 a 16:20 ? Aucun appelant de production ; probablement une execution manuelle ou un test sans chemin temporaire.",
+  "Politique voulue quand le juge refuse apres tous les essais : livrer le meilleur essai marque 'refuse' (aujourd'hui seulement archive dans essais_<run> + preserve_failed_mesh) ou ne rien livrer ?",
+  "Corpus de calibration : quels cas negatifs connus conserver (coque kitsune mesuree ici, confettis TRELLIS 78 k ilots, mains en moufle, texture bakee incomplete 40,9 %, pieds qui glissent) et ou les stocker (hors depot lourd) ?",
+  "Convention 'avant' : porte_anti_masque.M3 suppose que l'avant est +Z ; la convention glTF/viewer est-elle garantie apres tourner_buffers_z et orienter_face_viewer ?",
+  "Le juge unique doit-il rester local (qwen3-vl:8b) pour les seules grandeurs non mesurables, ou accepte-t-on un modele 30b pour ces votes ? Les 3 votes actuels sont deterministes (temperature 0, memes entrees) : la decorrelation doit venir des entrees, pas du modele.",
+  "Faut-il garder la distinction GLB statique / GLB anime (perfection_gate.porte vs porte_structure), sachant que le fichier anime n'est juge que sur la pose de repos ?"
+ ],
+ "mesures_de_cet_audit": {
+  "kitsune_modele_geometrie_glb": {
+   "faces": 634551,
+   "sommets": 457894,
+   "etendue_m": [
+    0.979,
+    0.876,
+    0.476
+   ],
+   "aretes_totales_soudees": 946522,
+   "aretes_ouvertes": 370,
+   "aretes_non_manifold_gt2": 3791,
+   "porte_anti_masque": {
+    "masque": false,
+    "votes": 0,
+    "e3_e2": 0.3964,
+    "ratio_bords_soudes": 0.0004,
+    "part_dos_plat": 0.274
+   },
+   "rayons_axe_z_1500": {
+    "touchent": 1071,
+    "a_2_impacts": 978,
+    "epaisseur_mediane_sur_etendue_z": 0.001,
+    "epaisseur_mediane_sur_diagonale": 0.0002,
+    "correlation_z_avant_arriere": 0.987
+   },
+   "premier_impact_face_arriere": "0.9-1.4 % sur 4 directions (pas une feuille unique : double-peau fermee)"
+  },
+  "score_history": {
+   "evenements": 28,
+   "overall_min": 78.2,
+   "overall_mediane": 88.55,
+   "overall_max": 98.8,
+   "sous_60": 0,
+   "manifold_health_valeurs": {
+    "40": 16,
+    "100": 12
+   },
+   "failed_axes_non_vide": 4
+  },
+  "oracle_saturation_niveaux": {
+   "premier": 115,
+   "dernier": 310,
+   "etat_global": 884,
+   "seuils_lineaires": 27
+  }
+ }
+}

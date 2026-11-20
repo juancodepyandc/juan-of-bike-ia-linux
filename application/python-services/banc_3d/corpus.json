@@ -1,0 +1,270 @@
+{
+  "schema": "aurora.banc-3d.v1",
+  "date": "2026-11-20",
+  "principe": [
+    "Un creneau decrit une FAMILLE de demandes (entree, style, livrable, usages) et les exigences mesurees sur ce qui est livre. Il ne decrit jamais un sujet.",
+    "Chaque creneau porte plusieurs sujets interchangeables. Le tour 0 sert au developpement ; les tours suivants prennent le sujet suivant, jamais vu pendant les corrections, pour prouver qu'une correction est une loi generale et non un reglage sur un sujet.",
+    "Aucun module du pipeline ne lit ce fichier : seul le banc le lit. Un nom de sujet de ce corpus retrouve dans le moteur serait une infraction a la regle zero hardcoding.",
+    "Une entree absente, une mesure impossible ou un fichier non livre comptent comme un echec, jamais comme une reussite."
+  ],
+  "exigences": {
+    "fichier_valide": "le fichier se charge (glTF 2.0 conforme, tampons coherents) et f3d rend une image non vide et non surexposee",
+    "volume_ferme": "aucun interieur visible depuis l'exterieur, epaisseur le long des axes de vue coherente avec un volume plein, le relief du dos ne recopie pas celui de la face",
+    "sans_fragment": "aucune composante flottante hors des pieces attendues",
+    "texture_360": "nettete et densite de texels des profils et du dos comparables a la face, aucun etirement",
+    "matieres_par_zone": "plusieurs matieres physiquement distinctes, portees par des zones du maillage et non par un seul reglage global",
+    "transparence_reelle": "transmission, indice et volume sur les zones transparentes, contenu opaque visible a travers",
+    "echelle_reelle": "dimensions en metres coherentes avec le sujet ou avec la cote demandee",
+    "fidelite_reference": "le rendu de face correspond a la reference : silhouette, couleurs, details",
+    "fidelite_identite": "le sujet nomme est reconnaissable contre de vraies images",
+    "fidelite_geometrique": "distance a la verite terrain quand elle existe (Chamfer, F-score)",
+    "aucun_voisin": "rien de ce qui entourait le sujet sur la photo n'est reconstruit",
+    "style_respecte": "le style demande est mesurable dans la forme et dans la matiere, pas seulement dans la texture",
+    "rig_complet": "tous les sommets ponderes, aucune dechirure sous poses d'epreuve, doigts et visage articules quand ils existent, squelette au nommage standard",
+    "mouvement_juste": "le mouvement nomme est reconnaissable, la racine se deplace quand il y a locomotion, les appuis ne glissent pas et ne traversent pas le sol",
+    "physique_secondaire": "cheveux, tissus, queue ou oreilles reagissent au mouvement avec retard et amortissement",
+    "mecanisme_juste": "les pieces mobiles bougent selon leur liaison, sans glissement ni collision",
+    "matiere_animee": "le fluide ou le gaz demande est present, part du bon endroit et dans la bonne direction",
+    "scene_coherente": "tous les elements demandes sont presents, sans chevauchement, poses sur leur support, a des echelles compatibles",
+    "imprimable": "solide etanche d'un seul tenant, epaisseur de paroi minimale, base stable, cote reelle",
+    "pret_jeu": "topologie exploitable, niveaux de detail, UV sans recouvrement, squelette reutilisable",
+    "pret_film": "maillage dense, cartes en haute definition, animation ou simulation exportee dans un format lisible hors d'Aurora"
+  },
+  "creneaux": [
+    {
+      "id": "photo_buste_voisins",
+      "famille": "photo d'une vraie personne en buste, d'autres personnes dans le cadre",
+      "entree": "photo",
+      "style": "realiste",
+      "livrable": "statique",
+      "usages": ["web", "film"],
+      "sujets": [
+        {"images": ["Inputs/banc_3d/photo_buste_voisins_1.jpg"], "demande": "reproduis fidelement la personne au masque"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "aucun_voisin", "fidelite_reference", "texture_360", "pret_film"]
+    },
+    {
+      "id": "photo_portrait_sombre",
+      "famille": "portrait reel serre, basse lumiere, flou de bouge",
+      "entree": "photo",
+      "style": "realiste",
+      "livrable": "rigge",
+      "usages": ["web", "jeu"],
+      "sujets": [
+        {"images": ["Inputs/banc_3d/photo_portrait_sombre_1.jpg"], "demande": "reproduis fidelement cette personne"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "fidelite_reference", "texture_360", "rig_complet"]
+    },
+    {
+      "id": "multi_photos_verite_terrain",
+      "famille": "plusieurs vues du meme objet, geometrie exacte connue",
+      "entree": "photos_rendues",
+      "note": "le banc construit l'objet avec monde.meubles.generer, le rend sous quatre angles avec f3d, donne ces quatre images au pipeline et compare la reconstruction a la geometrie d'origine",
+      "style": "realiste",
+      "livrable": "statique",
+      "usages": ["web", "impression"],
+      "sujets": [
+        {"categorie": "fauteuil"},
+        {"categorie": "lampadaire"},
+        {"categorie": "commode"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "fidelite_geometrique", "texture_360", "echelle_reelle"]
+    },
+    {
+      "id": "objet_multi_matieres",
+      "famille": "objet rigide realiste fait de plusieurs matieres",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "statique",
+      "usages": ["web", "jeu"],
+      "sujets": [
+        {"demande": "une lanterne de marine en laiton avec des vitres en verre et une poignee en cuir"},
+        {"demande": "un vieux telephone a cadran en bakelite noire avec un cordon tresse et un cadran chrome"},
+        {"demande": "une theiere en fonte emaillee bleue avec une anse en bambou et un filtre en inox"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "matieres_par_zone", "transparence_reelle", "texture_360", "echelle_reelle", "pret_jeu"]
+    },
+    {
+      "id": "mecanisme_imprimable",
+      "famille": "petit mecanisme a pieces mobiles destine a l'impression",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "articule",
+      "usages": ["impression", "web"],
+      "sujets": [
+        {"demande": "un etau de table avec un mors mobile et une vis de serrage a poignee, a imprimer en 3D"},
+        {"demande": "une pince a linge geante avec son ressort, a imprimer en 3D"},
+        {"demande": "un casse-noix a vis avec sa coupelle, a imprimer en 3D"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "mecanisme_juste", "imprimable", "echelle_reelle"]
+    },
+    {
+      "id": "recipient_liquide",
+      "famille": "recipient transparent, liquide et objets immerges",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "statique",
+      "usages": ["film", "web"],
+      "sujets": [
+        {"demande": "un verre a pied rempli de limonade avec des glacons et une rondelle de citron"},
+        {"demande": "un bocal en verre rempli d'eau et de billes colorees"},
+        {"demande": "une carafe d'eau avec des feuilles de menthe et une paille en metal"}
+      ],
+      "exigences": ["fichier_valide", "sans_fragment", "transparence_reelle", "matieres_par_zone", "echelle_reelle", "pret_film"]
+    },
+    {
+      "id": "personnage_connu_pose",
+      "famille": "personnage nomme d'une oeuvre dessinee, pose demandee, sans animation",
+      "entree": "texte",
+      "style": "cartoon",
+      "livrable": "statique",
+      "usages": ["web", "impression"],
+      "sujets": [
+        {"demande": "Asterix qui brandit son glaive"},
+        {"demande": "Tintin qui salue de la main"},
+        {"demande": "Totoro qui tient son parapluie"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "fidelite_identite", "style_respecte", "texture_360"]
+    },
+    {
+      "id": "personnage_invente_rig",
+      "famille": "personnage original realiste, rigge sans mouvement",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "rigge",
+      "usages": ["jeu", "film"],
+      "sujets": [
+        {"demande": "une exploratrice polaire en parka fourree, mains nues ouvertes"},
+        {"demande": "un forgeron barbu en tablier de cuir, manches retroussees, mains ouvertes"},
+        {"demande": "une danseuse de flamenco en robe a volants, bras nus"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "fidelite_reference", "texture_360", "rig_complet", "pret_jeu"]
+    },
+    {
+      "id": "personnage_anime_mouvement",
+      "famille": "personnage en cel-shading avec cheveux longs et vetement flottant, mouvement nomme",
+      "entree": "texte",
+      "style": "anime",
+      "livrable": "anime",
+      "usages": ["web", "jeu"],
+      "sujets": [
+        {"demande": "une escrimeuse aux longs cheveux argentes et a la cape rouge, style anime, qui salue puis se met en garde"},
+        {"demande": "un jeune mage a l'echarpe tres longue, style anime, qui lance un sort en levant le bras"},
+        {"demande": "une chevaliere a queue de cheval et manteau long, style anime, qui degaine son epee"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "style_respecte", "rig_complet", "mouvement_juste", "physique_secondaire"]
+    },
+    {
+      "id": "quadrupede_locomotion",
+      "famille": "animal a quatre pattes realiste qui se deplace",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "anime",
+      "usages": ["jeu", "web"],
+      "sujets": [
+        {"demande": "un lynx qui trotte"},
+        {"demande": "un cheval de trait qui marche au pas"},
+        {"demande": "un renard roux qui bondit"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "fidelite_reference", "rig_complet", "mouvement_juste", "physique_secondaire"]
+    },
+    {
+      "id": "creature_inedite",
+      "famille": "creature a la morphologie inconnue, stylisee comme un film d'animation",
+      "entree": "texte",
+      "style": "film_d_animation",
+      "livrable": "anime",
+      "usages": ["web", "film"],
+      "sujets": [
+        {"demande": "une pieuvre-lanterne a six tentacules et deux ailes de libellule qui flotte en ondulant"},
+        {"demande": "un champignon geant a trois pattes et une trompe qui se dandine"},
+        {"demande": "un serpent aile a deux tetes qui ondule dans l'air"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "style_respecte", "rig_complet", "mouvement_juste"]
+    },
+    {
+      "id": "machine_rigide",
+      "famille": "machine faite de pieces rigides, roues ou chenilles, qui fonctionne",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "anime",
+      "usages": ["jeu", "web"],
+      "sujets": [
+        {"demande": "un robot explorateur a chenilles avec un bras pince qui avance puis saisit"},
+        {"demande": "un rover lunaire a six roues qui roule sur un sol bossele"},
+        {"demande": "une grue de chantier miniature qui pivote et leve sa charge"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "matieres_par_zone", "rig_complet", "mecanisme_juste", "mouvement_juste"]
+    },
+    {
+      "id": "duo_et_emission",
+      "famille": "deux sujets en interaction, l'un emet un gaz ou un liquide",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "anime",
+      "usages": ["web", "film"],
+      "sujets": [
+        {"demande": "un chevalier en armure face a un dragon qui crache du feu"},
+        {"demande": "une sorciere qui remue un chaudron fumant a cote de son chat"},
+        {"demande": "un pompier qui arrose une voiture en feu avec sa lance"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "scene_coherente", "matiere_animee", "mouvement_juste", "pret_film"]
+    },
+    {
+      "id": "style_facettes",
+      "famille": "style qui change la forme : facettes franches ou blocs",
+      "entree": "texte",
+      "style": "low_poly_ou_voxel",
+      "livrable": "statique",
+      "usages": ["jeu", "web"],
+      "sujets": [
+        {"demande": "un camion de pompiers en low-poly"},
+        {"demande": "un chateau fort en voxels"},
+        {"demande": "un renard assis en low-poly"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "style_respecte", "pret_jeu"]
+    },
+    {
+      "id": "sculpture_imprimable",
+      "famille": "sculpture d'une seule matiere, cote demandee, destinee a l'impression",
+      "entree": "texte",
+      "style": "sculpture",
+      "livrable": "statique",
+      "usages": ["impression", "film"],
+      "sujets": [
+        {"demande": "un buste de lion en marbre, sculpture sans peinture, 15 cm de haut"},
+        {"demande": "une statuette de chouette en bronze, 12 cm de haut"},
+        {"demande": "un bas-relief de vague en argile, 20 cm de large"}
+      ],
+      "exigences": ["fichier_valide", "volume_ferme", "sans_fragment", "style_respecte", "imprimable", "echelle_reelle"]
+    },
+    {
+      "id": "interieur_habite",
+      "famille": "piece meublee avec des objets hors du vocabulaire du moteur et un etre vivant pose sur un meuble",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "scene",
+      "usages": ["web", "jeu"],
+      "sujets": [
+        {"demande": "un atelier de luthier avec un etabli, des violons suspendus et un poele a bois, ou un chat roux dort sur l'etabli"},
+        {"demande": "une cuisine de restaurant avec un piano de cuisson, des casseroles en cuivre et un homard sur le plan de travail"},
+        {"demande": "une salle de classe de sorcellerie avec des pupitres, un chaudron et un hibou sur un perchoir"}
+      ],
+      "exigences": ["fichier_valide", "scene_coherente", "matieres_par_zone", "echelle_reelle", "pret_jeu"]
+    },
+    {
+      "id": "exterieur_anime",
+      "famille": "paysage avec une construction et une matiere en mouvement",
+      "entree": "texte",
+      "style": "realiste",
+      "livrable": "scene_animee",
+      "usages": ["web", "film"],
+      "sujets": [
+        {"demande": "un phare sur une falaise battue par les vagues"},
+        {"demande": "un moulin a vent dans un champ de ble sous le vent"},
+        {"demande": "une cascade dans une foret tropicale avec un pont suspendu"}
+      ],
+      "exigences": ["fichier_valide", "scene_coherente", "matiere_animee", "echelle_reelle", "pret_film"]
+    }
+  ]
+}

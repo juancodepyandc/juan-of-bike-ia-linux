@@ -1,0 +1,191 @@
+{
+  "domaine": "scenes_matiere",
+  "carte": [
+    {"capacite": "Moteur de scènes monde : intérieur (plan, disposition mesurée, meubles paramétriques)", "etat": "production", "preuve": "application/python-services/aurora_3d_pipeline.py:4647 -> monde/composer.py:394 (composer_depuis_demande)", "note": "Appelé seulement si contrat.lieu.type est interieur|ville|nature ET aucune photo fournie par l'utilisateur ET AURORA_MONDE != 0. Vocabulaire fermé : 54 catégories (monde/vocabulaire.py:163), 13 fonctions de pièce, 70 matériaux."},
+    {"capacite": "Ville + campagne + maisons visitables (monde/univers.py)", "etat": "production", "preuve": "monde/composer.py:304-314 (construire_ville_ou_monde, défaut = monde)", "note": "Ville à plat sur un replat ; 4 maisons visitables de plain-pied (univers.py NOMBRE_VISITABLES=4, programme_maison plain-pied) ; les autres bâtiments sont des enveloppes."},
+    {"capacite": "Paysage (relief, biome, eau, végétation dispersée)", "etat": "production", "preuve": "monde/composer.py:259 (construire_nature) -> monde/paysage.py", "note": "8 biomes, 5 reliefs (vocabulaire fermé). Eau animée par morph targets 2 phases (paysage.py:1252, animer_eau) donc portable hors viewer."},
+    {"capacite": "Porte mesurée du monde (monde/porte.py) + cliquet séparé", "etat": "production", "preuve": "monde/composer.py:375 (porte.juger), :389 (avancer_cliquet)", "note": "Mesures de disposition + rendus f3d. Refus = ok False, aucune régénération ni repli (aurora_3d_pipeline.py:4662-4666)."},
+    {"capacite": "Orchestrateur multi-objets neuronaux (une génération TRELLIS par entité, composition par paires dans Blender)", "etat": "production", "preuve": "aurora_3d_pipeline.py:4720-4745 -> scene_orchestrator.py:823 (orchestrate_scene) -> scene_composer.py -> scene_compose_bpy.py", "note": "Atteint seulement si le contrat n'a pas de lieu monde. Relations limitées à 5 (scene_composer.py:11). Chaque entité = un run complet (~1 h 30 d'après la mémoire projet) + un sous-processus Blender (timeout 1800 s) par objet ajouté."},
+    {"capacite": "Placement sans collision solve_scene_layout (AABB + raycast vertical)", "etat": "jouet", "preuve": "three_d_strategy_planner.py:1348 ; seul appelant : aurora_3d_mcp_server.py:300", "note": "Jamais appelé par le pipeline. Le pipeline n'utilise que compose_multi_entity_gltf_scene (aurora_3d_pipeline.py:6805) pour l'assemblage multi-personnages, avec positions issues de la référence (h_rel, x_center_rel)."},
+    {"capacite": "plan_3d_strategy (classification d'entités par mots-clés, planning VRAM)", "etat": "jouet", "preuve": "aurora_3d_pipeline.py:4556-4581", "note": "Le plan est calculé puis seulement journalisé dans audit ; aucune décision en aval ne lit _strategy_plan."},
+    {"capacite": "generate_procedural_or_cad_entity (drone, engrenages, rover, coffre, arbre, océan, drapeau, slime)", "etat": "jouet", "preuve": "three_d_strategy_planner.py:773-1288 ; seul appelant aurora_3d_mcp_server.py:244", "note": "Constructeurs dédiés à un objet d'essai chacun, hors pipeline."},
+    {"capacite": "Gaz Navier-Stokes 3D (brume, fumée, vapeur, flamme) sur un objet livré", "etat": "production", "preuve": "matiere_objet.py:34-60 <- aurora_3d_pipeline.py:4334-4340 -> monde/emissions_objet.py:170 -> monde/gaz.py:236", "note": "Solveur MAC réel (Stam/Fedkiw, gaz.py:1-30). Déclenché seulement si le contrat porte sujets[].emission dans les 6 types fermés (lecture_demande.py:122) et que le résultat n'est PAS une scène (aurora_3d_pipeline.py:4334 'not result.get(\"is_scene\")')."},
+    {"capacite": "Vaporisateur : spray lagrangien couplé à l'air + poussoir animé", "etat": "production", "preuve": "monde/pulverisation.py:142 ; monde/emissions_objet.py:79,203-210", "note": "La loi 'brume' EST un vaporisateur de parfum (pulverisation.py:78, gaz.py:73) ; toute 'brume' demandée reçoit ces paramètres."},
+    {"capacite": "Export du gaz : extras aurora_volume (images zlib par instant) + cartes translucides morph", "etat": "production", "preuve": "monde/volume_gltf.py:562-583 (extras), :616-720 (cartes BLEND + 2 cibles)", "note": "La simulation complète n'existe que dans extras.aurora_volume lu par le viewer (src/services/matterVolume.ts:59). Hors viewer il reste 16-28 voiles BLEND construits sur UN instant moyen (volume_gltf.py:97-111) qui dérivent par sin/cos : imitation, pas lecture de la simulation."},
+    {"capacite": "Export VDB / Alembic / USD / OpenVDB", "etat": "mort", "preuve": "grep -i 'openvdb|\\.vdb|alembic|usd' dans monde/, fluid_sim_baker.py, matiere_objet.py : aucun résultat", "note": "N'existe pas. Seul gaz.ecrire_vti (gaz.py:507) écrit un VTI, appelé uniquement pour la vérification f3d (emissions_objet.py:125)."},
+    {"capacite": "Veine liquide continue + gouttes (fontaine) en glTF", "etat": "production", "preuve": "monde/composer.py:157-182 (emissions_des_objets) ; monde/emetteurs.py:275 ; monde/animation_gltf.py:68", "note": "Tube + gouttes animés par morph/TRS : portable. Branché seulement sur les objets qui déclarent meta.bouches, c.-à-d. la catégorie 'fontaine' du vocabulaire (vocabulaire.py:269)."},
+    {"capacite": "Contenu liquide dans un récipient (verre, tasse) KHR_materials_transmission/volume", "etat": "production", "preuve": "matiere_objet.py:14-44 ; monde/liquides_contenus.py:322-369", "note": "Utilise des extensions KHR : portable. Ne vaut que pour un objet seul (pas is_scene)."},
+    {"capacite": "Baker FLIP Mantaflow (fluid_sim_baker)", "etat": "jouet", "preuve": "aurora_3d_pipeline.py:1620-1624 (garde AURORA_FLUID_SIM=1) ; fluid_sim_baker.py:73,109", "note": "Désactivé par défaut. Sortie = un maillage par image, visibilité par clés de scale (fluid_sim_baker.py:~335), pas de cache VDB. Heuristiques propres à la fontaine sculptée : eau détectée par canal bleu, niveau de bassin 0,16 * hauteur, objet 'AuroraSeed'."},
+    {"capacite": "sculpted_water_animator (eau d'une fontaine sculptée par détection de couleur)", "etat": "production", "preuve": "aurora_3d_pipeline.py:1560 ; sculpted_water_animator.py:108-125", "note": "Seuils de teinte bleue/blanche codés ; le juge VLM de ce chemin parle d'une 'animation de fontaine' (aurora_3d_pipeline.py:1594)."},
+    {"capacite": "Eau autour d'un nageur (milieu_scene.composer_avec_milieux)", "etat": "production", "preuve": "src/views/ModelView.tsx:415-427 -> animation_multi_sujets.py:451", "note": "Seul le couple liquide/immergé est construit (milieu_scene.py:608-612) ; surface, air, émissions = 'lu, non construit' et la porte refuse de certifier."},
+    {"capacite": "domain_router (acteurs typés par la physique, table de solveurs)", "etat": "production", "preuve": "aurora_3d_pipeline.py:1196-1222, 1508-1535", "note": "Route vers des solveurs nommés (houdini_flip, houdini_pyro, houdini_grains) qui sont des étiquettes mappées sur les bakers existants (domain_router.py:46-57), pas sur Houdini. Repli par mots-clés de comportement (domain_router.py:96-122)."},
+    {"capacite": "soft_drape_baker", "etat": "mort", "preuve": "grep 'soft_drape' dans python-services, src, *.py : aucun appelant hors du fichier", "note": "168 lignes jamais importées."},
+    {"capacite": "smoke_card_builder (cartes de fumée Blender)", "etat": "production", "preuve": "motion_intent_bpy_runner.py:1486-1516", "note": "Appelé par le runner d'intention de mouvement (objets), pas par le moteur monde."},
+    {"capacite": "~329 scripts proc_*/build_* (176 865 lignes)", "etat": "mort", "preuve": "analyse statique : 326/329 non référencés par aucun .py/.ts/.tsx/.sh/.bat hors docs et .claude/worktrees ; 2 lus comme gabarits par blender_bridge.py:3071-3077 (proc_historical_person_performer, proc_auto_landscape), 1 fixture de three_d_regression_suite.py:212 (proc_viking_longhouse_feast)", "note": "Chacun est un script Blender pour un sujet unique (ex. proc_viking_longhouse_feast.py : 'Longhouse viking festin nordique ... 15 vikings'). Le routage procédural est de plus ignoré quand TRELLIS est disponible (aurora_3d_pipeline.py:4829-4841)."},
+    {"capacite": "Personnage neuronal posé DANS un monde procédural", "etat": "mort", "preuve": "grep 'glb|trimesh.load|importer' dans monde/ : seuls glb_lecture/liquides_contenus (lecture de GLB pour émissions) ; monde/ir.py:111 (Objet = liste de trimesh.Partie)", "note": "Aucun code ne convertit un GLB généré en Objet/Instance du monde, ni n'appelle composer depuis scene_orchestrator."},
+    {"capacite": "Animation de scène du monde", "etat": "doc", "preuve": "monde/composer.py:364-369 (seules pistes = jets de fontaines) ; monde/plan.py:1094 (meta pivot/angle_ouverture_rad) ; src/services/sceneWalk.ts:88", "note": "Les portes ne sont animées que par le viewer Aurora (userData.angle_ouverture_rad), pas par une animation glTF : perdu dans Blender / moteurs de jeu."},
+    {"capacite": "Export impression 3D / géométrie seule pour une scène monde", "etat": "mort", "preuve": "aurora_3d_pipeline.py:4659-4661 : livraison = scene_couleurs, scene_visite, scene_maquette, apercus", "note": "Retour anticipé avant livraison_organisee : ni STL, ni scene_geometrie.glb (que scene_orchestrator.py:~1135 produit, lui), ni 3MF. Aucun contrôle d'étanchéité."}
+  ],
+  "types_de_scene": [
+    {"demande_type": "Intérieur meublé (appartement, pièce, cuisine)", "chemin": "aurora_3d_pipeline.py:4647 -> monde/composer.py:construire_interieur (:99)", "resultat": "construit"},
+    {"demande_type": "Ville / village / quartier", "chemin": "monde/composer.py:304 (construire_ville_ou_monde -> univers.construire_monde)", "resultat": "construit"},
+    {"demande_type": "Paysage naturel (forêt, plage, montagne, désert, prairie)", "chemin": "monde/composer.py:259 (construire_nature)", "resultat": "construit"},
+    {"demande_type": "Maison à étage, escalier, mezzanine, cathédrale intérieure, grotte, vaisseau", "chemin": "monde/programme.py:157 (les met dans 'notes', jamais relues par composer.py ni porte.py)", "resultat": "mal_route"},
+    {"demande_type": "Meuble ou objet hors des 54 catégories dans un intérieur (aquarium, piano à queue hors liste, etc.)", "chemin": "monde/programme.py:251 (catégorie inconnue = erreur ; 2 tours puis programme_indisponible :661)", "resultat": "mal_route"},
+    {"demande_type": "Scène composée d'objets générés (bureau + écran + mug)", "chemin": "scene_orchestrator.py:823 (orchestrate_scene)", "resultat": "construit"},
+    {"demande_type": "Personnage assis sur une chaise / allongé / à côté d'un objet", "chemin": "scene_orchestrator.py:1066-1115 + scene_composer.py (Blender)", "resultat": "construit"},
+    {"demande_type": "Personnage dans un lieu (chevalier dans un village, homme dans un salon)", "chemin": "lecture_demande.py:108 force lieu=null pour un personnage situé dans un lieu -> scene_orchestrator ; le lieu devient au mieux une entité TRELLIS", "resultat": "mal_route"},
+    {"demande_type": "Objet posé sur un meuble généré (vase sur une table)", "chemin": "scene_orchestrator.py:1085-1096 (liaison 'pose sur', cible = scène entière)", "resultat": "construit"},
+    {"demande_type": "Objet tenu par un personnage", "chemin": "scene_orchestrator.py:1078-1080 (liaison 'tenu par') -> scene_compose_bpy.py relation 'hold'", "resultat": "mal_route"},
+    {"demande_type": "Véhicule sur une route", "chemin": "voiture = catégorie de ville uniquement (vocabulaire.py:273) ; hors ville : lieu=null -> objet TRELLIS sans route", "resultat": "mal_route"},
+    {"demande_type": "Fontaine / fluide / gaz / feu seul", "chemin": "matiere_objet.py via contrat.sujets[].emission (6 types fermés) ; fontaine sculptée : aurora_3d_pipeline.py:1560", "resultat": "construit"},
+    {"demande_type": "Pluie, neige, poussière, étincelles, éclair, explosion, lave, sable qui coule, fumée d'une cheminée dans une SCÈNE monde", "chemin": "aucun (EMISSIONS fermé lecture_demande.py:122 ; matiere_objet ignoré si is_scene, aurora_3d_pipeline.py:4334)", "resultat": "absent"},
+    {"demande_type": "Scène monde avec une référence photo fournie", "chemin": "aurora_3d_pipeline.py:4647 (not _photos_utilisateur) -> branche reconstruction objet", "resultat": "mal_route"},
+    {"demande_type": "Scène de monde refusée par la porte", "chemin": "monde/composer.py:375 -> aurora_3d_pipeline.py:4662", "resultat": "mal_route"}
+  ],
+  "failles": [
+    {
+      "id": "E-01", "gravite": "critique",
+      "titre": "Aucun pont entre les objets neuronaux et le monde procédural",
+      "constat": "Le moteur monde et l'orchestrateur multi-objets sont deux mondes disjoints. composer_depuis_demande ne reçoit que le programme ; son retour est final (return au pipeline). scene_orchestrator compose par paires dans Blender des GLB TRELLIS. Aucun code ne transforme un GLB généré en Objet monde (ir.Objet = trimesh.Partie), n'accepte un 'lieu' comme support d'un personnage, ni ne fournit le point de départ/sol/échelle du monde à un personnage. lecture_demande.py:108 écrit explicitement lieu=null pour 'personnages situés dans un lieu', ce qui les envoie vers l'orchestrateur qui ne sait pas construire de lieu.",
+      "preuve": ["application/python-services/aurora_3d_pipeline.py:4647-4666", "application/python-services/monde/ir.py:111-125", "application/python-services/lecture_demande.py:102-109", "application/python-services/scene_orchestrator.py:823-870"],
+      "types_touches": ["personnage dans un lieu", "créature dans un paysage", "objet généré posé dans un intérieur monde", "véhicule généré sur une route de ville"],
+      "cause_racine": "Deux représentations intermédiaires incompatibles (ir.py en mètres, repère local face +Z, d'un côté ; GLB normalisés ~1 unité de l'autre) et aucun contrat de placement commun.",
+      "piste_generale": "Un adaptateur général 'GLB -> ir.Objet' (emprise mesurée, face, hauteur réelle fournie par une loi d'échelle) que le solveur de disposition existant (disposition.py : contraintes DURES, accessibilité) utilise comme n'importe quelle catégorie ; le contrat porte alors sujets + lieu ensemble et le composeur place les sujets dans le plan/relief du lieu."
+    },
+    {
+      "id": "E-02", "gravite": "critique",
+      "titre": "Ce qui n'est pas représentable est silencieusement omis et la scène est acceptée",
+      "constat": "programme.py:157 demande au LLM de noter ce que le moteur ne sait pas représenter (étage, escalier, mezzanine, objet hors vocabulaire) dans 'notes'. Ni composer.py ni porte.py ne lisent notes ; 'ok' dépend de mesures sur ce qui a été construit. Une maison à étage est livrée plain-pied et acceptée. Le seul autre cas, une catégorie inconnue, fait échouer tout le programme après 2 tours (pas de repli par objet) : tout ou rien, jamais 'le reste + ce qui manque'.",
+      "preuve": ["application/python-services/monde/programme.py:157", "application/python-services/monde/programme.py:251", "application/python-services/monde/programme.py:643-662", "application/python-services/monde/porte.py:112-163", "application/python-services/monde/composer.py:375-380"],
+      "types_touches": ["intérieur multi-niveaux", "tout objet hors des 54 catégories", "villes avec relief", "demandes bizarres"],
+      "cause_racine": "La porte mesure la cohérence interne de ce qui est construit, pas la couverture de la demande. Le vocabulaire est fermé (54 catégories) sans repli génératif.",
+      "piste_generale": "Faire entrer la couverture de la demande dans la porte (chaque élément nommé du contrat doit être soit présent soit déclaré 'non construit' et le verdict le dit) ; pour un objet hors vocabulaire, repli général : le générer par la voie neuronale puis l'insérer via l'adaptateur de E-01, au lieu d'invalider tout le programme."
+    },
+    {
+      "id": "E-03", "gravite": "critique",
+      "titre": "Un refus de la porte ou une panne LLM termine la demande sans repli ni régénération",
+      "constat": "Dans la branche monde, le retour est inconditionnel : ok = bool(_monde.ok) et error = raisons. Pas de nouvelle graine, pas de reprise du disposeur avec contraintes assouplies, pas de repli sur l'orchestrateur ou sur un objet seul. Seul ImportError est rattrapé. Un programme LLM indisponible (composer.py:407-415) donne aussi un échec sec. De plus le cliquet (porte.py:BORNES) resserre blanc_pur_max de 0,01 à 0,002 et triangles_max de 3 M à 1,5 M à chaque livraison acceptée (niveau 91 sur 12 pas de saturation, modele/renforce/judge_ratchet_monde.json) : à saturation une scène valide peut être refusée sans voie de sortie.",
+      "preuve": ["application/python-services/aurora_3d_pipeline.py:4647-4666", "application/python-services/monde/composer.py:347-348,375,405-415", "application/python-services/monde/porte.py:31-38,86-92"],
+      "types_touches": ["intérieur", "ville", "nature"],
+      "cause_racine": "La porte juge mais n'est pas dans une boucle de correction (contrairement à scene_orchestrator qui rejoue les refus, scene_orchestrator.py:~956).",
+      "piste_generale": "Boucle générale refus -> cause mesurée -> action ciblée (autre graine, assouplissement dur->doux d'une contrainte, retrait du typique) avec plafond d'essais, puis livraison du meilleur résultat étiqueté 'partiel' plutôt que rien ; relier plafonds du cliquet à des mesures relatives à la taille de la scène."
+    },
+    {
+      "id": "E-04", "gravite": "majeure",
+      "titre": "Le gaz simulé n'existe qu'en extras Aurora ; hors viewer ce n'est qu'une imitation à un instant",
+      "constat": "gaz.simuler produit une vraie séquence de densité, stockée zlib dans un bufferView référencé par extras.aurora_volume (schéma aurora.volume.v1) lu par matterVolume.ts. Le seul contenu glTF standard est un empilement de 16-28 nappes BLEND dont la texture est calculée sur UN instant moyen (fenêtre autour du pic de masse ou 3 premières images, volume_gltf.py:97-111) avec dérive sin/cos sur 2 cibles de morph. Aucun export VDB, Alembic, USD, ni séquence de textures par image : Blender, f3d et moteurs de jeu perdent la dynamique réelle (volutes, évolution, flamme chaude) ; la flamme perd sa chaleur/émission, car le canal 'chaleur' n'est que dans le tampon Aurora.",
+      "preuve": ["application/python-services/monde/volume_gltf.py:562-583", "application/python-services/monde/volume_gltf.py:76-111", "application/python-services/monde/volume_gltf.py:660-720", "application/python-services/monde/gaz.py:507", "application/src/services/matterVolume.ts:59"],
+      "types_touches": ["fumée", "vapeur", "brume", "flamme", "tout gaz livré hors du viewer web", "rendu film Blender", "moteurs de jeu"],
+      "cause_racine": "Le format de livraison a été conçu pour le viewer Aurora ; les cartes translucides ont été ajoutées pour que f3d voie quelque chose.",
+      "piste_generale": "Écrire en plus le champ simulé en OpenVDB (séquence) et/ou VAT/flipbook standard (atlas de textures animé par KHR_texture_transform) et ajouter un matériau Blender-natif ; rendre explicite dans le rapport de livraison ce qui est perdu par cible (web, jeu, Blender, impression)."
+    },
+    {
+      "id": "E-05", "gravite": "majeure",
+      "titre": "Gaz, liquides émis et feu inaccessibles dans une scène monde ; vocabulaire d'émission fermé à 6 types",
+      "constat": "Les émissions ne sont posées que par matiere_objet.composer, appelé seulement si not result.get('is_scene'). Dans une scène monde les seules émissions sont les jets des objets de catégorie fontaine. EMISSIONS = {brume, fumee, vapeur, flamme, jet_liquide, gouttes} : pas de pluie, neige, poussière, étincelles, explosion, brouillard de vallée, lave, cascade ; 'brume' est littéralement la loi du vaporisateur de parfum (gaz.py:73, pulverisation.py:78). La tasse qui fume dans une cuisine, la cheminée qui fume dans un village, la pluie sur une ville ne sont donc pas atteignables.",
+      "preuve": ["application/python-services/aurora_3d_pipeline.py:4334", "application/python-services/lecture_demande.py:122", "application/python-services/monde/emissions_objet.py:32-35", "application/python-services/monde/gaz.py:68-73", "application/python-services/monde/composer.py:157-182"],
+      "types_touches": ["scène monde avec fumée/feu/pluie", "demandes bizarres de matière", "tout gaz non listé"],
+      "cause_racine": "Les lois d'émission sont une table fermée de 6 entrées, rattachées à l'objet unique ; le monde n'a pas de notion de 'source déclarée par une instance' sauf meta.bouches des fontaines.",
+      "piste_generale": "Généraliser 'meta.bouches' en émetteurs déclarés par toute instance (cheminée, tasse, bougie) et paramétrer le solveur par propriétés physiques (densité, flottabilité, dissipation, extinction) lues du contrat plutôt que par 6 noms ; les phénomènes à grande échelle (pluie, neige, brouillard) en émetteurs volumiques sur la boîte de la scène."
+    },
+    {
+      "id": "E-06", "gravite": "majeure",
+      "titre": "La livraison monde n'est utilisable que dans le viewer Aurora (pas d'impression 3D, portes et flux non portables)",
+      "constat": "Le chemin monde retourne avant livraison_organisee : ni STL/3MF, ni scene_geometrie.glb (que scene_orchestrator produit), aucune vérification d'étanchéité. Les villes sont fusionnées par matériau (fusion=True : sol, voirie, eau...), donc un nœud par matériau et non par bâtiment : pas d'instances, de colliders, de LOD par objet pour un moteur de jeu. Les portes ne s'ouvrent que par userData lu par sceneWalk.ts ; aucune animation glTF de porte. Le shader d'écoulement de l'eau (extras aurora_flow) n'est lu que par ModelView/MatterAnimator ; f3d/Blender voient une texture d'eau fixe.",
+      "preuve": ["application/python-services/aurora_3d_pipeline.py:4659-4666", "application/python-services/monde/ville.py:2737,2767,2774", "application/src/services/sceneWalk.ts:3,88", "application/src/components/MatterAnimator.tsx:7-8,51-54", "application/python-services/monde/plan.py:1094"],
+      "types_touches": ["impression 3D", "moteurs de jeu", "rendu film Blender", "villes", "intérieurs animés"],
+      "cause_racine": "Le retour anticipé de la branche monde court-circuite l'étape d'organisation des livrables par cible d'usage.",
+      "piste_generale": "Dériver des livrables par usage depuis un seul graphe de scène (jeu : nœuds par objet + colliders ; impression : sous-ensemble solide étanche à l'échelle ; Blender : animations glTF réelles) au lieu d'un seul GLB 'viewer'."
+    },
+    {
+      "id": "E-07", "gravite": "majeure",
+      "titre": "Les styles ne changent que les textures du rendu, pas la forme (hors 4 styles de mobilier et 8 styles d'architecture)",
+      "constat": "Le médium demandé (photo, cel_2d, cgi_3d, figurine, autre) est réduit à 3 rendus (realiste|anime|toon) qui ne modifient que les images : flou, saturation, posterisation, rugosité. Rien dans monde/ ne traite low-poly, voxel, sculpture, papier découpé, anime à contours. 'figurine' est traité comme 'anime' (matière), 'autre' = réaliste. Seuls changent la forme : STYLES_MEUBLES (moderne, classique, scandinave, industriel : pieds, arrondis, moulures) et STYLES_ARCHI (8 : hauteur d'étage, toits, façades).",
+      "preuve": ["application/python-services/monde/materiaux.py:1395-1420", "application/python-services/monde/meubles.py:42-51", "application/python-services/monde/vocabulaire.py:397-422", "application/python-services/lecture_demande.py:116"],
+      "types_touches": ["low-poly", "sculpture/figurine", "cartoon à contours", "toute demande de style de forme"],
+      "cause_racine": "Le style est modélisé comme une substitution de matériau, pas comme une famille de lois géométriques (facettage, décimation, extrusion, arrondi, proportions).",
+      "piste_generale": "Opérateurs de style géométriques généraux applicables après construction (décimation + aplat de normales pour low-poly, voxelisation, exagération de proportions/arrondi paramétrée) et sélectionnés par contrat de style, avec mesure de la déviation de forme attendue dans la porte."
+    },
+    {
+      "id": "E-08", "gravite": "majeure",
+      "titre": "Composition multi-objets neuronale : contact par cible 'scène entière', échelle par LLM, aucune garantie de non-collision entre objets",
+      "constat": "scene_orchestrator compose chaque nouvel objet contre scene_courante (toute la scène déjà composée) et non contre l'objet parent : la surface d'appui choisie par scene_compose_bpy.detect_surface est la plus grande surface horizontale du tout (>=15 % de l'emprise), pas celle du parent nommé. Les échelles viennent d'une réponse LLM (real_heights) ; si elle échoue, 'echelle non corrigee' est seulement imprimé et la scène reste ok. Les liaisons sont limitées à 5 (sit_on, stand_on, lie_on, next_to, hold) avec regex de repli. Le solveur AABB solve_scene_layout, lui, n'est pas appelé (jouet) ; il normaliserait de toute façon l'échelle par le max d'emprise (three_d_strategy_planner.py:1367-1368) sans tailles réelles. Un seul 'socle' au sol ; les autres objets 'a cote de' sont placés relativement à toute la scène.",
+      "preuve": ["application/python-services/scene_orchestrator.py:1066-1115", "application/python-services/scene_orchestrator.py:286-325", "application/python-services/scene_compose_bpy.py:117-145", "application/python-services/scene_composer.py:11", "application/python-services/three_d_strategy_planner.py:1367-1368"],
+      "types_touches": ["bureau + écran + mug", "personnage tenant un objet", "scènes de 3 objets et plus"],
+      "cause_racine": "Composition en chaîne par paires (acteur, scène cumulée) via Blender sans graphe de contacts explicite ni vérification globale de collision/échelle après la dernière étape.",
+      "piste_generale": "Un graphe de scène (objet, support, relation) résolu globalement avec échelles réelles mesurées + contrôle final de non-pénétration par maillage et de contact (gap) mesuré pour chaque arête, rapporté dans la porte."
+    },
+    {
+      "id": "E-09", "gravite": "majeure",
+      "titre": "Limites structurelles du moteur monde : un seul niveau, villes à plat, mobilier en primitives",
+      "constat": "Intérieurs : logement de plain-pied, plan par découpage de rectangles/couloir, aucun étage/escalier (programme.py:157 les classe 'non représentable'). Villes : la ville repose sur un replat, relief seulement autour (univers.py:15-18, PENTE_REPLAT_M=45) ; seuls 4 bâtiments sont visitables (NOMBRE_VISITABLES=4), les autres sont des enveloppes sans intérieur. Mobilier généré avec des primitives paramétriques (boîtes, cylindres, révolutions : 82 occurrences de cylindre/sphère/révolution dans meubles.py pour 2955 lignes) dans 54 catégories fermées ; pas d'organique ni de variété hors vocabulaire.",
+      "preuve": ["application/python-services/monde/univers.py:15-18,31,38", "application/python-services/monde/programme.py:157", "application/python-services/monde/vocabulaire.py:163-290", "application/python-services/monde/meubles.py:2803"],
+      "types_touches": ["maison à étages", "ville vallonnée", "intérieurs d'immeubles", "mobilier non standard"],
+      "cause_racine": "Moteur construit autour de lois de plan 2D (shapely) à un seul niveau et d'un vocabulaire fermé.",
+      "piste_generale": "Plan multi-niveaux (dalles + cage d'escalier comme contrainte de disposition) et terrain porteur pour la ville (déblai/remblai par parcelle) ; catalogue d'objets ouvert via adaptateur de E-01."
+    },
+    {
+      "id": "E-10", "gravite": "mineure",
+      "titre": "Hardcoding de sujet et mots-clés dans la composition et la matière",
+      "constat": "Listes de mots figées : ORDI (écrans, clavier...), ROLES (bureau, canapé, chaise, lit, banc), ALIAS_APPUI, action 'assis_chaise_homme', fonctions _detacher_le_siege/_detacher_l_ordi (mortes). Pipeline : _wants_water/_wants_gas par mots-clés et prompt VLM 'animation de fontaine / pierre immobile'. Planificateur : _SUB_COMPONENT_NOUNS (rotor, smoking, épée...), _detect_spatial_relation. sculpted_water_animator et fluid_sim_baker détectent l'eau par couleur bleue. Constructeurs dédiés dans three_d_strategy_planner (drone, rover, coffre, slime, drapeau). Voir section hardcoding.",
+      "preuve": ["application/python-services/scene_orchestrator.py:492,519,718,1070", "application/python-services/aurora_3d_pipeline.py:1550-1556,1594-1597", "application/python-services/three_d_strategy_planner.py:130-142,836-1287", "application/python-services/fluid_sim_baker.py:73,109"],
+      "types_touches": ["scènes multi-objets", "fluides sculptés", "planification"],
+      "cause_racine": "Corrections accumulées par cas d'essai (chaise+homme+bureau+écrans, fontaine) au lieu de lois.",
+      "piste_generale": "Remplacer les listes par les attributs du contrat de lecture (rôle, support, matière) déjà produits par le LLM ; supprimer le code mort."
+    },
+    {
+      "id": "E-11", "gravite": "mineure",
+      "titre": "Plus de 300 scripts d'un seul sujet (176 865 lignes) sans appelant, en contradiction avec la règle zéro hardcoding",
+      "constat": "329 fichiers proc_*/build_* dans python-services ; 326 ne sont importés/appelés par aucun fichier de code hors documentation et worktrees ; 2 sont chargés comme gabarits (blender_bridge.py:3071-3077) et 1 est une fixture de régression. Le routage procédural est de toute façon écarté quand TRELLIS est disponible.",
+      "preuve": ["application/python-services/blender_bridge.py:3071-3077", "application/python-services/three_d_regression_suite.py:212", "application/python-services/aurora_3d_pipeline.py:4829-4841"],
+      "types_touches": ["maintenabilité", "audit de la règle zéro hardcoding"],
+      "cause_racine": "Archives de démonstrations laissées dans le dossier des services.",
+      "piste_generale": "Déplacer vers un dossier d'archives hors chemin d'import ; garder dans les gabarits seulement ce qui est appelé."
+    },
+    {
+      "id": "E-12", "gravite": "mineure",
+      "titre": "Chemins absolus /home/juan codés dans le moteur",
+      "constat": "F3D = /home/juan/.local/bin/f3d dans milieu_scene.py (utilisé aussi par liquides_contenus et emissions_objet via rendre_f3d) ; SORTIE_DEMO absolus dans meubles, ville, paysage ; racine du cliquet dérivée de parents[3]. Casse sur toute autre machine ou installation.",
+      "preuve": ["application/python-services/milieu_scene.py:102", "application/python-services/monde/meubles.py:2818", "application/python-services/monde/ville.py:2837", "application/python-services/monde/paysage.py:1676"],
+      "types_touches": ["portabilité"],
+      "cause_racine": "Chemins d'environnement du poste figés dans le code.",
+      "piste_generale": "Résoudre f3d par blender_locator-like (variable d'environnement, PATH) et lire les sorties de démo depuis la configuration."
+    }
+  ],
+  "hardcoding": [
+    {"fichier": "application/python-services/scene_orchestrator.py", "ligne": 492, "extrait": "ORDI = (\"ordinateur\", \"ordi\", \"pc\", \"ecran\", \"ecrans\", \"moniteur\", ...", "nature": "liste de mots d'objets d'essai (poste informatique) pour séparer un bureau de son poste ; fonction _detacher_l_ordi jamais appelée"},
+    {"fichier": "application/python-services/scene_orchestrator.py", "ligne": 519, "extrait": "ROLES = ((\"bureau\", (\"bureau\", \"desk\", ...)), (\"canape\", ...), (\"chaise\", ...)", "nature": "nom de dossier du rôle déduit par mots de meubles précis (6 rôles), sinon 'decor'"},
+    {"fichier": "application/python-services/scene_orchestrator.py", "ligne": 718, "extrait": "ACTIONS_PAR_POSE = {\"assis\": \"assis_chaise_homme\", ...", "nature": "action d'animation nommée pour un homme sur une chaise, appliquée à tout personnage assis"},
+    {"fichier": "application/python-services/scene_orchestrator.py", "ligne": 1070, "extrait": "ALIAS_APPUI = {\"personnage\", \"personne\", \"acteur\", ...", "nature": "mots fixes pour résoudre l'appui 'le personnage'"},
+    {"fichier": "application/python-services/scene_orchestrator.py", "ligne": 456, "extrait": "def _detacher_le_siege(cible: str)  # regle: ce qui TOUCHE l'acteur ...", "nature": "correctif écrit pour le cas 'chaise ergonomique à son bureau' ; code mort (aucun appel)"},
+    {"fichier": "application/python-services/aurora_3d_pipeline.py", "ligne": 1550, "extrait": "_wants_water = any(k in _mp_low for k in (\"eau\", \"coule\", \"cascade\", ...", "nature": "décision d'animer de l'eau par mots-clés du prompt (liste figée)"},
+    {"fichier": "application/python-services/aurora_3d_pipeline.py", "ligne": 1594, "extrait": "\"Voici 3 images successives d'une animation de fontaine. \"", "nature": "prompt du juge VLM propre à un sujet (fontaine, 'pierre immobile') appliqué à toute eau sculptée"},
+    {"fichier": "application/python-services/three_d_strategy_planner.py", "ligne": 130, "extrait": "_SUB_COMPONENT_NOUNS = (\"rotor\", \"rotors\", \"helice\", ... \"smoking\", \"tuxedo\", \"epee\"", "nature": "liste de mots de sujets pour classer une entité comme sous-composant"},
+    {"fichier": "application/python-services/three_d_strategy_planner.py", "ligne": 144, "extrait": "def _detect_spatial_relation(texte_norm)  # \"assis sur\", \"orbite\", ...", "nature": "relations spatiales déduites par expressions figées (FR/EN)"},
+    {"fichier": "application/python-services/three_d_strategy_planner.py", "ligne": 836, "extrait": "if kind == \"drone_quadcopter\": ... elif kind == \"wheeled_rover\": ... \"articulated_chest\"", "nature": "constructeurs dédiés à des objets d'essai (drone, rover, coffre, arbre, océan, drapeau, slime) ; atteints seulement via le serveur MCP"},
+    {"fichier": "application/python-services/fluid_sim_baker.py", "ligne": 73, "extrait": "NIVEAU_BASSIN_BAS = mn.z + taille.z * 0.16  # defaut", "nature": "niveau de bassin à 16 % de la hauteur : suppose une fontaine à bassins étagés"},
+    {"fichier": "application/python-services/fluid_sim_baker.py", "ligne": 109, "extrait": "eau_v = (b0 > rgb0[:, 0] * 1.12) & (b0 > rgb0[:, 1] * 1.02)", "nature": "l'eau est reconnue par sa couleur bleue ; ne marche pas pour un liquide d'une autre teinte"},
+    {"fichier": "application/python-services/sculpted_water_animator.py", "ligne": 112, "extrait": "cible_dom = (b > r * 1.22) & (b > g * 1.10) & (val > 0.30) & (sat > 0.14)", "nature": "idem : eau détectée par seuils de teinte bleue/blanche (écume)"},
+    {"fichier": "application/python-services/monde/gaz.py", "ligne": 73, "extrait": "\"brume\": Milieu(\"brume de vaporisateur\", 0.85, 0.7, 1.5, 0.004, ...", "nature": "toute 'brume' reçoit les paramètres d'un vaporisateur de parfum (rayon de source 4 mm, 15 cm) ; brouillard de vallée impossible"},
+    {"fichier": "application/python-services/monde/emissions_objet.py", "ligne": 32, "extrait": "TAILLE_SOURCE = {\"brume\": 0.15, \"vapeur\": 0.10, \"flamme\": 0.25, \"fumee\": 1.0, ...", "nature": "taille réelle de la source par type d'émission, sans lien avec l'objet porteur"},
+    {"fichier": "application/python-services/monde/pulverisation.py", "ligne": 78, "extrait": "\"brume\": Pulverisation(\"vaporisateur de parfum à pompe\", demi_angle_deg=32.0 ...", "nature": "spray dédié au flacon de parfum, poussoir animé pour ce cas (monde/poussoir.py)"},
+    {"fichier": "application/python-services/domain_router.py", "ligne": 96, "extrait": "_MOTS = [(\"liquide\", r\"\\b(eau|water|liquide|... fontaine|vague ...", "nature": "repli par mots de comportement/matière (liste figée, incluant 'fontaine')"},
+    {"fichier": "application/python-services/proc_viking_longhouse_feast.py", "ligne": 2, "extrait": "Longhouse viking festin nordique : charpente bois + ... 15 vikings + chef + drakkar", "nature": "script d'un sujet unique ; 326 scripts proc_/build_ sont de ce type et sans appelant"}
+  ],
+  "code_mort": [
+    {"fichiers": "application/python-services/soft_drape_baker.py (168 lignes)", "preuve": "Aucune référence dans python-services, src ou racine (grep 'soft_drape')."},
+    {"fichiers": "application/python-services/proc_*.py et build_*.py (329 fichiers, 176 865 lignes)", "preuve": "Analyse statique : 326/329 sans référence code ; exceptions : proc_historical_person_performer et proc_auto_landscape (gabarits lus par blender_bridge.py:3071-3077), proc_viking_longhouse_feast (fixture three_d_regression_suite.py:212)."},
+    {"fichiers": "application/python-services/scene_orchestrator.py : _detacher_le_siege (:456), _detacher_l_ordi (:497), _relation_selon_le_texte (:87), constantes ORDI/SIEGES", "preuve": "Chaque nom n'apparaît que dans sa définition (grep -c)."},
+    {"fichiers": "application/python-services/three_d_strategy_planner.py : solve_scene_layout, generate_procedural_or_cad_entity, plan_3d_strategy (côté décision)", "preuve": "Appelants hors serveur MCP : seulement journalisation d'audit (aurora_3d_pipeline.py:4556-4581) ; le pipeline utilise uniquement compose_multi_entity_gltf_scene (:6805)."},
+    {"fichiers": "application/python-services/fluid_sim_baker.py (désactivé par défaut)", "preuve": "Ne s'exécute que si AURORA_FLUID_SIM=1 (aurora_3d_pipeline.py:1624) ; aucune interface ne pose cette variable."},
+    {"fichiers": "Export VDB/Alembic/USD", "preuve": "N'existe pas ; ne pas le compter parmi les capacités."}
+  ],
+  "questions_ouvertes": [
+    "Que produit réellement scene_orchestrator pour 'un chevalier dans un village' : le LLM de découpage crée-t-il une entité 'village' générée par TRELLIS (diorama) ou l'ignore-t-il ? Non vérifiable en lecture seule (dépend du modèle).",
+    "Les portes du monde sont-elles ouvrables dans Blender via les extras de nœud (pivot/charnière) ou seulement dans sceneWalk.ts ? Les extras sont exportés (export_gltf._matrices_en_trs) mais aucun script Blender fourni ne les lit.",
+    "Le cliquet monde (niveau 91, saturé après 12 pas) a-t-il déjà refusé une scène valide ? Besoin de l'historique des journaux scene_monde.json.",
+    "La mise à l'échelle d'un gaz placé sur un objet (volume.place(origine, echelle)) est-elle exacte quand le modèle est un TRELLIS normalisé ? L'échelle vient de hauteur/TAILLE_SOURCE (emissions_objet.py:198), donc dépend d'une taille 'réelle' de source fixe par type.",
+    "scene_composer garde-t-il l'acteur riggé animé dans le GLB final de la scène (animated, has_armature remontés) ou fige-t-il la pose ? Dépend d'une exécution Blender."
+  ]
+}

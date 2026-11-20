@@ -1,0 +1,714 @@
+{
+  "domaine": "rig_animation",
+  "date": "2026-11-20",
+  "methode": "Lecture statique du code, recherche des appelants réels, lecture de l'en-tête JSON de GLB existants (aucune génération, aucun Blender, aucun pytest). Un seul petit calcul Python hors dépôt : reproduction de la fonction _side_of_bone sur les noms d'os du riggeur.",
+  "carte": [
+    {
+      "capacite": "UI, Animation ON sans mouvement, 1 personnage : semantic_animation.py --mode rig_only -> universal_gltf_rigger.rig_glb_universally(prefer_blender=True) -> MIA (humain) puis Rigify puis repli géométrique pur",
+      "etat": "production",
+      "preuve": "application/src/views/ModelView.tsx:367-376 ; application/python-services/semantic_animation.py:1094-1103 ; application/python-services/universal_gltf_rigger.py:3088-3118",
+      "note": "Sujet passé par l'UI : 'humanoid' si intent=character, 'quadruped' si creature, sinon 'none' (ModelView.tsx:7126)."
+    },
+    {
+      "capacite": "UI, Animation ON sans mouvement, repli CLI universal_gltf_rigger.py",
+      "etat": "mort",
+      "preuve": "application/src/views/ModelView.tsx:396-402 ; application/python-services/universal_gltf_rigger.py:3069-3142,3449",
+      "note": "L'UI lit uniParsed.output_glb ; le riggeur renvoie la clé 'path'. Le rig réussi est toujours annoncé 'Rigging non appliqué' et jeté."
+    },
+    {
+      "capacite": "UI, Animation ON sans mouvement, plusieurs personnages",
+      "etat": "mort",
+      "preuve": "application/src/views/ModelView.tsx:367,387-395",
+      "note": "Avec >= 2 personnages la branche semantic est sautée et la scène FUSIONNÉE part au CLI universel (un seul squelette pour plusieurs corps), puis est jetée par le bug output_glb. rig_multi_character_glbs n'est joint que par le CLI pipeline."
+    },
+    {
+      "capacite": "UI, mouvement nommé, 1 personnage humain : semantic_animation -> aurora_3d_pipeline.run_motion_bake(subject_kind='humanoid') -> HY-Motion -> BVH -> MIA (Mixamo 52 os) -> mia_mocap_retarget ; replis MoMask puis marche procédurale puis Rigify",
+      "etat": "production",
+      "preuve": "application/python-services/semantic_animation.py:1182-1251 ; application/python-services/aurora_3d_pipeline.py:1406-1470,1935-1949 ; application/python-services/rigify_autorig.py:1756-1849",
+      "note": "Seule voie qui livre doigts (30 os) et noms standard Mixamo. Aucun os de visage. Juge sémantique non évalué (semantic_animation.py:1245)."
+    },
+    {
+      "capacite": "UI, mouvement, 1 sujet quadrupède/créature sans peau : blender_bridge.py --mode rig (Rigify) puis plan articulaire LLM + foot-lock IK",
+      "etat": "production",
+      "preuve": "application/python-services/semantic_animation.py:1254-1325 ; application/python-services/semantic_animation.py:471",
+      "note": "Repli universal rigger si Rigify échoue (semantic_animation.py:1275-1279)."
+    },
+    {
+      "capacite": "UI, plusieurs sujets ou sujet dans un milieu : animation_multi_sujets -> semantic_animation par sujet, squelette choisi par l'appui lu par VLM",
+      "etat": "production",
+      "preuve": "application/src/views/ModelView.tsx:407-441 ; application/python-services/animation_multi_sujets.py:34,415-430",
+      "note": "Doc 1.42 : Zig (hyène) et Sharko (requin) livrés avec '2 peaux de 52 os' Mixamo humaines."
+    },
+    {
+      "capacite": "UI, mouvement, sujet non personnage : /api/3d/auto-motion-bake -> classifieur -> creature_organic => run_motion_bake(subject_kind='humanoid' FORCÉ) ; autres catégories => motion_intent_baker (Rigify créature, articulated_motion, fluide, gaz)",
+      "etat": "production",
+      "preuve": "application/routes/vite_bp_routes.py:2884-2913,2915-2955 ; application/python-services/motion_intent_bpy_runner.py:602-733 ; application/python-services/motion_intent_baker.py:284-303",
+      "note": "Rig_only si catégorie rigid_static ou confiance < 0,75 (vite_bp_routes.py:2871-2882)."
+    },
+    {
+      "capacite": "UI ancienne voie véhicule/mécanisme/pendule/produit : runAutoRigFromPrompt -> blender_bridge --mode rig + kinematicsLibrary/motion_baker",
+      "etat": "production",
+      "preuve": "application/src/views/ModelView.tsx:6953-7025 ; application/src/services/motionPipeline.ts:173-187",
+      "note": "Uniquement si !isCharacter et blenderRequired."
+    },
+    {
+      "capacite": "CLI aurora_3d_pipeline : mouvement dérivé -> run_motion_bake ; Animation on sans mouvement -> rig_glb_universally / rig_multi_character_glbs",
+      "etat": "production",
+      "preuve": "application/python-services/aurora_3d_pipeline.py:7558-7646",
+      "note": "L'UI appelle le pipeline avec --defer-motion (ModelView.tsx:6287 ; aurora_3d_pipeline.py:8646-8647) : la voie CLI n'est jamais celle de l'interface."
+    },
+    {
+      "capacite": "Pose/animation de personnages de scène (assis, attente, marche) par service distant (meshy_client.rigger/animer)",
+      "etat": "mort",
+      "preuve": "application/python-services/scene_orchestrator.py:725-777 ; application/python-services/aurora_3d_pipeline.py:5991-6031",
+      "note": "Voie coupée (AURORA_MESHY=0 par défaut). Aucun remplaçant local : sans tâche distante, 'le personnage reste fige' (scene_orchestrator.py:737). rigify_autorig --pose sit existe mais n'est pas appelé par l'orchestrateur."
+    },
+    {
+      "capacite": "Riggeur géométrique universel (5 familles)",
+      "etat": "production",
+      "preuve": "application/python-services/universal_gltf_rigger.py:1883-2033,2087-2359",
+      "note": "Tests uniquement sur boîtes/cylindres/icosphères trimesh (tests_agi/test_universal_gltf_rigger.py:78-205) : prouvé 'jouet'."
+    },
+    {
+      "capacite": "Doigts articulés",
+      "etat": "production",
+      "preuve": "application/python-services/rigify_autorig.py:1774 ; en-tête GLB requested_RIGGED.glb (30 os de doigts)",
+      "note": "Seulement voie MIA humaine. Riggeur universel : aucun os de doigt (universal_gltf_rigger.py:1049-1053). Rigify : os de doigts du gabarit mis à l'échelle de la hauteur, poids via proxy voxel (taille max/220) qui fusionne les doigts (rigify_autorig.py:638,672)."
+    },
+    {
+      "capacite": "Visage (mâchoire, yeux, paupières, expressions, blendshapes)",
+      "etat": "doc",
+      "preuve": "application/python-services/universal_gltf_rigger.py:1003 ; application/python-services/rigify_autorig.py:532-536 ; application/python-services/motion_baker.py:156",
+      "note": "Aucun os de visage écrit (Head unique). MIA = 52 os Mixamo sans visage. Rigify a des os de face du gabarit mais exclus de l'affectation de proximité. Aucune cible de morphing faciale nulle part."
+    },
+    {
+      "capacite": "Squelette standard Mixamo / Unity Humanoid / Unreal",
+      "etat": "production",
+      "preuve": "application/python-services/rigify_autorig.py:1756-1849",
+      "note": "Uniquement voie MIA humaine. Riggeur universel : noms propres (Root_Pelvis, L_UpperArm, L_FrontLeg_Upper) sans clavicule, orteils ni orientation d'os (rotation identité, universal_gltf_rigger.py:2447-2448). Rigify : export sans export_def_bones -> os ORG/MCH/DEF/contrôles exportés (rigify_autorig.py:1422-1428)."
+    },
+    {
+      "capacite": "Chaînes secondaires Hair/Ear/Scarf/Cape/Cloth_Hem/Tail/Wing (création)",
+      "etat": "production",
+      "preuve": "application/python-services/universal_gltf_rigger.py:1091-1349",
+      "note": "Seulement famille biped du riggeur géométrique (pas MIA, pas Rigify). Mélange géométrie par tranches + mots du prompt (voir hardcoding)."
+    },
+    {
+      "capacite": "Physique secondaire (RK4 ressort-amortisseur sur chaînes)",
+      "etat": "jouet",
+      "preuve": "application/python-services/aurora_gltf_animator.py:650-694,984-1062",
+      "note": "Ne tourne que dans SkeletalFluidSolver, atteint via /api/3d/animate-multiphysics (aucun appelant UI), MCP, ou délégation semantic_animation sur mots 'drapeau/fontaine/engrenage...' (aurora_gltf_animator.py:3377-3391). La voie humaine réelle (MIA) n'a aucune chaîne secondaire. Testé sur capsules (tests_agi/test_aurora_gltf_animator.py:76-104)."
+    },
+    {
+      "capacite": "UniRig (squelette + poids appris)",
+      "etat": "mort",
+      "preuve": "~/.local/share/auroraia/external/UniRig (code + poids HF VAST-AI/UniRig + env conda unirig) ; application/python-services/semantic_animation.py:1223 ; application/routes/vite_bp_routes.py:2679,2909",
+      "note": "Installé et essayé à la main en juillet (results/ironman_*, natsu_*). Aucun appel dans le code ; le nom n'apparaît que dans des chaînes 'engine' qui le déclarent faussement."
+    },
+    {
+      "capacite": "Skinning 'GeodesicDQS'",
+      "etat": "doc",
+      "preuve": "application/python-services/semantic_animation.py:1223 ; application/python-services/representative_judge_oracle.py:4592-4653",
+      "note": "glTF ne porte que du LBS. Le juge vérifie l'algèbre de quaternions duaux sur des valeurs synthétiques, jamais un skinning livré. Aucun poids géodésique (le riggeur utilise la distance euclidienne)."
+    },
+    {
+      "capacite": "MoMask texte->mouvement",
+      "etat": "production",
+      "preuve": "application/python-services/rigify_autorig.py:1632-1653,1804-1811",
+      "note": "Repli après HY-Motion, voie MIA uniquement."
+    },
+    {
+      "capacite": "MotionStreamer",
+      "etat": "mort",
+      "preuve": "~/.local/share/auroraia/external/MotionStreamer (env mstream)",
+      "note": "Installé, aucune référence dans le code applicatif."
+    },
+    {
+      "capacite": "universal_anatomical_rig_engine.py (3 528 lignes)",
+      "etat": "mort",
+      "preuve": "application/python-services/universal_anatomical_rig_engine.py:1-40",
+      "note": "Référencé seulement par auto_rl/* et un test de noms non définis."
+    },
+    {
+      "capacite": "anim_metrics / motion_autocorrect (glissement, pénétration, auto-intersection)",
+      "etat": "mort",
+      "preuve": "application/python-services/anim_metrics.py:513 ; scripts/conformance_mesures.py",
+      "note": "Aucun appel depuis le pipeline, le pont ou l'UI. Pas de métrique de glissement de pied ni de translation de racine."
+    },
+    {
+      "capacite": "Repli ensure_valid_gltf_animation après échec Rigify",
+      "etat": "mort",
+      "preuve": "application/python-services/aurora_3d_pipeline.py:1956-1958,1985,2010 ; application/python-services/mechatronic_cad_architect.py:1486",
+      "note": "Appelé avec str, la fonction fait glb_path.read_bytes() : AttributeError avalée. Le message d'erreur final devient 'animation validation failed: AttributeError'."
+    },
+    {
+      "capacite": "glb_animation_injector",
+      "etat": "production",
+      "preuve": "application/python-services/aurora_3d_mcp.py",
+      "note": "Uniquement par le serveur MCP."
+    },
+    {
+      "capacite": "Soudure avant rig (mesh_weld 0,8 mm + suppression des îlots < max(50, 0,5 %))",
+      "etat": "production",
+      "preuve": "application/python-services/rigify_autorig.py:1706-1724 ; application/python-services/mesh_weld.py:97-125",
+      "note": "Couvre MIA et Rigify. Le riggeur géométrique ne soude pas la géométrie (soudure virtuelle pour les poids seulement, universal_gltf_rigger.py:2186,2359)."
+    },
+    {
+      "capacite": "Foot-lock IK (plan articulaire LLM)",
+      "etat": "production",
+      "preuve": "application/python-services/semantic_animation.py:471-692",
+      "note": "Voie quadrupède/créature et repli humain ; mesuré sur les joints, jamais sur le maillage déformé."
+    },
+    {
+      "capacite": "Ancrage vertical des pieds après retarget MIA",
+      "etat": "production",
+      "preuve": "application/python-services/mia_mocap_retarget.py:877-926",
+      "note": "Corrige la hauteur seulement ; glissement horizontal non traité."
+    }
+  ],
+  "systemes_de_rig": [
+    {
+      "nom": "Riggeur géométrique universel",
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "methode_poids": "Inverse distance euclidienne au segment d'os ^3 (sigma 3,2 % diag), portes smoothstep par axe/hauteur, 2 à 14 passes de diffusion laplacienne sur graphe soudé ; rigide 0/1 par composante pour multiparts ; Wendland 1D le long de l'axe PCA pour axial",
+      "appele_depuis": "universal_gltf_rigger.py:3118 via semantic_animation.py:1097, vite_bp_routes.py:2776/3002, aurora_3d_pipeline.py:7620-7630, aurora_gltf_animator.py:739-743",
+      "morphologies": [
+        "biped_humanoid",
+        "quadruped_creature",
+        "botanical_branching",
+        "articulated_multiparts",
+        "axial_deformable"
+      ]
+    },
+    {
+      "nom": "Make-It-Animatable (MIA, appris)",
+      "fichier": "application/python-services/mia_rig.py + rigify_autorig.py:1756-1849",
+      "methode_poids": "Poids appris (réseau MIA) sur squelette Mixamo 52 os",
+      "appele_depuis": "aurora_3d_pipeline.py:1941-1942 (humain) ; universal_gltf_rigger.py:2893-2894",
+      "morphologies": [
+        "humanoïde uniquement"
+      ]
+    },
+    {
+      "nom": "Rigify autorig (Blender)",
+      "fichier": "application/python-services/rigify_autorig.py (BLENDER_SCRIPT)",
+      "methode_poids": "Bone heat (ARMATURE_AUTO) ; si < 75 % couvert : proxy voxel (taille max/220) + transfert ; remplissage par os le plus proche",
+      "appele_depuis": "aurora_3d_pipeline.py:1935-1949 ; universal_gltf_rigger.py:2895",
+      "morphologies": [
+        "humain (gabarit human_metarig)",
+        "quadrupède (gabarit loup)"
+      ]
+    },
+    {
+      "nom": "blender_bridge --mode rig",
+      "fichier": "application/python-services/blender_bridge.py:3942-4014",
+      "methode_poids": "Rigify + IK + respiration (Blender)",
+      "appele_depuis": "semantic_animation.py:1265 ; ModelView.tsx:7010 via motionPipeline.ts:173",
+      "morphologies": [
+        "humanoid",
+        "creature",
+        "quadruped",
+        "vehicle",
+        "mechanism",
+        "pendulum",
+        "product"
+      ]
+    },
+    {
+      "nom": "Squelette créature du motion_intent runner",
+      "fichier": "application/python-services/motion_intent_bpy_runner.py:602-794",
+      "methode_poids": "Rigify ou armature ad hoc + ARMATURE_AUTO",
+      "appele_depuis": "vite_bp_routes.py:2930-2942 ; aurora_3d_pipeline.py:1489-1845",
+      "morphologies": [
+        "creature_organic"
+      ]
+    },
+    {
+      "nom": "Moteur articulé (pièces rigides)",
+      "fichier": "application/python-services/articulated_motion.py",
+      "methode_poids": "Hiérarchie de nœuds rigides (pas de peau)",
+      "appele_depuis": "motion_intent_baker.py:287-303",
+      "morphologies": [
+        "mécanique simple",
+        "coffre",
+        "porte",
+        "armoire"
+      ]
+    },
+    {
+      "nom": "Service distant (rig + catalogue d'actions)",
+      "fichier": "application/python-services/meshy_client.py:281-320",
+      "methode_poids": "Externe",
+      "appele_depuis": "scene_orchestrator.py:759-773 (coupé par défaut)",
+      "morphologies": [
+        "humanoïde de scène"
+      ]
+    },
+    {
+      "nom": "UniRig",
+      "fichier": "~/.local/share/auroraia/external/UniRig",
+      "methode_poids": "Appris (squelette autorégressif + skin)",
+      "appele_depuis": "nulle part",
+      "morphologies": []
+    },
+    {
+      "nom": "universal_anatomical_rig_engine",
+      "fichier": "application/python-services/universal_anatomical_rig_engine.py",
+      "methode_poids": "Sous-volumes de level-set (déclaré)",
+      "appele_depuis": "nulle part (auto_rl seulement)",
+      "morphologies": []
+    }
+  ],
+  "contradictions_de_conventions": [
+    {
+      "sujet": "Noms d'os",
+      "constat": "Quatre conventions coexistent : Aurora (Root_Pelvis, L_UpperArm, L_FrontLeg_Upper), Rigify (DEF-upper_arm.L + ORG/MCH), Mixamo (mixamorig:LeftArm), armatures ad hoc du runner. Les consommateurs devinent par sous-chaîne ('arm', 'leg', 'hips').",
+      "preuve": [
+        "universal_gltf_rigger.py:997-1088",
+        "rigify_autorig.py:751-768",
+        "mia_mocap_retarget.py:606-622",
+        "aurora_gltf_animator.py:575-598"
+      ]
+    },
+    {
+      "sujet": "Axes",
+      "constat": "Riggeur géométrique : Y haut, +Z avant, gauche = +X (glTF). Rigify/MIA/retarget : Z haut Blender. Après MIA, l'orientation est rattrapée en essayant 4 rotations candidates et en gardant la plus proche (nœud AuroraRigOriginAlign) : correction a posteriori, pas une convention.",
+      "preuve": [
+        "universal_gltf_rigger.py:1017-1018,2942-2983",
+        "mia_mocap_retarget.py:428-506"
+      ]
+    },
+    {
+      "sujet": "Unités",
+      "constat": "Seuils absolus mêlés aux seuils relatifs : soudure 0,0008 unité, racine bornée à 0,22 unité, z_mean > 0,50, voxel min 0,003 ; le riggeur géométrique est relatif à la diagonale.",
+      "preuve": [
+        "mesh_weld.py:142",
+        "mia_mocap_retarget.py:866",
+        "mia_mocap_retarget.py:341",
+        "rigify_autorig.py:638"
+      ]
+    }
+  ],
+  "failles": [
+    {
+      "id": "B-01",
+      "gravite": "critique",
+      "titre": "Tout être vivant est forcé en humanoïde (squelette Mixamo + mouvement SMPL humain)",
+      "constat": "La route auto-motion-bake envoie toute catégorie creature_organic à run_motion_bake avec subject_kind='humanoid' codé ; semantic_animation fait de même. Dans run_motion_bake, HY-Motion (corps humain SMPL) est lancé pour tout sujet 'creature'/'animal', puis le BVH humain est passé à Rigify même quand le metarig choisi est quadrupède. Résultat documenté : hyène et requin livrés avec '2 peaux de 52 os' Mixamo.",
+      "preuve": [
+        "application/routes/vite_bp_routes.py:2671",
+        "application/routes/vite_bp_routes.py:2901",
+        "application/python-services/semantic_animation.py:1196",
+        "application/python-services/aurora_3d_pipeline.py:1332-1334",
+        "application/python-services/aurora_3d_pipeline.py:1406-1412",
+        "application/python-services/aurora_3d_pipeline.py:1945-1946",
+        "ARCHITECTURE_MAITRE.md:1031 (§1.42, '2 peaux de 52 os')"
+      ],
+      "types_touches": [
+        "quadrupède",
+        "poisson",
+        "oiseau/ailé",
+        "insecte",
+        "sans pattes",
+        "créature inconnue"
+      ],
+      "cause_racine": "La morphologie est une étiquette de route choisie avant toute mesure du maillage, et le seul générateur de mouvement appris (HY-Motion/MoMask) ne connaît que le corps humain.",
+      "piste_generale": "Décider le squelette à partir du graphe topologique mesuré (squelette de courbure / axe médian, nombre d'appuis au sol, symétrie) et n'autoriser un générateur de mouvement que si son modèle de corps correspond au graphe mesuré (contrat de compatibilité générateur↔topologie) ; sinon mouvement procédural paramétré par la topologie (CPG de locomotion par nombre de pattes, ondulation axiale pour sans-pattes)."
+    },
+    {
+      "id": "B-02",
+      "gravite": "critique",
+      "titre": "Aucun visage riggé nulle part, et la soudure supprime les petites pièces du visage",
+      "constat": "Aucun riggeur n'écrit de mâchoire, d'yeux, de paupières ni de cibles de morphing d'expression : le riggeur géométrique s'arrête à un os Head, MIA fournit 52 os Mixamo sans visage, Rigify exclut explicitement jaw/eye/lip/brow de l'affectation. Avant MIA/Rigify, mesh_weld supprime tout îlot de moins de max(50 sommets, 0,5 % de la plus grande composante) : yeux, dents, langue, boucles d'oreille disparaissent. La porte ne le voit pas car l'écart à la référence est mesuré du maillage riggé vers la référence seulement.",
+      "preuve": [
+        "application/python-services/universal_gltf_rigger.py:1003",
+        "application/python-services/rigify_autorig.py:532-536",
+        "application/python-services/mesh_weld.py:117-125",
+        "application/python-services/rigify_autorig.py:1706-1718",
+        "application/python-services/universal_gltf_rigger.py:2785-2794"
+      ],
+      "types_touches": [
+        "bipède",
+        "quadrupède",
+        "créature",
+        "tout sujet avec visage"
+      ],
+      "cause_racine": "Le visage n'a jamais été modélisé comme une sous-structure ; la soudure confond 'miette de génération' et 'organe séparé'.",
+      "piste_generale": "Sous-rig facial universel : repères faciaux détectés dans les vues de référence et triangulés en 3D (multi-vues), os jaw/eye_L/eye_R/lid placés sur ces repères, expressions par transfert de déformation d'une base de blendshapes (ARKit 52) ; la soudure ne supprime qu'un îlot qui n'est ni fermé ni en contact d'une surface (critère géométrique), et l'écart à la référence est mesuré dans les deux sens (Hausdorff symétrique)."
+    },
+    {
+      "id": "B-03",
+      "gravite": "critique",
+      "titre": "Poids du riggeur géométrique : distance euclidienne, diffusion négligeable, aucune partie rigide",
+      "constat": "Le poids est 1/(d_segment + 0,032·diag)^3 dans l'espace, pas le long de la surface : deux parties proches mais non connectées (main contre cuisse, jambes serrées, doigts fusionnés, oreille contre crâne, cape contre dos) reçoivent les mêmes os. Les portes smoothstep sont des plans alignés sur les axes du monde (supposent sujet de face, +Z avant, A/T-pose). La diffusion laplacienne est plafonnée à 14 passes : sur 650 000 faces elle lisse sur ~4 arêtes, sans effet sur les articulations. Les familles biped/quadruped n'ont aucune détection de pièce rigide : une armure ou un robot sont skinnés en poids partagés (déchirure connue). Le lissage LBS pur cause aussi la perte de volume aux coudes/genoux (pas de correctifs, pas d'os de torsion).",
+      "preuve": [
+        "application/python-services/universal_gltf_rigger.py:2240-2245",
+        "application/python-services/universal_gltf_rigger.py:2248-2343",
+        "application/python-services/universal_gltf_rigger.py:2350-2355",
+        "application/python-services/universal_gltf_rigger.py:2096-2104"
+      ],
+      "types_touches": [
+        "bipède",
+        "quadrupède",
+        "créature",
+        "mécanique rigide dans un corps (armure, robot)"
+      ],
+      "cause_racine": "Le skinning est calculé dans R^3 au lieu de l'être sur la variété (graphe soudé) et ignore la rigidité locale mesurable.",
+      "piste_generale": "Poids par diffusion de chaleur / distance géodésique sur un proxy soudé et étanche (remaillage), segmentation des pièces rigides par courbure + composantes + test de déformation quasi isométrique (poids 0/1 par pièce), transfert vers le maillage dense par coordonnées barycentriques de la surface la plus proche ; os de torsion avant-bras/cuisse pour la conservation de volume."
+    },
+    {
+      "id": "B-04",
+      "gravite": "critique",
+      "titre": "La porte du rig ne pose jamais le squelette et sa garde gauche/droite est aveugle aux noms Aurora",
+      "constat": "verify_gltf_rig ne contrôle que la pose de repos (écart < 1e-5), la somme des poids et les formats : aucune pose de test, donc aucune déchirure ni étirement détectable. La garde anatomique (saignement controlatéral, monopole du torse) reconnaît le côté par 'left', '.l', '_l' : sur les noms du riggeur (L_UpperArm, R_Thigh…) tous les os sont 'sans côté', la garde ne s'exécute jamais ; R_FrontLeg_Lower est même classé à gauche (sous-chaîne '_l' de '_lower'). Le message livré annonce pourtant 'prêt à être animé dans Blender, Unity, Unreal'.",
+      "preuve": [
+        "application/python-services/universal_gltf_rigger.py:2669-2681",
+        "application/python-services/universal_gltf_rigger.py:2752-2759",
+        "application/python-services/universal_gltf_rigger.py:3124-3128",
+        "reproduction locale de _side_of_bone : L_UpperArm->0, R_Thigh->0, R_FrontLeg_Lower->-1"
+      ],
+      "types_touches": [
+        "tous"
+      ],
+      "cause_racine": "La vérification mesure des invariants de format, pas le comportement mécanique ; le contrat de nommage n'est pas partagé entre producteur et juge.",
+      "piste_generale": "Banque de poses de test générée depuis le graphe du squelette (±60° par articulation, une à la fois) : mesurer étirement d'arêtes, inversion de normales, auto-intersection et ratio de volume sur le maillage déformé ; côté gauche/droite lu sur la position des os par rapport au plan sagittal mesuré, jamais sur le nom."
+    },
+    {
+      "id": "B-05",
+      "gravite": "critique",
+      "titre": "Racine bornée, pieds qui glissent, boucle non fermée — et des métriques qui affichent 0",
+      "constat": "Le retarget MIA borne la translation horizontale de la hanche à 0,22 unité par tanh : une marche ou une course reste sur place (mesuré sur un livrable : amplitude 0,13 × 0,21 m sur 6 s, fin ≠ début de 0,2 m). Seule la hauteur des pieds est recalée, pas leur glissement horizontal. Le solveur squelettique d'aurora_gltf_animator n'avance jamais la racine (composante Z nulle), fait reculer le pied d'appui dans le repère de la hanche (patinage d'une foulée par cycle) et renvoie foot_lock_max_slip_m=0.0 sans jamais le calculer. Aucune porte de production ne mesure glissement, vitesse plausible ou fermeture de boucle (anim_metrics n'est pas appelé).",
+      "preuve": [
+        "application/python-services/mia_mocap_retarget.py:861-874",
+        "application/python-services/mia_mocap_retarget.py:877-885",
+        "application/python-services/aurora_gltf_animator.py:772",
+        "application/python-services/aurora_gltf_animator.py:785-786",
+        "application/python-services/aurora_gltf_animator.py:808-812",
+        "application/python-services/aurora_gltf_animator.py:953-956",
+        "application/python-services/aurora_gltf_animator.py:1075",
+        "application/python-services/anim_metrics.py:513",
+        "ARCHITECTURE_MAITRE.md (§1.45 point 4 : 'IK d'appui plantaire sans patinage')"
+      ],
+      "types_touches": [
+        "bipède",
+        "quadrupède",
+        "créature"
+      ],
+      "cause_racine": "La racine a été bornée pour garder le sujet dans le cadre du viewer ; aucune loi ne relie vitesse de racine, longueur de foulée et phase d'appui.",
+      "piste_generale": "Mouvement de racine déduit de la contrainte d'appui (pied d'appui immobile dans le monde ⇒ vitesse de racine = −vitesse du pied dans le repère racine), deux livrables (in-place pour moteurs avec root motion extrait sur un os racine dédié, et en translation pour le viewer), porte mesurant glissement (vitesse horizontale du pied en appui), pénétration et écart de boucle sur le maillage déformé."
+    },
+    {
+      "id": "B-06",
+      "gravite": "majeure",
+      "titre": "Rig seul dans l'interface : repli qui jette le résultat, multi-personnages en un seul squelette",
+      "constat": "Le repli CLI lit 'output_glb' alors que le riggeur renvoie 'path' : un rig réussi est déclaré 'Rigging non appliqué'. Avec deux personnages ou plus, la voie semantic est sautée et la scène fusionnée part au CLI (un squelette pour plusieurs corps), puis est jetée ; rig_multi_character_glbs n'est relié qu'au CLI du pipeline.",
+      "preuve": [
+        "application/src/views/ModelView.tsx:367",
+        "application/src/views/ModelView.tsx:387-402",
+        "application/python-services/universal_gltf_rigger.py:3069-3142",
+        "application/python-services/aurora_3d_pipeline.py:7614-7625"
+      ],
+      "types_touches": [
+        "tous en rig seul",
+        "scènes multi-personnages"
+      ],
+      "cause_racine": "Contrat de sortie non partagé entre script Python et interface ; deux orchestrations (UI et CLI) divergentes.",
+      "piste_generale": "Un seul point d'entrée de rig pour UI et CLI (le pipeline), schéma de résultat unique validé des deux côtés, et règle 'N corps disjoints ⇒ N squelettes' décidée par les composantes du maillage."
+    },
+    {
+      "id": "B-07",
+      "gravite": "majeure",
+      "titre": "Squelettes non standard et gabarits mis à l'échelle de la hauteur seulement",
+      "constat": "Le riggeur géométrique écrit des noms propres sans clavicule, orteils ni doigts, avec des rotations d'os identité (aucune orientation de bone roll) : non mappable automatiquement vers Mixamo/Unreal. Rigify exporte tous les os ORG/MCH/DEF/contrôles (export_def_bones absent). Les metarigs Rigify (humain, loup) sont posés par un facteur d'échelle uniforme sur la hauteur et des bras tournés de 55° codés : épaules, doigts, genoux d'un corps aux proportions différentes tombent à côté. Quatre conventions de noms et deux d'axes coexistent ; l'orientation MIA est rattrapée en essayant 4 rotations.",
+      "preuve": [
+        "application/python-services/universal_gltf_rigger.py:997-1088",
+        "application/python-services/universal_gltf_rigger.py:2445-2449",
+        "application/python-services/rigify_autorig.py:283",
+        "application/python-services/rigify_autorig.py:365",
+        "application/python-services/rigify_autorig.py:421",
+        "application/python-services/rigify_autorig.py:1422-1428",
+        "application/python-services/universal_gltf_rigger.py:2942-2983"
+      ],
+      "types_touches": [
+        "bipède",
+        "quadrupède",
+        "créature"
+      ],
+      "cause_racine": "Pas de contrat de squelette canonique ; le placement des os vient de gabarits ou de fractions de hauteur, pas de repères mesurés.",
+      "piste_generale": "Contrat de squelette canonique (hiérarchie et noms Mixamo/UE5, axes d'os normalisés) + table de correspondance émise avec chaque rig ; placement des articulations par repères 3D (points-clés corps/mains/visage détectés dans les vues multiples puis triangulés) ; pour les non-humanoïdes, squelette prédit (UniRig) puis étiquetage de chaînes par topologie."
+    },
+    {
+      "id": "B-08",
+      "gravite": "majeure",
+      "titre": "Chaînes secondaires devinées par tranches de hauteur et par mots du prompt, puis jamais simulées sur la voie réelle",
+      "constat": "Hair/Ear/Scarf/Cape/Cloth_Hem sont cherchés dans des bandes fixes (fractions de h, plan coronal au 30e centile en Z, sujet supposé face +Z). Un mot suffit : 'cravate', 'ruban', 't-shirt', 'pull', 'chien', 'renard' créent écharpe, ourlet ou oreilles même sans géométrie (os placés à des fractions du torse). Le quadrupède reçoit toujours une queue (tout corps a des sommets à l'arrière). Ces chaînes n'existent que dans le riggeur géométrique ; la voie humaine animée (MIA) n'en a aucune, et l'oscillateur RK4 n'est atteint que par aurora_gltf_animator, sans appelant UI. Les constantes matière (omega, zeta, traînée, vent 1,8 m/s si 'vent') sont fixées à la main.",
+      "preuve": [
+        "application/python-services/universal_gltf_rigger.py:1186-1349",
+        "application/python-services/universal_gltf_rigger.py:1302",
+        "application/python-services/universal_gltf_rigger.py:1336",
+        "application/python-services/universal_gltf_rigger.py:1250-1256",
+        "application/python-services/universal_gltf_rigger.py:1467-1475",
+        "application/python-services/aurora_gltf_animator.py:696-705",
+        "application/python-services/aurora_gltf_animator.py:941-942"
+      ],
+      "types_touches": [
+        "bipède",
+        "quadrupède",
+        "créature"
+      ],
+      "cause_racine": "Les appendices ne sont pas détectés comme des protubérances de la surface mais supposés à partir d'un patron humain et du lexique.",
+      "piste_generale": "Détection générale d'appendices : squelette de courbe (axe médian / Reeb sur la fonction géodésique depuis le torse) ; toute branche terminale fine et longue non rattachée à un membre porteur devient une chaîne secondaire, sa raideur dérivée de son élancement et de son épaisseur mesurés ; simulation par dynamique de chaîne (Verlet/XPBD avec collisions capsules du corps) cuite sur toutes les voies, y compris MIA."
+    },
+    {
+      "id": "B-09",
+      "gravite": "majeure",
+      "titre": "Capacités déclarées qui n'existent pas dans le code exécuté",
+      "constat": "Les rapports 'engine' annoncent 'UniRig-GeodesicDQS' alors qu'aucun code n'appelle UniRig (installé avec ses poids, jamais câblé) et qu'aucun skinning géodésique ni DQS n'est produit (glTF = LBS ; le juge teste l'algèbre DQS sur des quaternions synthétiques). La doc §1.45/§1.46 déclare 'IK sans patinage' et 'physique secondaire' en production. universal_anatomical_rig_engine (3 528 lignes) et anim_metrics/motion_autocorrect ne sont appelés par aucun point d'entrée.",
+      "preuve": [
+        "application/python-services/semantic_animation.py:1223",
+        "application/routes/vite_bp_routes.py:2679",
+        "application/routes/vite_bp_routes.py:2909",
+        "application/python-services/representative_judge_oracle.py:4592-4653",
+        "application/python-services/universal_anatomical_rig_engine.py:1-40",
+        "~/.local/share/auroraia/external/UniRig/results/"
+      ],
+      "types_touches": [
+        "tous"
+      ],
+      "cause_racine": "Les étiquettes sont écrites par la doc et les sessions, pas dérivées de ce qui a tourné.",
+      "piste_generale": "Le champ 'engine' est construit à partir des étapes réellement exécutées (journal d'audit), jamais d'une chaîne littérale."
+    },
+    {
+      "id": "B-10",
+      "gravite": "majeure",
+      "titre": "Voie distante coupée : aucun remplaçant local pour poser un personnage de scène",
+      "constat": "La mise en pose des personnages de scène (assis, allongé, attente, marche) dépend uniquement de meshy_client.rigger/animer ; sans tâche distante, le personnage reste figé. Le local sait riger (MIA/Rigify) et Rigify a une option --pose sit, mais l'orchestrateur ne les appelle pas.",
+      "preuve": [
+        "application/python-services/scene_orchestrator.py:725-738",
+        "application/python-services/scene_orchestrator.py:759-777",
+        "application/python-services/scene_orchestrator.py:982",
+        "application/python-services/aurora_3d_pipeline.py:5986-5992",
+        "application/python-services/rigify_autorig.py:1675"
+      ],
+      "types_touches": [
+        "bipède en scène (assis sur une chaise, allongé)"
+      ],
+      "cause_racine": "La pose de scène a été conçue autour d'un catalogue d'actions distant.",
+      "piste_generale": "Pose par contraintes géométriques locales : rig local puis IK sur les contacts mesurés dans la scène (bassin sur l'assise, pieds sur le sol, dos contre le dossier) résolue par optimisation (Jacobienne amortie) avec limites articulaires."
+    },
+    {
+      "id": "B-11",
+      "gravite": "majeure",
+      "titre": "Rigify : proxy voxel qui fusionne doigts et accessoires",
+      "constat": "Sur maillage dense, bone heat échoue et le script remaille en voxels de (dimension max)/220 (≈ 8 mm sur 1,8 m), ne garde que la plus grande composante, puis transfère les poids au plus proche : doigts fusionnés, accessoires séparés pondérés par voisinage.",
+      "preuve": [
+        "application/python-services/rigify_autorig.py:622-672"
+      ],
+      "types_touches": [
+        "quadrupède (voie Rigify par défaut)",
+        "bipède si MIA indisponible"
+      ],
+      "cause_racine": "Taille de voxel fixée par la boîte englobante, pas par l'épaisseur locale des membres.",
+      "piste_generale": "Taille de cellule tirée de l'épaisseur locale minimale mesurée (distance à l'axe médian) des membres à préserver ; transfert de poids par projection sur la surface la plus proche le long de la normale, pas par sommet le plus proche."
+    },
+    {
+      "id": "B-12",
+      "gravite": "majeure",
+      "titre": "Les « 5 solveurs » : choisis par mots-clés, prouvés sur primitives",
+      "constat": "Squelettique : sinusoïdes paramétrées par preset + IK planaire 2 segments + oscillateurs RK4 forcés par un signal synthétique ; marche sans translation. Morphing : 4 cibles fixes pondérées (exact pour des vagues de Gerstner, décoratif pour tissu/cheveux). Particules : champ curl analytique (divergence nulle par construction), pas de dynamique. Mécanique : loi de rapport R_i/R_j réelle, mais roues/engrenages identifiés par noms de nœuds ('wheel', 'gear') absents des maillages TRELLIS, et boucle non fermée si le rapport n'est pas entier. Chorégraphie : mode choisi par mots ('coffre', 'arbre', 'drone'). Appelés seulement via /api/3d/animate-multiphysics (aucun appelant UI), MCP et délégation semantic sur mots physiques. Tous les tests portent sur boîtes, capsules, grilles.",
+      "preuve": [
+        "application/python-services/aurora_gltf_animator.py:3256-3374",
+        "application/python-services/aurora_gltf_animator.py:3304",
+        "application/python-services/aurora_gltf_animator.py:2582-2587",
+        "application/python-services/aurora_gltf_animator.py:2980-2982",
+        "application/python-services/aurora_gltf_animator.py:3377-3391",
+        "tests_agi/test_aurora_gltf_animator.py:76-160"
+      ],
+      "types_touches": [
+        "mécanique",
+        "fluide",
+        "tissu",
+        "bipède"
+      ],
+      "cause_racine": "Le routage est lexical et les pièces mobiles ne sont pas découvertes géométriquement.",
+      "piste_generale": "Découverte des pièces mobiles par segmentation géométrique (composantes, symétrie de révolution → roue/engrenage avec rayon et axe mesurés, charnière par arête de contact) ; durée de boucle = PPCM des périodes ; solveur choisi par les propriétés mesurées de chaque pièce."
+    },
+    {
+      "id": "B-13",
+      "gravite": "mineure",
+      "titre": "Repli d'animation après échec Rigify mort (str au lieu de Path)",
+      "constat": "ensure_valid_gltf_animation commence par glb_path.read_bytes() mais reçoit un str : l'AttributeError est avalée ou transformée en 'animation validation failed: AttributeError', masquant la vraie cause.",
+      "preuve": [
+        "application/python-services/aurora_3d_pipeline.py:1956-1958",
+        "application/python-services/aurora_3d_pipeline.py:1985",
+        "application/python-services/aurora_3d_pipeline.py:2010",
+        "application/python-services/mechatronic_cad_architect.py:1486"
+      ],
+      "types_touches": [
+        "tous en voie Rigify"
+      ],
+      "cause_racine": "Contrat de type non vérifié, exceptions larges.",
+      "piste_generale": "Ne pas réintroduire ce repli (balancement de nœud entier, décoratif) ; laisser l'échec explicite remonter."
+    },
+    {
+      "id": "B-14",
+      "gravite": "mineure",
+      "titre": "Seuils absolus dépendants de l'unité du maillage",
+      "constat": "Soudure 0,0008 unité, racine bornée à 0,22 unité, accessoire 'tête' si z_mean > 0,50, voxel minimal 0,003 : corrects pour un sujet d'environ 1 unité, faux pour un insecte ou un bâtiment.",
+      "preuve": [
+        "application/python-services/mesh_weld.py:142",
+        "application/python-services/mia_mocap_retarget.py:866",
+        "application/python-services/mia_mocap_retarget.py:341",
+        "application/python-services/rigify_autorig.py:638"
+      ],
+      "types_touches": [
+        "tous"
+      ],
+      "cause_racine": "Seuils réglés sur un cas mesuré, non normalisés.",
+      "piste_generale": "Tout seuil exprimé en fraction de la longueur d'arête médiane ou de la diagonale mesurée."
+    }
+  ],
+  "hardcoding": [
+    {
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "ligne": 125,
+      "extrait": "dans(?:er|e|ent|ant)|macarena|floss(?:er|e|ing)?|",
+      "nature": "noms de danses précises dans le détecteur de mouvement"
+    },
+    {
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "ligne": 617,
+      "extrait": "\\b(arbre|arbres|tree|trees|plante|plantes|plant|plants|palmier|palm|",
+      "nature": "liste d'objets nommés qui force la famille botanique (ligne 1951 : le mot seul suffit, la géométrie est ignorée)"
+    },
+    {
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "ligne": 625,
+      "extrait": "\\b(coffre|chest|bo[îi]te|box|v[ée]hicule|vehicle|voiture|car|camion|truck|",
+      "nature": "liste d'objets nommés pour la famille multi-pièces"
+    },
+    {
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "ligne": 633,
+      "extrait": "\\b([ée]p[ée]e|sword|sabre|katana|dague|dagger|arc\\b|bow\\b|b[âa]ton|staff|wand|",
+      "nature": "liste d'objets nommés pour la famille axiale"
+    },
+    {
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "ligne": 796,
+      "extrait": "oreilles?|ears?|bunny|lapin|renard|fox|chien|dog|hound|elfe|elf|loup|wolf",
+      "nature": "espèces nommées qui imposent des os d'oreilles (lignes 1250-1256)"
+    },
+    {
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "ligne": 1302,
+      "extrait": "if len(scarf_pts) >= 8 or has_scarf_prompt:",
+      "nature": "os d'écharpe créés sur un mot ('tie', 'ruban'), placés à des fractions du torse sans géométrie"
+    },
+    {
+      "fichier": "application/python-services/universal_gltf_rigger.py",
+      "ligne": 1336,
+      "extrait": "if flared_garment or has_cloth_hem_prompt:",
+      "nature": "os d'ourlet créés sur un mot ('t-shirt', 'pull', 'veste')"
+    },
+    {
+      "fichier": "application/python-services/aurora_3d_pipeline.py",
+      "ligne": 1889,
+      "extrait": "\\b(homme|femme|personnage|guerrier|guerriere|guerri\\u00e8re|humain|",
+      "nature": "liste de noms (samourai, ninja, chevalier, boxeur…) qui choisit le metarig humain"
+    },
+    {
+      "fichier": "application/python-services/aurora_3d_pipeline.py",
+      "ligne": 1340,
+      "extrait": "il|elle|quelqu'un|person|man|woman|warrior|",
+      "nature": "pronoms 'il/elle' qui classent le sujet 'vivant' et déclenchent HY-Motion humain"
+    },
+    {
+      "fichier": "application/python-services/semantic_animation.py",
+      "ligne": 1077,
+      "extrait": "re.search(r'\\b(homme|femme|personnage|guerrier|guerriere|guerrière|humain|soldat|danseur",
+      "nature": "même liste de noms dupliquée pour forcer humanoid"
+    },
+    {
+      "fichier": "application/python-services/semantic_animation.py",
+      "ligne": 1196,
+      "extrait": "subject_kind='humanoid',",
+      "nature": "morphologie forcée"
+    },
+    {
+      "fichier": "application/routes/vite_bp_routes.py",
+      "ligne": 2671,
+      "extrait": "subject_kind=\"humanoid\",",
+      "nature": "morphologie forcée pour tout mouvement personnalisé"
+    },
+    {
+      "fichier": "application/routes/vite_bp_routes.py",
+      "ligne": 2901,
+      "extrait": "subject_kind=\"humanoid\",",
+      "nature": "morphologie forcée pour toute catégorie creature_organic"
+    },
+    {
+      "fichier": "application/src/views/ModelView.tsx",
+      "ligne": 7126,
+      "extrait": "intent.subjectKind === 'creature' ? 'quadruped' : 'none'",
+      "nature": "toute créature (poisson, oiseau, serpent) devient quadrupède"
+    },
+    {
+      "fichier": "application/python-services/aurora_gltf_animator.py",
+      "ligne": 3324,
+      "extrait": "elif re.search(r\"\\b(dans\\w*|danc\\w*|macarena|floss|wave\\s+(?:arm|hand)",
+      "nature": "danses nommées dans le choix de preset"
+    },
+    {
+      "fichier": "application/python-services/aurora_gltf_animator.py",
+      "ligne": 3304,
+      "extrait": "has_mech_nodes = any(k in node_names for k in (\"wheel\", \"roue\", \"gear\", \"engrenage\"",
+      "nature": "pièces mécaniques identifiées par le nom du nœud"
+    },
+    {
+      "fichier": "application/python-services/aurora_gltf_animator.py",
+      "ligne": 2981,
+      "extrait": "(\"vague\", \"wave\", \"mer\", \"ocean\", \"drone\", \"coffre\", \"chest\", \"arbre\", \"tree\")",
+      "nature": "mode de chorégraphie choisi par noms d'objets"
+    },
+    {
+      "fichier": "application/python-services/aurora_gltf_animator.py",
+      "ligne": 942,
+      "extrait": "wind_v = 1.8",
+      "nature": "vitesse de vent fixe dès que le mot 'vent' apparaît"
+    },
+    {
+      "fichier": "application/python-services/rigify_autorig.py",
+      "ligne": 421,
+      "extrait": "rot = mathutils.Matrix.Rotation(math.radians(55.0) * sgn, 4, \"Y\")",
+      "nature": "angle de bras fixe supposé pour tout humain (A-pose)"
+    },
+    {
+      "fichier": "application/python-services/mia_mocap_retarget.py",
+      "ligne": 866,
+      "extrait": "max_xy = 0.22",
+      "nature": "borne absolue de translation de racine (court sur place)"
+    },
+    {
+      "fichier": "application/python-services/mia_mocap_retarget.py",
+      "ligne": 341,
+      "extrait": "elif z_mean > 0.50 and \"mixamorig:Head\" in obj.vertex_groups:",
+      "nature": "hauteur absolue supposée pour rattacher un accessoire à la tête"
+    },
+    {
+      "fichier": "application/python-services/aurora_3d_pipeline.py",
+      "ligne": 1176,
+      "extrait": "_water_nouns = (\"eau\", \" water\", \"cascade\", \"fontaine\", \"bassin\", \"riviere\",",
+      "nature": "liste de noms qui détourne tout le mouvement vers l'animateur d'eau"
+    }
+  ],
+  "questions_ouvertes": [
+    "HY-Motion : la mémoire du projet le note interdit en UE par sa licence et pourtant gardé par décision du propriétaire ; il est le générateur par défaut de la voie humaine (AURORA_HYMOTION=1). Faut-il le remplacer par MoMask/MotionStreamer (installés) pour une distribution ?",
+    "UniRig a été essayé en juillet (results/ironman_*, natsu_*) puis abandonné (mémoire : 'le mesh se déchire à cause du RIG (UniRig)'). Le déchirement venait-il d'UniRig ou de la soupe non soudée (corrigée depuis par mesh_weld) ? Un nouvel essai sur maillage soudé n'a pas été fait.",
+    "Licence des poids MIA (le code est MIT) et du jeu Mixamo bones.fbx pour une livraison à des tiers : non vérifiée.",
+    "Aucun GLB riggé récent n'existe sous application/output/3d sur ce poste (seuls des fichiers pytest et une comparaison sous ~/Bureau) : l'état réel des livrables actuels n'a pas pu être inspecté.",
+    "Les GLB de la voie MIA contiennent parfois un second clip 'MIA_TPose' (STEP, 0,083 s) : quel clip les viewers/moteurs jouent-ils en premier ? Vu dans requested_RIGGED.glb, absent du mouvement_couleurs.glb inspecté.",
+    "Le plan articulaire LLM (semantic_animation.infer_plan) pour quadrupèdes : quel taux de compilation réussie sur des sujets réels ? Les tests (tests_agi/test_semantic_animation.py) injectent un planner simulé."
+  ],
+  "recommandation_architecture": "Un seul contrat de squelette canonique (hiérarchie et noms Mixamo/UE5, axes d'os normalisés, sous-rig facial jaw/eyes/lids + 52 blendshapes ARKit, 15 os par main) émis par UN seul riggeur pour UI et CLI : (1) proxy soudé et remaillé à pas tiré de l'épaisseur locale ; (2) articulations, doigts et repères faciaux détectés en 2D sur les 6 vues MV-Adapter et triangulés en 3D ; (3) skinning appris (MIA pour humanoïdes, UniRig pour le reste) ou géodésique sur le proxy, transféré au maillage dense par projection de surface, pièces rigides en 0/1 ; (4) expressions par transfert de déformation ; (5) porte qui POSE le squelette (banque de poses) et mesure étirement, volume, glissement de pied et boucle sur le maillage déformé."
+}

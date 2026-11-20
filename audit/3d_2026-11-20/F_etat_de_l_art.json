@@ -1,0 +1,413 @@
+{
+  "date": "2026-11-20",
+  "etages": [
+    {
+      "etage": "1a. Image(s) -> geometrie 3D haute fidelite (base + raffineurs)",
+      "candidats": [
+        {
+          "nom": "Pixal3D (variante TRELLIS.2 + inference multi-vues)",
+          "depot": "https://huggingface.co/TencentARC/Pixal3D ; code GitHub TencentARC (branche main = TRELLIS.2, branche paper = Direct3D-S2)",
+          "sortie": "2026-05",
+          "taille_go": null,
+          "vram_go": "Non publiee. Resolution par defaut 1536 (mode standard), 1024 en mode low-VRAM (chargement a la demande des modeles). Base TRELLIS.2 : amont recommande >= 24 Go.",
+          "licence": "MIT (composants tiers sous leurs licences, voir NOTICE)",
+          "preuve_qualite": "SIGGRAPH 2026, arXiv 2605.10922 ; 414 likes HF, 30+ Spaces ; la branche main est annoncee meilleure que le papier. Aucun banc chiffre publie contre TRELLIS.2/Hunyuan3D sur la fiche. Le papier SUPRA-TEX l'utilise comme base de reference (Pixal3D*, variante TRELLIS.2).",
+          "risque_integration": "Environnement TRELLIS.2 deja present (reutilisable) + natten==0.21.0 + utils3d 0.0.2 ; flash_attn optionnel (ATTN_BACKEND=sdpa). Tailles de poids non publiees.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://huggingface.co/TencentARC/Pixal3D", "https://app.cinevva.com/guides/ai-3d-model-generation-timeline-2026", "https://arxiv.org/abs/2610.22352"]
+        },
+        {
+          "nom": "UltraShape 1.0 (raffineur de geometrie sur maillage grossier Hunyuan3D-2.1)",
+          "depot": "https://github.com/PKU-YuanGroup/UltraShape-1.0 ; poids https://huggingface.co/infinith/UltraShape",
+          "sortie": "2025-12",
+          "taille_go": null,
+          "vram_go": "Non publiee. Options basse VRAM documentees : --low_vram, num_latents=8192, chunk_size=2048 ; 50 pas DiT par defaut, 12 possible.",
+          "licence": "Apache-2.0 (fiche HF infinith/UltraShape) ; fichier LICENSE/Notice du depot non lu en detail",
+          "preuve_qualite": "arXiv 2512.21185 ; l'etat reel : code d'inference publie 2025-12-26, code d'entrainement 2025-12-31, poids publics, base_model Hunyuan3D-2.1 ; 123 likes. Le README ne donne aucun chiffre (juste 'competitif'). Aucun retour independant verifie.",
+          "risque_integration": "Entree = image de reference + maillage grossier (.glb/.obj) a produire d'abord avec Hunyuan3D-2.1 (deja installe). Exige PyTorch 2.5.1 / CUDA 12.1 recommandes, Python 3.10, cubvh a compiler depuis GitHub ; pytorch3d et torch_cluster seulement pour l'entrainement. Conflit probable avec PyTorch 2.11 : prevoir un venv dedie.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://github.com/PKU-YuanGroup/UltraShape-1.0", "https://huggingface.co/infinith/UltraShape", "https://arxiv.org/abs/2512.21185"]
+        },
+        {
+          "nom": "Hi3D v1.0 (raffineur 512/1024/1536^3, base Sparc3D)",
+          "depot": "https://huggingface.co/hi3d-official/Hi3Dv1.0",
+          "sortie": "2026-10",
+          "taille_go": null,
+          "vram_go": "Aucun minimum etabli : le niveau 1536^3 n'a ete valide que sur un H20 de 96 Go ; 'faisabilite sur cartes plus petites non etablie' ; offload CPU sequentiel disponible sans garantie.",
+          "licence": "Hi3D Open License Agreement 1.0 (licence maison ; usage commercial au-dela de 200 000 utilisateurs actifs/mois ou 1 M USD/mois = nouvelle licence + mention 'Powered by Hi3D 1.0'). Usage perso non commercial sans obstacle apparent.",
+          "preuve_qualite": "Fiche HF (23 oct. 2026), 175 likes ; seulement des comparaisons visuelles qualitatives contre neuf methodes, aucune metrique, banc non fourni.",
+          "risque_integration": "Eleve : Linux, Python 3.10, PyTorch 2.5.0+cu124, CUDA toolkit 12.0-12.5, flash-attn==2.7.4.post1 obligatoire (pas de repli), spconv-cu120, GPU compute >= 8.0 (Blackwell non valide), geometrie seule sans texture, entree une seule image.",
+          "tient_sur_16go": "non",
+          "sources": ["https://huggingface.co/hi3d-official/Hi3Dv1.0", "https://app.cinevva.com/guides/ai-3d-model-generation-timeline-2026"]
+        }
+      ],
+      "meilleur_choix": "Pixal3D (multi-vues, mode 1024) comme generateur de base a comparer a TRELLIS.2 deja installe, puis UltraShape 1.0 en raffineur sur la sortie Hunyuan3D-2.1 pour doigts et micro-details. Hi3D : a ne pas integrer avant un test reel sous 16 Go.",
+      "pourquoi": "Seuls Pixal3D et UltraShape ont a la fois poids publics, licence permissive, option basse VRAM documentee et ancrage sur des modeles deja presents (TRELLIS.2, Hunyuan3D-2.1). Aucune des trois fiches ne fournit de VRAM mesuree : tout reste a mesurer sur la RTX 5070 Ti. Je n'ai trouve aucune source verifiee d'un generateur ouvert 2026 qui depasse nettement TRELLIS.2 ; le comparatif independant a jour manque (voir incertitudes)."
+    },
+    {
+      "etage": "1b. Generation / decoupe par PARTIES et completion des faces non vues",
+      "candidats": [
+        {
+          "nom": "Hunyuan3D-Part (P3-SAM segmentation native + X-Part generation de parties completes)",
+          "depot": "https://huggingface.co/tencent/Hunyuan3D-Part ; https://github.com/Tencent-Hunyuan/Hunyuan3D-Part",
+          "sortie": "2025-09",
+          "taille_go": null,
+          "vram_go": "Non publiee",
+          "licence": "Non lisible sur les pages consultees (fiche HF sans balise de licence ; base_model Hunyuan3D-2.1 => probablement Tencent Hunyuan Community License, geographiquement restrictive - A VERIFIER dans le fichier LICENSE avant usage). Usage perso : a verifier pour l'UE.",
+          "preuve_qualite": "558 likes, 36 k telechargements HF ; arXiv 2509.06784 (P3-SAM) et 2509.08643 (X-Part). Le depot publie une 'version light' de X-Part ; la version complete est reservee a Hunyuan3D-Studio (service).",
+          "risque_integration": "Meme famille que Hunyuan3D-2.1 deja installe ; dependances non listees sur la page.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://huggingface.co/tencent/Hunyuan3D-Part", "https://github.com/Tencent-Hunyuan/Hunyuan3D-Part"]
+        },
+        {
+          "nom": "PartCrafter (image unique -> maillage multi-parties)",
+          "depot": "https://huggingface.co/wgsxm/PartCrafter",
+          "sortie": "2025-06",
+          "taille_go": 2.9,
+          "vram_go": "Non publiee (1,44 Md de parametres : ~2,9 Go en bf16, estimation de ma part)",
+          "licence": "MIT",
+          "preuve_qualite": "arXiv 2506.05573, 35 likes, 6,9 k telechargements ; pipeline diffusers. Pas de banc independant verifie. Ancien (2025) : genere les parties directement, qualite de surface inferieure aux generateurs entiers a haute resolution (jugement a verifier).",
+          "risque_integration": "Faible (pipeline diffusers).",
+          "tient_sur_16go": "oui",
+          "sources": ["https://huggingface.co/wgsxm/PartCrafter"]
+        },
+        {
+          "nom": "SAM 3D Objects (reconstruction d'un objet occlus/coupe depuis une image) + SAM3D-Part (extraction interactive de parties, SIGGRAPH Asia 2026)",
+          "depot": "https://huggingface.co/facebook/sam-3d-objects ; https://github.com/Jiahao620/sam3d-part",
+          "sortie": "2025-11 (SAM 3D Objects) ; 2026 (SAM3D-Part, date exacte non lue)",
+          "taille_go": null,
+          "vram_go": "Non publiee (une conversion MLX communautaire fait 13,7 Go en FP16 et 4,6 Go en 8 bits : taille de fichier, pas VRAM)",
+          "licence": "SAM License (Meta, custom ; poids soumis a acces restreint 'gated' sur HF) ; SAM3D-Part herite de cette licence",
+          "preuve_qualite": "arXiv 2511.16624 ; 59 k telechargements, 681 likes ; concu pour les objets partiellement occlus (utile pour une photo coupee), sortie maillage et gaussiennes.",
+          "risque_integration": "Acces gated, licence custom, autres dependances non verifiees.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://huggingface.co/facebook/sam-3d-objects", "https://github.com/Jiahao620/sam3d-part", "https://app.cinevva.com/guides/ai-3d-model-generation-timeline-2026"]
+        }
+      ],
+      "meilleur_choix": "Hunyuan3D-Part (P3-SAM pour decouper un maillage deja genere ; X-Part pour completer) en premiere intention, PartCrafter (MIT) quand on veut des parties des la generation ; SAM 3D Objects pour les cadrages coupes.",
+      "pourquoi": "La decoupe a posteriori d'un maillage de haute qualite (P3-SAM) preserve la fidelite du generateur principal, alors que PartCrafter 2025 est un generateur plus ancien. Aucun generateur de parties 2026 a poids ouverts verifie : CubePart, MegaParts (arXiv 2608.14783) et FullPart n'ont pas de depot confirme."
+    },
+    {
+      "etage": "2. Synthese de vues multiples coherentes (identite : dos et profils)",
+      "candidats": [
+        {
+          "nom": "Qwen-Image-Edit-2511 + Multiple-Angles LoRA (fal)",
+          "depot": "https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA (base https://huggingface.co/Qwen/Qwen-Image-Edit-2511)",
+          "sortie": "2026-01 (LoRA, MAJ du 7 jan. 2026) ; base 2025-12",
+          "taille_go": 41,
+          "vram_go": "Base de 20,4 Md de parametres : ~41 Go en bf16 (estimation de ma part) => quantification fp8/GGUF et offload obligatoires sur 16 Go ; aucune VRAM officielle. Un guide communautaire annonce 8 Go (non verifie, douteux).",
+          "licence": "Apache-2.0 (LoRA et base)",
+          "preuve_qualite": "683 k telechargements, 1 633 likes ; entraine sur 3 000+ rendus Gaussian Splatting ; 8 azimuts (pas de 45 deg, dos a 180 deg inclus) x 4 elevations (-30 a 60) x 3 distances. Un retour d'utilisateur (note japonaise, source secondaire) rapporte un taux de reussite tres bas avec images de reference supplementaires. Aucune mesure de preservation d'identite sur une personne reelle trouvee.",
+          "risque_integration": "Prompts au format <sks> strict ; qualite dependante de l'entree ; invention du dos = hallucination plausible, pas reconstruction : garde-fou d'identite (comparaison d'embeddings sur la face visible et vues profils) a prevoir.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA", "https://huggingface.co/Qwen/Qwen-Image-Edit-2511", "https://dev.to/gary_yan_86eb77d35e0070f5/qwen-image-edit-2511-multiple-angles-lora-complete-guide-to-multi-angle-ai-image-generation-1g5f"]
+        },
+        {
+          "nom": "Pixal3D - inference multi-vues (mise a jour sept. 2026)",
+          "depot": "https://huggingface.co/TencentARC/Pixal3D",
+          "sortie": "2026-09",
+          "taille_go": null,
+          "vram_go": "Non publiee ; voir etage 1a",
+          "licence": "MIT",
+          "preuve_qualite": "Existe un Space 'pixal3d-multiview-glb' ; entrainement avec 2 vues alignees ; la fiche ne decrit pas l'entree multi-vues, seule la source cinevva la date a 2026-09. A tester.",
+          "risque_integration": "Voir etage 1a.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://huggingface.co/TencentARC/Pixal3D", "https://app.cinevva.com/guides/ai-3d-model-generation-timeline-2026"]
+        },
+        {
+          "nom": "SpinMeRound (tetes, identite) - a surveiller",
+          "depot": "arXiv 2504.10716 (depot/poids non confirmes)",
+          "sortie": "2025-04",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue",
+          "preuve_qualite": "ICCV 2025 ; vues de la tete y compris l'arriere, ~7 k identites ; visages seulement, pas de corps entier.",
+          "risque_integration": "Poids non verifies.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://arxiv.org/pdf/2504.10716"]
+        }
+      ],
+      "meilleur_choix": "Qwen-Image-Edit-2511 + LoRA Multiple-Angles (en fp8/GGUF), comparee sur vos portraits a FLUX.2-dev multi-references et MV-Adapter deja presents.",
+      "pourquoi": "C'est le seul module ouvert, a licence Apache et tres adopte, qui couvre le dos a 180 deg. Mais je n'ai trouve AUCUN modele ouvert 2026 dont la preservation de l'identite d'une vraie personne (dos, profils) soit mesuree. Le dos reste invente : a presenter comme tel."
+    },
+    {
+      "etage": "3. Texturation PBR 360 deg 4K-8K sur maillage existant",
+      "candidats": [
+        {
+          "nom": "SUPRA-TEX",
+          "depot": "https://github.com/Supra-3D/supra-tex ; poids https://huggingface.co/supra3d/supra-tex",
+          "sortie": "2026-10",
+          "taille_go": null,
+          "vram_go": "Non publiee",
+          "licence": "NON SPECIFIEE (fiche HF vide, sans metadonnees ; page projet muette) : a verifier avant tout usage",
+          "preuve_qualite": "arXiv 2610.22352 (15 oct. 2026). Resultats auto-declares : preference humaine contre Hunyuan3D 3.1 84,8 %, Rodin 2.5 75,5 %, Tripo H3.1 67,8 %, Meshy 7.1 57,6 %, Hi3D 3.0 51,1 % ; LPIPS 0,042 contre 0,050 pour Pixal3D* sur DTC-Tex ; albedo + rugosite + metal estimes depuis l'image de reference. La fiche HF avertit que les resultats de la version actuelle 'peuvent etre incoherents'.",
+          "risque_integration": "Eleve : fiche sans README, resolution non indiquee, dependances inconnues, 15 likes.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://supra-3d.github.io/supratex", "https://arxiv.org/abs/2610.22352", "https://huggingface.co/supra3d/supra-tex"]
+        },
+        {
+          "nom": "UltraTex (Meshy AI) - NON publie",
+          "depot": "https://ultratex.vercel.app/ (page projet ; aucun depot ni poids confirme)",
+          "sortie": "2026-11",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue",
+          "preuve_qualite": "arXiv 2611.24941 (19 nov. 2026) : albedo 6 vues puis metal/rugosite, sortie 4K UV (vues 768, inference 1536, projetees sur UV 4K) ; etude utilisateur de 31 modeleurs : 4,31 contre 3,20 pour Seed3D 2.0 ; compare Hunyuan3D-2.1, LumiTex, TRELLIS.2 (open) et Hyper3D 2.0, Hunyuan3D 3.1, Tripo 3.1 (4K), Meshy 6, Seed3D 2.0 (ferme).",
+          "risque_integration": "Aucun poids : inutilisable aujourd'hui.",
+          "tient_sur_16go": "non",
+          "sources": ["https://huggingface.co/papers/2611.24941"]
+        },
+        {
+          "nom": "LumiTex (ICLR 2026) - code non divulgue",
+          "depot": "aucun",
+          "sortie": "2026",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue",
+          "preuve_qualite": "Sorties GLB avec albedo/metal/rugosite UV ; source secondaire (papernotes) : code non divulgue.",
+          "risque_integration": "Inutilisable.",
+          "tient_sur_16go": "non",
+          "sources": ["https://en.papernotes.org/ICLR2026/3d_generation/lumitex_towards_high-fidelity_pbr_texture_generation_with_illumination_context/"]
+        }
+      ],
+      "meilleur_choix": "Garder Hunyuan3D-2.1 paint (installe) comme base ; tester SUPRA-TEX en parallele ; obtenir 4K/8K par projection multi-vues + super-resolution (RealESRGAN installe) en espace UV.",
+      "pourquoi": "SUPRA-TEX est le seul modele de texturation PBR 2026 a depot + poids ouverts que j'ai verifie, mais sans licence ni README ; UltraTex (le plus convaincant sur le papier, 4K) n'a pas de poids. Les materiaux par zone ne sont fournis par aucun modele ouvert verifie : ils viendront de la decoupe en parties (etage 1b) + une attribution de matiere par VLM."
+    },
+    {
+      "etage": "4. Auto-rig toutes morphologies (doigts), rig facial, conversion squelette standard, gabarits parametriques",
+      "candidats": [
+        {
+          "nom": "SkinTokens / TokenRig (squelette + skinning en une seule sequence)",
+          "depot": "https://huggingface.co/VAST-AI/SkinTokens ; https://github.com/VAST-AI-Research/SkinTokens",
+          "sortie": "2026-02 (arXiv 2602.04805, TOG 2026 ; fiche HF MAJ 2026-04-20)",
+          "taille_go": null,
+          "vram_go": ">= 14 Go annonces pour l'inference (README)",
+          "licence": "MIT",
+          "preuve_qualite": "Meme equipe (VAST/Tripo) que UniRig deja installe ; revendique des cartes d'influence propres 'surtout sur les doigts' et des entrees allant d'anime a quadrupedes et creatures fantastiques (affirmations qualitatives, pas de chiffre lu) ; 50 likes ; Space officiel. Le README ne precise pas si les doigts sont produits ni la convention (Mixamo ?) du squelette.",
+          "risque_integration": "Python >= 3.11, torch 2.7.0 cu128 (compatible Blackwell), flash-attn a compiler (--no-build-isolation) ; sortie GLB a re-cibler vers Mixamo/Unity/UE ; 14 Go laissent peu de marge sur 16 Go.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://github.com/VAST-AI-Research/SkinTokens", "https://huggingface.co/VAST-AI/SkinTokens", "https://zjp-shadow.github.io/works/SkinTokens"]
+        },
+        {
+          "nom": "MHR - Momentum Human Rig (gabarit parametrique corps + mains + visage) avec SAM 3D Body",
+          "depot": "https://github.com/facebookresearch/MHR ; https://github.com/facebookresearch/sam-3d-body",
+          "sortie": "2025-11",
+          "taille_go": null,
+          "vram_go": "non publiee",
+          "licence": "MHR : Apache-2.0 ; SAM 3D Body (poids + code) : SAM License, acces sur demande",
+          "preuve_qualite": "arXiv 2511.15586 ; 72 parametres d'expression (blendshapes semantiques sculptes), 204 parametres de pose, 7 niveaux de detail (LOD 0-6), rig FBX fourni. Nombre exact d'articulations et de doigts non lu.",
+          "risque_integration": "pymomentum >= 0.1.90, Python 3.11+ ; le TorchScript ne supporte que LOD 1 ; sert a ajuster un gabarit humain (pas de creatures) ; export GLB/Blender non documente.",
+          "tient_sur_16go": "oui",
+          "sources": ["https://github.com/facebookresearch/MHR", "https://github.com/facebookresearch/sam-3d-body"]
+        },
+        {
+          "nom": "Puppeteer (squelette + skinning + animation guidee par video)",
+          "depot": "https://huggingface.co/Seed3D/Puppeteer ; https://github.com/Seed3D/Puppeteer",
+          "sortie": "2025-09",
+          "taille_go": null,
+          "vram_go": "non publiee",
+          "licence": "Apache-2.0 (fiche HF)",
+          "preuve_qualite": "NeurIPS 2025 Spotlight ; jeu Articulation-XL2.0 de 59,4 k modeles rigges ; export FBX ; les doigts ne sont pas mentionnes.",
+          "risque_integration": "Eleve : PyTorch 2.1.1 / CUDA 11.8, flash-attn 2.6.3, pytorch3d wheel py310/cu118 : stack incompatible avec PyTorch 2.11/Blackwell sans venv dedie.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://raw.githubusercontent.com/Seed3D/Puppeteer/main/README.md", "https://huggingface.co/Seed3D/Puppeteer"]
+        }
+      ],
+      "meilleur_choix": "SkinTokens pour creatures et personnages quelconques (a la place de, ou en comparaison avec, UniRig) ; MHR pour les humains (doigts + 72 blendshapes visage) ; conversion Mixamo/Unity/UE par re-ciblage Blender.",
+      "pourquoi": "Aucun modele ouvert verifie ne sort un rig facial ARKit-52 : la voie documentee est classique (transfert de deformation depuis une tete de gabarit portant les 52 formes, p. ex. ICT-FaceKit signale sous licence MIT par une source secondaire) ou MHR. Le doute central : les doigts de SkinTokens et leur fiabilite sur doigts fusionnes restent non mesures. A titre de comparaison, Meshy offre les doigts (option) mais aucun visage."
+    },
+    {
+      "etage": "5. Retopologie quads, LOD, UV propres",
+      "candidats": [
+        {
+          "nom": "QuadGPT (autoregressif, quads natifs) - poids non trouves",
+          "depot": "https://hitcslj.github.io/QuadGPT (page projet ; aucun depot/poids confirme ; le papier annonce une API)",
+          "sortie": "2025-09 (arXiv 2509.21420, ICLR 2026)",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue (papier CC BY 4.0)",
+          "preuve_qualite": "ICLR 2026 ; compare a BPT et DeepMesh ; qualite quad 'prete production' selon les auteurs.",
+          "risque_integration": "Inutilisable sans poids.",
+          "tient_sur_16go": "non",
+          "sources": ["https://arxiv.org/abs/2509.21420", "https://hitcslj.github.io/QuadGPT"]
+        },
+        {
+          "nom": "AutoRemesher (outil open source classique de retopologie quad)",
+          "depot": "https://www.arttechpost.com/blog/autoremesher-a-free-open-source-auto-retopology-tool (article ; depot et licence non verifies)",
+          "sortie": "inconnue",
+          "taille_go": null,
+          "vram_go": "CPU",
+          "licence": "non verifiee",
+          "preuve_qualite": "Cite par la recherche comme outil libre de reference pour des quads optimises ; aucun banc vu.",
+          "risque_integration": "Faible (outil natif) ; QuadriFlow, Instant Meshes et QuadWild n'ont PAS ete re-verifies en ligne dans cette mission.",
+          "tient_sur_16go": "oui",
+          "sources": ["https://www.arttechpost.com/blog/autoremesher-a-free-open-source-auto-retopology-tool"]
+        },
+        {
+          "nom": "Autres modeles appris 2026 (Q-MAGIC, QuadLink, MeshOctave, MeshRepair) - papiers uniquement",
+          "depot": "arXiv 2610.19777 ; 2605.16813 ; 2609.38985 ; 2610.14113 (aucun depot/poids verifie)",
+          "sortie": "2026-05 a 2026-10",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue",
+          "preuve_qualite": "Papiers de generation autoregressive de maillages quad ; ni code ni poids confirmes.",
+          "risque_integration": "Inutilisables.",
+          "tient_sur_16go": "non",
+          "sources": ["https://arxiv.org/pdf/2610.19777", "https://arxiv.org/pdf/2605.16813"]
+        }
+      ],
+      "meilleur_choix": "Chaine classique : QuadriFlow / Instant Meshes / QuadWild dans Blender 5.1 (a revalider sur vos maillages), puis decimation par paliers pour les LOD et depliage UV automatique.",
+      "pourquoi": "Je n'ai trouve aucun modele appris de retopologie quad dont les poids soient publics et utilisables aujourd'hui. Les services fermes ont ce marche : Meshy (topology=quad), Tripo P2.0 (quads natifs), Rodin (quad configurable)."
+    },
+    {
+      "etage": "6. Texte/video -> mouvement (humanoides et non-humanoides), animation 4D, physique secondaire",
+      "candidats": [
+        {
+          "nom": "Puppeteer - animation d'un maillage riggue guidee par video",
+          "depot": "https://huggingface.co/Seed3D/Puppeteer",
+          "sortie": "2025-09",
+          "taille_go": null,
+          "vram_go": "non publiee",
+          "licence": "Apache-2.0",
+          "preuve_qualite": "NeurIPS 2025 Spotlight ; optimisation differentiable video -> animation, sortie rendus multi-vues + FBX ; qualite non mesuree independamment.",
+          "risque_integration": "Stack torch 2.1.1/cu118 : venv dedie.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://raw.githubusercontent.com/Seed3D/Puppeteer/main/README.md"]
+        },
+        {
+          "nom": "QuadFM (jeu et generateur texte -> mouvement de quadrupedes) - poids non confirmes",
+          "depot": "arXiv 2603.24021",
+          "sortie": "2026-03",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue",
+          "preuve_qualite": "11 784 sequences de mouvement de quadrupedes annotees ; couple generateur + controleur selon le papier ; poids non verifies.",
+          "risque_integration": "Poids non verifies.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://arxiv.org/pdf/2603.24021v1"]
+        }
+      ],
+      "meilleur_choix": "Humanoides : garder HY-Motion 1.0 / MoMask / MotionStreamer deja installes. Non-humanoides : aucune solution ouverte validee ; Puppeteer (video -> animation) ou cycles proceduraux/IK dans Blender.",
+      "pourquoi": "Une issue GitHub d'un projet tiers (secondaire) affirme qu'il n'existe aucun generateur de mouvement de creatures sous licence permissive (les academiques entrainent sur donnees NC). Je n'ai pas verifie X-MoGen ni OmniMotionGPT. Rien trouve de verifie sur la physique secondaire ouverte dediee."
+    },
+    {
+      "etage": "7. Generation et composition de scenes depuis une phrase",
+      "candidats": [
+        {
+          "nom": "Scenethesis (LLM -> layout -> raffinement vision -> assets recuperes, test de collision sur maillage)",
+          "depot": "papier ICLR 2026 (depot non verifie)",
+          "sortie": "2026",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue",
+          "preuve_qualite": "ICLR 2026 ; comparaison a des implementations ouvertes ; code non confirme.",
+          "risque_integration": "Recuperation d'assets plutot que generation d'objets.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://proceedings.iclr.cc/paper_files/paper/2026/file/dd172fa21119391253587a4310a1a426-Paper-Conference.pdf", "https://github.com/hzxie/Awesome-3D-Scene-Generation"]
+        },
+        {
+          "nom": "Cube 3D (Roblox, texte -> maillage objet)",
+          "depot": "non verifie (mentionne ouvert en mars 2026 par Wikipedia via la recherche)",
+          "sortie": "2026-03",
+          "taille_go": null,
+          "vram_go": "inconnue",
+          "licence": "inconnue",
+          "preuve_qualite": "Au niveau objet, pas scene ; source secondaire seule.",
+          "risque_integration": "Non verifie.",
+          "tient_sur_16go": "avec_options",
+          "sources": ["https://en.wikipedia.org/wiki/Cube_3D"]
+        }
+      ],
+      "meilleur_choix": "Composition maison : Qwen3-VL (installe) pour le plan + generation de chaque objet par la chaine ci-dessus + placement avec tests de collision/gravite ; pas de modele de scene ouvert verifie.",
+      "pourquoi": "Aucun systeme ouvert de bout en bout 'phrase -> scene exportable' confirme (poids + licence + export maillage). L'index hzxie/Awesome-3D-Scene-Generation liste NaLA, LaviGen, HOG-Layout (2026) : a inspecter depot par depot."
+    },
+    {
+      "etage": "8. Styles : low-poly, voxel, cel-shading/anime dans un GLB",
+      "candidats": [
+        {
+          "nom": "Blender 5.1 (installe) : remesh voxel, decimation, Geometry Nodes, materiaux toon",
+          "depot": "installe localement",
+          "sortie": "n/a",
+          "taille_go": null,
+          "vram_go": "CPU/GPU Blender",
+          "licence": "GPL",
+          "preuve_qualite": "Aucune source en ligne consultee pour ce point : affirmation d'ingenierie classique, a valider par vos tests.",
+          "risque_integration": "Faible.",
+          "tient_sur_16go": "oui",
+          "sources": []
+        }
+      ],
+      "meilleur_choix": "Voxel/low-poly = post-traitement deterministe du maillage genere ; cel-shading = materiaux plats + contour (inverted hull) ; generer l'image de reference deja dans le style (FLUX.2) puis texturer.",
+      "pourquoi": "Aucun modele ouvert dedie verifie. Fait date : le mode 'lowpoly' de Meshy est retire le 30 oct. 2026 (doc officielle), signe que ce marche passe par la topologie intelligente plutot que par un style appris."
+    }
+  ],
+  "barre_proprietaire": [
+    {
+      "service": "Meshy (7.1, 6, T2/T2.5 Smart Topology, N1 texture)",
+      "fonctions": [
+        "Geometrie image->3D 'standard' ou 'smart-topology' ; geometry_resolution standard / 2k (2048^3) / 4k (4096^3) selon le modele (meshy-7.1)",
+        "Topologie triangle ou quad (quad indisponible avec Smart Topology) ; target_polycount 100-300 000 (defaut 30 000) ; Smart Topology T2 : 100-15 000, T2.5 : 100-30 000 ; T2 annonce des parties nativement separees",
+        "PBR : metallique, rugosite, normales (+ emission) ; texture 2K/4K/8K (4K/8K avec modeles de texture Meshy 6/7) ; remove_lighting pour enlever les ombres cuites",
+        "Pose T/A optionnelle ; formats glb, obj, fbx, stl, usdz, 3mf",
+        "Entree multi-images via un point d'API separe (nombre non lu)",
+        "Auto-rig : bipede (meshyrig 24 os, gabarits Mixamo, UE5 Mannequin, Unity Humanoid, Rigify, CC5, DAZ G9...) ou quadrupede ; doigts optionnels (faux par defaut) ; aucun visage documente ; non adapte aux creatures autres que bipede/quadrupede",
+        "Animation : marche et course incluses, API d'animation et Text-to-Motion (taille de la bibliotheque non indiquee)",
+        "Meshy N1 (2026-11-03) : texturation 2K depuis images de reference seulement"
+      ],
+      "sources": ["https://docs.meshy.ai/en/api/image-to-3d", "https://docs.meshy.ai/en/api/rigging-and-animation", "https://app.cinevva.com/guides/ai-3d-model-generation-timeline-2026"]
+    },
+    {
+      "service": "Tripo (H3.1 v3.1-20260211, P2.0 snapshot P2-20260801, AI Texture, Segmentation V2)",
+      "fonctions": [
+        "P2.0 : topologie quad native (quad=true), 48-25 000 faces en quad, 48-50 000 en triangles ; serie H jusqu'a 2 M de polygones",
+        "PBR actif par defaut ; texture_quality standard / detailed / extreme (8K) ; AI Texture 'vraie qualite 8K'",
+        "Image->3D et Multi-vues->3D (nombre max d'images non indique) ; P2 ne gere pas generate_parts",
+        "Segmentation V2 et 'Segmentation & Completion' (parties) ; auto-rig pour 'divers types' (sept types de squelettes dont quadrupede, aviaire, serpentin, aquatique selon une source secondaire) ; plus de 100 mouvements pre-etablis, retargeting ; conversion GLB/FBX/OBJ/USDZ",
+        "Tripo Agentic Canvas (2026-10-29)"
+      ],
+      "sources": ["https://developers.tripo3d.ai/", "https://developers.tripo3d.ai/en/models/p2", "https://ludo.ai/compare/best-ai-auto-rigging-tools"]
+    },
+    {
+      "service": "Rodin / Hyper3D (Gen-2.5, 2026-05-26)",
+      "fonctions": [
+        "Jusqu'a 5 images en entree (la premiere pilote le materiau) ; 5 niveaux (Extreme-Low a Extreme-High) ; Extreme-High fournit en plus un maillage jusqu'a 10 M de faces",
+        "Textures : 2K de base, 4K (uhd_texture), 8K avec HighPack ; mode extreme-high 6K, 12K avec HighPack (couleur de base seulement a 4K/8K)",
+        "Decoupe automatique en sous-parties (Bang!, source secondaire) ; quad ou triangle configurable (source secondaire, la doc Gen-2.5 lue ne decrit que mesh_mode=Raw)",
+        "Rigging pilote par prompt (2026-11-03) et mode agentique (2026-09-24) : date seulement, details non lus"
+      ],
+      "sources": ["https://docs.hyper3d.ai/en/api-specification/rodin-gen2-5", "https://www.3daistudio.com/blog/best-3d-model-generation-apis-2026", "https://app.cinevva.com/guides/ai-3d-model-generation-timeline-2026"]
+    },
+    {
+      "service": "Hunyuan3D 3.x en ligne (3.0 sept. 2025, 3.1, 'Pro')",
+      "fonctions": [
+        "Modele Pro decrit a 1536^3 (revendeur Scenario) ; nombre de faces 40 000 a 1 500 000 (Replicate) ; PBR optionnel (desactive par defaut) ; multi-vues jusqu'a 8 images (Scenario) ; sources de revendeurs, pas de la documentation Tencent",
+        "Les points d'API historiques HunyuanTo3D 2.5 / ProfileTo3D 1.0 arretes le 2026-10-20 au profit de HY-3D-3.1 sur TokenHub",
+        "Aucun poids ouvert 3.x verifie : les poids ouverts s'arretent a 2.1 (+ Omni, Part)"
+      ],
+      "sources": ["https://www.krea.ai/docs/api-reference/3d/hunyuan3d-31-pro.md", "https://replicate.com/tencent/hunyuan-3d-3.1", "https://app.cinevva.com/guides/ai-3d-model-generation-timeline-2026"]
+    },
+    {
+      "service": "Seed3D 2.0 et CSM (Image-to-Kit)",
+      "fonctions": [
+        "Seed3D 2.0 : cite uniquement comme concurrent commercial dans l'etude utilisateur d'UltraTex (Seed3D 2.0 = 3,20, meilleur concurrent, contre 4,31 pour UltraTex) ; aucune fonction lue",
+        "CSM : 'Image-to-Kit' genere des kits de pieces 3D depuis une image ; rachete par Google en janvier 2026 ; retopologie IA reservee a l'offre Enterprise (source secondaire)"
+      ],
+      "sources": ["https://huggingface.co/papers/2611.24941", "https://www.3daistudio.com/blog/best-3d-model-generation-apis-2026"]
+    }
+  ],
+  "architecture_recommandee": "1. Pretraitement : BiRefNet/SAM 2.1 (detourage), MoGe-2 (profondeur/FOV), Qwen3-VL (sujet, style, morphologie, parties, matieres par zone) ; decharger.\n2. Vues : Qwen-Image-Edit-2511 + LoRA Multiple-Angles (fp8/GGUF + offload) -> face, 3/4, profils, dos ; porte d'identite par embeddings ; repli FLUX.2-dev multi-references ou MV-Adapter ; decharger.\n3. Geometrie de base : Pixal3D multi-vues (1024) et/ou TRELLIS.2 ; en parallele maillage grossier Hunyuan3D-2.1 ; choisir par juge VLM + mesures.\n4. Raffinement : UltraShape 1.0 (venv torch 2.5.1) sur le maillage grossier + vue de reference pour doigts et micro-details ; Hi3D seulement apres un test reel.\n5. Cadrage coupe : SAM 3D Objects pour completer l'objet occlus (acces gated), puis fusion avec l'etape 3.\n6. Parties (mecanique/impression/rig) : P3-SAM + X-Part (Hunyuan3D-Part) sur le maillage final, ou PartCrafter a la generation.\n7. Texture : Hunyuan3D-2.1 paint (installe) ; SUPRA-TEX en essai ; 4K/8K par projection en UV + RealESRGAN ; materiaux par zone via parties + VLM ; controle d'eclairage cuit.\n8. Rig : humain -> MHR (doigts + 72 expressions) ou SkinTokens ; creatures -> SkinTokens (>=14 Go : seul sur le GPU) ; conversion Mixamo/Unity/UE par Blender ; ARKit-52 par transfert de deformation depuis une tete de gabarit.\n9. Mouvement : humanoides HY-Motion/MoMask ; non-humanoides Puppeteer (video) ou cycles IK proceduraux Blender.\n10. Aval Blender 5.1 : QuadriFlow/Instant Meshes/QuadWild (quads), decimation en LOD, UV auto ; styles low-poly/voxel/toon en post-traitement.\n11. Export : GLB (web), FBX (moteurs), STL/3MF etanche (impression : reparation + verif manifold), version dense pour rendu film.\n12. Un seul modele sur le GPU a la fois ; envs Python isoles par etage (torch 2.1 / 2.5 / 2.7 / 2.11) ; sorties intermediaires sur disque.\n13. Juge par etage (VLM + mesures geometriques) avec boucle de regeneration ; f3d en verification finale.",
+  "incertitudes": [
+    "Aucune VRAM mesuree sous 16 Go n'est publiee pour Pixal3D, UltraShape, Hi3D, Hunyuan3D-Part, PartCrafter, SUPRA-TEX, MHR, Puppeteer : tout 'avec_options' est une hypothese a mesurer sur la RTX 5070 Ti.",
+    "Tailles de poids (Go) quasi toutes non lues ; les deux valeurs chiffrees (PartCrafter ~2,9 Go ; Qwen-Image-Edit ~41 Go) sont mes estimations a partir du nombre de parametres en bf16.",
+    "Aucun comparatif independant a jour des generateurs image->3D ouverts (TRELLIS.2 vs Pixal3D vs Hunyuan3D-2.1 vs Hi3D) ; seuls des chiffres d'auteurs ou des blogs secondaires. Je n'ai pas verifie 3D-Arena.",
+    "Preservation d'identite du dos et des profils d'une vraie personne : aucun modele ouvert avec mesure publiee ; le dos est invente.",
+    "Licences non lues : Hunyuan3D-Part, SUPRA-TEX (fiche vide), SkinTokens-poids vs code, Pixal3D (poids), AutoRemesher, ICT-FaceKit (indique MIT par une issue GitHub secondaire).",
+    "Hunyuan3D-Omni (tencent/Hunyuan3D-Omni, poids publics, controle par nuage de points/voxels/boite/squelette) : fiche HF vue (MAJ oct. 2025, licence 'other') mais non evalue en detail ; 'Hunyuan3D-Buffalo 1.0' (2026-08-05) cite par une seule source, poids non verifies.",
+    "Le LoRA Multiple-Angles : le guide '8 Go' est un avis communautaire non verifie ; le taux de reussite avec references multiples vient d'une note secondaire.",
+    "QuadriFlow, Instant Meshes, QuadWild et les extensions Blender n'ont pas ete re-verifies en ligne (etage 5) ; SUPRA-TEX, UltraTex, Hi3D, CubePart, MegaParts, FullPart : etat de publication a re-controler avant integration.",
+    "Rodin : la doc Gen-2.5 lue ne confirme ni quad, ni bbox, ni decoupe en parties ; ces points viennent d'un blog secondaire. Rodin 'Agentic Mode' et 'rigging pilote par prompt' : dates uniquement. Meshy/Tripo : taille de la bibliotheque d'animation non indiquee.",
+    "Hunyuan3D 3.x ferme : toutes les specs (1536^3, 8 images, 40 k-1,5 M de faces) viennent de revendeurs, pas de Tencent.",
+    "Non couvert faute de budget de sources : animation 4D d'un maillage arbitraire (hors Puppeteer), physique secondaire, X-MoGen/OmniMotionGPT, scenes (NaLA, LaviGen, HOG-Layout), rig facial appris, vrai etat de TRELLIS.2 sous 16 Go (l'amont annonce >= 24 Go ; il est deja installe chez vous).",
+    "Le moteur de recherche renvoie parfois des numeros d'arXiv tres recents (2611.xxxxx) : verifies via HF Papers pour UltraTex ; les autres sont a recouper."
+  ]
+}

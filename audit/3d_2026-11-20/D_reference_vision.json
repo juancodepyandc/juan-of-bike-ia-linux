@@ -1,0 +1,1151 @@
+{
+ "domaine": "reference_vision",
+ "carte": [
+  {
+   "capacite": "Lecture structurée de la demande (contrat v2 : sujets, style.cible, lieu, mouvement, exemplaires)",
+   "etat": "production",
+   "preuve": "application/python-services/lecture_demande.py:388 ; appelée par application/python-services/aurora_3d_pipeline.py:4417-4419 et par application/src/services/threeDRequestReading.ts:78 (sous-processus)",
+   "note": "LLM 27B local, 1 correction puis 'indisponible' (lecture_demande.py:380-427). Contrat validé par sous-chaînes exactes de la demande (bon garde-fou). Échec = identité, lieu, style.cible et nombre d'exemplaires perdus."
+  },
+  {
+   "capacite": "Dossier d'identité par accord d'images web (Bing + DINOv2/CLIP/BiRefNet)",
+   "etat": "production",
+   "preuve": "application/python-services/identite_visuelle.py:1484 (etablir) ; appelé par application/python-services/aurora_3d_pipeline.py:3744-3750 via _reference_par_identite (4667-4669)",
+   "note": "Uniquement pour un sujet `nomme` sans photo utilisateur. Echec = run abandonné (identite_non_etablie), aucune voie de création."
+  },
+  {
+   "capacite": "Référence conditionnée par ancres + juge d'identité (flux_juge, direct_planche, repli_planche, flux_juge_solo_compose)",
+   "etat": "production",
+   "preuve": "application/python-services/reference_identite.py:370,934 ; application/python-services/juge_identite.py ; application/python-services/aurora_3d_pipeline.py:3714-4210",
+   "note": "3 modes qui renvoient une image sans repasser par le style (direct_planche, repli_planche, anatomie_vues_3d)."
+  },
+  {
+   "capacite": "Anatomie 3D VLM + face canonique A-pose + multi-vues 360° (MV-Adapter + FLUX orthographique)",
+   "etat": "production",
+   "preuve": "application/python-services/anatomie_vues_3d.py:888,2030,2724 ; appelée application/python-services/aurora_3d_pipeline.py:3744-3830 et 5370-5425",
+   "note": "Déclenchée par aplat 2D ou pose non canonique ou angle != face. Style cartoon/CGI câblé en dur (1350-1362) ; contrat de style jamais lu. Multi-vues produites puis neutralisées par MONOVIEW_HERO=1 (voir D-10)."
+  },
+  {
+   "capacite": "Synthèse FLUX.2 [dev] Q4_K_M via ComfyUI (synth, synth_multiview)",
+   "etat": "production",
+   "preuve": "application/python-services/flux_reference_synth.py:1483,1328 ; aurora_3d_pipeline.py:5608-5660",
+   "note": "Une vue ≈ 10 min. Aucune vérification d'identité en dehors des sujets nommés."
+  },
+  {
+   "capacite": "Rectification de photo (exposition, ombres, reflets de lunettes, détourage, solidification alpha, cadrage carré)",
+   "etat": "production",
+   "preuve": "application/python-services/photo_rectifier.py:1977 ; appelé application/python-services/aurora_3d_pipeline.py:5172-5250",
+   "note": "Sauté pour tout run d'identité (`_dossier_identite is None`, ligne 5172). Une photo multi-instances est REMPLACÉE par une synthèse FLUX (5222-5232)."
+  },
+  {
+   "capacite": "Ancrage VLM du sujet + SAM2.1 + BiRefNet_HR-matting (isolation d'instance)",
+   "etat": "production",
+   "preuve": "application/python-services/frontier_vision_engine.py:302 (ground_primary_subject_vlm) ; photo_rectifier.py:1739-1869",
+   "note": "Poids présents sous modele/frontier_vision (vérifié par ls). Repli silencieux `except Exception: pass` (photo_rectifier.py:1868) puis rembg seul sans exclusion des voisins."
+  },
+  {
+   "capacite": "Défloutage/restauration (Real-ESRGAN, NAFNet, GFPGAN 'identity locked')",
+   "etat": "production",
+   "preuve": "application/python-services/photo_rectifier.py:805-993 ; frontier_vision_engine.py:1438",
+   "note": "Verrou d'identité = mélange basse fréquence + NCC, sans modèle de reconnaissance (1492). Prior GFPGAN jamais rejeté."
+  },
+  {
+   "capacite": "Défloutage génératif FLUX (denoise ≈0.5) sur sujets non humains flous",
+   "etat": "production",
+   "preuve": "application/python-services/photo_rectifier.py:1192,2125",
+   "note": "Un rendu FLUX supplémentaire, gating par silhouette/palette ; risque sur identité d'objet/animal/personnage."
+  },
+  {
+   "capacite": "Analyse sémantique de la photo (nature, médium, mode_intention, attributs verrouillés)",
+   "etat": "production",
+   "preuve": "application/python-services/photo_rectifier.py:1420 ; appelée application/python-services/aurora_3d_pipeline.py:4477-4490",
+   "note": "Uniquement sur la 1re image. Repli 'heuristique' silencieux (visage Haar/YuNet => personne, sinon objet)."
+  },
+  {
+   "capacite": "Classifieur de style universel (8 archétypes + 16 descripteurs matière + style dynamique par regex)",
+   "etat": "production",
+   "preuve": "application/python-services/universal_style_engine.py:1111 ; aurora_3d_pipeline.py:4493-4533",
+   "note": "Seul `3d_env` (variables d'environnement) est transmis ; `pbr_profile` aligné ne l'est jamais (voir D-16). Pas d'archétype low-poly propre, voxel REMESH neutralisé, aucun effet géométrique pour 'autre'."
+  },
+  {
+   "capacite": "Volumisation cartoon 2D (Lumo) / détection d'aplat",
+   "etat": "production",
+   "preuve": "application/python-services/cartoon_2d_volumizer.py:134,519 ; appelé par aurora_hunyuan/aurora_trellis_wrapper.py:1845-1900",
+   "note": "Seuils de confiance 0.50/0.68/0.72 dispersés dans 3 fichiers."
+  },
+  {
+   "capacite": "Entrée multi-photos du même sujet (--image répété, étiquetage CLIP, vues réelles -> TRELLIS multivue)",
+   "etat": "production",
+   "preuve": "application/python-services/aurora_3d_pipeline.py:5300-5350,5561-5590 ; auto_tag_images.py:36-60",
+   "note": "Existe mais fragile (D-04..D-06) : étiquettes CLIP B/32 premier-gagnant, échec silencieux, forme pilotée par la seule face (SHAPE_MULTIVIEW=0)."
+  },
+  {
+   "capacite": "Vue arrière réelle trouvée sur le web (_research_additional_view)",
+   "etat": "mort",
+   "preuve": "application/python-services/aurora_3d_pipeline.py:5487 (exige AURORA_WEB_ADDITIONAL_VIEW=1, jamais posé dans le dépôt)",
+   "note": "Non activé par défaut."
+  },
+  {
+   "capacite": "Reprojection du vrai visage sur le mesh (face_refine.py, 'face gelée')",
+   "etat": "mort",
+   "preuve": "application/python-services/aurora_3d_pipeline.py:7810 (AURORA_FACE_REFINE==\"1\") ; grep : aucune pose de la variable",
+   "note": "Opt-in jamais activé : rien ne gèle la face sur le mesh par défaut."
+  },
+  {
+   "capacite": "Garde d'identité SFace sur le prior GFPGAN (face_restore.restore_face)",
+   "etat": "jouet",
+   "preuve": "application/python-services/face_restore.py:524 (cos is None => accepté) ; poids SFace absents de ~/.cache/aurora/face_restore (find)",
+   "note": "Fail-open ; utilisé seulement par portrait_texture_4k/pbr_highres_refiner/face_refine, pas par photo_rectifier."
+  },
+  {
+   "capacite": "detectUploadedImageView (angle d'une photo par VLM, TS)",
+   "etat": "mort",
+   "preuve": "application/src/views/ModelView.tsx:50 (import seul, aucun appel)",
+   "note": "Remplacé de fait par l'ordre des fichiers."
+  },
+  {
+   "capacite": "Assignation des vues utilisateur par nom de fichier / ordre (TS)",
+   "etat": "production",
+   "preuve": "application/src/services/threeDViewPlanner.ts:125-182 ; ModelView.tsx:99",
+   "note": "Résultat non transmis au Python (--image sans étiquette)."
+  },
+  {
+   "capacite": "selfInformedReference.ts (s'informer avant d'ajouter)",
+   "etat": "mort",
+   "preuve": "importé seulement par application/src/views/MangaImageView.tsx:19 et hooks/useImageViewLogic.ts:27 (module image)",
+   "note": "Hors chemin 3D."
+  },
+  {
+   "capacite": "character_research.py",
+   "etat": "mort",
+   "preuve": "seul appelant : application/python-services/generate_avatar.py:402 (module avatar)",
+   "note": "Contient des listes de franchises ; aucun appel depuis le pipeline 3D."
+  },
+  {
+   "capacite": "modeles_locaux.py (DINOv2/CLIP hors ligne)",
+   "etat": "production",
+   "preuve": "application/python-services/identite_visuelle.py, juge_identite.py (imports)",
+   "note": "Chargement local sans réseau, bruyant en cas d'absence : bon."
+  },
+  {
+   "capacite": "agi_core/prompt_intelligence.analyze_and_direct_prompt (ontologie, lore canonique, ancrage web)",
+   "etat": "production",
+   "preuve": "agi_core/prompt_intelligence.py ; appelée application/python-services/aurora_3d_pipeline.py:373-376,2852-2870,5608-5640 et flux_reference_synth.py:848",
+   "note": "Moteur d'ontologie à 502 alternatives de noms codées en dur (voir hardcoding)."
+  },
+  {
+   "capacite": "cognitivePromptDirector.ts (ontologie TS)",
+   "etat": "production",
+   "preuve": "application/src/views/ModelView.tsx:57,1026,1035,1126 ; application/src/services/threeDIntent.ts:19",
+   "note": "Copie divergente de prompt_intelligence.py (lore 85 clés vs 83)."
+  },
+  {
+   "capacite": "faithful_scene_prompt._detect_identity (LLM mémoire + gazetteer de 115 noms)",
+   "etat": "production",
+   "preuve": "application/python-services/faithful_scene_prompt.py:295 ; aurora_3d_pipeline.py:3185,3323,5461",
+   "note": "Seconde doctrine d'identité, contraire à la règle 'images réelles, jamais la mémoire du LLM'."
+  },
+  {
+   "capacite": "threeDClarification.ts (questions de précision avant génération)",
+   "etat": "production",
+   "preuve": "application/src/services/threeDIntent.ts:1902 ; threeDClarification.ts:139",
+   "note": "Contient une liste de personnages et un cas 'vase en forme de coeur'."
+  },
+  {
+   "capacite": "threeDReferenceSupport.ts (recherche de référence externe, dimensions)",
+   "etat": "production",
+   "preuve": "application/src/views/ModelView.tsx:5539",
+   "note": "Exécutée avant délégation même quand le pipeline refait tout (D-11)."
+  },
+  {
+   "capacite": "threeDViewPlanner.ts (plan de vues, recherche web de vues, vues FLUX synthétiques)",
+   "etat": "production",
+   "preuve": "application/src/views/ModelView.tsx:5655,5702-5800",
+   "note": "Contredit la politique Python 'synthèse 4 vues inutile avec TRELLIS' (aurora_3d_pipeline.py:5104-5116)."
+  },
+  {
+   "capacite": "Route extension/tunnel /api/ext/3d/generate",
+   "etat": "production",
+   "preuve": "application/bridge_server.py:1039-1075,1112",
+   "note": "Texte seul : ni --image, ni --animation, ni --contrat."
+  },
+  {
+   "capacite": "Outil MCP generate_3d_model",
+   "etat": "production",
+   "preuve": "application/aurora_native_mcp.py:76-90",
+   "note": "1 seule image, --force, --engine trellis ; ni contrat, ni animation, ni multi-photos."
+  }
+ ],
+ "doublons_ts_python": [
+  {
+   "logique": "Lecture de la demande (contrat v2)",
+   "ts": "application/src/services/threeDRequestReading.ts:78 ; ModelView.tsx:5283-5288,5430-5436",
+   "python": "application/python-services/lecture_demande.py:388 ; aurora_3d_pipeline.py:4417-4419",
+   "ecart": "TS lit seulement sans photo ni continuation, relit une fois, n'écrit le contrat que si source=llm ; le Python relit sinon (jusqu'à 4-6 appels 27B cumulés en cas d'échec). Type TS sans emission/contenu_liquide."
+  },
+  {
+   "logique": "Ontologie personnage/style (lore canonique, regex de franchises)",
+   "ts": "application/src/services/cognitivePromptDirector.ts:104-146,236-380",
+   "python": "agi_core/prompt_intelligence.py:61-102,411-495",
+   "ecart": "85 clés de lore côté TS contre 83 côté Python ; 7 clés propres au TS (jibanyan, mark evans...), 5 propres au Python (broly, trunks...) ; lore Gohan différent."
+  },
+  {
+   "logique": "Assignation de vue des photos utilisateur",
+   "ts": "application/src/services/threeDViewPlanner.ts:125-182 (jetons de nom puis VIEW_ORDER front,left,back,right, ModelView.tsx:99)",
+   "python": "application/python-services/auto_tag_images.py:36-60 + aurora_3d_pipeline.py:5306-5320",
+   "ecart": "Le Python ignore l'assignation TS et reclasse avec CLIP B/32 premier-gagnant ; 'profil' vaut right côté TS mais left par ordre ; v2/v3 = back/left/right côté Python (5561-5590) contre droite/dos côté TS (ModelView.tsx:5870 refRoles)."
+  },
+  {
+   "logique": "Génération de vues FLUX et leur vérification",
+   "ts": "application/src/views/ModelView.tsx:5702-5800 (generateAndVerifySyntheticViews, +6 steps)",
+   "python": "application/python-services/flux_reference_synth.py:1328 (synth_multiview) ; anatomie_vues_3d.py:2724",
+   "ecart": "Le Python désactive le multi-vues dès que TRELLIS est dispo (aurora_3d_pipeline.py:5104-5116) ; l'interface en génère jusqu'à 4 puis les passe en --image (traitées comme vues réelles)."
+  },
+  {
+   "logique": "Nature du sujet (kind)",
+   "ts": "application/src/services/threeDIntent.ts (analyzeThreeDIntent, subjectKind)",
+   "python": "application/python-services/subject_kind_extractor.py + aurora_3d_pipeline.py:4585-4620",
+   "ecart": "--subject-kind n'est pas transmis par la voie principale (ModelView.tsx : seul --no-scene/--animation/--contrat) ; deux classifieurs indépendants."
+  },
+  {
+   "logique": "Détection d'un style demandé",
+   "ts": "application/src/services/cognitivePromptDirector.ts:188-192,826,935,984 ; threeDIntent.ts:183",
+   "python": "aurora_3d_pipeline.py:317-321,2834,4499,5347 ; flux_reference_synth.py:806 ; photo_rectifier.py:1399 ; universal_style_engine.py:34-280 ; prompt_intelligence.py:106-170",
+   "ecart": "Au moins 9 détecteurs aux vocabulaires différents (plat\\b, anim[eé], figurine, clay...) ; le contrat LLM style.cible n'en commande qu'un."
+  },
+  {
+   "logique": "Intention photo : fidélité vs modification",
+   "ts": "aucun (analyse VLM côté TS non transmise)",
+   "python": "application/python-services/photo_rectifier.py:1399-1417 (regex) vs lecture_demande.sujets[].modifications",
+   "ecart": "Deux lectures de 'ajouter/retirer/changer' ; 'avec un' suffit à déclarer une modification."
+  },
+  {
+   "logique": "Rédaction du prompt de référence",
+   "ts": "application/src/services/threeDIntent.ts (buildFluxVisualDescription via ModelView.tsx:5688)",
+   "python": "application/python-services/aurora_3d_pipeline.py:341 (enhance_flux_prompt) ; reference_identite.py:370",
+   "ecart": "Trois fabriques de prompts : texte libre TS, texte enrichi Python (marques en dur), pixels seuls pour l'identité."
+  },
+  {
+   "logique": "Scène composée / fidélité composite",
+   "ts": "application/src/services/threeDIntent.ts:313 ; compoundScene.ts",
+   "python": "application/python-services/faithful_scene_prompt.py",
+   "ecart": "Miroir déclaré dans les commentaires ; aucune parité testée côté lecture."
+  },
+  {
+   "logique": "Recherche de référence web",
+   "ts": "application/src/services/threeDReferenceSupport.ts:362-418 (referenceVisualResearch.ts)",
+   "python": "application/python-services/identite_visuelle.py:561 (Bing) ; aurora_3d_pipeline.py:3308 (_research_real_reference)",
+   "ecart": "Trois mécanismes de recherche, jugements différents (VLM TS, accord DINOv2, VLM+CLIP Python)."
+  }
+ ],
+ "failles": [
+  {
+   "id": "D-01",
+   "gravite": "critique",
+   "titre": "La demande 'en version réaliste' d'un personnage dessiné est ignorée : le chemin anatomie_vues_3d fige un rendu cartoon/CGI et le repli planche renvoie l'asset 2D brut",
+   "constat": "Dans _reference_par_identite, dès que les ancres web sont jugées aplat 2D ou en pose non canonique, la branche anatomie_vues_3d est prise AVANT toute lecture de style.cible : le prompt de la face canonique impose 'stylized 3D cartoon ... clay-toon', et le négatif interdit 'photorealistic hair fibers'. Elle retourne ok=True sans passer par FLUX conditionné ni juge. De plus, si FLUX échoue 3 fois, extraire_reference_depuis_planche(forcer_repli=True) contourne le test 'changement de style demandé' (reference_identite.py:951) et livre l'asset 2D tel quel. C'est la cause la plus probable du cas 'dessin animé en version réaliste' qui sort cartoon ou en espèce générique.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:3760-3764 (condition sans style)",
+    "application/python-services/aurora_3d_pipeline.py:3744-3830",
+    "application/python-services/aurora_3d_pipeline.py:4164-4166",
+    "application/python-services/reference_identite.py:951",
+    "application/python-services/anatomie_vues_3d.py:1350-1362",
+    "application/python-services/anatomie_vues_3d.py:1427-1432",
+    "application/python-services/anatomie_vues_3d.py:980"
+   ],
+   "types_touches": [
+    "personnage connu dessiné demandé réaliste",
+    "tout sujet à style demandé différent du médium d'origine"
+   ],
+   "cause_racine": "Le style demandé n'est pas un invariant porté par le contrat jusqu'au bout : chaque sous-chemin de référence (anatomie, direct, repli) décide seul du médium.",
+   "piste_generale": "Faire de style.cible une contrainte de sortie vérifiée à l'acceptation de toute référence (juge de médium sur l'image retenue) et passer le contrat à anatomie_vues_3d ; un repli ne peut jamais violer le médium demandé (échec franc plutôt que livraison du mauvais médium)."
+  },
+  {
+   "id": "D-02",
+   "gravite": "critique",
+   "titre": "Un sujet nommé inventé ou inconnu fait échouer tout le run : aucune voie 'création originale'",
+   "constat": "Le contrat demande au LLM de mettre un nom propre 'réel ou fictif' dès que le sujet n'est pas générique ; tout sujet nomme=true sans photo passe par l'identité par images. Si Bing/DINOv2 ne trouvent pas ≥3 découpes d'accord sur ≥2 domaines, le pipeline renvoie ok=False et l'interface lève une erreur demandant de joindre une photo. Pour un personnage inventé, nouveau ou rare ('même des bizarres'), aucun repli créatif n'existe, ni même une question.",
+   "preuve": [
+    "application/python-services/lecture_demande.py:57-64 (nom : 'réel ou fictif ... null seulement si générique')",
+    "application/python-services/aurora_3d_pipeline.py:4667-4676",
+    "application/python-services/identite_visuelle.py:45,1325-1390",
+    "application/python-services/identite_visuelle.py:92-96",
+    "application/src/views/ModelView.tsx:6387-6388"
+   ],
+   "types_touches": [
+    "personnage inventé par l'utilisateur",
+    "créature originale nommée",
+    "personnage connu peu documenté"
+   ],
+   "cause_racine": "Dualité fidélité/création non résolue : 'nommé' est décidé par le LLM sans test d'existence, et l'absence de consensus visuel est traitée comme une erreur au lieu d'un fait qui sélectionne le mode création.",
+   "piste_generale": "Traiter 'identité non établie' comme un signal : basculer en création originale conditionnée par la description (avec message explicite et possibilité de joindre une photo), jamais en abandon."
+  },
+  {
+   "id": "D-03",
+   "gravite": "critique",
+   "titre": "Dictionnaires de personnages/franchises en production : 502 alternatives de noms + 83 fiches de lore, avec faux positifs mesurés ('un pain au levain' devient personnage d'anime)",
+   "constat": "agi_core/prompt_intelligence.py contient un regex de 502 alternatives (noms de personnages, franchises, studios) et 83 descriptions d'apparence canoniques ; cognitivePromptDirector.ts en duplique 85 ; faithful_scene_prompt.py ajoute 115 noms ; style/clarification ajoutent d'autres listes. Exécution du regex réel sur 'un pain au levain' : subject_ontology=anime_manga_character, effective_render_mode=native_anime_stylized, stylized_submode=anime_cel. Idem 'power drill', 'cell phone', 'a stark tower' (alternatives 'pain','power','cell','link','stark','ace','law','rem','titan','2b'). Ces ontologies alimentent enhance_flux_prompt, _should_research_reference et le dénoyautage du style. Elles violent la règle zéro hardcoding et décrivent les apparences de mémoire (contraire à la doctrine identité par images).",
+   "preuve": [
+    "agi_core/prompt_intelligence.py:61-102",
+    "agi_core/prompt_intelligence.py:411-495",
+    "agi_core/prompt_intelligence.py:497-524",
+    "agi_core/prompt_intelligence.py:2009",
+    "application/src/services/cognitivePromptDirector.ts:104-146,201,236-380",
+    "application/python-services/faithful_scene_prompt.py:163-176",
+    "application/python-services/aurora_3d_pipeline.py:373-376,2852-2870",
+    "application/python-services/universal_style_engine.py:37-39,75-77"
+   ],
+   "types_touches": [
+    "tout sujet dont un mot (pain, power, cell, link, ace, stark, titan, law) figure dans la liste",
+    "objets/produits",
+    "sujets inconnus"
+   ],
+   "cause_racine": "L'ontologie est un lexique de noms, pas une lecture de la phrase ; le contrat LLM v2 existe mais ces modules sont restés en parallèle et prioritaires dans plusieurs chemins.",
+   "piste_generale": "Supprimer les listes de noms ; dériver nature/univers/médium du contrat (lecture_demande) et des images trouvées ; garder uniquement des vocabulaires de style/matière (pas d'entités nommées)."
+  },
+  {
+   "id": "D-04",
+   "gravite": "majeure",
+   "titre": "Multi-photos : l'attribution des vues est un classifieur CLIP B/32 premier-gagnant qui ignore l'ordre et le nom donnés par l'utilisateur ; les échecs jettent les photos sans le dire",
+   "constat": "Le TS assigne les vues par nom de fichier puis par ordre (front,left,back,right) mais passe des --image sans étiquette. Le Python reclasse chaque image avec CLIP ViT-B/32 sur six phrases ; en cas d'égalité de classe, la 2e image de même classe est silencieusement ignorée (`if view_name not in results`) ; 'top/bottom' sont perdus ; gauche/droite sont indiscernables pour B/32 ; si CLIP échoue (JSON {error} sans exception), tagged_images est vide et seule la 1re image est gardée ; le repli en zip ordonné ne se déclenche que sur exception. Dédoublonnage : hash 16x16 binaire à ≤8 bits, assimilable à un hash de silhouette (face et dos d'une même tenue sur fond uni pourraient être fusionnés — non mesuré).",
+   "preuve": [
+    "application/python-services/auto_tag_images.py:36-60",
+    "application/python-services/auto_tag_images.py:73-76",
+    "application/python-services/aurora_3d_pipeline.py:5283-5293",
+    "application/python-services/aurora_3d_pipeline.py:5306-5325",
+    "application/python-services/aurora_3d_pipeline.py:5561-5590",
+    "application/src/services/threeDViewPlanner.ts:125-182",
+    "application/src/views/ModelView.tsx:6301-6330"
+   ],
+   "types_touches": [
+    "photo(s) de vraie personne face/profil/dos",
+    "tout sujet fourni en plusieurs photos"
+   ],
+   "cause_racine": "Deux assignations indépendantes sans contrat commun ; l'entrée multi-photos a été ajoutée sous forme d'effets de bord de --image.",
+   "piste_generale": "Transmettre un manifeste de vues explicite (vue déclarée, confiance, source) du TS au Python ; vérifier chaque assignation par un comparateur d'orientation (points du visage/pose) et refuser bruyamment toute photo écartée."
+  },
+  {
+   "id": "D-05",
+   "gravite": "majeure",
+   "titre": "Les photos de profil et de dos n'influencent pas la forme, seulement la texture ; aucune vérification 'même sujet' ; vues non posées",
+   "constat": "Le wrapper TRELLIS fixe shape_input = vue maîtresse sauf AURORA_TRELLIS2_SHAPE_MULTIVIEW=1 (jamais posé par le pipeline). Les vues utilisateur ne servent donc qu'au texturage 360°. Aucun contrôle ne vérifie que les N photos montrent le même sujet (le contrôle cosinus CLIP 0.60 n'existe que pour les vues dérivées). pipe.run reçoit une liste d'images sans pose ; l'angle de chaque vue est perdu et v2/v3/v4 sont étiquetées par ordre.",
+   "preuve": [
+    "application/python-services/aurora_hunyuan/aurora_trellis_wrapper.py:1893-1908",
+    "application/python-services/aurora_hunyuan/aurora_trellis_wrapper.py:1978-1990",
+    "application/python-services/aurora_3d_pipeline.py:6376-6392 (cosinus 0.60 : vues dérivées seulement)"
+   ],
+   "types_touches": [
+    "photos multiples de personne réelle",
+    "objets photographiés sous plusieurs angles"
+   ],
+   "cause_racine": "Le générateur n'a pas d'entrée multi-vues posée ; le pipeline compense sans en dire les limites.",
+   "piste_generale": "Soit conditionner la forme avec les vues (SHAPE_MULTIVIEW) après mesure, soit poser les vues et corriger la géométrie par contraintes de silhouette ; quoi qu'il en soit imposer une porte d'identité entre photos."
+  },
+  {
+   "id": "D-06",
+   "gravite": "majeure",
+   "titre": "Parité interface / CLI / tunnel / MCP : la voie tunnel est texte seul, le MCP n'accepte qu'une image",
+   "constat": "/api/ext/3d/generate lance aurora_3d_pipeline.py avec --prompt/--run-id/--purpose seulement : pas de photo, pas d'animation, pas de contrat. L'outil MCP generate_3d_model accepte au plus une image, force --force --engine trellis. Seule l'interface passe --animation, --contrat, plusieurs --image et fait les clarifications, la vérification de vues et le plan de vues. Le CLI nu relit la demande en Python mais ne génère qu'une vue.",
+   "preuve": [
+    "application/bridge_server.py:1039-1075",
+    "application/bridge_server.py:1112",
+    "application/aurora_native_mcp.py:76-90",
+    "application/src/views/ModelView.tsx:6289-6330"
+   ],
+   "types_touches": [
+    "demandes via extension/tunnel",
+    "MCP",
+    "nouvelle entrée multi-photos"
+   ],
+   "cause_racine": "La logique d'orchestration d'entrée est dans ModelView.tsx, pas dans le pipeline.",
+   "piste_generale": "Déplacer le contrat d'entrée (photos étiquetées, style, mouvement) dans un schéma unique consommé par toutes les routes."
+  },
+  {
+   "id": "D-07",
+   "gravite": "majeure",
+   "titre": "Échec de l'ancrage VLM : repli 'plein cadre, buste, humain réel' non marqué comme échec dans la suite",
+   "constat": "Si le VLM est absent, son JSON invalide après 2 essais, ou si une exception survient, ground_primary_subject_vlm renvoie ok=False avec target_bbox=[0,0,1000,1000], 3 points positifs centraux, framing_type='bust_portrait', is_real_human=True, has_multiple_people=False. detourer_sujet_intelligent ne teste pas `ok` : il alimente SAM2 avec la boîte plein cadre (aucune exclusion de voisins) et propage framing/is_real_human faux au pipeline (AURORA_IS_REAL_HUMAN, AURORA_FRAMING_TYPE). Tout le bloc frontier est en `except Exception: pass` puis rembg sans exclusion d'instance.",
+   "preuve": [
+    "application/python-services/frontier_vision_engine.py:285-299,310,319,389,397",
+    "application/python-services/photo_rectifier.py:1789-1793",
+    "application/python-services/photo_rectifier.py:1868-1869",
+    "application/python-services/photo_rectifier.py:2078-2082,2256-2260",
+    "application/python-services/vlm_judge.py:76-117"
+   ],
+   "types_touches": [
+    "photo avec voisins/passants",
+    "animaux, objets, personnages plein pied lorsqu'un VLM 8B échoue"
+   ],
+   "cause_racine": "Fallbacks 'optimistes' (valeurs par défaut de portrait) au lieu d'un état explicite 'non ancré'.",
+   "piste_generale": "Propager un état ancrage=non_fiable ; dans ce cas refuser d'inférer humain/cadrage, exclure par composantes connexes et demander confirmation ou utiliser une voie de segmentation sans a priori."
+  },
+  {
+   "id": "D-08",
+   "gravite": "majeure",
+   "titre": "Une photo utilisateur 'trop d'exemplaires' est écartée et remplacée par une synthèse FLUX : l'identité de la personne est perdue",
+   "constat": "rectify_photo_for_3d compte les composantes majeures (≥4 %) dont la silhouette 48x48 recouvre ≥0.60 une autre ; si le compte dépasse les exemplaires attendus (None => 1 quand la lecture est indisponible, ce qui arrive aussi avec --motion-prompt car la lecture est alors sautée), l'image est `continue`-ée hors de requested_images et le pipeline fabrique une référence à partir du texte. Cas plausibles : voisin de même silhouette non exclu (voir D-07), paire (chaussures, jumeaux), reflet. Le message indique 'une référence propre est préparée à la place' : c'est le contraire de 'identité jamais modifiée' pour une vraie personne.",
+   "preuve": [
+    "application/python-services/photo_rectifier.py:244-248,264-321",
+    "application/python-services/aurora_3d_pipeline.py:4417 (lecture sautée si motion_prompt)",
+    "application/python-services/aurora_3d_pipeline.py:5222-5232"
+   ],
+   "types_touches": [
+    "photo de personne réelle avec figurant",
+    "objets appariés"
+   ],
+   "cause_racine": "La porte 'planche à vignettes' traite toute répétition de silhouette comme un défaut, sans demander à l'utilisateur ni conserver la photo.",
+   "piste_generale": "Sur photo utilisateur, ne jamais substituer : isoler l'instance principale puis poursuivre, ou échouer franchement avec message."
+  },
+  {
+   "id": "D-09",
+   "gravite": "majeure",
+   "titre": "Face gelée non garantie : verrou d'identité sans reconnaissance, SFace absent et fail-open, reprojection du visage jamais activée",
+   "constat": "photo_rectifier utilise restore_face_identity_locked : mélange basses fréquences avec poids 0.76/0.86 et 44 % de hautes fréquences GFPGAN (cils, iris), aucun rejet par reconnaissance. Le garde SFace de face_restore.py est ignoré si le modèle est absent (cos None => accepté) ; le fichier SFace n'existe pas sur ce poste (cache ~/.cache/aurora/face_restore ne contient que YuNet) et ensure_asset tente un téléchargement réseau. face_refine (reprojection du vrai visage) n'est exécuté que si AURORA_FACE_REFINE=1, variable qu'aucun code ne pose.",
+   "preuve": [
+    "application/python-services/frontier_vision_engine.py:1438-1569 (w_eff 1492)",
+    "application/python-services/face_restore.py:408-446,524-531,93-120",
+    "application/python-services/aurora_3d_pipeline.py:7810",
+    "application/python-services/photo_rectifier.py:943-955"
+   ],
+   "types_touches": [
+    "photo de vraie personne",
+    "portrait"
+   ],
+   "cause_racine": "Le 'verrou' est une heuristique de blending ; les garde-fous forts ont été écrits mais pas câblés ou pas fail-closed.",
+   "piste_generale": "Garde d'identité fail-closed (embedding local vérifié présent) avec rejet de toute restauration générative, et activer la reprojection mesurée du visage réel sur la face frontale du mesh."
+  },
+  {
+   "id": "D-10",
+   "gravite": "majeure",
+   "titre": "Coût : multi-vues anatomiques (MV-Adapter + jusqu'à 3 rendus FLUX orthographiques, ≈30 min) générées puis neutralisées par MONOVIEW_HERO=1",
+   "constat": "Dans _reference_par_identite, generer_multivues_anatomiques_3d est appelée sans consulter AURORA_TRELLIS2_MONOVIEW_HERO (alors que la voie photo unique, ligne 5417-5425, le consulte et saute). Ensuite l'appel TRELLIS pose AURORA_TRELLIS2_MONOVIEW_HERO=1 dès qu'une face_3d existe et l'image d'entrée porte '_face_3d' dans son nom : le wrapper met alors _effective_extra_views=False et ignore les vues. Lu statiquement, non exécuté ; si confirmé, 20 à 40 minutes de rendus sont jetées par sujet.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:3797-3820",
+    "application/python-services/aurora_3d_pipeline.py:5417-5425",
+    "application/python-services/aurora_3d_pipeline.py:6848",
+    "application/python-services/aurora_3d_pipeline.py:6714",
+    "application/python-services/aurora_hunyuan/aurora_trellis_wrapper.py:1837,1888-1893",
+    "application/python-services/anatomie_vues_3d.py:2800-2915"
+   ],
+   "types_touches": [
+    "sujets nommés/cartoon passant par anatomie_vues_3d"
+   ],
+   "cause_racine": "Deux politiques opposées (vues utiles / inutiles) décidées à deux endroits.",
+   "piste_generale": "Décider une fois, tôt, si les vues dérivées seront consommées ; ne les produire que dans ce cas."
+  },
+  {
+   "id": "D-11",
+   "gravite": "majeure",
+   "titre": "Coût : l'interface prépare et génère ce que le pipeline ignore ou refait (4 vues FLUX, recherches web de vues, analyses LLM avant délégation)",
+   "constat": "Pour un sujet générique (non délégué), ModelView génère jusqu'à 3-4 vues FLUX (+6 steps, ≈20 min d'après le commentaire de l'interface) alors que le pipeline affirme la synthèse 4 vues inutile avec TRELLIS ; ces vues repartent en --image comme 'vues réelles' (texture seulement, voir D-05). Pour un sujet nommé délégué, prepareTaskIntelligence, prepareThreeDReferenceSupport et prepareThreeDViewPlan (recherches web de vues et appels LLM/VLM) s'exécutent quand même puis sont jetés (materializedViewPlan vide).",
+   "preuve": [
+    "application/src/views/ModelView.tsx:5526,5539,5655,5702-5800,5813",
+    "application/python-services/aurora_3d_pipeline.py:5104-5116",
+    "application/src/services/threeDViewPlanner.ts:1090-1150"
+   ],
+   "types_touches": [
+    "sujets génériques/inventés",
+    "sujets nommés"
+   ],
+   "cause_racine": "Orchestration à deux têtes.",
+   "piste_generale": "Court-circuiter toute préparation de vues dès que la délégation ou le mono-vue est décidé."
+  },
+  {
+   "id": "D-12",
+   "gravite": "majeure",
+   "titre": "Identité : l'image web (≥160 px) entre directement dans le générateur, non rectifiée, et l'asset choisi est le premier jugé 'entier', pas le plus net",
+   "constat": "_selectionner_asset_sujet accepte une découpe dont max(cw,ch)≥160 et min≥96, retourne le premier candidat entier non plat dans l'ordre ancres puis retenues, et direct_planche en fait la référence sans re-synthèse. L'étape photo_rectifier est sautée pour tout run d'identité (_dossier_identite is None). Une découpe web de 200 px devient donc l'entrée de TRELLIS sans restauration.",
+   "preuve": [
+    "application/python-services/reference_identite.py:699-796 (754)",
+    "application/python-services/aurora_3d_pipeline.py:5172",
+    "application/python-services/aurora_3d_pipeline.py:3896-3925"
+   ],
+   "types_touches": [
+    "sujets nommés connus",
+    "personnes célèbres"
+   ],
+   "cause_racine": "Seuil de 'suffisant' choisi pour qu'un cas passe, pas par rapport à la résolution requise par le générateur (518 px).",
+   "piste_generale": "Choisir l'asset par netteté/résolution mesurées et appliquer la rectification/restauration sur tout asset d'entrée."
+  },
+  {
+   "id": "D-13",
+   "gravite": "majeure",
+   "titre": "Lecture de demande indisponible : repli silencieux vers les chemins hérités (mémoire LLM + dictionnaires), sans identité ni style.cible",
+   "constat": "Si le 27B ne répond pas (240 s par appel, 2 appels, non mis en cache), lecture_indisponible renvoie sujets=[] : _contrat reste None, la chaîne d'identité et le moteur de scènes ne s'enclenchent pas, style.cible est perdu, exemplaires=None (attendu=1). Le TS relance une fois, n'écrit pas le contrat, puis le pipeline relit encore : jusqu'à 6 appels. Pas de modèle léger de repli hors HTTP 5xx. La demande part alors dans les chemins hérités (prompt_intelligence, _character_visual_desc, CANONICAL_CHARACTER_LORE).",
+   "preuve": [
+    "application/python-services/lecture_demande.py:133,380-440",
+    "application/python-services/aurora_3d_pipeline.py:4417-4425,4629-4631,4667",
+    "application/python-services/aurora_3d_pipeline.py:3010-3045",
+    "application/src/views/ModelView.tsx:5283-5288,5430-5436"
+   ],
+   "types_touches": [
+    "toute demande si Ollama est saturé (VRAM 16 Go partagée avec FLUX)"
+   ],
+   "cause_racine": "Un seul lecteur, très lourd, sans dégradation contrôlée ; aucun signal à l'utilisateur dans le résultat.",
+   "piste_generale": "Lecture en deux temps (modèle léger pour un contrat minimal, 27B pour raffiner) et statut explicite 'lecture dégradée' qui interdit les chemins basés sur dictionnaire."
+  },
+  {
+   "id": "D-14",
+   "gravite": "majeure",
+   "titre": "Au moins neuf détecteurs de style à vocabulaires divergents ; un mot-clé n'importe où désactive la protection de l'identité réelle",
+   "constat": "resolve_photo_framing_and_identity met is_real_human=False si le regex (cartoon|anime|manga|chibi|figurine|cel shad|voxel|clay|pixar|peluche) apparaît dans le prompt, même pour 'photo de moi, T-shirt manga'. flux_reference_synth._STYLE_RX contient 'plat\\b', 'flat\\b', 'dessin', 'retro' et déclare un style pour 'un plat de pâtes'. _explicit_style_words contient anim[eé] mais pas le même ensemble que restyle_re. Les uns lisent le prompt brut, d'autres le 'sujet' amputé de son style.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:317-332",
+    "application/python-services/aurora_3d_pipeline.py:4499-4506,5347-5353",
+    "application/python-services/flux_reference_synth.py:806-817",
+    "application/python-services/photo_rectifier.py:1399-1417"
+   ],
+   "types_touches": [
+    "photos de personnes ayant un prompt contenant un mot de style",
+    "objets dont le nom contient 'plat','flat','retro'"
+   ],
+   "cause_racine": "Absence d'un point unique de décision de style ; le contrat v2 n'a pas remplacé les regex.",
+   "piste_generale": "Une seule source de vérité (contrat style) et suppression des regex de mots-clés."
+  },
+  {
+   "id": "D-15",
+   "gravite": "majeure",
+   "titre": "Styles sans chemin géométrique : low-poly, voxel, cel-shading, sculpture sans texture ne modifient que le texte du prompt ; le style est perdu quand l'animation est activée",
+   "constat": "Avec animation 'on', prompt = sujet de la lecture (style retiré) avant classify_style : seul style.cible (énumération fermée photo|cel_2d|cgi_3d|figurine|autre) corrige, et 'autre' n'a aucune famille donc aucun effet. voxel_cubic déclare AURORA_TRELLIS2_REMESH=1 mais le pipeline l'écarte explicitement (4526) : aucun levier de géométrie. Aucun archétype low-poly (voxel_cubic ne matche que 'low-poly cube'). Pas de voxélisation, de décimation à facettes, d'ombrage plat/rampe cel, ni de rendu 'argile sans texture' dans la chaîne amont.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:4432,4494-4498,4524-4531",
+    "application/python-services/universal_style_engine.py:142-172",
+    "application/python-services/universal_style_engine.py:1077-1108",
+    "application/python-services/lecture_demande.py:116 (CIBLES_STYLE)"
+   ],
+   "types_touches": [
+    "low-poly",
+    "voxel",
+    "cel-shading 3D",
+    "sculpture sans texture",
+    "tout style hors des 5 cibles"
+   ],
+   "cause_racine": "Le style est traité comme un texte de prompt et un profil de matériaux, pas comme une contrainte de géométrie vérifiable.",
+   "piste_generale": "Étendre le contrat de style (famille + paramètres) et brancher des opérateurs géométriques généraux (quantification, facettage, aplat de matériau) vérifiés par mesure sur le mesh livré."
+  },
+  {
+   "id": "D-16",
+   "gravite": "majeure",
+   "titre": "L'alignement de style se perd avant les matériaux : le profil PBR aligné n'est jamais transmis ; la classification repart du texte et de noms de séries",
+   "constat": "Le pipeline n'exporte que les variables 3d_env du profil aligné. pbr_cartography et le wrapper appellent resolve_pbr_optical_profile(prompt) qui refait classify_style sur le texte ; les archétypes cartoon_2d_flat/anime_cel se déclenchent sur des noms de séries (zig et sharko, oggy, naruto...) et passent avant realistic_pbr (_PRIORITY_ORDER), même si la demande était 'réaliste'.",
+   "preuve": [
+    "application/python-services/universal_style_engine.py:1111-1161,1168",
+    "application/python-services/universal_style_engine.py:309-318",
+    "application/python-services/pbr_cartography.py:782",
+    "application/python-services/aurora_3d_pipeline.py:7885-7895"
+   ],
+   "types_touches": [
+    "sujet issu d'une série demandé dans un autre médium"
+   ],
+   "cause_racine": "Style recalculé à chaque étage au lieu d'être un objet transmis.",
+   "piste_generale": "Transporter l'objet profil de style résolu (un fichier de run) vers tous les étages."
+  },
+  {
+   "id": "D-17",
+   "gravite": "mineure",
+   "titre": "anatomie_vues_3d : schéma et corrections taillés pour un bipède à museau (drapeaux, regex de couleur, 'bear')",
+   "constat": "Le schéma VLM impose des champs a_truffe_proeminente_coloree, tete_fondu_sans_cou_dans_torse, silhouette_torse_en_v_massif, appendices dorsaux (une 'single fin'), A-pose bras/jambes. Des regex réécrivent 'purple/magenta/violet nose' en 'slate charcoal' quand a_truffe=False ; défauts a_des_oreilles=True, a_des_doigts=True ; négatif 'generic bear proportions'. Un commentaire cite la mâchoire grise de Sharko. Aucune garde de nature : quadrupèdes, oiseaux, objets recevraient ces consignes.",
+   "preuve": [
+    "application/python-services/anatomie_vues_3d.py:934-990",
+    "application/python-services/anatomie_vues_3d.py:1120-1190",
+    "application/python-services/anatomie_vues_3d.py:536",
+    "application/python-services/anatomie_vues_3d.py:1430"
+   ],
+   "types_touches": [
+    "tout sujet entrant dans _doit_normaliser_anatomie_3d"
+   ],
+   "cause_racine": "Réglage pour un sujet d'essai généralisé par drapeaux.",
+   "piste_generale": "Décrire l'anatomie par une topologie générale (parties, axes, symétries) sans énumérations de sujets."
+  },
+  {
+   "id": "D-18",
+   "gravite": "mineure",
+   "titre": "Seuils calibrés sur un seul run d'essai ou un seul fichier",
+   "constat": "PART_BITS_DOUBLON 0.10 'mesuré le 15/11 sur les images des tests', ECART_COULEUR_DOUBLON 12, MIN_DECOUPES_GROUPE 3 / MIN_DOMAINES_GROUPE 2, SILHOUETTE_MIN 0.25 'Zig 0,52, Sharko 0,40', COTE min 160/96 px, AURORA_COHERENCE_COS 0.60, IoU 0.60 sur grille 48, dédoublonnage ≤8 bits, confiances cartoon 0.50/0.68/0.72. Chacun cite ou résulte d'un jeu de test précis.",
+   "preuve": [
+    "application/python-services/identite_visuelle.py:95-121",
+    "application/python-services/reference_identite.py:754",
+    "application/python-services/aurora_3d_pipeline.py:6379",
+    "application/python-services/photo_rectifier.py:244-248",
+    "application/python-services/aurora_3d_pipeline.py:5291",
+    "application/python-services/anatomie_vues_3d.py:2030 (seuils 0.72)"
+   ],
+   "types_touches": [
+    "sujets hors du jeu d'essai"
+   ],
+   "cause_racine": "Seuils absolus fixés après un essai.",
+   "piste_generale": "Seuils relatifs ou calibrés sur un banc varié, avec rapport de marge."
+  },
+  {
+   "id": "D-19",
+   "gravite": "mineure",
+   "titre": "Bug : désempaquetage d'un ndarray dans la solidification alpha ; rapport 'applied: False' alors que l'alpha est modifié",
+   "constat": "decontaminate_foreground_alpha retourne un seul ndarray ; photo_rectifier fait `_rgb_dec, _ = ...` (ValueError mesuré sur un tableau (10,8,3)). L'exception est avalée, la décontamination n'est jamais faite, le rapport dit applied=False alors que arr[...,3] a déjà été resserré (et, Pillow 12.3 partageant le buffer RGBA, l'alpha modifié est dans l'image enregistrée).",
+   "preuve": [
+    "application/python-services/photo_rectifier.py:2310",
+    "application/python-services/frontier_vision_engine.py:914-918"
+   ],
+   "types_touches": [
+    "photos avec cheveux/fourrure semi-transparents"
+   ],
+   "cause_racine": "Changement de signature non répercuté ; except trop large.",
+   "piste_generale": "Tests de contrat sur les signatures et journalisation des exceptions."
+  },
+  {
+   "id": "D-20",
+   "gravite": "majeure",
+   "titre": "Deux doctrines d'identité coexistent : images réelles (nouvelle) et mémoire du LLM + gazetteer (ancienne) dans les chemins photo unique et sans contrat",
+   "constat": "Sur photo unique, si aucune identité n'est détectée par le texte, un VLM est interrogé 'ce sujet est-il un personnage/une célébrité ? nomme-le' et le nom sert à la suite ; _detect_identity interroge d'abord un LLM de mémoire (AURORA_IDENTITE_LLM_OFF absent) puis un gazetteer de 115 noms. _character_visual_desc décrit l'apparence à partir de CANONICAL_CHARACTER_LORE ou de la mémoire du LLM. Ces chemins reconstituent l'apparence de mémoire, ce que le module identite_visuelle interdit.",
+   "preuve": [
+    "application/python-services/faithful_scene_prompt.py:163-176,222-330",
+    "application/python-services/aurora_3d_pipeline.py:3010-3045,5461-5486"
+   ],
+   "types_touches": [
+    "photo unique d'un personnage",
+    "demandes sans contrat"
+   ],
+   "cause_racine": "Ancien chemin non retiré après la refonte.",
+   "piste_generale": "Retirer ces chemins ou les mettre sous le même juge d'accord d'images."
+  },
+  {
+   "id": "D-21",
+   "gravite": "mineure",
+   "titre": "Analyse sémantique de la photo sur la 1re image seulement, repli heuristique silencieux, cadrage/humain dérivés d'une seule image",
+   "constat": "analyser_semantique_photo_3d n'analyse que requested_images[0] ; si Ollama ne répond pas en 2 s ou si le VLM échoue, _fallback_dict classe 'objet' tout sujet sans visage détecté (dos, profil) : is_real_human=False et la protection d'identité saute. framing/is_real_human ne viennent que de la photo 0 (rectify _i == 0).",
+   "preuve": [
+    "application/python-services/photo_rectifier.py:1420-1470,1512-1520",
+    "application/python-services/aurora_3d_pipeline.py:4477-4490,5206-5214"
+   ],
+   "types_touches": [
+    "photo de dos ou de profil en première position",
+    "photo sans visage détecté"
+   ],
+   "cause_racine": "Détection de visage utilisée comme proxy de 'personne'.",
+   "piste_generale": "Estimer la nature sur l'ensemble des photos et signaler l'incertitude."
+  },
+  {
+   "id": "D-22",
+   "gravite": "mineure",
+   "titre": "Cible produit codée en dur dans la référence : cues de marque (X870E Hero, ROG, Strimer) et gabarit procédural dédié",
+   "constat": "BRAND_VISUAL_CUES ajoute au prompt FLUX des descriptions précises de produits ; _REAL_BRAND_RE décide de rechercher une photo réelle ; threeDIntent a des descriptions et un gabarit Strimer ; threeDReferenceSupport mappe marques -> domaines.",
+   "preuve": [
+    "application/python-services/aurora_3d_pipeline.py:101-139,2822-2832",
+    "application/src/services/threeDIntent.ts:954-1017,1143-1180,1663-1676",
+    "application/src/services/threeDReferenceSupport.ts:46,73-74,107-110,174,399-400"
+   ],
+   "types_touches": [
+    "produits matériels"
+   ],
+   "cause_racine": "Corrections par sujet d'essai.",
+   "piste_generale": "Recherche et lecture de description produit par image, sans marques dans le code."
+  },
+  {
+   "id": "D-23",
+   "gravite": "mineure",
+   "titre": "Identifiant de run codé 'juan_bike_' et dépendances de regex à ce préfixe",
+   "constat": "Tous les runs de l'interface s'appellent juan_bike_<timestamp> (reste d'un sujet d'essai) ; le nettoyage d'arborescence recherche ce motif.",
+   "preuve": [
+    "application/src/views/ModelView.tsx:5425",
+    "application/src/views/ModelView.tsx:5011",
+    "application/src/views/ModelView.tsx:5084"
+   ],
+   "types_touches": [
+    "tous"
+   ],
+   "cause_racine": "Constante d'un test jamais généralisée.",
+   "piste_generale": "Identifiant neutre (date + court hash)."
+  },
+  {
+   "id": "D-24",
+   "gravite": "mineure",
+   "titre": "Code mort ou non branché dans le périmètre",
+   "constat": "detectUploadedImageView (importé, jamais appelé), selfInformedReference.ts (module image), character_research.py (avatar), face_refine (opt-in), vue arrière web (opt-in), restore_face avec SFace (non appelé par le rectifieur). La doc maître les décrit comme capacités.",
+   "preuve": [
+    "application/src/views/ModelView.tsx:50",
+    "application/src/services/selfInformedReference.ts",
+    "application/python-services/character_research.py",
+    "application/python-services/aurora_3d_pipeline.py:5487,7810"
+   ],
+   "types_touches": [
+    "documentation",
+    "maintenance"
+   ],
+   "cause_racine": "Surdéclaration documentaire.",
+   "piste_generale": "Retirer ou câbler, et publier un tableau d'activation réel."
+  },
+  {
+   "id": "D-25",
+   "gravite": "mineure",
+   "titre": "Défloutage génératif FLUX sur sujets non humains : un rendu de plus et risque d'identité",
+   "constat": "Dès qu'un flou ≥3 px d'arête subsiste après Real-ESRGAN, un passage FLUX img2img (denoise ≈0.5) est lancé pour tout sujet non humain (animal, objet, personnage) sur la base d'une description VLM ; gating silhouette/palette mais coût ≈10 minutes et risque de dériver.",
+   "preuve": [
+    "application/python-services/photo_rectifier.py:1192-1330,2123-2131"
+   ],
+   "types_touches": [
+    "photos floues d'objets/animaux/personnages"
+   ],
+   "cause_racine": "Option de restauration générative par défaut (AURORA_GENERATIVE_DEBLUR=1).",
+   "piste_generale": "Désactiver par défaut ou imposer une comparaison d'identité visuelle avant retenue."
+  }
+ ],
+ "hardcoding": [
+  {
+   "fichier": "agi_core/prompt_intelligence.py",
+   "ligne": 61,
+   "extrait": "ANIME_UNIVERSE_AND_CHARACTER_PATTERNS : 502 noms (zig|sharko|goku|luffy|pikachu|mario...)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "agi_core/prompt_intelligence.py",
+   "ligne": 152,
+   "extrait": "cartoon|...|zig|sharko|bernie|oggy|dalton|asterix|obelix|tintin|spongebob|mickey...",
+   "nature": "liste"
+  },
+  {
+   "fichier": "agi_core/prompt_intelligence.py",
+   "ligne": 411,
+   "extrait": "CANONICAL_CHARACTER_LORE : 83 fiches d'apparence (natsu, goku, zig, sharko, pikachu...)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "agi_core/prompt_intelligence.py",
+   "ligne": 497,
+   "extrait": "CANONICAL_TRANSFORMATION_LORE : super saiyan blue, gear 5, bankai...",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "agi_core/prompt_intelligence.py",
+   "ligne": 2009,
+   "extrait": "homme|femme|pompier|...|footballeur|mbappe|zidane|ronaldo|messi",
+   "nature": "liste"
+  },
+  {
+   "fichier": "agi_core/prompt_intelligence.py",
+   "ligne": 166,
+   "extrait": "ANIME_UNIVERSE_AND_CHARACTER_PATTERNS.search(norm) -> 'anime_cel' (faux positifs 'pain','power','cel",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/src/services/cognitivePromptDirector.ts",
+   "ligne": 104,
+   "extrait": "ANIME_ONTOLOGY_RE : natsu, goku, luffy, naruto, pikachu, mario, zig, sharko, oggy...",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/cognitivePromptDirector.ts",
+   "ligne": 201,
+   "extrait": "hasCartoon = /(cartoon|...|zig|sharko|oggy|asterix|tintin|spongebob|simpson|homer|bart|rick|morty...",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/src/services/cognitivePromptDirector.ts",
+   "ligne": 236,
+   "extrait": "GOKU_LORE, ZORO_LORE, LEVI_LORE... + CANONICAL_CHARACTER_LORE : 85 fiches",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/cognitivePromptDirector.ts",
+   "ligne": 416,
+   "extrait": "CANONICAL_TRANSFORMATION_LORE (super saiyan, gear 5, bankai)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/python-services/faithful_scene_prompt.py",
+   "ligne": 163,
+   "extrait": "_KNOWN_ICONS : 115 noms (goldorak, natsu, pikachu, mario, batman, zig, sharko, oggy...)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/python-services/faithful_scene_prompt.py",
+   "ligne": 704,
+   "extrait": "is_hardware : x870e|x670e|z890|z790|b850|b650",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/universal_style_engine.py",
+   "ligne": 37,
+   "extrait": "triggers cartoon_2d_flat : zig et sharko, xilam, oggy, dalton, lucky luke, spongebob, simpsons",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/universal_style_engine.py",
+   "ligne": 76,
+   "extrait": "triggers anime_cel : inazuma eleven, mark evans, jibanyan, naruto, dragon ball, one piece, pokemon",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/universal_style_engine.py",
+   "ligne": 177,
+   "extrait": "triggers comic_manga_ink : tintin, astérix, marvel comic",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/src/services/threeDClarification.ts",
+   "ligne": 110,
+   "extrait": "KNOWN_NAMED_CHARACTERS_RX : zig|sharko|marina|bernie|jibanyan|kitsune|goku|mario|batman...",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/threeDClarification.ts",
+   "ligne": 112,
+   "extrait": "HEART_SHAPE_RX + clarification 'coeur' (vase en forme de coeur) taillée sur un essai",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/src/services/threeDReferenceSupport.ts",
+   "ligne": 46,
+   "extrait": "hasStrictVariantSignal : ...|strimer|lian li|...|natsu|lucy|zoro|...",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/src/services/threeDReferenceSupport.ts",
+   "ligne": 73,
+   "extrait": "strimer -> 'Lian Li Strimer Plus v2' (nom de produit codé)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/threeDReferenceSupport.ts",
+   "ligne": 107,
+   "extrait": "[/\\blian li\\b/i,'lian-li.com'] ; corsair.com ; nzxt.com (domaines par marque)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/threeDReferenceSupport.ts",
+   "ligne": 399,
+   "extrait": "queries.push('Lian Li Strimer Plus RGB cable extension isolated product photo')",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/src/services/threeDIntent.ts",
+   "ligne": 398,
+   "extrait": "/\\b(strimer|lian li|cablemod|cable mod)\\b/ -> 'pc_cabling'",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/src/services/threeDIntent.ts",
+   "ligne": 954,
+   "extrait": "'THIS IS NOT A PC CASE. The Lian Li Strimer is an addressable RGB cable extension...'",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/threeDIntent.ts",
+   "ligne": 1143,
+   "extrait": "MSI MAG FORGE / NZXT / Corsair / Lian Li : descriptions de boîtiers",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/threeDIntent.ts",
+   "ligne": 1193,
+   "extrait": "isHeartVessel : vase cardiaque anatomique vs emoji",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/src/services/threeDIntent.ts",
+   "ligne": 1663,
+   "extrait": "isStrimerPlusV2 -> gabarit 'strimer_plus_v2_cable'",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 101,
+   "extrait": "BRAND_VISUAL_CUES : X870E Hero, ASUS ROG, Strimer V2 (descriptions complètes)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 2822,
+   "extrait": "_REAL_BRAND_RE : asus|rog|msi|nvidia|rtx|ryzen|iphone|playstation|4090|5090...",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 398,
+   "extrait": "_creature_re : renard|dragon|chat|chien|loup|hibou|aigle|scorpion|samoura[iï]|ninja...",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 408,
+   "extrait": "is_hardware : motherboard|x870e|x670e|z890|z790|b850|b650",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 317,
+   "extrait": "restyle_re : cartoon|anime|manga|chibi|figurine|cel shad|voxel|clay|pixar|peluche",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 4499,
+   "extrait": "_explicit_style_words : réaliste|cartoon|animé|cel shad|voxel|figurine|pixar|clay",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 5347,
+   "extrait": "_restyle_demande_s : cartoon|anime|manga|chibi|figurine|voxel|clay|pixar|peluche",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 3763,
+   "extrait": "('relief','bas-relief','plaque','medaillon') (aussi 5377, 6874)",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/src/views/ModelView.tsx",
+   "ligne": 5425,
+   "extrait": "const runId = `juan_bike_${Date.now()}`",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/python-services/lecture_demande.py",
+   "ligne": 64,
+   "extrait": "consigne : « tour calydie entière », nom = « calydie »",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/lecture_demande.py",
+   "ligne": 94,
+   "extrait": "consigne : « Bowser en smoking blanc », « Zig avec un chapeau de pirate », « Sharko en armure dorée ",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/lecture_demande.py",
+   "ligne": 77,
+   "extrait": "consigne : brume pour un vaporisateur / parfum ; fumée pour locomotive à vapeur...",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/anatomie_vues_3d.py",
+   "ligne": 934,
+   "extrait": "a_truffe_proeminente_coloree, tete_fondu_sans_cou_dans_torse, silhouette_torse_en_v_massif",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/python-services/anatomie_vues_3d.py",
+   "ligne": 1173,
+   "extrait": "re.sub(purple|magenta|violet nose -> 'slate charcoal') si a_truffe False",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/python-services/anatomie_vues_3d.py",
+   "ligne": 1430,
+   "extrait": "négatif : 'generic bear proportions, sharp bear claws unless present'",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/anatomie_vues_3d.py",
+   "ligne": 536,
+   "extrait": "commentaire : 'protège la mâchoire grise de Sharko, l'intérieur gris des bras'",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/anatomie_vues_3d.py",
+   "ligne": 970,
+   "extrait": "consigne VLM : SINGLE central spine fin, snout/mane/crest, countershading (cas requin)",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/flux_reference_synth.py",
+   "ligne": 806,
+   "extrait": "_STYLE_RX : ...|plat\\b|flat\\b|retro|vintage|steampunk|cyberpunk|lego|playmobil|mascotte...",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/flux_reference_synth.py",
+   "ligne": 863,
+   "extrait": "_SCENE_RX : paysage|ville|rue|forêt|montagne|gare|stade|...",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/flux_reference_synth.py",
+   "ligne": 965,
+   "extrait": "_CHEVELU_RX (sujets chevelus)",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/flux_reference_synth.py",
+   "ligne": 803,
+   "extrait": "commentaire de test : goldorak, zig et sharko, funko pop",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/reference_identite.py",
+   "ligne": 113,
+   "extrait": "_CHOSES_PORTEES : 100+ mots de vêtements FR/EN (lexique général, non lié à un sujet)",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/reference_identite.py",
+   "ligne": 79,
+   "extrait": "RENDU_PAR_CIBLE / MARQUES_DU_MEDIUM : vocabulaire de médiums",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/python-services/reference_identite.py",
+   "ligne": 5,
+   "extrait": "docstring : run « Zig et Sharko en version réaliste » 15/11/2026",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/python-services/identite_visuelle.py",
+   "ligne": 104,
+   "extrait": "SILHOUETTE_MIN=0.25 'mesuré : Zig 0,52, Sharko 0,40'",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/identite_visuelle.py",
+   "ligne": 114,
+   "extrait": "TAILLE_DHASH/PART_BITS_DOUBLON=0.10 'mesuré le 15/11 sur les images des tests'",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/identite_visuelle.py",
+   "ligne": 121,
+   "extrait": "ECART_COULEUR_DOUBLON=12.0 (copie 1,7 ; autre personnage 35,6)",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/identite_visuelle.py",
+   "ligne": 95,
+   "extrait": "MIN_DECOUPES_GROUPE=3, MIN_DOMAINES_GROUPE=2",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/reference_identite.py",
+   "ligne": 754,
+   "extrait": "if max(cw, ch) < 160 or min(cw, ch) < 96: continue",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 6379,
+   "extrait": "AURORA_COHERENCE_COS défaut 0.60 (cosinus CLIP vues dérivées)",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/aurora_3d_pipeline.py",
+   "ligne": 5291,
+   "extrait": "empreinte 16x16, doublon si ≤ 8 bits différents",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/photo_rectifier.py",
+   "ligne": 248,
+   "extrait": "IOU_MEME_FORME = 0.60 ; PART_COMPOSANTE_MAJEURE = 0.04",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/photo_rectifier.py",
+   "ligne": 1492,
+   "extrait": "w_eff = max(w_req, 0.86) if ncc_lowfreq < 0.92 ; fidelity_weight=0.76",
+   "nature": "seuil_ajuste"
+  },
+  {
+   "fichier": "application/python-services/frontier_vision_engine.py",
+   "ligne": 285,
+   "extrait": "repli de grounding : framing 'bust_portrait', is_real_human True, points x=500",
+   "nature": "drapeau"
+  },
+  {
+   "fichier": "application/python-services/character_research.py",
+   "ligne": 128,
+   "extrait": "stylized_patterns : tadc, mickey, mario, sonic, pokemon, hello kitty, fnaf... (mort pour le 3D)",
+   "nature": "dictionnaire"
+  },
+  {
+   "fichier": "application/src/services/threeDViewPlanner.ts",
+   "ligne": 265,
+   "extrait": "promptSignalsEmissiveLighting : ...|strimer|light bar",
+   "nature": "liste"
+  },
+  {
+   "fichier": "application/src/services/threeDViewPlanner.ts",
+   "ligne": 855,
+   "extrait": "commentaire : « Zig la hyène qui court et Sharko le requin qui nage »",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/src/services/threeDViewPlanner.ts",
+   "ligne": 27,
+   "extrait": "commentaire exemple : 'Strimer V2 Plus routes 12 RGB light guides'",
+   "nature": "exemple_contaminant"
+  },
+  {
+   "fichier": "application/src/services/cognitivePromptDirector.ts",
+   "ligne": 188,
+   "extrait": "regex de conversion de style (pixar, disney, funko, nendoroid, claymation, ...)",
+   "nature": "liste"
+  }
+ ],
+ "styles": [
+  {
+   "style": "Réaliste / photo haut de gamme",
+   "chemin": "application/python-services/reference_identite.py:79-86 (RENDU_PAR_CIBLE photo) ; universal_style_engine.py:278 (realistic_pbr)",
+   "limite": "Un personnage dessiné demandé 'réaliste' sort cartoon via anatomie_vues_3d ou repli planche (D-01)."
+  },
+  {
+   "style": "Cartoon 2D (franco-belge, Xilam)",
+   "chemin": "application/python-services/universal_style_engine.py:34 + cartoon_2d_volumizer.py:134,519",
+   "limite": "Déclenché par noms de séries ; Lumo gonfle l'aplat ; autres cartoons passent par le style dynamique ou 'anime_cel'."
+  },
+  {
+   "style": "Anime / cel-shading",
+   "chemin": "application/python-services/universal_style_engine.py:72 (anime_cel) ; AURORA_GALBE_2D=1",
+   "limite": "Matériau/texture seulement : aucune rampe cel, aucun contour ; glTF ne porte pas de toon."
+  },
+  {
+   "style": "Stylisé film d'animation 3D (Pixar-like)",
+   "chemin": "application/python-services/reference_identite.py:79-86 (cgi_3d) ; universal_style_engine.py:1096-1100 (re-classification sur une phrase Pixar codée)",
+   "limite": "Obtenu par re-classification sur une phrase codée 'style Pixar' (1100) ; matériau SSS non vérifié."
+  },
+  {
+   "style": "Low-poly",
+   "chemin": "aucun (texte de prompt seulement : prompt_intelligence.py:2150, cognitivePromptDirector.ts:1155)",
+   "limite": "TRELLIS livre une surface organique dense ; pas de décimation à facettes ni de contrôle de nombre de polygones ; voxel_cubic ne matche que 'low-poly cube'."
+  },
+  {
+   "style": "Voxel / Minecraft",
+   "chemin": "application/python-services/universal_style_engine.py:142-172 (voxel_cubic)",
+   "limite": "REMESH=1 explicitement écarté par le pipeline (aurora_3d_pipeline.py:4526) ; aucune voxélisation du mesh."
+  },
+  {
+   "style": "Sculpture sans texture (argile grise, plâtre, marbre)",
+   "chemin": "aucun chemin d'entrée ; marble_stone_sculpture est un matériau coloré (universal_style_engine.py:527)",
+   "limite": "Pas de mode 'sans albédo' ; l'amont produit toujours une référence colorée."
+  },
+  {
+   "style": "Figurine / jouet / Funko",
+   "chemin": "application/python-services/universal_style_engine.py:107 ; reference_identite.py:81",
+   "limite": "Seule la référence change, pas la base/socle ni l'échelle."
+  },
+  {
+   "style": "Pâte à modeler / claymation",
+   "chemin": "application/python-services/universal_style_engine.py:207",
+   "limite": "Profil de matériaux ; pas d'empreintes/irrégularités géométriques."
+  },
+  {
+   "style": "Cristal / verre / matières exotiques (kintsugi, vitrail, origami...)",
+   "chemin": "application/python-services/universal_style_engine.py:324-790 (16 descripteurs) + 934 (style dynamique)",
+   "limite": "Regex + ajustements PBR ; transparence dépend d'autres modules."
+  },
+  {
+   "style": "Style libre non répertorié ('style X', 'en matière Y')",
+   "chemin": "application/python-services/universal_style_engine.py:934-1060",
+   "limite": "Profil générique de matière ; la valeur utile dépend de 'style.cible=autre' qui n'a aucun effet (aligner_sur_cible 1096-1108)."
+  }
+ ],
+ "questions_ouvertes": [
+  "TRELLIS ignore-t-il réellement les vues anatomiques quand la face porte '_face_3d' et que MONOVIEW_HERO=1 (D-10) ? Lu dans le code, à confirmer par un run court avec journal.",
+  "Quelle est la précision réelle de CLIP ViT-B/32 pour face/dos/profil sur des photos de personnes ? Aucune mesure dans le dépôt (D-04).",
+  "TRELLIS.2 conditionné par une liste d'images non posées : améliore-t-il ou dégrade-t-il la forme ? SHAPE_MULTIVIEW=1 est-il meilleur ? (D-05)",
+  "Les 502 alternatives de prompt_intelligence ont-elles le même effet côté TS (analyzePromptOntologySync) ? Non exécuté côté TS.",
+  "Sur ce poste, le garde SFace se télécharge-t-il à la première restauration (réseau) ou reste-t-il absent ? Ni le fichier ni l'état réseau ne sont vérifiés.",
+  "Un VLM 8B (qwen3-vl:8b-instruct) donne-t-il des boîtes d'exclusion fiables ? Taux d'échec du grounding non mesuré.",
+  "Les 6 appels de lecture en cas d'échec totalisent combien de temps avec FLUX résident ? Non mesuré.",
+  "Le chemin direct_planche est-il pris en pratique pour un personnage réel demandé sans style, avec une découpe de 200 px ? Dépend des découpes réelles, non observé.",
+  "Quel pourcentage de demandes passe par la voie tunnel/MCP (texte seul) et attend des photos ?"
+ ]
+}
