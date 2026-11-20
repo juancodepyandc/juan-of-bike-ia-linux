@@ -85,13 +85,13 @@ def recouvrement(a: np.ndarray, b: np.ndarray) -> float:
     return float((a & b).sum() / union) if union else 0.0
 
 
-def positions_candidates() -> list[dict[str, Any]]:
+def positions_candidates(hauteurs_deg: tuple[float, ...] = HAUTEURS_DEG) -> list[dict[str, Any]]:
     candidats = []
     for nom, verticale in VERTICALES.items():
         # Deux horizontales perpendiculaires à la verticale, telles que (avant, cote, verticale) soit direct.
         avant = np.array([0.0, 0.0, 1.0]) if nom == "Y" else np.array([0.0, -1.0, 0.0])
         cote = np.cross(verticale, avant)
-        for hauteur in HAUTEURS_DEG:
+        for hauteur in hauteurs_deg:
             for k in range(TOUR):
                 azimut = 360.0 * k / TOUR
                 a, e = np.radians(azimut), np.radians(hauteur)
@@ -101,8 +101,13 @@ def positions_candidates() -> list[dict[str, Any]]:
     return candidats
 
 
-def retrouver(maillage: lecture.Maillage | str | Path, masque_reference: np.ndarray) -> dict[str, Any]:
-    """Caméra qui reproduit le mieux la silhouette de la référence. `masque_reference` : vrai = sujet."""
+def retrouver(maillage: lecture.Maillage | str | Path, masque_reference: np.ndarray,
+              hauteurs_deg: tuple[float, ...] = HAUTEURS_DEG) -> dict[str, Any]:
+    """Caméra qui reproduit le mieux la silhouette de la référence. `masque_reference` : vrai = sujet.
+
+    `hauteurs_deg=(0.0,)` cherche seulement autour de l'objet, à hauteur d'horizon : c'est ce qu'il faut pour
+    remettre un modèle d'aplomb face à sa référence sans le pencher parce que la photo était prise d'en haut.
+    """
     m = maillage if isinstance(maillage, lecture.Maillage) else lecture.lire(maillage)
     rapport: dict[str, Any] = {"schema": SCHEMA}
     if len(m.faces) == 0 or not np.asarray(masque_reference).any():
@@ -112,7 +117,7 @@ def retrouver(maillage: lecture.Maillage | str | Path, masque_reference: np.ndar
     nombre = np.maximum(1, np.ceil(aire / max(float(aire.sum()), 1e-300) * POINTS)).astype(np.int64)
     _, points = _points_sur_faces(m.triangles, nombre)
     reference = _cadrer(np.asarray(masque_reference, dtype=bool))
-    candidats = positions_candidates()
+    candidats = positions_candidates(tuple(hauteurs_deg))
     for c in candidats:
         vue = _cadrer(silhouette(points, c["position"], VERTICALES[c["verticale"]]))
         union = int((vue | reference).sum())

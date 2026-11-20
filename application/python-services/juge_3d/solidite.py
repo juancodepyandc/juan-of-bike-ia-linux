@@ -177,7 +177,8 @@ def _aretes(faces: np.ndarray, sommets: np.ndarray) -> dict[str, Any]:
 
 
 def _morceaux(soude: lecture.Maillage, aretes: dict[str, Any], aire_faces: np.ndarray,
-              diagonale: float) -> dict[str, Any]:
+              diagonale: float) -> tuple[dict[str, Any], np.ndarray]:
+    """Rend le rapport des morceaux et, pour chaque face, si elle appartient à un fragment flottant."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
@@ -220,9 +221,18 @@ def _morceaux(soude: lecture.Maillage, aretes: dict[str, Any], aire_faces: np.nd
     flottant = ~attache
     detail = [{"part_aire": round(float(part[i]), 6), "ecart_relatif": round(float(ecart[i] / diagonale), 6),
                "flottant": bool(flottant[i])} for i in ordre[1:21]]
-    return {"nombre": int(nombre_morceaux), "part_aire_du_principal": round(float(part[principal]), 6),
-            "flottants": int(flottant.sum()), "part_aire_flottante": round(float(part[flottant].sum()), 6),
-            "contact_relatif": round(contact / diagonale, 6), "secondaires": detail}
+    rapport = {"nombre": int(nombre_morceaux), "part_aire_du_principal": round(float(part[principal]), 6),
+               "flottants": int(flottant.sum()), "part_aire_flottante": round(float(part[flottant].sum()), 6),
+               "contact_relatif": round(contact / diagonale, 6), "secondaires": detail}
+    return rapport, flottant[morceau_face]
+
+
+def faces_flottantes(maillage: lecture.Maillage) -> np.ndarray:
+    """Pour chaque face d'un maillage SOUDÉ : vrai si elle appartient à un fragment séparé du reste par du vide."""
+    if len(maillage.faces) == 0:
+        return np.zeros(0, dtype=bool)
+    diagonale = float(np.linalg.norm(np.ptp(maillage.sommets, axis=0)))
+    return _morceaux(maillage, _aretes(maillage.faces, maillage.sommets), lecture.aires(maillage), diagonale)[1]
 
 
 def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION) -> dict[str, Any]:
@@ -254,7 +264,7 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION)
         "bords": {"aretes_libres": int(bord.sum()), "aretes_multiples": int(multiple.sum()),
                   "ouverture": round(float(aretes["longueur"][bord].sum() / np.sqrt(aire)), 6),
                   "multiplicite": round(float(aretes["longueur"][multiple].sum() / np.sqrt(aire)), 6)},
-        "morceaux": _morceaux(soude, aretes, aire_faces, diagonale),
+        "morceaux": _morceaux(soude, aretes, aire_faces, diagonale)[0],
     })
 
     triangles = soude.triangles

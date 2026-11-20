@@ -6863,70 +6863,82 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                             _tr = {"ok": False, "error": (_p.stderr or _p.stdout or "no output")[-400:]}
                 except Exception as _se:  # noqa: BLE001
                     _tr = {"ok": False, "error": f"subprocess: {_se!r}"}
-                # PORTE ANTI-MASQUE (31/07, recherche + demande verbatim:
-                # « jamais avoir un masque a part quand c'est demande »).
-                # Verdict chiffre (PCA + epaisseur + dos plat); masque =>
-                # re-essai pilote: seed variee, puis bascule mono<->multi.
-                # Un relief/bas-relief DEMANDE (mots du prompt) est exempte.
-                # Exemption anti-masque : uniquement si l'utilisateur demande explicitement un objet plat
-                # (bas-relief, plaque, médaillon, ou masque seul — JAMAIS une personne/buste portant un masque !).
-                _p_low_pam = (prompt or "").lower()
-                _pam_objet_plat = any(k in _p_low_pam for k in ("relief", "bas-relief", "plaque", "medaillon")) or (
-                    "masque" in _p_low_pam
-                    and not _is_real_human
-                    and not any(k in _p_low_pam for k in ("personne", "femme", "homme", "buste", "personnage", "visage", "portrait", "cosplay", "portant", "avec le masque", "avec un masque"))
-                )
+                # VOLUME MESURE (20/11/2026). Remplace la « porte anti-masque », qui exemptait par mots
+                # du prompt, relancait le meme calcul avec une autre graine puis livrait la coque. Une image
+                # seule ne dit rien de l'arriere du sujet: changer la graine ne change pas l'information.
+                # Ici le fichier est MESURE (juge_3d.solidite: volume, plaque ou coque), l'attente vient de
+                # la nature du sujet ou d'une question de geometrie posee a la vision, et une coque que rien
+                # n'explique est reconstruite par un moteur multi-vues a partir de la face et des vues que la
+                # face ne montre pas (volume_multivues). Une reconstruction qui echoue est un echec dit, jamais
+                # une coque livree.
                 if (_tr.get("ok") and mesh_path.is_file()
-                        and os.environ.get("AURORA_ANTI_MASQUE", "1") == "1"
-                        and not _pam_objet_plat):
+                        and os.environ.get("AURORA_VOLUME_MESURE", "1") == "1"):
                     try:
-                        from porte_anti_masque import mesurer as _pam
-                        _verdict_pam = _pam(str(mesh_path))
-                        audit.append({"stage": "porte_anti_masque",
-                                      **_verdict_pam})
-                        if _verdict_pam.get("masque"):
-                            _essai_pam = int(os.environ.get("_AURORA_PAM_ESSAI", "0"))
-                            if _essai_pam < 2:
-                                os.environ["_AURORA_PAM_ESSAI"] = str(_essai_pam + 1)
-                                if _essai_pam == 0:
-                                    print("PROGRESS:shape:MASQUE creux detecte "
-                                          "(mesures: %s) — re-essai seed variee"
-                                          % _verdict_pam.get("mesures"), flush=True)
-                                    _tr_cmd2 = list(_tr_cmd) + ["--seed", "1014"]
-                                else:
-                                    _flip = os.environ.get("AURORA_TRELLIS2_MULTIVIEW", "0")
-                                    os.environ["AURORA_TRELLIS2_MULTIVIEW"] = "0" if _flip == "1" else "1"
-                                    print("PROGRESS:shape:masque persistant — "
-                                          "bascule %s"
-                                          % ("mono-vue" if _flip == "1" else "multi-vues"),
-                                          flush=True)
-                                    _tr_cmd2 = [c for c in _tr_cmd
-                                                if _flip != "1" or "_reference_v" not in str(c)]
-                                    _tr_cmd2 += ["--seed", "2027"]
-                                try:
-                                    mesh_path.unlink(missing_ok=True)
-                                except Exception:  # noqa: BLE001
-                                    pass
-                                _p = run_neural_process(_tr_cmd2, env=_tr_env,
-                                                       timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")))
-                                _tr = {}
-                                for _line in reversed((_p.stdout or "").splitlines()):
-                                    if _line.startswith("AURORA_TRELLIS_RESULT:"):
-                                        _tr = json.loads(_line[len("AURORA_TRELLIS_RESULT:"):]); break
-                                if mesh_path.is_file():
-                                    _verdict_pam2 = _pam(str(mesh_path))
-                                    audit.append({"stage": "porte_anti_masque",
-                                                  "re_essai": _essai_pam + 1,
-                                                  **_verdict_pam2})
-                                    if _verdict_pam2.get("masque"):
-                                        print("PROGRESS:shape:avertissement masque creux — maillage conserve et livre", flush=True)
-                                        _tr["ok"] = True
+                        from juge_3d import attente as _attente_forme
+                        from juge_3d import solidite as _solidite
+                        try:
+                            _reference_forme = str(_tr_src)
+                        except NameError:      # voie a plusieurs personnages: pas de source unique
+                            _reference_forme = str(front_ref)
+                        _mesure_forme = _solidite.mesurer(str(mesh_path))
+                        _attendue = {"forme": "volume", "source": "non demandee",
+                                     "justification": "le fichier mesure est deja un volume"}
+                        if _mesure_forme.get("forme") in ("coque", "plaque"):
+                            _attendue = _attente_forme.forme_attendue(
+                                etre_vivant=bool(_is_real_human or _corps_articule), reference=_reference_forme)
+                        audit.append({"stage": "volume_mesure", "forme": _mesure_forme.get("forme"),
+                                      "attente": _attendue,
+                                      "epaisseur": {k: v for k, v in (_mesure_forme.get("epaisseur") or {}).items() if k != "axes"},
+                                      "bords": _mesure_forme.get("bords"),
+                                      "flottants": (_mesure_forme.get("morceaux") or {}).get("flottants")})
+                        if _attente_forme.a_reconstruire_en_volume(_mesure_forme.get("forme"), _attendue):
+                            print("PROGRESS:shape:forme mesuree: %s (epaisseur %.2f %% de la largeur) — "
+                                  "reconstruction du volume par plusieurs vues"
+                                  % (_mesure_forme.get("forme"),
+                                     100.0 * float((_mesure_forme.get("epaisseur") or {}).get("epaisseur_sur_largeur") or 0.0)),
+                                  flush=True)
+                            _vol_sortie = mesh_path.with_name(mesh_path.stem + "_volume.glb")
+                            _vol_cmd = [trellis_python(), str(Path(__file__).with_name("volume_multivues.py")),
+                                        "--face", _reference_forme, "--sortie", str(_vol_sortie),
+                                        "--cadrage", str(_framing_type or "")]
+                            if _is_real_human:
+                                _vol_cmd.append("--photo-reelle")
+                            # Les photos de profil et de dos donnees par l'utilisateur remplacent les vues inventees.
+                            try:
+                                for _nom_vue, _etiquette in (("gauche", "left"), ("dos", "back"), ("droite", "right")):
+                                    _photo_vue = (tagged_images or {}).get(_etiquette)
+                                    if _photo_vue and Path(str(_photo_vue)).is_file():
+                                        _vol_cmd += ["--vue", "%s=%s" % (_nom_vue, _photo_vue)]
+                            except NameError:
+                                pass
+                            _pv = run_neural_process(_vol_cmd, env=_tr_env,
+                                                     timeout=int(os.environ.get("AURORA_TRELLIS_TIMEOUT_S", "10800")),
+                                                     progress_label="Reconstruction du volume en cours")
+                            _vol = {}
+                            for _line in reversed((_pv.stdout or "").splitlines()):
+                                if _line.startswith("AURORA_VOLUME_RESULT:"):
+                                    _vol = json.loads(_line[len("AURORA_VOLUME_RESULT:"):]); break
+                            audit.append({"stage": "volume_multivues", "ok": bool(_vol.get("ok")),
+                                          "forme": _vol.get("forme"), "error": _vol.get("erreur"),
+                                          "duree_s": _vol.get("duree_s"), "etapes": _vol.get("etapes")})
+                            if _vol.get("ok") and _vol_sortie.is_file():
+                                mesh_path.replace(mesh_path.with_name(mesh_path.stem + "_monovue_coque.glb"))
+                                _vol_sortie.replace(mesh_path)
+                                _tr["volume_multivues"] = True
+                                _tr["faces"] = ((_vol.get("etapes") or {}).get("toilette") or {}).get("faces_apres", _tr.get("faces"))
+                                print("PROGRESS:shape:volume ferme reconstruit en %s s (vues: %s)"
+                                      % (_vol.get("duree_s"),
+                                         ", ".join("%s %s" % kv for kv in sorted((((_vol.get("etapes") or {}).get("vues") or {}).get("provenance") or {}).items()))),
+                                      flush=True)
                             else:
-                                print("PROGRESS:shape:avertissement masque creux detecte — maillage conserve et livre", flush=True)
-                                _tr["ok"] = True
-                    except Exception as _pame:  # noqa: BLE001
-                        audit.append({"stage": "porte_anti_masque", "ok": False,
-                                      "error": repr(_pame)})
+                                _motif_vol = _vol.get("erreur") or (_pv.stderr or _pv.stdout or "aucune sortie")[-400:]
+                                print("PROGRESS:shape:reconstruction du volume impossible — %s" % str(_motif_vol)[:200], flush=True)
+                                _tr = {"ok": False, "error": "forme mesuree: %s, et reconstruction du volume impossible: %s"
+                                                             % (_mesure_forme.get("forme"), _motif_vol)}
+                    except Exception as _vme:  # noqa: BLE001
+                        # Une mesure qui echoue n'est pas un succes: elle est ecrite dans l'audit et dite.
+                        audit.append({"stage": "volume_mesure", "ok": False, "error": repr(_vme)})
+                        print("PROGRESS:shape:avertissement — forme non mesuree (%s)" % str(_vme)[:160], flush=True)
                 if (_tr.get("ok") and mesh_path.is_file() and _upright_angle
                         and abs(_upright_angle) > 3.0):
                     # ROTATION INVERSE (etape 6): le modele reconstruit debout
