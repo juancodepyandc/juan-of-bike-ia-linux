@@ -129,7 +129,7 @@ def _split_strip(strip_png: str, out_dir: str, stem: str, pick: list) -> list:
 def generate(front_png: str, out_dir: str, stem: str, text: str = "",
              pose_desc: str = "", photo_reelle: bool = False,
              steps: int = 40, seed: int = 42,
-             pick: list | None = None) -> dict:
+             pick: list | None = None, cadrage: str = "") -> dict:
     """Genere les vues coherentes et ecrit <stem>_v2.png, <stem>_v3.png, ...
 
     pick: quelles vues (indices 0..5) garder comme supplementaires. Defaut: profil
@@ -143,6 +143,9 @@ def generate(front_png: str, out_dir: str, stem: str, text: str = "",
         # le flanc/bras gauche restait infere donc lisse ("bras fondus").
         # Cout de calcul nul.
         pick = [2, 3, 4]
+    # Le sous-processus tourne depuis le dossier du moteur : un chemin relatif y designerait un autre
+    # endroit et la planche ne serait jamais ecrite ("i2mv sans sortie", mesure du 20/11).
+    front_png, out_dir = os.path.abspath(front_png), os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
     strip = os.path.join(out_dir, "%s_mvstrip.png" % stem)
     env = {**os.environ,
@@ -176,8 +179,11 @@ def generate(front_png: str, out_dir: str, stem: str, text: str = "",
     _pose = pose_desc.strip() or "exact same pose as the reference"
     _style = ("" if photo_reelle
               else "bright vivid colors, even studio lighting, ")
-    _anchor = ("same person, same face, same clothing, %s, full body, %s"
-               "plain white background" % (_pose, _style))
+    # Le cadrage de l'ancre est celui de la reference. Ecrire "full body" devant un buste demande au
+    # generateur d'inventer un corps que la reference ne montre pas : ses vues ne decrivent plus le sujet.
+    _cadre = "full body" if cadrage in ("", "entier", "full_body") else "same framing as the reference"
+    _anchor = ("same person, same face, same clothing, %s, %s, %s"
+               "plain white background" % (_pose, _cadre, _style))
     _text = ("%s, %s" % (text, _anchor)) if text else ("high quality, %s" % _anchor)
     cmd = [MV_PY, _script,
            "--image", os.path.abspath(front_png),
@@ -217,9 +223,11 @@ def main() -> int:
     ap.add_argument("--steps", type=int, default=40)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--pick", type=int, nargs="+", default=[2, 3])
+    ap.add_argument("--cadrage", default="", help="cadrage de la reference : entier (defaut), buste, tete")
+    ap.add_argument("--photo-reelle", action="store_true", help="la reference est une photographie")
     a = ap.parse_args()
     r = generate(a.front, a.out_dir, a.stem, text=a.text, steps=a.steps,
-                 seed=a.seed, pick=a.pick)
+                 seed=a.seed, pick=a.pick, cadrage=a.cadrage, photo_reelle=a.photo_reelle)
     print("AURORA_MVADAPTER_RESULT " + json.dumps(r))
     return 0 if r.get("ok") else 1
 
