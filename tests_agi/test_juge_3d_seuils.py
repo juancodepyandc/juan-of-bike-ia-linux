@@ -1,0 +1,97 @@
+"""Cliquet du juge général : il ne monte que sur une mesure prouvée et ne redescend jamais."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SERVICES = Path(__file__).resolve().parents[1] / "application" / "python-services"
+sys.path.insert(0, str(SERVICES))
+
+from juge_3d import seuils  # noqa: E402
+
+
+@pytest.fixture()
+def registre(monkeypatch, tmp_path):
+    """Un registre propre au test : deux seuils, un plafond et un plancher."""
+    monkeypatch.setattr(seuils, "BASE", {})
+    seuils.declarer("defaut_max", "max", 0.10, "plafond d'essai")
+    seuils.declarer("qualite_min", "min", 0.50, "plancher d'essai")
+    return tmp_path / "cliquet.json"
+
+
+def test_sans_etat_la_base_s_applique(registre):
+    assert seuils.valeur("defaut_max", seuils.lire(registre)) == 0.10
+    assert seuils.respecte("defaut_max", 0.10, seuils.lire(registre)) and not seuils.respecte("defaut_max", 0.11, seuils.lire(registre))
+    assert seuils.respecte("qualite_min", 0.50, seuils.lire(registre)) and not seuils.respecte("qualite_min", 0.49, seuils.lire(registre))
+
+
+def test_monter_le_niveau_sans_mesure_est_impossible(registre):
+    for _ in range(50):
+        assert seuils.resserrer(registre) == []
+    assert seuils.lire(registre)["ratchet_level"] == 0
+
+
+def test_trop_peu_de_livraisons_ne_resserrent_rien(registre):
+    for _ in range(seuils.LIVRAISONS_MINIMALES - 1):
+        seuils.consigner({"defaut_max": 0.01}, registre)
+    assert seuils.resserrer(registre) == []
+
+
+def test_un_seuil_se_rapproche_du_niveau_prouve_sans_le_depasser(registre):
+    mesures = [0.010, 0.012, 0.011, 0.013, 0.009, 0.010, 0.014, 0.012, 0.011, 0.040]
+    for m in mesures:
+        seuils.consigner({"defaut_max": m, "qualite_min": 0.9}, registre)
+    mouvements = seuils.resserrer(registre, maintenant=0)
+    par_cle = {m["cle"]: m for m in mouvements}
+    plafond = par_cle["defaut_max"]
+    assert plafond["avant"] == 0.10 and plafond["niveau_prouve"] < plafond["apres"] < 0.10
+    assert plafond["apres"] == pytest.approx(0.10 + 0.5 * (plafond["niveau_prouve"] - 0.10))
+    assert all(seuils.respecte("defaut_max", m, seuils.lire(registre)) for m in mesures if m <= plafond["niveau_prouve"])
+    plancher = par_cle["qualite_min"]
+    assert plancher["avant"] == 0.50 and plancher["apres"] == pytest.approx(0.70)
+    etat = seuils.lire(registre)
+    assert etat["ratchet_level"] == 2 and len(etat["historique"]) == 2
+    assert etat["historique"][0]["livraisons"] == 10
+
+
+def test_le_cliquet_ne_redescend_jamais(registre):
+    for _ in range(10):
+        seuils.consigner({"defaut_max": 0.02}, registre)
+    seuils.resserrer(registre)
+    serre = seuils.valeur("defaut_max", seuils.lire(registre))
+    assert serre == pytest.approx(0.06)
+    # Des livraisons moins bonnes, mais encore acceptées, ne desserrent rien.
+    for _ in range(40):
+        seuils.consigner({"defaut_max": serre}, registre)
+    seuils.resserrer(registre)
+    assert seuils.valeur("defaut_max", seuils.lire(registre)) <= serre
+    # Un état trafiqué vers le laxisme est ignoré : la base reste la borne.
+    etat = json.loads(registre.read_text(encoding="utf-8"))
+    etat["seuils"]["defaut_max"] = 5.0
+    registre.write_text(json.dumps(etat), encoding="utf-8")
+    assert seuils.valeur("defaut_max", seuils.lire(registre)) == 0.10
+
+
+def test_une_mesure_hors_seuil_n_est_jamais_une_preuve(registre):
+    for _ in range(20):
+        seuils.consigner({"defaut_max": 0.5, "qualite_min": 0.1, "inconnue": 1.0, "defaut_max_nan": float("nan")}, registre)
+    etat = seuils.lire(registre)
+    assert etat["echantillons"] == {} or all(not v for v in etat["echantillons"].values())
+    assert seuils.resserrer(registre) == []
+
+
+def test_un_fichier_d_etat_illisible_ne_relache_rien(registre):
+    registre.write_text("{pas du json", encoding="utf-8")
+    assert seuils.valeur("defaut_max", seuils.lire(registre)) == 0.10
+    assert seuils.lire(registre)["ratchet_level"] == 0
+
+
+def test_declarer_deux_fois_un_seuil_avec_une_autre_valeur_est_refuse(registre):
+    seuils.declarer("defaut_max", "max", 0.10, "même déclaration : admise")
+    with pytest.raises(ValueError):
+        seuils.declarer("defaut_max", "max", 0.20, "tentative d'assouplissement")
+    with pytest.raises(ValueError):
+        seuils.declarer("autre", "plus_ou_moins", 1.0, "sens inconnu")
