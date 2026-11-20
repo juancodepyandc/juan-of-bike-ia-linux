@@ -393,11 +393,14 @@ async function bakeRequestedMotion(options: {
         '--subject-kind', options.subjectKind || 'auto',
         '--rig-only',
       ], { resumeKey: 'model_ia' })
-      const uniParsed = parseLastJsonLine(uniOutput) as { ok?: boolean; output_glb?: string; user_message_fr?: string; bone_count?: number; error?: string } | null
-      if (uniParsed?.ok && uniParsed.output_glb) {
+      const uniParsed = parseLastJsonLine(uniOutput) as { ok?: boolean; path?: string; output_glb?: string; user_message_fr?: string; bone_count?: number; error?: string } | null
+      // Le riggeur rend son fichier dans `path`. Ce repli lisait `output_glb`, que le riggeur n'écrit pas :
+      // un rig réussi était jeté et l'interface annonçait « modèle statique conservé » (audit du 20/11/2026).
+      const uniRiggedPath = uniParsed?.path || uniParsed?.output_glb
+      if (uniParsed?.ok && uniRiggedPath) {
         const msg = uniParsed.user_message_fr
           || `Modèle bien riggé (${uniParsed.bone_count || '?'} os, 100% des sommets pondérés) — prêt pour Blender, Unity, Unreal Engine et Godot.`
-        return { path: String(uniParsed.output_glb), summary: msg, rigOnlyApplied: true, rigBones: uniParsed.bone_count }
+        return { path: String(uniRiggedPath), summary: msg, rigOnlyApplied: true, rigBones: uniParsed.bone_count }
       }
       return { path: null, summary: `Rigging non appliqué (${String(uniParsed?.error || 'modèle statique conservé').slice(0, 100)}).` }
     } catch (rigExc) {
