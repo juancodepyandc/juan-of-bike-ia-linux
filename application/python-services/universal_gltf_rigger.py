@@ -2512,6 +2512,28 @@ def _inject_skin_into_glb(
     return out, bytes(binary)
 
 
+_MOTS_D_UN_NOM = re.compile(r"[A-Z]+(?![a-z])[0-9]*|[A-Z]?[a-z]+[0-9]*|[0-9]+")
+_COTE_GAUCHE = frozenset({"l", "left", "gauche"})
+_COTE_DROIT = frozenset({"r", "right", "droite", "droit"})
+
+
+def cote_d_un_os(nom: str) -> int:
+    """Côté annoncé par le nom d'un os : -1 gauche, +1 droit, 0 sans côté ou contradictoire.
+
+    Le nom est découpé en mots (séparateurs, changements de casse, chiffres) et le côté n'est lu que sur un
+    mot entier. Chercher une sous-chaîne lisait « _l » dans « R_FrontLeg_Lower » et ne voyait aucun côté dans
+    « L_UpperArm » : la garde anatomique qui s'appuie sur ce côté ne s'exécutait sur aucun squelette du
+    riggeur (audit du 20/11/2026). Toutes les conventions courantes sont ainsi lues de la même façon :
+    L_UpperArm, upperarm.L, Hand_R, LeftArm, mixamorig:RightUpLeg, thigh_l. Une lettre collée à un chiffre
+    reste un seul mot : « L2 » d'une colonne vertébrale est une vertèbre lombaire, pas un côté.
+    """
+    mots = {mot.lower() for mot in _MOTS_D_UN_NOM.findall(str(nom or ""))}
+    gauche, droit = bool(mots & _COTE_GAUCHE), bool(mots & _COTE_DROIT)
+    if gauche == droit:
+        return 0
+    return -1 if gauche else 1
+
+
 def verify_gltf_rig(
     glb_path: str | Path,
     *,
@@ -2664,16 +2686,10 @@ def verify_gltf_rig(
 
             # Anatomical weight partitioning gate for articulated bilateral characters
             if len(skin_joints) >= 12 and nv >= 500:
-                j_names = [str((nodes[j] or {}).get("name") or "").lower() for j in skin_joints]
+                j_names_bruts = [str((nodes[j] or {}).get("name") or "") for j in skin_joints]
+                j_names = [bn.lower() for bn in j_names_bruts]
 
-                def _side_of_bone(bn: str) -> int:
-                    if any(tok in bn for tok in ("left", ".l", "_l")) or bn.endswith((" l", "-l")):
-                        return -1
-                    if any(tok in bn for tok in ("right", ".r", "_r")) or bn.endswith((" r", "-r")):
-                        return 1
-                    return 0
-
-                b_sides = np.array([_side_of_bone(bn) for bn in j_names], dtype=np.int8)
+                b_sides = np.array([cote_d_un_os(bn) for bn in j_names_bruts], dtype=np.int8)
                 has_arm_bones = any(
                     any(k in bn for k in ("arm", "forearm", "hand", "upperarm", "lowerarm"))
                     for bn in j_names
