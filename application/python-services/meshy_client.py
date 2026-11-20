@@ -2,9 +2,14 @@
 # -*- coding: utf-8 -*-
 """meshy_client — reconstruction 3D par le service Meshy.
 
-Voie principale de creation quand le service repond. La cle n'est jamais
-ecrite dans le code : elle vient de la variable MESHY_API_KEY, sinon du
-fichier .secrets/meshy.key (ignore par git).
+VOIE DISTANTE, COUPEE PAR DEFAUT. La generation d'Aurora est 100 % locale
+(decision du proprietaire, 20/11/2026) : rien ne quitte la machine, ni photo
+ni phrase, et chaque essai mesure le moteur local seul. `AURORA_MESHY=1`
+rouvre cette voie sur demande explicite ; sans cela aucune fonction de ce
+module n'emet de requete (voir `voie_autorisee`, garde unique de `_appel`).
+
+La cle n'est jamais ecrite dans le code : elle vient de la variable
+MESHY_API_KEY, sinon du fichier .secrets/meshy.key (ignore par git).
 
 Deux entrees, selon ce dont on dispose :
   - `depuis_image` quand une reference existe (le cas courant : le pipeline
@@ -77,8 +82,23 @@ def cle() -> str:
         return ""
 
 
+MOTIF_COUPEE = "voie distante coupee: generation 100 % locale"
+
+
+def voie_autorisee() -> bool:
+    """La voie distante n'existe que sur demande explicite (`AURORA_MESHY=1`).
+
+    Garde unique : `_appel` la consulte avant toute requete, si bien qu'aucun
+    appelant — reconstruction, remaillage, squelette, animation — ne peut
+    envoyer quoi que ce soit hors de la machine par un chemin oublie.
+    """
+    return os.environ.get("AURORA_MESHY", "0").strip() == "1"
+
+
 def _appel(chemin: str, corps: Optional[dict] = None, methode: str = "GET",
            timeout: float = 30.0) -> Dict[str, Any]:
+    if not voie_autorisee():
+        raise RuntimeError(MOTIF_COUPEE)
     jeton = cle()
     if not jeton:
         raise RuntimeError("aucune cle d'API configuree")
@@ -99,6 +119,8 @@ def joignable(timeout: float = 8.0) -> Dict[str, Any]:
     refusee n'est pas une erreur : c'est le signal de passer sur la voie
     locale.
     """
+    if not voie_autorisee():
+        return {"ok": False, "motif": MOTIF_COUPEE}
     if not cle():
         return {"ok": False, "motif": "aucune cle configuree"}
     try:

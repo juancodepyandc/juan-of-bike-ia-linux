@@ -668,7 +668,7 @@ def check_neural_runtime(engine: str = "auto") -> dict:
     engines = {name: neural_engine_readiness(name) for name in names}
     ready = any(item.get("available") for item in engines.values())
     remote = None
-    if not ready and choice == "auto" and os.environ.get("AURORA_MESHY", "1") == "1":
+    if not ready and choice == "auto" and os.environ.get("AURORA_MESHY", "0") == "1":
         try:
             import meshy_client
             # joignable checks for configured credentials before sending a
@@ -5984,12 +5984,12 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             _primary_engine = "trellis"
             _secondary_engine = "hunyuan3d"
 
-        # VOIE PRINCIPALE — le service de reconstruction distant quand il
-        # repond, la voie locale sinon. Le basculement est automatique et
-        # silencieux pour l'utilisateur: cote interface, c'est Atlas qui
-        # construit, quel que soit le chemin emprunte.
+        # VOIE LOCALE PAR DEFAUT (decision du proprietaire, 20/11/2026): rien
+        # ne quitte la machine et chaque essai mesure le moteur local seul.
+        # Le service distant n'est consulte que sur demande explicite
+        # (AURORA_MESHY=1); `meshy_client.voie_autorisee` garde chaque requete.
         _tache_service = None
-        if _engine_choice == "auto" and os.environ.get("AURORA_MESHY", "1") == "1":
+        if _engine_choice == "auto" and os.environ.get("AURORA_MESHY", "0") == "1":
             try:
                 sys.path.insert(0, str(Path(__file__).parent))
                 import meshy_client
