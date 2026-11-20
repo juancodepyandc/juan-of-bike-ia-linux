@@ -1,0 +1,8 @@
+Scripts de scène écrits à la main pour un seul sujet chacun (proc_*, build_*).
+
+Archivés le 21 novembre 2026 sur décision du propriétaire : aucun fichier du dépôt ne les citait
+(graphe d'imports statique et recherche de leur nom dans tout le dépôt, audit du 20 novembre,
+audit/3d_2026-11-20/G_graphe_appels.json). Ils contredisaient la règle « zéro hardcoding » :
+un sujet par fichier, coordonnées et couleurs figées. Ils restent ici pour consultation ;
+le moteur ne les charge pas. proc_viking_longhouse_feast.py est resté dans le moteur parce que
+three_d_regression_suite.py le cite encore.
