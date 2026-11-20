@@ -15,11 +15,11 @@
    "working_tree_drafts_included": false
   }
  },
- "source_files": 2563,
- "source_lines": 929965,
- "static_route_declarations": 719,
+ "source_files": 2610,
+ "source_lines": 982601,
+ "static_route_declarations": 734,
  "by_repository": {
-  "AuroraIA": 2242,
+  "AuroraIA": 2289,
   "aurora-remote-cli": 317,
   "aurora-live": 4
  },
@@ -39,8 +39,8 @@
   {
    "repo": "AuroraIA",
    "path": ".mcp.json",
-   "sha256": "b685523665bc6b96a1131fe46acdf7b6a007caf31751243592c826e2bc38a6eb",
-   "lines": 139
+   "sha256": "ca4359f8a9dfdfda64bfc08e24bff84a0668d47a7543a4d3759e9247f5e1c6f6",
+   "lines": 682
   },
   {
    "repo": "AuroraIA",
@@ -69,8 +69,8 @@
   {
    "repo": "AuroraIA",
    "path": "agi_core/anti_hallucination_guard.py",
-   "sha256": "9db8db110c97d6776ef489512a3f3dafdbd08fecef6049e220b613c689b7d872",
-   "lines": 1215,
+   "sha256": "5a65da3af4ce79f56c6e4d8ebc0591a2335164d364c9c2b54224a8d504f72593",
+   "lines": 1232,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -95,6 +95,14 @@
    "path": "agi_core/cognitive_reasoner.py",
    "sha256": "95e945820bba451329e21199a7bed92e318fdcb635715a37e7765463c02cc0cb",
    "lines": 298,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "agi_core/cognitive_routing.py",
+   "sha256": "3685af9ea738e08982592e57b1232b301119e35325b5cf14b2c579c1c8da6b4c",
+   "lines": 492,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -173,8 +181,8 @@
   {
    "repo": "AuroraIA",
    "path": "agi_core/llm_gateway.py",
-   "sha256": "a61c7ea1e91fc99bf32e602cff91570a6f5262b4f333cbf91e563a41083dbcf2",
-   "lines": 236,
+   "sha256": "97b00d0c6b909e173df1febff243e57c6b03b4ab1ae28196c8562d703c248aac",
+   "lines": 242,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -213,16 +221,16 @@
   {
    "repo": "AuroraIA",
    "path": "agi_core/mission_agent.py",
-   "sha256": "c821852fef59d61e85ab0b09064bd3ae5b823b5fb24197672980500e15c66377",
-   "lines": 2096,
+   "sha256": "8eed87226de2f83129c8bd029595308a7ff59b0b1c7b0f1cef4047d1d43b7e15",
+   "lines": 2319,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "agi_core/mission_protocol.py",
-   "sha256": "3bad6c7fed9a2721fa1bbd163bf661c732da8e03df8b0950a0a963863d422ba1",
-   "lines": 369,
+   "sha256": "3fb7c5e676c2696157b60f09c09c0e1469a1191cef137f646b5aebe9cc81c0f9",
+   "lines": 380,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -261,8 +269,8 @@
   {
    "repo": "AuroraIA",
    "path": "agi_core/mission_tools.py",
-   "sha256": "209dad5c478085aebe60897b2623edade42129cdafee8c47caaa52bf55ab54b3",
-   "lines": 856,
+   "sha256": "8bfd1c275a4fbd0e767099674e746a7f47b67106bddfb4b63f674dbb0c4cfa7e",
+   "lines": 945,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -301,16 +309,16 @@
   {
    "repo": "AuroraIA",
    "path": "agi_core/prompt_intelligence.py",
-   "sha256": "572f2c4c3b65e6092e56800ea1d21b9c21e3ff8a100d3d82481e35df84d362ec",
-   "lines": 3084,
+   "sha256": "fc749d56292aa8249efd759b3e72d1b08e1f922f392f770e8da4963d17f935ed",
+   "lines": 3088,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "agi_core/runtime_policy.py",
-   "sha256": "70281636a70f6b655fdea892900e49a52a688e5f7921f472abf4c966d07c45af",
-   "lines": 58,
+   "sha256": "012b18dfd0eb8ee9ce7dd77c4888b0b9cd9db3f5a33f9339e90bce8f02a28d5b",
+   "lines": 81,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -347,8 +355,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/agent_registry.py",
-   "sha256": "8e2e9916931666892db99a70ee97f453215977d3ef90c7fafe52d922b53ad935",
-   "lines": 3165,
+   "sha256": "acb96dfd3bd46fbe23bb1c4be2a8e7e3616c9ddf519dce431193ac806b9b8b1a",
+   "lines": 3234,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -419,8 +427,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/bridge_server.py",
-   "sha256": "9b01970b5cc5a7eb5dd4409305e9af1b8696d0d6dd9ec70d29184daca570e3e1",
-   "lines": 1705,
+   "sha256": "0750573febd2e7bd02b526623205d67f1e7f652254a3ee3aae982edad8d7abe2",
+   "lines": 1715,
    "http_routes": [
     {
      "path": "/api/code/install-model",
@@ -2162,6 +2170,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/anatomie_vues_3d.py",
+   "sha256": "d68e5283a14c67317ff28abe6b13a26f4fe5436eb150a8834bd0d485c3b8e2a7",
+   "lines": 2986,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/anim_frames_probe.py",
    "sha256": "53bf425f57906f256b002c6e0a993cc2ff68aa186ef11d576c2e83e27e9f3f9d",
    "lines": 98,
@@ -2274,9 +2290,17 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/aurora_3d_mcp_server.py",
+   "sha256": "76b77cd27f96d44e2ad39c91990d801bb3bbbc0b8fd6aa00075922e9ef53c6bd",
+   "lines": 1500,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/aurora_3d_pipeline.py",
-   "sha256": "8502e279eaa2b50d9a4dacbd556f48ecb884a4c0710ec9c233d2a83994e69862",
-   "lines": 7591,
+   "sha256": "349f81fff7f6d9be00599f1cea55fc7f2f982cd05cb830eb60139c44afe1121a",
+   "lines": 8754,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -2564,6 +2588,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/aurora_gltf_animator.py",
+   "sha256": "45cf7dfd8016bd49911aef7820f5899a2808ac0608e52fe24cb9dc38bcee88c8",
+   "lines": 3698,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/aurora_hunyuan/aurora_animate.py",
    "sha256": "8bba7149930574118e2232767fd5ff4ffbcbbe7b9cfbe69fe511f506510eca3d",
    "lines": 659,
@@ -2651,8 +2683,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/aurora_hunyuan/aurora_trellis_wrapper.py",
-   "sha256": "8b3bc25c92ee654324545464a8bbec3fe4a1d85e0011cd14bbb8dfafc412dd9e",
-   "lines": 1055,
+   "sha256": "70f42c0ae87c34dd162b9e957366be5665e4762acb6c07ee457b811f5f9def45",
+   "lines": 2415,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -2834,6 +2866,12 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/banc_3d/corpus.json",
+   "sha256": "6704899e8dcb12496806587edd27e7c5b25190cb5316d9df955b79ee536ec75f",
+   "lines": 270
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/batch_3d_pipeline_runner.py",
    "sha256": "ba4b7c0124c0f473e6ea01fe0c6518014b661f287c8c7449c81b7650571fb3e1",
    "lines": 152,
@@ -2859,8 +2897,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/blender_locator.py",
-   "sha256": "5ca16b7e6ad65fe2e497e1759d09d12c0c5a6a6633a375067204dfe0a6773191",
-   "lines": 279,
+   "sha256": "8aa36e2def6c660630d8bc6a03d7fec75c744017a2b617b48b0cd95fc7e0b5b3",
+   "lines": 308,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3138,6 +3176,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/cartoon_2d_volumizer.py",
+   "sha256": "3bdca9e883a7582865aef52e74b10a41e46662d4b96ea08a56882271fef3d961",
+   "lines": 1752,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/character_research.py",
    "sha256": "76146562f71a0862ff1e3a4f593d4edd33443cfd60e58fa3506e88f1866ac90d",
    "lines": 358,
@@ -3298,6 +3344,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/dcc_bridge_manager.py",
+   "sha256": "bb0db7d92aee33e164b330350d3860bae8c3765c56995a689764196902f2e540",
+   "lines": 2927,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/debug_bake_tex.py",
    "sha256": "78d3a70eed45e459dee0424770cd7a044f530dd3386b8b45a462528d3d40b03f",
    "lines": 13,
@@ -3371,8 +3425,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/emissive_synth.py",
-   "sha256": "efca5445d1b251d7344181ab315a6e22347506c6bbb6a9566a7539299fa7a653",
-   "lines": 271,
+   "sha256": "e4f548a318017595fe32ae8f49961a89c867930c4eab5cd447c8f36baec4e737",
+   "lines": 274,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3427,16 +3481,16 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/face_refine.py",
-   "sha256": "ce7c0bed44950374c7a8fdbfd4397dd74ec1fd32470b7d49510b8d486eb066a5",
-   "lines": 1138,
+   "sha256": "eb0456a614eb0df752dd02f712a26b3c9d6b02874f344f90311d0e9053c1d012",
+   "lines": 1145,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/face_restore.py",
-   "sha256": "353e8d4b81386be1c2195e9255ae4651f216fe06ebd95b289f0487f92efd4cc5",
-   "lines": 959,
+   "sha256": "c7fbf435670d25fa24bb83951297dbe4dc8886d44314ddc6c67d117b162d7582",
+   "lines": 978,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3531,8 +3585,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/flux_reference_synth.py",
-   "sha256": "ab8e2c52a1e6044b69b61bd085978fa175e53820cfda63e279921d3cec281c52",
-   "lines": 1692,
+   "sha256": "b08e9d42824c4832f7b25214981db25729a50cd1499d3fad853c996c6bb8c84b",
+   "lines": 1728,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3557,6 +3611,14 @@
    "path": "application/python-services/forge_write_rig.py",
    "sha256": "bdf6b322d0e6ec44f5d1bc113827f80584fdfe99c712bc0ba057ba02e2b03c78",
    "lines": 36,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/python-services/frontier_vision_engine.py",
+   "sha256": "add3f552aa3d25856987a4ddad0a8a5c5e721dc19a896f84ad7ffdaf73c187ba",
+   "lines": 1569,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3770,9 +3832,17 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/hygiene_disque.py",
+   "sha256": "7358ba79b87c0f14bfe4b7b0ad5b1e8fd9130bcc4d6e79bfa44ff7a8dc73aebd",
+   "lines": 377,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/hymotion_generate.py",
-   "sha256": "2d60145dd3d9c49d286f1e5f157ec4b197fcbb1c26bb1910f5d9637cba39df75",
-   "lines": 365,
+   "sha256": "30dde0ba01a40a7b7ce3569e28ffe458bd0b65e2413cb3efdff45114efa839c4",
+   "lines": 369,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3787,8 +3857,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/identite_visuelle.py",
-   "sha256": "49d034c2d19b3d646f681f31acfef25d7225b86c14cd010f5679ec41daed79f6",
-   "lines": 1561,
+   "sha256": "c56c8055a923b8a207005a5613aee5dabadf0cf7634192352af5bea89d9c38b3",
+   "lines": 1956,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3834,9 +3904,33 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/juge_3d/__init__.py",
+   "sha256": "f3c00f1d48376502afcb3e24cc79575f572476e765b7a0464763c14a1923e5d1",
+   "lines": 8,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/python-services/juge_3d/maillage.py",
+   "sha256": "194df3f664e516c6494331154fbd7d90f06650660bd61f02f4777acf4c9c9273",
+   "lines": 98,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/python-services/juge_3d/solidite.py",
+   "sha256": "42958515851ce99a69c28e2d4a85c1f043659c6ad00af916d4ad370ad242f217",
+   "lines": 355,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/juge_identite.py",
-   "sha256": "509d4c0b90abd2e52d61bc3ab55fa0a6722221094ceec99bb5a33e0cef01bad7",
-   "lines": 1000,
+   "sha256": "517b78bd278c071578856099d6cdead25dd2c8bc96d25396898d0088f5bc7b4f",
+   "lines": 1115,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3849,8 +3943,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/lecture_demande.py",
-   "sha256": "9e68e8d531a7056585cd64e35f9d889011db8a71306750768b47e512da7205ba",
-   "lines": 358,
+   "sha256": "1212a03c3e33dc36300ce1fc3c1562825154867a82a97431bd127106a52a4eda",
+   "lines": 450,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3865,8 +3959,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/livraison_organisee.py",
-   "sha256": "2dc5d4ce5f27a5f36c809a1d83c76111c1aa930c8f5db6bc3b6543d5d67f4138",
-   "lines": 412,
+   "sha256": "6739dc111c8d6e80d51b72476a34dd2dceacc21b0c958ffa57002037f633c908",
+   "lines": 708,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3912,6 +4006,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/matiere_objet.py",
+   "sha256": "109ba79f221d8314204fc174e2ca3098daf35f4222995bf4d035730a67c160fa",
+   "lines": 106,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/mechatronic_cad_architect.py",
    "sha256": "241ce8a322b2b61e8b1f4f5e093cb1a1433b540a2f9ce31b01e9b76bded388c6",
    "lines": 1962,
@@ -3921,8 +4023,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/mesh_acceptance_gate.py",
-   "sha256": "948bbf0b43ea37c732c26b734f7277f18ca516e8f618fb27cc8a4c677f373de4",
-   "lines": 869,
+   "sha256": "29af9863542a0076a49c06c7f754779350eea9d6935dc601deaa65bb99c1c294",
+   "lines": 1025,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3969,8 +4071,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/mesh_postprocess.py",
-   "sha256": "b460a5c985af20be86abd59974a028d4cc3702bde16073f51d3f12ecbc596fd1",
-   "lines": 838,
+   "sha256": "20ea9f12c97ff3f342317cd5891ca073f98386351037edb0d000258f2814603e",
+   "lines": 840,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4057,8 +4159,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/meshy_client.py",
-   "sha256": "cc02492f975884792ee1401915aaefa688fb75d7fbda74962cd122b3e12c0dc9",
-   "lines": 420,
+   "sha256": "e5608fe01c68f6cacad01d24cb53be8cabf9ba6e09a53344e7cd7d8c4f8db8ca",
+   "lines": 442,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4073,8 +4175,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/mia_rig.py",
-   "sha256": "0d8e7b205941522fc6bc1d659393a6168cf103394f30dcdf7bdee80866a5e96d",
-   "lines": 332,
+   "sha256": "8aef071749f46e53145cb91bf3bb4b752c47cd18bc2ae6c73c3e36e63eaf463c",
+   "lines": 390,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4089,16 +4191,16 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/milieu_scene.py",
-   "sha256": "8d1f518bec6f1c45bfc0afe0bc6a00bb29cd0a091cbb9045131b5a91d666d958",
-   "lines": 1164,
+   "sha256": "de538204629dd596eea1c92d3e2fdc4229cf639d06de518ff0fa663c65e055d0",
+   "lines": 1204,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/mocap_bake_bpy.py",
-   "sha256": "2a5ad47da38d45be05fae67fdd20d6a63631850ebee440c900c81347f7b12c91",
-   "lines": 787,
+   "sha256": "8981242bf670f2c5b89da42aed8542d5112ae425a0f7996d81419d317c3c1b10",
+   "lines": 799,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4153,16 +4255,16 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/animation_gltf.py",
-   "sha256": "2a82b980609f779179fc9a0e65098eb6feac2e3730178863e25e22e5f65950ac",
-   "lines": 99,
+   "sha256": "4c2ac59eefac11b703c5fe5d64f5e94e35204607dc1ce474b9feef03aa866572",
+   "lines": 157,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/composer.py",
-   "sha256": "4fc8f7edf8bc5f7a46762c4783effc48e922538d57a1cbaea832915ef2e07911",
-   "lines": 438,
+   "sha256": "a0cb6f661d1a35ab3840e154d1020b508f029f60e1dd08973a15a2b531d61bfc",
+   "lines": 447,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4177,80 +4279,96 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/emetteurs.py",
-   "sha256": "6460064d4d6d1208e0a5107dc720854378eaa05e8d5153682783bcd45bad3199",
-   "lines": 306,
+   "sha256": "8370a01901245ce0d69dba112ed5cad99375ab2c433b73948f1f8aefeb80c30c",
+   "lines": 429,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/emissions_objet.py",
-   "sha256": "232483b043120cf85e36c9937f563d16816ccaf6589c72a6af5962333b434f26",
-   "lines": 163,
+   "sha256": "bbcdb56f669e3f7c0a12874d29141e75f88ed7b09048ad1b25a3ebb355151c2b",
+   "lines": 275,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/export_gltf.py",
-   "sha256": "4685b3d009cb676b969421a13d82b0f1b03dc54efa9ac49022a4026f83667558",
-   "lines": 181,
+   "sha256": "b85bc9456fdeab4fbaaa0e029cb4b99fa00ed9469b396bb3ee13f2683fd7e0d6",
+   "lines": 189,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/gaz.py",
-   "sha256": "b002d3f00c5d447ba53a27fa83c50064fc027c9e408627f837626de60d2a814a",
-   "lines": 516,
+   "sha256": "24ef89c3d73a30dbcfcce7c4f04f889f8c0544747097aebb902c242bdc7c3d5c",
+   "lines": 527,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/geometrie.py",
-   "sha256": "4daa5bfb03dbea560d5332665c7f44aff7e4c75611d7f5808c9ca06a87c41a90",
-   "lines": 219,
+   "sha256": "1c6a0e412e4f5646811e78f9fa66cd6dde5d9aaac12514f4f561f3d22df790f1",
+   "lines": 228,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/python-services/monde/glb_lecture.py",
+   "sha256": "7cdcc3552e3c7486e6ff49f9412451205255bd0a6095301312ae30a8164d6016",
+   "lines": 180,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/ir.py",
-   "sha256": "fcea33975d87a079bdf45ec59e3900912b5e406424e299e23893deb7bb5528b8",
-   "lines": 139,
+   "sha256": "5db13b876cc501af18b8605ddb2d99b98ae1bf08aad0f6ec3e0002b086c2737a",
+   "lines": 156,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/python-services/monde/liquides_contenus.py",
+   "sha256": "d157a0607914b587b9e1a06f688a2275ca0346befb82a53743d08da791439ed8",
+   "lines": 609,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/materiaux.py",
-   "sha256": "dc6be880d516c4682cd1b7d0b3a962f7822cf56e3547d2edd77b1137b34dcd51",
-   "lines": 1520,
+   "sha256": "3dff8f617a454e8bfc60a96b5c0498ec7a9a6cb5abe21fa25dda359eff1ad861",
+   "lines": 1619,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/meubles.py",
-   "sha256": "2121cc02da9c0fd16d77be327286fffe6f2ce05ccc0f3a05c68b3e0fe4fbfe46",
-   "lines": 2299,
+   "sha256": "206abdf2700aad9b4d04d952e02d4d6b31e4e175443ffdd22ac7e28fd51c5b61",
+   "lines": 2955,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/paysage.py",
-   "sha256": "4eca4adb289bc813fc52500eb5c0846bbcfab2d7ab43eb3fce47aded54c08aba",
-   "lines": 857,
+   "sha256": "1de1147a9ea7919eaf0a193c39467b8439b9e7a09024efe93c75a37a8546597e",
+   "lines": 1710,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/plan.py",
-   "sha256": "cc57590698bf1cb6ba3aa36fccbe21a27ce6800e518d1f3ffaf2917abd1cb578",
-   "lines": 1047,
+   "sha256": "715eb050615d5583ad0eb3d7c1f8ca95773e2ac5279df6746424b7d79a494934",
+   "lines": 1220,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4264,9 +4382,25 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/monde/poussoir.py",
+   "sha256": "9045aeba83784af2843d487e6e0270c6bd13f1e8b48364054bfcf980a8b6310f",
+   "lines": 209,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/monde/programme.py",
-   "sha256": "11c7a66ca198578c8a1b128fb6581843848fd93cec517a7ab37599b18b17fa55",
-   "lines": 685,
+   "sha256": "698753ca2cf471c4ccdc9c1183e577aa81b5a7962f26e47828b36822832de86a",
+   "lines": 693,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/python-services/monde/pulverisation.py",
+   "sha256": "d0fd3181b3fe7afd4efebb78827f03927339f5e6c9736749cd649d4ae5c61cdd",
+   "lines": 392,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4281,24 +4415,24 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/reperage_emission.py",
-   "sha256": "41d12e217efd8b451a2bf8a7780eae3c047256e020c653f2519e41305942db82",
-   "lines": 234,
+   "sha256": "cec09f1e5ab469ff1b4a84ce027d4777192442560def712459b485bc1b0f56af",
+   "lines": 305,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/univers.py",
-   "sha256": "03265e20fc0a3a14933a8119647028bfdcc032b0413ff357888c2182a42cc89c",
-   "lines": 291,
+   "sha256": "fab89146e55e10a3fda2889888638d8cc71a34aee8a852caaf54bf6aa2ae13a1",
+   "lines": 292,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/ville.py",
-   "sha256": "5a1a11fa7dcae92b2ad779fc9daae5027e63893ea7e262554e3570b2d5bdcd80",
-   "lines": 1861,
+   "sha256": "fe3ef99922310452dda1269861c99ac76bce264e6e0ce3c0ec578dfccf55a6e2",
+   "lines": 2938,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4313,8 +4447,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/monde/volume_gltf.py",
-   "sha256": "76024f922d3a6cb654a8eb3ec0f74626528b07a8b78e2cce5fd3f5e9636042d8",
-   "lines": 77,
+   "sha256": "5d310650dc28dc4d6d7819c8149b2ba76bc3073ce199bf549e00c0f3081333ce",
+   "lines": 783,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4377,8 +4511,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/motion_intent_bpy_runner.py",
-   "sha256": "3c6c6deb4c87233432607ec36cc931b347279983624c580d5104182bf768a621",
-   "lines": 3845,
+   "sha256": "f3702f719851b6dc751819aef9630f9b3a8ad03238d6311277f72a043077fe8c",
+   "lines": 3854,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -4553,23 +4687,23 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/pbr_cartography.py",
-   "sha256": "fe3fb5a0958cf5fac6cb0358f1b6b5339742f5bee140d7d60f29c32d44199964",
-   "lines": 1257,
+   "sha256": "19a141484dab510633a48c3ec5916d7326ffb9a125c9ef3addfc2b1b3fd0b51a",
+   "lines": 1427,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/pbr_highres_refiner.py",
-   "sha256": "cd05c4898440669ce1d28bd4a367e6610959147d91dc2862ef10720611daee79",
-   "lines": 1229,
+   "sha256": "27e34f50801c0d58205d848e6182520bd345b972e362a30b6fe48053c8c1c58c",
+   "lines": 1509,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "application/python-services/perfection_gate.py",
-   "sha256": "f392ce2352ff8f816507c1784e293502f2ceb417643650bcdaa77b178be0e110",
+   "sha256": "63a24299895326b3a2723f6cdaba8488d70b417edd70c41e0077f014a584f54e",
    "lines": 795,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
@@ -4577,8 +4711,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/photo_rectifier.py",
-   "sha256": "88b51df371fbc24f672570cb700fae1d07642cd5d0c3062aca5e57f9aee7cbcf",
-   "lines": 537,
+   "sha256": "496ea5deabfb2b7d84a07198e652122971cfc471321a5409d2e05c8492791ee6",
+   "lines": 2389,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7081,8 +7215,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/reference_identite.py",
-   "sha256": "7c10394ee5c26879ae81ef603b5c6af3dc63b03a2692d8c913538ca6b859146f",
-   "lines": 513,
+   "sha256": "590e2710dfb0395c0aa27a8a07ff5202d34ee08f20e80e5daf49ce574468a10f",
+   "lines": 980,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7265,8 +7399,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/representative_judge_oracle.py",
-   "sha256": "4093af051a023363c5f1ea879183a1f99f18a31dca63f3aa77ba200e417d2361",
-   "lines": 41498,
+   "sha256": "fe1801f6c1c61e858593c2a46327107f60c466b1c2e2396471b4fda8c2a53ef8",
+   "lines": 41703,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7289,8 +7423,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/rigify_autorig.py",
-   "sha256": "63340f6a3a959939248c71806122b53e749e3f604ff5c0ee92107d2adad256ae",
-   "lines": 1910,
+   "sha256": "a950e8d1da0f53b037d2d7816808336d725dd361db63ba89afd7d76785ec5a03",
+   "lines": 1940,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7305,8 +7439,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/roughness_synth.py",
-   "sha256": "705cad27b2355c229ce1d8f1fb26dc157a101c11b8b6b1bc05ef094ea883eab9",
-   "lines": 286,
+   "sha256": "a8ce446bcf2b39a853bb7b1cd1afc8116618a07b0b3b7d09693f9686b163efa3",
+   "lines": 289,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7479,8 +7613,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/sculpted_water_animator.py",
-   "sha256": "762f408baa6c8c72be33485a3731ffdc58170a2b8925add4842e6a3bce81efd8",
-   "lines": 285,
+   "sha256": "3ffec40c94982ae2b5c91c109052b03a8eb6d70d0ca6e987740810a7cfd9e515",
+   "lines": 296,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7503,8 +7637,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/semantic_animation.py",
-   "sha256": "6bd03f41a8d0d47103062bf234bc31dbf9283ef5f7359f72fd4d635b7567f469",
-   "lines": 1195,
+   "sha256": "1034d83eb48130ffeaff8c89fb2096e298a8f83c4ddddc0397915dff1c93acee",
+   "lines": 1368,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7646,6 +7780,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/three_d_strategy_planner.py",
+   "sha256": "f8ef3375ec98aa1c9ca6fed8e7475076167c1d7a7d7378c2dec7648c0a72eec3",
+   "lines": 1805,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/tool_inspector.py",
    "sha256": "94813284fff0f171fec811129460fdc2f3d6bdf1712267620653f3a4fc16ebce",
    "lines": 132,
@@ -7663,8 +7805,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/trellis_multi_character.py",
-   "sha256": "8c137a1b071f807c1feb0378a561f363152670a9f0a9d0f45bece4f9754ea121",
-   "lines": 477,
+   "sha256": "e4ab314f57613f895dc5223a735dc081d219c955c1dc272bf4558b901c393f13",
+   "lines": 498,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7678,8 +7820,16 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/python-services/universal_gltf_rigger.py",
+   "sha256": "9b8566499375c720b6da834b7492523e0439e9be8db1ef3cc9484badd7bf7722",
+   "lines": 3457,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/python-services/universal_style_engine.py",
-   "sha256": "3f923675ea9e10080680824398b43b053009dccb517fea77b991531ecb2fe75e",
+   "sha256": "907b7bae64f7c16748dbadc4044ce6f29daf4a302e5d95a008c3933c2bbb4cb2",
    "lines": 1591,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
@@ -7687,8 +7837,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/upright_object.py",
-   "sha256": "9366b85015d0d12bfafacde69f0d9778e531066db46fca1aa8b3eec7621dab2f",
-   "lines": 339,
+   "sha256": "181078987c895281b8c3349ac1e5e776960d5fdb322878f5603e60657b08286b",
+   "lines": 349,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -7751,8 +7901,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/routes/asset_bp_routes.py",
-   "sha256": "fd3fe02068b9a966d21cba89d41c17e406a27d3bcd3484e014203f21f7ab2768",
-   "lines": 325,
+   "sha256": "2ffabaa70ccfa27781170241ef46c24548edd46ee3f27cd7b79a197fbec9f150",
+   "lines": 516,
    "http_routes": [
     {
      "path": "/api/3d/select-subject",
@@ -7801,6 +7951,14 @@
      ],
      "handler": "persist_generated_image",
      "line": 238
+    },
+    {
+     "path": "/api/image/cutout",
+     "methods": [
+      "POST"
+     ],
+     "handler": "image_cutout",
+     "line": 391
     }
    ],
    "route_analysis": "static_decorators_only"
@@ -9209,6 +9367,87 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/routes/dcc_bp_routes.py",
+   "sha256": "1d9855fd5baae86c5b1bb627979bcc727292f0fc091255a247db16f492de0755",
+   "lines": 229,
+   "http_routes": [
+    {
+     "path": "/api/dcc/catalog",
+     "methods": [
+      "GET"
+     ],
+     "handler": "dcc_catalog",
+     "line": 48
+    },
+    {
+     "path": "/api/dcc/status",
+     "methods": [
+      "GET"
+     ],
+     "handler": "dcc_status",
+     "line": 55
+    },
+    {
+     "path": "/api/dcc/discover",
+     "methods": [
+      "POST"
+     ],
+     "handler": "dcc_discover",
+     "line": 67
+    },
+    {
+     "path": "/api/dcc/register",
+     "methods": [
+      "POST"
+     ],
+     "handler": "dcc_register_custom",
+     "line": 86
+    },
+    {
+     "path": "/api/dcc/connect",
+     "methods": [
+      "POST"
+     ],
+     "handler": "dcc_connect",
+     "line": 116
+    },
+    {
+     "path": "/api/dcc/execute",
+     "methods": [
+      "POST"
+     ],
+     "handler": "dcc_execute",
+     "line": 138
+    },
+    {
+     "path": "/api/dcc/install",
+     "methods": [
+      "POST"
+     ],
+     "handler": "dcc_install",
+     "line": 169
+    },
+    {
+     "path": "/api/dcc/uninstall",
+     "methods": [
+      "POST"
+     ],
+     "handler": "dcc_uninstall",
+     "line": 195
+    },
+    {
+     "path": "/api/dcc/audit",
+     "methods": [
+      "GET"
+     ],
+     "handler": "dcc_audit",
+     "line": 210
+    }
+   ],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/routes/ext_bp_routes.py",
    "sha256": "dc01e14219eb7305d6ec2ded49b8aa01cdc60c60ac2092baa5ff69d8be265a7f",
    "lines": 17,
@@ -9299,8 +9538,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/routes/hardware_bp_routes.py",
-   "sha256": "ae0fea79afd808bf0f3d9ce0d172ecc5679986b0f5a726d17201856d569c0b43",
-   "lines": 91,
+   "sha256": "3df2c186d7ca9ab6d18ce6d23f5b9236b5186cf45b2ac9d67f2d85901687dc78",
+   "lines": 113,
    "http_routes": [
     {
      "path": "/api/hardware",
@@ -9324,7 +9563,7 @@
       "GET"
      ],
      "handler": "runtime_privilege",
-     "line": 84
+     "line": 106
     },
     {
      "path": "/api/runtime/prepare-model",
@@ -9332,7 +9571,7 @@
       "POST"
      ],
      "handler": "prepare_model",
-     "line": 89
+     "line": 111
     }
    ],
    "route_analysis": "static_decorators_only"
@@ -9358,6 +9597,31 @@
      ],
      "handler": "cowork_iot_tuya",
      "line": 89
+    }
+   ],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/routes/mcp_bp_routes.py",
+   "sha256": "27a60377e721fb31f3b3e433369691b810a0c649ca0929bda14f3c2f07e85952",
+   "lines": 240,
+   "http_routes": [
+    {
+     "path": "/api/mcp/servers",
+     "methods": [
+      "GET"
+     ],
+     "handler": "mcp_list_servers",
+     "line": 125
+    },
+    {
+     "path": "/api/mcp",
+     "methods": [
+      "POST"
+     ],
+     "handler": "mcp_streamable_http",
+     "line": 172
     }
    ],
    "route_analysis": "static_decorators_only"
@@ -9710,8 +9974,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/routes/vite_bp_routes.py",
-   "sha256": "a4bc9e2e250d44e1af8e8f36a11e62a01fb696e359e8c7bc005b83adec7560be",
-   "lines": 3365,
+   "sha256": "cc2940ffb85d82c524282ea32edf0b09fb31f335d4aacd17c056a9a0c0adc21c",
+   "lines": 3590,
    "http_routes": [
     {
      "path": "/api/admin/status",
@@ -10004,7 +10268,7 @@
       "POST"
      ],
      "handler": "three_d_auto_rescue",
-     "line": 2050
+     "line": 2054
     },
     {
      "path": "/api/3d/bake-colors",
@@ -10012,7 +10276,7 @@
       "POST"
      ],
      "handler": "three_d_bake_colors",
-     "line": 2121
+     "line": 2125
     },
     {
      "path": "/api/3d/color-diagnostic",
@@ -10020,7 +10284,7 @@
       "POST"
      ],
      "handler": "three_d_color_diagnostic",
-     "line": 2187
+     "line": 2191
     },
     {
      "path": "/api/3d/auto-validate",
@@ -10028,7 +10292,7 @@
       "POST"
      ],
      "handler": "three_d_auto_validate",
-     "line": 2247
+     "line": 2251
     },
     {
      "path": "/api/3d/mesh-score",
@@ -10036,7 +10300,7 @@
       "POST"
      ],
      "handler": "three_d_mesh_score",
-     "line": 2306
+     "line": 2310
     },
     {
      "path": "/api/agents/watchdog",
@@ -10044,7 +10308,7 @@
       "GET"
      ],
      "handler": "agents_watchdog",
-     "line": 2356
+     "line": 2360
     },
     {
      "path": "/api/agents/health",
@@ -10052,7 +10316,7 @@
       "GET"
      ],
      "handler": "agents_health",
-     "line": 2407
+     "line": 2411
     },
     {
      "path": "/api/agents/dispatches",
@@ -10060,7 +10324,7 @@
       "GET"
      ],
      "handler": "agents_dispatches",
-     "line": 2441
+     "line": 2445
     },
     {
      "path": "/api/agents/coverage",
@@ -10068,7 +10332,7 @@
       "GET"
      ],
      "handler": "agents_coverage",
-     "line": 2486
+     "line": 2490
     },
     {
      "path": "/api/agents/metrics",
@@ -10076,7 +10340,7 @@
       "GET"
      ],
      "handler": "agents_metrics",
-     "line": 2514
+     "line": 2518
     },
     {
      "path": "/api/3d/motion-intent",
@@ -10084,7 +10348,7 @@
       "POST"
      ],
      "handler": "three_d_motion_intent",
-     "line": 2543
+     "line": 2547
     },
     {
      "path": "/api/3d/custom-motion",
@@ -10092,7 +10356,7 @@
       "POST"
      ],
      "handler": "three_d_custom_motion",
-     "line": 2603
+     "line": 2607
     },
     {
      "path": "/api/3d/auto-motion-bake",
@@ -10100,7 +10364,31 @@
       "POST"
      ],
      "handler": "three_d_auto_motion_bake",
-     "line": 2719
+     "line": 2723
+    },
+    {
+     "path": "/api/3d/universal-rig",
+     "methods": [
+      "POST"
+     ],
+     "handler": "three_d_universal_rig",
+     "line": 2978
+    },
+    {
+     "path": "/api/3d/strategy-plan",
+     "methods": [
+      "POST"
+     ],
+     "handler": "three_d_strategy_plan",
+     "line": 3022
+    },
+    {
+     "path": "/api/3d/animate-multiphysics",
+     "methods": [
+      "POST"
+     ],
+     "handler": "three_d_animate_multiphysics",
+     "line": 3074
     },
     {
      "path": "/api/admin/git-pull",
@@ -10109,7 +10397,7 @@
       "GET"
      ],
      "handler": "admin_git_pull",
-     "line": 2910
+     "line": 3135
     },
     {
      "path": "/api/admin/restart-vite",
@@ -10118,7 +10406,7 @@
       "GET"
      ],
      "handler": "admin_restart_vite",
-     "line": 3048
+     "line": 3273
     },
     {
      "path": "/",
@@ -10132,7 +10420,7 @@
       "OPTIONS"
      ],
      "handler": "vite_root",
-     "line": 3240
+     "line": 3465
     },
     {
      "path": "/<path:path>",
@@ -10146,7 +10434,7 @@
       "OPTIONS"
      ],
      "handler": "vite_catchall",
-     "line": 3356
+     "line": 3581
     }
    ],
    "route_analysis": "static_decorators_only"
@@ -10816,8 +11104,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/scripts/image_cli.mjs",
-   "sha256": "7258f1c41c7ad59dde9714f92527a28d82951d43ac1c1183ea9924560efc5317",
-   "lines": 969
+   "sha256": "b7b6fc1446e499b6556b47f3de3d7d7e85710bb70ede30bd503c09e164c84c4e",
+   "lines": 1146
   },
   {
    "repo": "AuroraIA",
@@ -11387,6 +11675,12 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/src/components/DccBridgePanel.tsx",
+   "sha256": "ff11296b22c2958524eb79183c17621444c72bc6873bb6d76779f12d56ae64ef",
+   "lines": 655
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/src/components/DeckMindMap.tsx",
    "sha256": "e3d79260fac1efc4b2e9ce611ce713c54d8d42ff468100c93af7ad6e1072e77b",
    "lines": 249
@@ -11496,8 +11790,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/components/MatterAnimator.tsx",
-   "sha256": "db1a924afed04397468ce81e7b4efe18e1a6025ec278e77690c94f8161a944e9",
-   "lines": 145
+   "sha256": "82cca75be622e1c706c6fa33ec74e63f0f51a14e9c33d5405e1074c36a2b5419",
+   "lines": 148
   },
   {
    "repo": "AuroraIA",
@@ -11622,8 +11916,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/components/SettingsPanel.tsx",
-   "sha256": "b2560cb8abbe291c1b0a03e5f12e02ff8b863375bace286de46aea9ce18ceb91",
-   "lines": 3656
+   "sha256": "4afb076650de55c2faef04bce94ea5375928cd11ebb50c5cb0b53c5b1942a851",
+   "lines": 3659
   },
   {
    "repo": "AuroraIA",
@@ -11718,8 +12012,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/components/chat/InlineModelViewer.tsx",
-   "sha256": "13e50a7ee24f2a7b72061cb003c244e61fe6894b546133b8a185586bdb554909",
-   "lines": 230
+   "sha256": "bf91c2393e6b7b6a2abe6313b6ffbc5833147c4bded8477f6af7c8bcb801cca6",
+   "lines": 239
   },
   {
    "repo": "AuroraIA",
@@ -11760,8 +12054,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/components/generationFx/HologramStage.tsx",
-   "sha256": "694dcf1e815cf80740a7dc2009fccb7c90d6478c24bfb45e8e859e31f08dc62a",
-   "lines": 894
+   "sha256": "df1a93671f4e9d8e33644da7a2de43cff240e739944a376ee4f289f517e6203e",
+   "lines": 895
   },
   {
    "repo": "AuroraIA",
@@ -11988,8 +12282,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/hooks/useImageViewLogic.ts",
-   "sha256": "eb01b5ff0af4a84d708ab11c3b9a2462cc09d83c244a6e6aa3e437a4df208ffd",
-   "lines": 1563
+   "sha256": "fc566ada552a9c1cfd7bd7056629aec2a635a6531157b5682c62011845d64e16",
+   "lines": 1758
   },
   {
    "repo": "AuroraIA",
@@ -13482,8 +13776,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/services/cognitivePromptDirector.ts",
-   "sha256": "14bacce5fd7b3bd1e5260394f88aa7da0999d5e90e172fc41b7ddbda2f308fd4",
-   "lines": 1564
+   "sha256": "ff0f9f305804c82776f763b186c76cca3d24f53327f877d0d45cf18dddfa13dc",
+   "lines": 1608
   },
   {
    "repo": "AuroraIA",
@@ -13961,6 +14255,12 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "application/src/services/dccBridgeService.ts",
+   "sha256": "81f19305a9c3b1997f7dbe9e2ac342834230bdcaebf331cfc757ddf508fe4b11",
+   "lines": 338
+  },
+  {
+   "repo": "AuroraIA",
    "path": "application/src/services/deckMindMap.ts",
    "sha256": "69a6cdbe7edd185b07a1397c34f8f7ce433a8b96b38ff65635c37c03bc46c71f",
    "lines": 220
@@ -14118,8 +14418,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/services/imagePromptBuilder.ts",
-   "sha256": "49e1cf9765da01ba2cc0f190239ef46e42a680618e551f75f6c414e1927746e6",
-   "lines": 1017
+   "sha256": "0cd9b47d1298e228cbab9c5cba4323e32b1a869a442010069259f88108e6d342",
+   "lines": 1030
   },
   {
    "repo": "AuroraIA",
@@ -14274,8 +14574,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/services/matterVolume.ts",
-   "sha256": "5f683b8f98d4e4d15ee8bf5a2e38ff93c4dfa9c844ef3254b88c09740d505b4c",
-   "lines": 332
+   "sha256": "c333a3f204ae2727c0805f45ffbb7437bfcf94f2722f269ce7af3fb8468f1277",
+   "lines": 342
   },
   {
    "repo": "AuroraIA",
@@ -14610,8 +14910,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/services/threeDRequestReading.ts",
-   "sha256": "5708a1ffd9aa885640e3c22108089aec483b0b64a32b44da318dc1b0ae69881d",
-   "lines": 102
+   "sha256": "176aebafe81e5e340414dedd6ae7209e58e70d683d361ab1b6456e200048972d",
+   "lines": 111
   },
   {
    "repo": "AuroraIA",
@@ -15048,14 +15348,14 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/utils/fluxKontextWorkflow.ts",
-   "sha256": "7a4656dc4215dcc300eb728b7fdb38ec900beece69170a3d8b88edbfd0265f51",
-   "lines": 1071
+   "sha256": "2a52bdb850016b37f3fed8c4fdb637a63737d5e3a8a80407da6c34119a9b45dc",
+   "lines": 1085
   },
   {
    "repo": "AuroraIA",
    "path": "application/src/utils/fluxWorkflow.ts",
-   "sha256": "3ebd9668dc7519870b9d03540c81def6ced62dbaf3eaa5b88f6b41d662389615",
-   "lines": 1139
+   "sha256": "72bab3680c5fddc74ba595f179002fad61c334c5ff75e7a224b97391fc5b63fc",
+   "lines": 1230
   },
   {
    "repo": "AuroraIA",
@@ -15072,8 +15372,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/utils/imagePromptParser.ts",
-   "sha256": "e63712359cd524e48dd86e50b35cc53a7c0eb6a373e28e1d697b073af41017e9",
-   "lines": 583
+   "sha256": "91f757a58fc0194ccc4419256fdc538f7a1124307d9cc3b74e5417392fa470e7",
+   "lines": 623
   },
   {
    "repo": "AuroraIA",
@@ -15204,8 +15504,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/utils/recoverModelDelivery.ts",
-   "sha256": "0379f559b3851992c55ad7795c402fe85400c29d5cf8d2daa2326db7d767e4a7",
-   "lines": 45
+   "sha256": "7c8aa79132debaf1900383d43251f1825e4f35b213d9a3346123c68d9f1c2299",
+   "lines": 49
   },
   {
    "repo": "AuroraIA",
@@ -15288,8 +15588,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/utils/threeDEditPlan.ts",
-   "sha256": "e2d6fba0ea3cc5a5a308db6315b670b0da55e6a110979962a192f7a6d39b4990",
-   "lines": 28
+   "sha256": "9b88236226c55a7762640f6f818c8e0992dd34a49b9f1dc862a0e806febfa230",
+   "lines": 37
   },
   {
    "repo": "AuroraIA",
@@ -15492,8 +15792,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/views/AuroraV4ImageView.tsx",
-   "sha256": "41d264e4eafae3aed0029877f6a19eb6a4e2c733bb40c003fcece76aa0962184",
-   "lines": 1223
+   "sha256": "7dbd96f2c9e0567ca3a6ea06232b978c116aec000a7613f1729cc40759f08309",
+   "lines": 1238
   },
   {
    "repo": "AuroraIA",
@@ -15576,8 +15876,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/views/ModelView.tsx",
-   "sha256": "400a550de1699fc2450a96b488fbb8422836ef3fa1a1c16867881e0cfacf9fa1",
-   "lines": 8636
+   "sha256": "6a170b345e59b95a1d84be129674272fb75382a84308f56ef3ac7b7be6fd7a33",
+   "lines": 8624
   },
   {
    "repo": "AuroraIA",
@@ -16062,8 +16362,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/three_d_library.py",
-   "sha256": "589ffaefc996bda98cf20c0c0563ec0c4733d48568e8030564bac53c8f6d5d87",
-   "lines": 179,
+   "sha256": "b04b1f503e119fec638bef4b0137f6daafaf3264595578aa1ca6d9966f16811c",
+   "lines": 181,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -16108,6 +16408,48 @@
    "path": "application/vite.smoke.config.ts",
    "sha256": "fb928d08d99105fe093ac89f1923900dac76392d02c608eb54b92f8b9236eeaf",
    "lines": 20
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "audit/3d_2026-11-20/A_generation.json",
+   "sha256": "275ed7e82d28f470c5af39f1e0298becf5cded101a762b8506849dfb01239733",
+   "lines": 117
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "audit/3d_2026-11-20/B_rig_animation.json",
+   "sha256": "10b6e134cbe6f599b155bb628490cb80c20ff9d7de93297438eb155d09b7c9af",
+   "lines": 713
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "audit/3d_2026-11-20/C_juges.json",
+   "sha256": "5ed2fcbfc5e298f716ad7b016e43ad13120b36f04af67a85007eaabcd262edcd",
+   "lines": 797
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "audit/3d_2026-11-20/D_reference_vision.json",
+   "sha256": "cc9f123a1a04504938775f14bd2b8350d564e4deacb3cce7d9894db60a5841bc",
+   "lines": 1150
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "audit/3d_2026-11-20/E_scenes_matiere.json",
+   "sha256": "a461b269de7c1481baca8c70793169232f36fb252f9a426e0461e42b75adf393",
+   "lines": 191
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "audit/3d_2026-11-20/F_etat_de_l_art.json",
+   "sha256": "592c2f4dcd718f3de567c12353cb9db3e130db8f538ae12a3d3f1e9366b1bd23",
+   "lines": 413
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "audit/3d_2026-11-20/G_graphe_appels.json",
+   "sha256": "fc15937fa92f1c35e2daff9e2391c4e80873bdf9d8a6e782cb387d0b5c91d62a",
+   "lines": 924
   },
   {
    "repo": "AuroraIA",
@@ -20653,6 +20995,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_anatomie_vues_3d.py",
+   "sha256": "e14c3060663a1b2564206f1000734612bc043f2479b19e882cee7377a3b2fa83",
+   "lines": 1166,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_animation_multi_sujets.py",
    "sha256": "01311ee8250f4f5eebf179f6e04593d81854a929e7c160adc0d674d9f5708ddc",
    "lines": 280,
@@ -20688,6 +21038,22 @@
    "path": "tests_agi/test_asset_access.py",
    "sha256": "6625ed0f64558fb130b5989f828a4d1066014cd950c1b85df04565c76492b7c5",
    "lines": 17,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_aurora_3d_mcp_server.py",
+   "sha256": "8ab78b76e910eac5bf2cc7c63bc38e40fc601096ab312ab8bbb051b66b7cd34a",
+   "lines": 532,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_aurora_gltf_animator.py",
+   "sha256": "3bc2f5d448b074eebd42747f52c0aaafaf70246a5a6c514db9b56d94fa5979fd",
+   "lines": 1241,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -20749,6 +21115,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_cartoon_2d_volumizer.py",
+   "sha256": "b355ad9b9fe5926af77a15591ce7adf458ae21afc5566d1ce48a4aa7eeb94689",
+   "lines": 592,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_cli_doctor_resources.py",
    "sha256": "c0481669e2bf61bf2b6444842e81f01d9d169d0ae30a0bae70aa769c0c897929",
    "lines": 163,
@@ -20773,9 +21147,25 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_cognitive_routing.py",
+   "sha256": "b601fc999e3786463b3329dfcf0a575eacbbd67e5cc4737686fd4c2b1a25458c",
+   "lines": 347,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_completion_phase.py",
    "sha256": "924f4e8e6f0bfacd4dbcacce8eaafdd562f52fbf804a228cd6864197cdf8c47d",
    "lines": 69,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_dcc_bridge_manager.py",
+   "sha256": "dfbe30901a251c2eca1a3eada2570df63f1ab2075e38080a789a1e3b9b6ea398",
+   "lines": 390,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -20806,8 +21196,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_delivery_layout.py",
-   "sha256": "6362936d66adc849acc6ef2bbfaeace3570495b03bb3effc4ee086327ec99db4",
-   "lines": 21,
+   "sha256": "7d00a873b74d696845b1af8104c8f704bcf23b741438d9adfa24f111c4faeebf",
+   "lines": 96,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -20975,6 +21365,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_generation_100_locale.py",
+   "sha256": "986f0345072018d9715299ba01e2a4cc1d844b111b54335452b56f2d55674cbc",
+   "lines": 99,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_generation_3d.py",
    "sha256": "0a36c83a8d9840a7e6a8530b35dbf4bf76686e931b5fa1ef5a6baaa45c58b92e",
    "lines": 122,
@@ -20991,17 +21389,25 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_hygiene_disque_and_clean_tree.py",
+   "sha256": "e6684989decc077654ef3a2e1360a3b84f08e1a46935813e337b20c92116267e",
+   "lines": 416,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_identite_essai_renforce.py",
-   "sha256": "baf3c08c80915bea2271f6f9cddd488472dbc449af444db0767ba482e8e6225d",
-   "lines": 90,
+   "sha256": "2be7728c477191ceaaec43be362d80337977d31be2efeee50a1085f9cbc8cbf1",
+   "lines": 301,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_identite_visuelle.py",
-   "sha256": "62d44d2f6ba0c092bc9aa63509723e78bd2f9a2ffc22fca486f9a477c7d5055a",
-   "lines": 642,
+   "sha256": "958424931e57dbd3a8c24c33effbf1d892e58dc08ef8e0764e5feb5f1ab57e3d",
+   "lines": 922,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21010,6 +21416,14 @@
    "path": "tests_agi/test_image_prompt_contract.py",
    "sha256": "1311333f8ba69a38609de41f1b79100db3e11a833b6a14f0998e25bda3cef010",
    "lines": 171,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_image_reference_aspect_and_fidelity.py",
+   "sha256": "142a97a36acd1ecd4c759b00001cff6a0691f8cf6afe22865ddfe9050bb651dd",
+   "lines": 416,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21055,9 +21469,17 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_juge_3d_solidite.py",
+   "sha256": "69539bbce994de38e96bca7add33f39b82712560b5b2eeab2757ac0f8a3e1b91",
+   "lines": 192,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_juge_identite.py",
-   "sha256": "b179d588a81da1c03f70eed7d38845c9cff69d9d8e7ff55223e412e265087073",
-   "lines": 606,
+   "sha256": "97678e2e9726fe9a935c93a0e31f902680931239e676244719aae1df49844800",
+   "lines": 664,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21072,8 +21494,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_lecture_demande_v2.py",
-   "sha256": "66cf3c06f41ed82e0af20b5e67ef5fe4df7d30916ff624633eab2839fa26b43a",
-   "lines": 161,
+   "sha256": "7309b6f3d3414be6bac0200b352177472e813df8e0a100423a8497aaea69e838",
+   "lines": 252,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21223,9 +21645,17 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_monde_architecture_hd.py",
+   "sha256": "5d19237eba036c961492d0eb67108860109633f19f4723c40f1a78f5f9064dfd",
+   "lines": 484,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_monde_composer.py",
-   "sha256": "46ad7bab7900eb8f8030d738ddfd9bd22b3c329bcacc836e17d49a9f87c0f8f1",
-   "lines": 114,
+   "sha256": "03184fc73a381634f6e906e51b38f8582f78bcb409931e2262cd1d30552c4bad",
+   "lines": 123,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21256,8 +21686,16 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_monde_gaz.py",
-   "sha256": "ef0b18651cb5152808f8cf73e18adff994a452c4060a3c25b7c278213219b017",
-   "lines": 231,
+   "sha256": "b098aa2708e6b6ee2cf8641b6718383a1152bbbdb1ca4a9b3f27b0f19f7f247c",
+   "lines": 275,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_monde_liquide_brume_paysage.py",
+   "sha256": "397c3dbeb98c9e3e6ca21e5f2a004c9130cd3862a39c77ecbf0a57bb3aa76fca",
+   "lines": 1023,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21280,8 +21718,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_monde_paysage.py",
-   "sha256": "6e908314b24c0de4fa94bbf786ea80fc87c0e543c9e2651bd6d26eab1f8b0fdd",
-   "lines": 186,
+   "sha256": "8dca56bb95a2886cd29f7ccc90c0ed0b18902e0cbe3b05e2cf2d5491256fc421",
+   "lines": 188,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21304,8 +21742,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_monde_programme.py",
-   "sha256": "908ae103af2173738303648b8708b17f457b7729b460b6a56b19adf567084714",
-   "lines": 288,
+   "sha256": "eb0c223354f36f724f0c39a55e0f44fac3b3b7436002d85932b5f47200541a8f",
+   "lines": 295,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21383,6 +21821,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_pbr_zoom_precision.py",
+   "sha256": "134e7ec522ccf0337d19101f22e5dd0f21e4483edc6c7d313b93a677c6aeddcc",
+   "lines": 388,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_perfection_suite.py",
    "sha256": "4f82e0fc02b311707b88b25dc74cf6ed3d7950638ddc34839ad1bd4182c7b439",
    "lines": 102,
@@ -21394,6 +21840,22 @@
    "path": "tests_agi/test_persistent_workspace_api.py",
    "sha256": "765d59f123e8c052e87971de95f647af6402509a064de794ad80dae60786eb84",
    "lines": 38,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_photo_to_3d_fidelity_and_deblur.py",
+   "sha256": "4349b2cba540c92a8cbccf088bb23d770c875577decd66fac299d64aeb00fdfb",
+   "lines": 684,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_pillar3_highres_and_framing.py",
+   "sha256": "07cda7af9090d7066a694bd22c84c961923cfbbf3c02e69ba61dfd5694b43a46",
+   "lines": 364,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21448,8 +21910,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_reference_identite.py",
-   "sha256": "09c21776ffb437a8298b23c7ebc4632fc09b7969f0ef9f8995c6aae80471b6d7",
-   "lines": 364,
+   "sha256": "80011781209e89680e44748330e168f8c1cfb4755b40adfc06c2730448634765",
+   "lines": 522,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21527,6 +21989,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_three_d_strategy_planner.py",
+   "sha256": "333179c208fad765601607aaacc0bc478d628868783ebc0a1a6ca4c9a543e88b",
+   "lines": 811,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_tunnel_health.py",
    "sha256": "d551a7f119afc0fdf16740d7f5680713da40b4df12d42d916a92167b797ae0d6",
    "lines": 27,
@@ -21538,6 +22008,14 @@
    "path": "tests_agi/test_unbounded_styles_and_3d_agi_orchestrator.py",
    "sha256": "fce4c6359cb71935a39ce8d6b24da8678d7b41837661fbae9bce6c92584a90ed",
    "lines": 298,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_universal_gltf_rigger.py",
+   "sha256": "9c2b574c4af8e1eb673d579fb3f02264351d76df38a30a881ac1f82be96f1ee0",
+   "lines": 908,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
