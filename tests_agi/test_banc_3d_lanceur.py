@@ -1,0 +1,112 @@
+"""Lanceur du banc : il rejoue la commande d'un utilisateur, range ce que le pipeline annonce et mesure ce qui est livré.
+
+Le pipeline est remplacé ici par un faux processus ; aucune génération, aucun GPU.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+SERVICES = Path(__file__).resolve().parents[1] / "application" / "python-services"
+sys.path.insert(0, str(SERVICES))
+
+from banc_3d import lanceur  # noqa: E402
+
+
+def _cube_glb(chemin: Path) -> None:
+    import trimesh
+
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    chemin.write_bytes(trimesh.creation.box(extents=(1, 1, 1)).export(file_type="glb"))
+
+
+def test_le_corpus_est_lisible_et_chaque_creneau_est_jouable():
+    corpus = lanceur.charger_corpus()
+    assert corpus["schema"] == "aurora.banc-3d.v1" and len(corpus["creneaux"]) >= 15
+    connues = set(corpus["exigences"])
+    for creneau in corpus["creneaux"]:
+        assert creneau["livrable"] in lanceur.ANIMATION, creneau["id"]
+        assert creneau["entree"] in {"texte", "photo", "photos_rendues"}, creneau["id"]
+        assert set(creneau["exigences"]) <= connues, creneau["id"]
+        assert len(creneau["sujets"]) >= 1
+
+
+def test_le_sujet_change_a_chaque_tour_et_revient():
+    creneau = {"sujets": [{"demande": "a"}, {"demande": "b"}, {"demande": "c"}]}
+    assert [lanceur.sujet_du_tour(creneau, t)["demande"] for t in range(4)] == ["a", "b", "c", "a"]
+
+
+def test_la_commande_est_celle_d_un_utilisateur(tmp_path):
+    creneau = {"livrable": "anime"}
+    cmd = lanceur.commande(creneau, {"demande": "un lynx qui trotte", "images": ["/p/a.png", "/p/b.png"]},
+                           "essai_t0", tmp_path, python="/py")
+    assert cmd[:2] == ["/py", str(lanceur.PIPELINE)]
+    assert cmd[cmd.index("--prompt") + 1] == "un lynx qui trotte"
+    assert cmd[cmd.index("--animation") + 1] == "on" and "--max-precision" in cmd
+    assert [cmd[i + 1] for i, v in enumerate(cmd) if v == "--image"] == ["/p/a.png", "/p/b.png"]
+    assert lanceur.commande({"livrable": "statique"}, {"demande": "x", "images": []}, "r", tmp_path)[
+        lanceur.commande({"livrable": "statique"}, {"demande": "x", "images": []}, "r", tmp_path).index("--animation") + 1] == "off"
+
+
+def test_l_annonce_du_pipeline_est_sa_derniere_ligne_json():
+    sortie = 'PROGRESS:shape:calcul\n{"ok": true, "final_mesh": "/a.glb"}\nbruit\n{"ok": false, "error": "refus"}\n'
+    assert lanceur.resultat_du_pipeline(sortie) == {"ok": False, "error": "refus"}
+    assert lanceur.resultat_du_pipeline("rien de lisible\n{pas du json") is None
+
+
+def test_une_photo_absente_n_est_pas_un_succes(tmp_path):
+    creneau = {"id": "photo", "entree": "photo", "livrable": "statique", "exigences": [],
+               "sujets": [{"images": ["Inputs/banc_3d/absente_%d.jpg" % 0], "demande": "x"}]}
+    bilan = lanceur.jouer_un_creneau(creneau, 0, tmp_path, essais=1, delai_s=10)
+    assert bilan["ok"] is False and bilan["etat"] == "entree_absente" and "absente" in bilan["erreur"]
+
+
+@pytest.mark.parametrize("annonce,livre,etat,ok", [
+    ({"ok": True, "final_mesh": "x"}, True, "annonce_ok", True),
+    ({"ok": False, "error": "porte: refus"}, True, "annonce_refus", False),
+    ({"ok": True}, False, "annonce_ok", False),          # annoncé réussi mais rien de livré : pas un succès
+    (None, False, "sans_annonce", False),
+])
+def test_le_bilan_distingue_ce_qui_est_annonce_de_ce_qui_est_livre(tmp_path, monkeypatch, annonce, livre, etat, ok):
+    creneau = {"id": "objet", "entree": "texte", "livrable": "statique", "exigences": ["volume_ferme"],
+               "sujets": [{"demande": "un objet"}]}
+
+    def faux_pipeline(cmd, **options):
+        run = Path(cmd[cmd.index("--output-dir") + 1]) / cmd[cmd.index("--run-id") + 1]
+        if livre:
+            _cube_glb(run / "modele" / "modele_couleurs.glb")
+        assert options["env"]["AURORA_PERFECTION_ESSAIS"] == "2"
+        sortie = "PROGRESS:shape:ok\n" + (json.dumps(annonce) if annonce is not None else "plantage")
+        return subprocess.CompletedProcess(cmd, 0 if annonce else 1, sortie, "")
+
+    monkeypatch.setattr(lanceur.subprocess, "run", faux_pipeline)
+    monkeypatch.setattr(lanceur, "planche", lambda glb, sortie, cote=640: {"ok": True, "planche": str(sortie)})
+    bilan = lanceur.jouer_un_creneau(creneau, 0, tmp_path, essais=2, delai_s=10)
+    assert bilan["etat"] == etat and bilan["ok"] is ok
+    if livre:
+        assert bilan["mesures"]["solidite"]["forme"] == "volume"
+        assert bilan["modele_principal"].endswith("modele/modele_couleurs.glb")
+    else:
+        assert bilan["mesures"]["solidite"]["mesurable"] is False
+    assert json.loads((tmp_path / "objet_t0_resultat.json").read_text(encoding="utf-8")) == annonce
+
+
+def test_rejuger_remesure_sans_rien_generer(tmp_path, monkeypatch):
+    def interdit(*_, **__):
+        raise AssertionError("rejuger ne lance aucun pipeline")
+
+    monkeypatch.setattr(lanceur.subprocess, "run", interdit)
+    monkeypatch.setattr(lanceur, "planche", lambda glb, sortie, cote=640: {"ok": True})
+    _cube_glb(tmp_path / "objet_t0" / "modele" / "modele_couleurs.glb")
+    (tmp_path / "objet_t0_bilan.json").write_text(json.dumps(
+        {"creneau": "objet_multi_matieres", "run_id": "objet_t0", "tour": 0, "etat": "annonce_ok", "mesures": {}}),
+        encoding="utf-8")
+    bilans = lanceur.rejuger(tmp_path, lanceur.charger_corpus())
+    assert len(bilans) == 1 and bilans[0]["mesures"]["solidite"]["forme"] == "volume"
+    relu = json.loads((tmp_path / "objet_t0_bilan.json").read_text(encoding="utf-8"))
+    assert relu["mesures"]["solidite"]["forme"] == "volume"
