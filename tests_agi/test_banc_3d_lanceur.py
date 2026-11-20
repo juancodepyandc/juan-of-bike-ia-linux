@@ -110,3 +110,14 @@ def test_rejuger_remesure_sans_rien_generer(tmp_path, monkeypatch):
     assert len(bilans) == 1 and bilans[0]["mesures"]["solidite"]["forme"] == "volume"
     relu = json.loads((tmp_path / "objet_t0_bilan.json").read_text(encoding="utf-8"))
     assert relu["mesures"]["solidite"]["forme"] == "volume"
+
+
+def test_un_verrou_orphelin_ne_bloque_pas_et_un_verrou_vivant_si(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setattr(lanceur, "charger_corpus", lambda: {"creneaux": []})
+    (tmp_path / "banc.verrou").write_text("999999999", encoding="utf-8")       # aucun processus ne porte ce numéro
+    assert lanceur.main(["--sortie", str(tmp_path)]) == 0
+    assert not (tmp_path / "banc.verrou").exists()
+    (tmp_path / "banc.verrou").write_text(str(os.getpid()), encoding="utf-8")   # ce processus-ci est bien vivant
+    assert lanceur.main(["--sortie", str(tmp_path)]) == 2

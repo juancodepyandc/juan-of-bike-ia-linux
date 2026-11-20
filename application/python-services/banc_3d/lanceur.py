@@ -213,7 +213,8 @@ def jouer_un_creneau(creneau: dict[str, Any], tour: int, sortie: Path, essais: i
         return bilan
     cmd = commande(creneau, entree, run_id, sortie)
     bilan["commande"] = cmd
-    environnement = {**os.environ, "AURORA_PERFECTION_ESSAIS": str(essais), "AURORA_ATTENTE_MEMOIRE_S": "0"}
+    # Seul le nombre d'essais est fixé : les gardes de mémoire du pipeline restent celles d'un utilisateur.
+    environnement = {**os.environ, "AURORA_PERFECTION_ESSAIS": str(essais)}
     debut = time.monotonic()
     journal = sortie / ("%s_sortie.log" % run_id)
     try:
@@ -260,6 +261,16 @@ def _ligne(bilan: dict[str, Any]) -> str:
         ((bilan.get("pipeline") or {}).get("erreur") or bilan.get("erreur") or "")[:90])
 
 
+def _processus_vivant(verrou: Path) -> bool:
+    try:
+        os.kill(int(verrou.read_text(encoding="utf-8").strip()), 0)
+    except (ValueError, ProcessLookupError):
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def main(arguments: list[str] | None = None) -> int:
     analyse = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     analyse.add_argument("--sortie", required=True)
@@ -277,6 +288,8 @@ def main(arguments: list[str] | None = None) -> int:
         bilans = rejuger(sortie, corpus)
     else:
         verrou = sortie / "banc.verrou"
+        if verrou.exists() and not _processus_vivant(verrou):
+            verrou.unlink()                      # verrou d'un banc interrompu : il ne protège plus rien
         try:
             descripteur = os.open(verrou, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
