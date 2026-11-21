@@ -7,7 +7,8 @@ paire est assemblée. Il ne donne aucune coordonnée : les positions sont des co
 longueurs par règles, et mesure tout.
 
 Contrat JSON validé (`engineering_assembly.normaliser`) ; une réponse hors contrat est renvoyée
-au modèle avec la liste exacte des écarts, deux fois au plus. Un modèle injoignable ou qui ne
+au modèle avec la liste exacte des écarts et, quand l'écriture choisie n'existe pas (« dedans » une
+pièce pleine), l'écriture attendue ; un défaut répété mot pour mot est signalé comme tel. Un modèle injoignable ou qui ne
 tient pas dans la mémoire libre est dit tel quel : jamais de lecture inventée.
 """
 from __future__ import annotations
@@ -58,7 +59,11 @@ SCHEMA_JSON: dict[str, Any] = {
                 "axe": {"type": "string", "enum": ["x", "y", "z"]},
                 "position": {"type": "object", "properties": {
                     "par_rapport_a": {"type": "string"},
-                    "cote": {"type": "string", "enum": ["dessus", "dessous", "avant", "arriere", "gauche", "droite", "dedans"]},
+                    "cote": {"type": "string", "enum": ["dessus", "dessous", "avant", "arriere", "gauche", "droite", "dedans",
+                                                        "traverse"]},
+                    "axe": {"type": "string", "enum": ["x", "y", "z"]},
+                    "sortie": {"type": "string", "enum": ["dessus", "dessous", "avant", "arriere", "gauche", "droite"]},
+                    "depassement_mm": {"type": "number"},
                     "centre_sur": {"type": "string"},
                     "alignement": {"type": "object", "properties": {
                         "x": {"type": "string", "enum": ["min", "centre", "max"]},
@@ -87,7 +92,10 @@ SCHEMA_JSON: dict[str, Any] = {
                 "type": {"type": "string", "enum": list(TYPES_LIAISON)},
                 "bord": {"type": "string", "enum": ["avant", "arriere", "gauche", "droite", "dessus", "dessous"]},
                 "demontable": {"type": "boolean"}, "effort_N": {"type": "number"},
-                "amplitude_deg": {"type": "number"}, "justification": {"type": "string"}},
+                "amplitude_deg": {"type": "number"}, "justification": {"type": "string"},
+                "axe": {"type": "string", "enum": ["x", "y", "z"]}, "course_mm": {"type": "number"},
+                "pas_mm": {"type": "number"}, "sens": {"type": "string", "enum": ["droite", "gauche"]},
+                "filetage": {"type": "string", "enum": ["trapezoidal", "metrique"]}, "arret_axial": {"type": "boolean"}},
             "required": ["entre", "type", "demontable", "justification"]}},
         "hypotheses": {"type": "array", "items": {"type": "string"}},
         "contraintes": {"type": "array", "items": {"type": "string"}},
@@ -108,7 +116,9 @@ CONSIGNE = (
     "- La quincaillerie n'est JAMAIS une pièce : vis, boulons, écrous, rondelles, charnières, broches, goupilles, "
     "tourillons, aimants, clips, colle, cordons de soudure sont des LIAISONS entre deux pièces. Le moteur les "
     "dimensionne selon les normes et les fabrique lui-même (une charnière produit ses nœuds sur les deux pièces et sa "
-    "broche). Ne décris donc que les pièces de l'objet et les composants achetés qu'il intègre.\n"
+    "broche). Ne décris donc que les pièces de l'objet et les composants achetés qu'il intègre. EXCEPTION : la vis, "
+    "l'axe ou la tige d'un MÉCANISME (vis de manœuvre qu'on tourne, axe sur lequel une pièce tourne, tige sur laquelle "
+    "une pièce coulisse) fait partie de l'objet : c'est une PIÈCE de forme cylindre.\n"
     "- Une pièce creuse est UNE pièce de forme bac, même en bois : le moteur la découpe lui-même en panneaux si le "
     "procédé l'exige et choisit l'assemblage des angles (tu peux l'imposer avec assemblage_angles si la demande le dit).\n"
     "- Un composant acheté (moteur, carte électronique, batterie, roulement, capteur) a origine achete, une forme "
@@ -119,12 +129,24 @@ CONSIGNE = (
     "hauteur_mm au-dessus du fond) ; centre_sur pour se centrer sur une autre pièce que celle du contact ; alignement "
     "pour affleurer un bord (min ou max selon x, y, z) ; decalage_mm ; radial (rayon_extremite_mm ou "
     "recouvrement_mm) pour une barre qui rayonne autour du centre.\n"
+    "- « dedans » ne vaut QUE pour l'intérieur d'un bac. Une tige, un axe ou une vis qui passe À TRAVERS une pièce "
+    "pleine a cote traverse, avec axe (x, y ou z : la direction de la tige), sortie (le côté par où elle dépasse) et "
+    "depassement_mm (combien elle dépasse de ce côté), decalage_mm pour l'écarter du centre. Le moteur perce lui-même "
+    "l'alésage, au jeu qui convient à la liaison, dans CHAQUE pièce que la tige rencontre : chacune doit avoir une "
+    "liaison avec la tige. Une pièce posée au bout d'une tige (bouton, volant) est coaxiale par défaut.\n"
     "- quantite : nombre d'exemplaires identiques de la pièce (4 bras = UNE pièce avec quantite 4). Respecte les "
     "nombres de la demande. Pour une quantité > 1, ajoute un motif (polaire avec nombre et angle_depart_deg, ou "
     "lineaire avec nombre, pas_mm, direction). Une pièce posée sur une pièce répétée est répétée avec elle.\n"
     "- liaisons : une par paire de pièces assemblées. Types : vis ; boulon_ecrou (peut traverser plusieurs pièces "
     "empilées, liste-les de haut en bas) ; emmanchement (goupilles ou tourillons) ; clip (encliquetage élastique) ; "
-    "charniere (pièce qui pivote) ; colle ; soudure ; queue_aronde ; aimant (fermeture magnétique). Choisis selon la "
+    "charniere (couvercle ou porte qui pivote sur un bord) ; colle ; soudure ; queue_aronde ; aimant (fermeture "
+    "magnétique) ; et les liaisons de MOUVEMENT : glissiere (une pièce coulisse sur une autre ou sur une tige : axe et "
+    "course_mm obligatoires), pivot (une tige tourne dans la pièce qu'elle traverse ; arret_axial true par défaut, le "
+    "moteur pose épaulement et goupille), helicoidale (une vis traverse la pièce taraudée : un tour avance d'un pas ; "
+    "pas_mm et filetage facultatifs, le moteur prend la norme, trapézoïdale par défaut). Une tige serrée dans une pièce "
+    "qu'elle traverse : emmanchement. Une vis qui fait avancer une pièce : la vis traverse la pièce taraudée "
+    "(helicoidale) et la pièce entraînée (pivot), la pièce entraînée coulisse sur son guidage (glissiere) ; ces axes sont "
+    "parallèles, et la course de la vis doit couvrir celle de la pièce. Choisis selon la "
     "fonction et justifie : démontable ou non, pièce mobile ou non, matières, effort, aspect. Une fermeture (loquet) est "
     "une liaison démontable entre la pièce mobile et son support qui s'ouvre SANS OUTIL : clip ou aimant, jamais vis ni "
     "boulon. bord : côté de l'objet où se trouve la liaison "
@@ -309,10 +331,14 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
             if not ecart:
                 return {"ok": True, "assemblage": True, "schema": SCHEMA, "exigences": brut,
                         "modele": choix.get("modele"), "tours": tour + 1}
+        repete = ecart == derniere
         derniere = ecart
         journal[-1]["ecart"] = ecart
-        messages = messages + [{"role": "assistant", "content": texte[:12000]},
-                               {"role": "user", "content": "Ta réponse a ces défauts, corrige-les et renvoie le JSON complet : "
-                                                           + ecart}]
+        consigne = "Ta réponse a ces défauts, corrige-les et renvoie le JSON complet : " + ecart
+        if repete:
+            # le même refus deux fois : le modèle réécrit la même chose ; lui dire de changer d'écriture
+            consigne += (" — C'est EXACTEMENT le même défaut qu'à ta réponse précédente : ne réécris pas la même position ni "
+                         "la même liaison, emploie l'écriture que ce message indique.")
+        messages = messages + [{"role": "assistant", "content": texte[:12000]}, {"role": "user", "content": consigne}]
     return {"ok": False, "raison": f"lecture hors contrat après {reparations + 1} essais : {derniere}", "schema": SCHEMA,
             "modele": choix.get("modele")}

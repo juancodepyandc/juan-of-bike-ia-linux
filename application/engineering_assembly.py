@@ -8,7 +8,12 @@ Ce module fait le travail d'un ingénieur avant le premier perçage :
   3. il place chaque pièce par contact (« dessus », « derrière », « centré sur », « en rayon »),
      comme les contraintes d'un logiciel de CAO, sans coordonnées dictées par la demande ;
   4. il mesure sur les solides les interfaces réelles entre deux pièces (faces en contact ou face à
-     face avec un écart), là où les liaisons pourront poser leurs usinages.
+     face avec un écart), là où les liaisons pourront poser leurs usinages ;
+  5. il prépare les MÉCANISMES : une pièce peut en traverser une autre (« traverse » : vis dans un
+     écrou, axe dans un palier, tige dans un guide), le moteur perce l'alésage à l'ajustement qui
+     convient (ISO 286, ou jeu du procédé s'il est plus large) ; les liaisons de mouvement
+     (glissière, pivot, hélicoïdale) sont résolues ensemble comme une chaîne cinématique, leurs
+     courses et butées sont mesurées en faisant réellement bouger les solides.
 
 Repère de conception : millimètres, Z vers le haut, X vers la droite vue de face, la face avant
 regarde −Y. L'export glTF le convertit (+Y haut, face avant +Z, droite +X : convention du moteur
@@ -33,19 +38,31 @@ FORMES = ("bloc", "cylindre", "tube", "bac", "equerre")
 SYNONYMES_FORMES = {"plaque": "bloc", "panneau": "bloc", "barre": "bloc", "bras": "bloc", "planche": "bloc",
                     "disque": "cylindre", "axe": "cylindre", "rond": "cylindre", "boitier": "bac", "caisse": "bac",
                     "boite": "bac", "contenant": "bac", "cornière": "equerre", "corniere": "equerre"}
-TYPES_LIAISON = ("vis", "boulon_ecrou", "emmanchement", "clip", "charniere", "colle", "soudure", "queue_aronde", "aimant")
+# Liaisons de mouvement : un degré de liberté chacune (translation, rotation, ou les deux liées par le pas).
+TYPES_MOUVEMENT = ("glissiere", "pivot", "helicoidale")
+TYPES_LIAISON = ("vis", "boulon_ecrou", "emmanchement", "clip", "charniere", "colle", "soudure", "queue_aronde",
+                 "aimant") + TYPES_MOUVEMENT
 SYNONYMES_LIAISON = {"visse": "vis", "vissage": "vis", "boulon": "boulon_ecrou", "boulonnage": "boulon_ecrou",
                      "tourillon": "emmanchement", "goupille": "emmanchement", "chevillage": "emmanchement",
                      "ajustement_serre": "emmanchement", "clips": "clip", "clipsage": "clip", "encliquetage": "clip",
-                     "loquet_clip": "clip", "pivot": "charniere", "charnière": "charniere", "collage": "colle",
+                     "loquet_clip": "clip", "charnière": "charniere", "collage": "colle",
                      "adhesif": "colle", "queue_d_aronde": "queue_aronde", "queue d'aronde": "queue_aronde",
-                     "magnetique": "aimant", "aimants": "aimant"}
+                     "magnetique": "aimant", "aimants": "aimant",
+                     "glissement": "glissiere", "coulisse": "glissiere", "coulissement": "glissiere",
+                     "coulissante": "glissiere", "prismatique": "glissiere", "glissiere_lineaire": "glissiere",
+                     "rotation": "pivot", "pivotante": "pivot", "rotoide": "pivot", "palier": "pivot",
+                     "helicoidal": "helicoidale", "vis_ecrou": "helicoidale", "vis_mere": "helicoidale",
+                     "taraudage": "helicoidale", "filetage": "helicoidale", "visserie_de_manoeuvre": "helicoidale"}
 COTES = {"dessus": np.array([0.0, 0.0, 1.0]), "dessous": np.array([0.0, 0.0, -1.0]),
          "avant": np.array([0.0, -1.0, 0.0]), "arriere": np.array([0.0, 1.0, 0.0]),
          "gauche": np.array([-1.0, 0.0, 0.0]), "droite": np.array([1.0, 0.0, 0.0])}
 SYNONYMES_COTES = {"devant": "avant", "derriere": "arriere", "derrière": "arriere", "haut": "dessus", "bas": "dessous",
                    "sur": "dessus", "sous": "dessous", "face": "avant", "dos": "arriere", "interieur": "dedans",
-                   "dans": "dedans", "dedans": "dedans", "autour": "dessus"}
+                   "dans": "dedans", "dedans": "dedans", "autour": "dessus",
+                   "traverse": "traverse", "traversant": "traverse", "traversante": "traverse", "travers": "traverse",
+                   "a_travers": "traverse", "au_travers": "traverse", "traversee": "traverse", "passe_dans": "traverse"}
+# Positions qui ne sont pas un contact sur une face : « dedans » un bac, « traverse » une pièce pleine le long d'un axe.
+POSITIONS_SPECIALES = ("dedans", "traverse")
 OPPOSE = {"dessus": "dessous", "dessous": "dessus", "avant": "arriere", "arriere": "avant", "gauche": "droite",
           "droite": "gauche"}
 MAX_PIECES = 400
@@ -221,6 +238,7 @@ class Piece:
     approche: np.ndarray | None = None   # direction d'où la pièce arrive (quincaillerie)
     liaison: str | None = None           # liaison qui a créé la quincaillerie
     teinte: float = 1.0
+    traversees: dict[str, dict[str, Any]] = field(default_factory=dict)   # pièce traversée ou traversante → alésage
 
     @property
     def est_quincaillerie(self) -> bool:
@@ -298,7 +316,17 @@ def normaliser_cote(cote: Any) -> str | None:
         return None
     c = _slug(cote)
     c = SYNONYMES_COTES.get(c, c)
-    return c if c in COTES or c == "dedans" else None
+    return c if c in COTES or c in POSITIONS_SPECIALES else None
+
+
+def message_dedans(pid: str, ref: str, forme: str) -> str:
+    """Refus de « dedans » sur une pièce pleine, avec l'écriture qui convient (le modèle la répétait faute de mieux)."""
+    return (f"{pid} : « dedans » exige une référence creuse (bac) ; {ref} est une pièce pleine ({forme}). Si {pid} passe "
+            f"À TRAVERS {ref} (vis dans un écrou ou un taraudage, axe dans un palier, tige dans un guide), écris "
+            f"\"position\": {{\"par_rapport_a\": \"{ref}\", \"cote\": \"traverse\", \"axe\": \"x|y|z\", \"sortie\": "
+            f"\"<côté par où elle dépasse>\", \"depassement_mm\": <longueur qui dépasse>}} et une liaison entre {pid} et "
+            f"{ref} : helicoidale (vis et écrou), pivot (elle y tourne), glissiere (elle y coulisse), emmanchement "
+            f"(serrée) ou colle. Le moteur perce lui-même l'alésage au bon ajustement")
 
 
 def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
@@ -427,16 +455,27 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
         if not pos:
             pos = {"par_rapport_a": racine["id"], "cote": "dessus"}
             p["position"] = pos
-        ref = resoudre(pos.get("par_rapport_a"))
+        # variantes d'écriture d'une lecture libre : « sur », « reference » pour la pièce de référence
+        ref = resoudre(pos.get("par_rapport_a") or pos.get("sur") or pos.get("reference"))
         if ref is None or ref == p["id"]:
             ecarts.append(f"{p['id']} : position « par_rapport_a » doit nommer une autre pièce")
             continue
         pos["par_rapport_a"] = ref
         cote = normaliser_cote(pos.get("cote") or "dessus")
         if cote is None:
-            ecarts.append(f"{p['id']} : côté « {pos.get('cote')} » inconnu")
+            ecarts.append(f"{p['id']} : côté « {pos.get('cote')} » inconnu (dessus, dessous, avant, arriere, gauche, "
+                          "droite, dedans pour l'intérieur d'un bac, traverse pour passer à travers une pièce pleine)")
             continue
         pos["cote"] = cote
+        ref_d = next(q for q in pieces if q["id"] == ref)
+        if cote == "dedans" and ref_d["forme"] != "bac":
+            ecarts.append(message_dedans(p["id"], ref, ref_d["forme"]))
+            continue
+        if cote == "traverse":
+            ecart = _normaliser_traversee(p, pos)
+            if ecart:
+                ecarts.append(ecart)
+                continue
         if pos.get("centre_sur") is not None:
             centre = resoudre(pos.get("centre_sur"))
             if centre is None:
@@ -465,6 +504,7 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
                           f"(reçu {brut.get('entre')}, pièces : {', '.join(sorted(ids))})")
             continue
         type_brut = _slug(brut.get("type") or "")
+        type_brut = type_brut[len("liaison_"):] if type_brut.startswith("liaison_") else type_brut
         type_ = SYNONYMES_LIAISON.get(type_brut, type_brut)
         if type_ not in TYPES_LIAISON:
             ecarts.append(f"liaison {j + 1} : type « {brut.get('type')} » inconnu ({', '.join(TYPES_LIAISON)})")
@@ -473,8 +513,14 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             ecarts.append(f"liaison {j + 1} : une liaison {type_} relie exactement deux pièces")
             continue
         liaison = {"id": _slug(brut.get("id") or f"{type_}_{'_'.join(entre)}")[:60], "type": type_, "entre": entre,
-                   "demontable": bool(brut.get("demontable", type_ in ("vis", "boulon_ecrou", "aimant", "clip"))),
+                   "demontable": bool(brut.get("demontable", type_ in ("vis", "boulon_ecrou", "aimant", "clip")
+                                               + TYPES_MOUVEMENT)),
                    "justification": str(brut.get("justification") or "")[:300]}
+        if type_ in TYPES_MOUVEMENT + ("emmanchement", "colle"):
+            ecart = _normaliser_mouvement(liaison, brut, j + 1)
+            if ecart:
+                ecarts.append(ecart)
+                continue
         bord = normaliser_cote(brut.get("bord")) if brut.get("bord") else None
         if bord in COTES:
             liaison["bord"] = bord
@@ -483,6 +529,8 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and bas <= v <= haut:
                 liaison[cle] = float(v) if cle != "nombre" else int(v)
         liaisons.append(liaison)
+    if not ecarts:
+        ecarts.extend(_normaliser_filetages(pieces, liaisons, hypotheses_moteur))
     if ecarts:
         raise ErreurConception(" ; ".join(ecarts))
     vus_ids: set[str] = set()
@@ -784,6 +832,9 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             # variantes d'écriture d'une lecture libre : {"axe": "x", "valeur"|"bord"|"type"|"sens": "max"}
             valeur = next((alignement[k] for k in ("valeur", "bord", "type", "sens", "cote") if k in alignement), None)
             alignement = {str(alignement["axe"]).lower(): valeur} if valeur is not None else {}
+        if cote == "traverse":
+            _poser_traversant(p, ref, centre_ref, pos, decal_motif)
+            return
         # 1. normale de contact (monde) et position le long de cette normale
         if cote == "dedans":
             if ref.forme != "bac":
@@ -794,6 +845,9 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
         else:
             n_w = COTES[cote] if cote in ("dessus", "dessous") else rotation_z(ref.orientation_deg)[:3, :3] @ COTES[cote]
             le_long = max(projection_max(r, n_w) for r in refs_contact) + demi_etendue(p, n_w)
+        # posée sur le bout d'une tige (côté le long de son axe) : coaxiale par défaut, pas au ras de son bas
+        coaxial = cote != "dedans" and centre_ref is ref and ref.forme in ("cylindre", "tube") and abs(float(
+            n_w @ (rotation_z(ref.orientation_deg)[:3, :3] @ np.eye(3)["xyz".index(ref.axe)]))) > 0.99
         # 2. axes du plan de contact dans le repère de centrage
         axes = [Rc @ np.eye(3)[i] for i in range(3)]
         noms = ["x", "y", "z"]
@@ -815,7 +869,7 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
                 bb = _englobante(ref)
                 centre_a = float(((bb[0] + bb[1]) / 2.0) @ a)
             sens = voulu.get(nom)
-            if sens is None and nom == "z" and cote not in ("dessus", "dessous", "dedans"):
+            if sens is None and nom == "z" and cote not in ("dessus", "dessous", "dedans") and not coaxial:
                 sens = "min"                      # posé au même niveau que sa référence
             if sens == "max":
                 pos_a = centre_a + demi_etendue(centre_ref, a) - demi_etendue(p, a)
@@ -908,6 +962,7 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
               d.get("_motif_nombre"))
         pieces[pid] = p
         faits.add(pid)
+    preparer_mecanismes(graphe, pieces, decisions)
     for p in pieces.values():
         p.teinte = 0.94 + 0.12 * ((sum(map(ord, p.id)) % 7) / 6.0)
     return pieces
@@ -1054,7 +1109,14 @@ def interfaces(a: Piece, b: Piece, ecart_max: float = 60.0, solide_a=None, solid
 
 
 def interface_principale(a: Piece, b: Piece, bord: str | None = None, solide_a=None, solide_b=None) -> Interface | None:
-    """Plus grande interface en contact, sinon la plus proche face à face (écart)."""
+    """Plus grande interface en contact, sinon la plus proche face à face (écart).
+
+    Une pièce qui en traverse une autre la touche par la paroi de son alésage, une surface cylindrique qu'aucune
+    face plane ne représente : l'interface rendue est alors la portée de l'alésage (surface projetée L × D,
+    normale radiale), en contact."""
+    traversee = a.traversees.get(b.id) or b.traversees.get(a.id)
+    if traversee is not None:
+        return interface_de_traversee(a, b, traversee)
     cands = interfaces(a, b, solide_a=solide_a, solide_b=solide_b)
     if not cands:
         return None
@@ -1075,3 +1137,1574 @@ def profondeur(solide, point, direction, maximum: float = 2000.0) -> float:
     if not hits:
         return 0.0
     return float(hits[0].distance) * maximum + 1e-3
+
+
+# =========================================================================== mécanismes
+#
+# Une pièce peut en TRAVERSER une autre le long d'un axe (« traverse ») : le moteur trouve toutes les pièces
+# qu'elle rencontre, exige une liaison avec chacune, perce l'alésage à l'ajustement de cette liaison et
+# vérifie qu'il reste de la matière autour. Les liaisons de mouvement (glissière, pivot, hélicoïdale) forment
+# une chaîne cinématique : ses équations sont résolues ensemble (une vis qui tourne fait avancer le mors
+# qu'elle porte au pas près), les courses sont mesurées en faisant réellement bouger les solides, et une
+# chaîne incohérente (axes non parallèles, course insuffisante, vis qui sort de son écrou, collision en cours
+# de course) est refusée avec ce qu'il faut écrire à la place.
+
+# ISO 286-1:2010, tableau 1 : degrés de tolérance normalisés IT (µm), par tranche de dimension (borne haute
+# incluse, mm). ISO 286-2:2010 : écarts fondamentaux des arbres (µm) — g et f : écart supérieur es ;
+# p : écart inférieur ei. Les alésages sont en H (écart inférieur nul).
+TRANCHES_ISO286 = (3, 6, 10, 18, 30, 50, 80, 120, 180)
+IT_ISO286 = {6: (6, 8, 9, 11, 13, 16, 19, 22, 25), 7: (10, 12, 15, 18, 21, 25, 30, 35, 40),
+             8: (14, 18, 22, 27, 33, 39, 46, 54, 63)}
+ECARTS_ARBRE_ISO286 = {"g": (-2, -4, -5, -6, -7, -9, -10, -12, -14), "f": (-6, -10, -13, -16, -20, -25, -30, -36, -43),
+                       "p": (6, 12, 15, 18, 22, 26, 32, 37, 43)}
+# Ajustements recommandés du système de l'alésage normal (ISO 286-1, annexe ; NF E 02-100) : glissant juste,
+# tournant, serré (montage à la presse).
+AJUSTEMENTS_ISO286 = {"glissant": ("H7", "g6"), "tournant": ("H8", "f7"), "serre": ("H7", "p6")}
+# Nature de l'ajustement selon la liaison entre la pièce traversante et la pièce traversée.
+NATURE_PAR_LIAISON = {"glissiere": "glissant", "pivot": "tournant", "helicoidale": "filete", "emmanchement": "serre",
+                      "colle": "colle"}
+# Jeu du procédé correspondant (engineering_standards.PROCEDES : cotes à MODÉLISER, compensation du procédé incluse).
+CLE_JEU_PROCEDE = {"glissant": "glissant", "tournant": "rotation", "serre": "serrage", "colle": "colle", "filete": "rotation"}
+
+# ISO 2904:2020 (filetage trapézoïdal métrique ISO, profil ISO 2901) : diamètre nominal → pas de la série ; le
+# premier est le pas moyen recommandé. Filetage de TRANSMISSION de mouvement, retenu par défaut pour une liaison
+# hélicoïdale (le filet triangulaire ISO 261 est un filet de fixation).
+TRAPEZOIDAL_ISO2904 = {8.0: (1.5,), 10.0: (2.0, 1.5), 12.0: (3.0, 2.0), 14.0: (3.0, 2.0), 16.0: (4.0, 2.0),
+                       18.0: (4.0, 2.0), 20.0: (4.0, 2.0), 22.0: (5.0, 3.0, 8.0), 24.0: (5.0, 3.0, 8.0),
+                       26.0: (5.0, 3.0, 8.0), 28.0: (5.0, 3.0, 8.0), 30.0: (6.0, 3.0, 10.0), 32.0: (6.0, 3.0, 10.0),
+                       36.0: (6.0, 3.0, 10.0), 40.0: (7.0, 3.0, 10.0)}
+# ISO 261 (gros pas) : jusqu'à M12 la table du moteur (engineering_standards.FILETAGE), au-delà ISO 261 tableau 1.
+GROS_PAS_ISO261 = {**{float(d): v[0] for d, v in normes.FILETAGE.items()}, 14.0: 2.0, 16.0: 2.0, 18.0: 2.5,
+                   20.0: 2.5, 22.0: 2.5, 24.0: 3.0}
+# Longueur en prise minimale d'un écrou de manœuvre : Shigley (vis de transmission) donne 1,5 à 2,5 d pour un écrou
+# de transmission ; 1,5 d retenu pour un écrou en polymère, bois ou composite. Écrou métallique : hauteur ISO 4032
+# m ≈ 0,8 d.
+PRISE_MIN_PAR_FAMILLE = {"polymere": 1.5, "bois": 1.5, "composite": 1.5, "metal": 0.8}
+# Frottement sec de glissement, ordres de grandeur usuels (estimation NON mesurée) : sert à l'irréversibilité d'une
+# vis et à l'arc-boutement d'un coulisseau, toujours présentés comme estimations.
+FROTTEMENT_SEC = {"metal-metal": 0.15, "metal-polymere": 0.20, "polymere-polymere": 0.25, "bois": 0.30, "autre": 0.25}
+# Queue d'aronde de glissière : flancs à 60° du plan d'appui (angle courant des glissières de machine-outil, 55 ou 60°).
+ANGLE_QUEUE_ARONDE_DEG = 60.0
+# Proportions du rail (choix de conception du moteur, PAS une norme : à confirmer par un essai) : largeur de base
+# 0,3 × la largeur du coulisseau, hauteur ≤ 1/4 de cette largeur de base — un rail bas laisse la place aux pièces qui
+# passent au-dessus pendant la course (épaulements, goupilles) et garde la rainure loin des alésages du coulisseau.
+RAIL_LARGEUR_RELATIVE = 0.3
+RAIL_HAUTEUR_RELATIVE = 0.25
+# Volume en dessous duquel deux solides se touchent sans se pénétrer (contact numérique) : même ordre que le
+# balayage des charnières (engineering_assembly_checks, 0,05 mm³).
+TOL_PENETRATION_MM3 = 0.05
+# Échantillons au plus par sens de balayage : au-delà le pas s'élargit et le rapport le dit.
+ECHANTILLONS_MAX = 400
+
+
+def ajustement_iso286(d: float, nature: str) -> dict[str, Any] | None:
+    """Jeux d'un ajustement ISO 286 (mm, diamétraux ; négatif = serrage) au diamètre nominal d."""
+    if nature not in AJUSTEMENTS_ISO286 or not 0 < d <= TRANCHES_ISO286[-1]:
+        return None
+    k = next(i for i, borne in enumerate(TRANCHES_ISO286) if d <= borne)
+    trou, arbre = AJUSTEMENTS_ISO286[nature]
+    it_trou, it_arbre = IT_ISO286[int(trou[1:])][k], IT_ISO286[int(arbre[1:])][k]
+    e = ECARTS_ARBRE_ISO286[arbre[0]][k]
+    es, ei = (e, e - it_arbre) if arbre[0] in "gf" else (e + it_arbre, e)
+    jmin, jmax = (0 - es) / 1000.0, (it_trou - ei) / 1000.0
+    return {"ajustement": f"{trou}/{arbre}", "jeu_min_mm": round(jmin, 4), "jeu_max_mm": round(jmax, 4),
+            "jeu_moyen_mm": round((jmin + jmax) / 2.0, 4), "norme": "ISO 286-1/-2"}
+
+
+def jeu_fonctionnel(d: float, nature: str, procedes: list[str]) -> tuple[float, dict[str, Any]]:
+    """Jeu diamétral à modéliser (négatif = serrage) : le plus large de l'ajustement ISO 286 et du procédé.
+
+    Usinée, une pièce tient l'ajustement ISO (quelques centièmes) ; imprimée, ces centièmes sont sous la
+    précision du procédé, dont le jeu propre (à calibrer par un essai) l'emporte."""
+    cle = CLE_JEU_PROCEDE[nature]
+    valeurs = [float(normes.PROCEDES[p][cle]) for p in procedes if normes.PROCEDES.get(p, {}).get(cle) is not None]
+    procede = max(valeurs) if valeurs else 0.0
+    iso = ajustement_iso286(d, nature)
+    if nature == "colle":
+        return procede, {"nature": nature, "jeu_procede_mm": procede, "retenu_mm": procede,
+                         "origine": "épaisseur de joint de colle du procédé (engineering_standards.PROCEDES)"}
+    if nature == "serre":
+        serrage_iso = -iso["jeu_moyen_mm"] if iso else 0.0
+        s = max(serrage_iso, procede)
+        return -s, {"nature": nature, "ajustement": iso["ajustement"] if iso else None, "serrage_iso_mm": serrage_iso,
+                    "serrage_procede_mm": procede, "retenu_mm": -s,
+                    "origine": "serrage moyen ISO 286 H7/p6 ou serrage du procédé, le plus fort"}
+    j_iso = iso["jeu_moyen_mm"] if iso else 0.0
+    j = max(j_iso, procede)
+    return j, {"nature": nature, "ajustement": iso["ajustement"] if iso else None, "jeu_iso_mm": j_iso,
+               "jeu_procede_mm": procede, "retenu_mm": j,
+               "origine": ("jeu moyen ISO 286 " + (iso["ajustement"] if iso else "") + " ou jeu du procédé "
+                           "(engineering_standards.PROCEDES), le plus large")}
+
+
+def jeu_sommet_iso2904(pas: float) -> float:
+    """ISO 2904 : jeu au sommet ac selon le pas."""
+    return 0.15 if pas <= 1.5 else 0.25 if pas <= 5.0 else 0.5 if pas <= 12.0 else 1.0
+
+
+def specification_filetage(diametre: float, type_: str | None = None, pas: float | None = None,
+                           sens: int | None = None) -> dict[str, Any]:
+    """Filetage normalisé le plus proche du diamètre demandé, avec son profil de base."""
+    metrique = type_ == "metrique"
+    table = {d: (p,) for d, p in GROS_PAS_ISO261.items()} if metrique else TRAPEZOIDAL_ISO2904
+    d = min(table, key=lambda x: (abs(x - float(diametre)), x))
+    possibles = table[d]
+    P = possibles[0] if not pas else min(possibles, key=lambda x: (abs(x - float(pas)), x))
+    sens = -1 if sens == -1 else 1
+    if metrique:
+        ac, demi_angle = 0.0, 30.0
+        d2, d3, D1, D4 = d - 0.649519 * P, d - 1.226869 * P, d - 1.082532 * P, d
+        norme = "ISO 261 / ISO 68-1 (filet triangulaire 60°)"
+        designation = f"M{normes.format_mm(d)}" + ("" if abs(P - GROS_PAS_ISO261[d]) < 1e-9 else f"×{normes.format_mm(P)}")
+    else:
+        ac, demi_angle = jeu_sommet_iso2904(P), 15.0
+        d2, d3, D1, D4 = d - 0.5 * P, d - 2.0 * (0.5 * P + jeu_sommet_iso2904(P)), d - P, d + 2.0 * jeu_sommet_iso2904(P)
+        norme = "ISO 2904 (profil ISO 2901, filet trapézoïdal 30°)"
+        designation = f"Tr{normes.format_mm(d)}×{normes.format_mm(P)}"
+    if sens < 0:
+        designation += " LH"
+    return {"norme": norme, "designation": designation, "type": "metrique" if metrique else "trapezoidal",
+            "d": d, "pas": P, "sens": sens, "ac": ac, "demi_angle_deg": demi_angle, "d2": round(d2, 4),
+            "d3": round(d3, 4), "D1": round(D1, 4), "D4": round(D4, 4), "pas_possibles": list(possibles)}
+
+
+def rayon_profil_filet(spec: dict[str, Any], t: float) -> float:
+    """Rayon de la vis à la position axiale t (profil de base, dent centrée sur t = 0 modulo le pas)."""
+    P = spec["pas"]
+    tb = math.tan(math.radians(spec["demi_angle_deg"]))
+    tt = ((t + P / 2.0) % P) - P / 2.0
+    r = spec["d2"] / 2.0 + (P / 4.0 - abs(tt)) / tb
+    return min(spec["d"] / 2.0, max(spec["d3"] / 2.0, r))
+
+
+def solide_filete(spec: dict[str, Any], longueur: float, origine, axe, jeu_radial: float = 0.0,
+                  pas_angulaire_deg: float = 10.0):
+    """Filet hélicoïdal réel : section polaire r(φ) extrudée avec une torsion d'un tour par pas.
+
+    Le solide est {r ≤ R(φ − 2π z/P)} : une rotation de α autour de l'axe suivie d'une translation de P·α/2π
+    le laisse identique (filet à droite ; à gauche, torsion inverse). `jeu_radial` gonfle le profil (écrou)."""
+    m3 = manifold()
+    P = spec["pas"]
+    tb = math.tan(math.radians(spec["demi_angle_deg"]))
+    r2 = spec["d2"] / 2.0
+    cassures = [P / 4.0 - (spec["d"] / 2.0 - r2) * tb, P / 4.0 + (r2 - spec["d3"] / 2.0) * tb]
+    ts = set(round(x, 9) for x in np.linspace(0.0, P, 96, endpoint=False))
+    for c in cassures:
+        for x in (c, -c):
+            ts.add(round(x % P, 9))
+    ts = sorted(ts)
+    pts = []
+    for t in ts:
+        phi = 2.0 * math.pi * t / P
+        r = rayon_profil_filet(spec, t) + jeu_radial
+        pts.append((r * math.cos(phi), r * math.sin(phi)))
+    tours = float(longueur) / P
+    divisions = max(1, int(math.ceil(tours * 360.0 / pas_angulaire_deg)) - 1)
+    s = m3.Manifold.extrude(m3.CrossSection([pts]), float(longueur), divisions, float(spec["sens"]) * 360.0 * tours)
+    return s.transform(matrice_vers_3x4(alignement_z_vers(axe, origine)))
+
+
+def frottement(m1: str, m2: str) -> tuple[float, str]:
+    fam = sorted((normes.MATIERES[m1]["famille"], normes.MATIERES[m2]["famille"]))
+    if "bois" in fam:
+        cle = "bois"
+    elif fam == ["metal", "metal"]:
+        cle = "metal-metal"
+    elif fam == ["metal", "polymere"]:
+        cle = "metal-polymere"
+    elif fam == ["polymere", "polymere"]:
+        cle = "polymere-polymere"
+    else:
+        cle = "autre"
+    return FROTTEMENT_SEC[cle], f"frottement sec {cle} ≈ {FROTTEMENT_SEC[cle]} (estimation, non mesuré)"
+
+
+def _radial(a: np.ndarray) -> np.ndarray:
+    """Direction perpendiculaire à l'axe, la plus verticale possible (sinon la plus proche de X)."""
+    for ref in (np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])):
+        w = ref - a * float(ref @ a)
+        if np.linalg.norm(w) > 0.3:
+            return w / np.linalg.norm(w)
+    w = np.cross(a, [0.0, 1.0, 0.0])
+    return w / np.linalg.norm(w)
+
+
+def _chevauchent(ba: np.ndarray, bb: np.ndarray, marge: float = 0.0) -> bool:
+    return bool(np.all(ba[0] - marge <= bb[1]) and np.all(bb[0] - marge <= ba[1]))
+
+
+def _membres_de(ref: str, pieces: dict[str, Piece]) -> list[str]:
+    if ref in pieces:
+        return [ref]
+    return [p.id for p in pieces.values() if p.base_id == ref and not p.est_quincaillerie]
+
+
+def _liaisons_de_paire(liaisons: list[dict[str, Any]], x: Piece, y: Piece) -> list[dict[str, Any]]:
+    ix, iy = {x.id, x.base_id} - {None}, {y.id, y.base_id} - {None}
+    return [l for l in liaisons if len(l["entre"]) == 2 and (
+        (l["entre"][0] in ix and l["entre"][1] in iy) or (l["entre"][0] in iy and l["entre"][1] in ix))]
+
+
+# --------------------------------------------------------------------------- lecture : positions et liaisons
+
+_AXES_COTES = {"x": ("gauche", "droite"), "y": ("avant", "arriere"), "z": ("dessous", "dessus")}
+
+
+def _normaliser_traversee(p: dict[str, Any], pos: dict[str, Any]) -> str | None:
+    axe = pos.get("axe")
+    lettre = str(axe).strip().lower() if isinstance(axe, str) else None
+    if lettre not in ("x", "y", "z"):
+        lettre = p.get("axe") if p["forme"] in ("cylindre", "tube") else None
+    if lettre not in ("x", "y", "z"):
+        return (f"{p['id']} : « traverse » demande l'axe de la traversée : \"axe\": \"x\", \"y\" ou \"z\" "
+                "(dans le repère de la pièce traversée)")
+    if p["forme"] not in ("cylindre", "tube", "bloc"):
+        return f"{p['id']} : seule une tige (cylindre, tube) ou une barre (bloc) peut traverser une pièce"
+    pos["axe"] = lettre
+    if p["forme"] in ("cylindre", "tube"):
+        p["axe"] = lettre
+    if pos.get("sortie") is not None:
+        s = normaliser_cote(pos.get("sortie"))
+        if s not in _AXES_COTES[lettre]:
+            return (f"{p['id']} : sortie « {pos.get('sortie')} » n'est pas un côté le long de l'axe {lettre} "
+                    f"(écris {' ou '.join(_AXES_COTES[lettre])})")
+        pos["sortie"] = s
+    dep = pos.get("depassement_mm")
+    if dep is not None and (isinstance(dep, bool) or not isinstance(dep, (int, float)) or not math.isfinite(dep)
+                            or not -5000 <= dep <= 5000):
+        return f"{p['id']} : depassement_mm doit être un nombre de millimètres"
+    return None
+
+
+def _normaliser_mouvement(liaison: dict[str, Any], brut: dict[str, Any], numero: int) -> str | None:
+    type_ = liaison["type"]
+    axe = brut.get("axe")
+    if isinstance(axe, str) and axe.strip().lower() in ("x", "y", "z"):
+        liaison["axe"] = axe.strip().lower()
+    for cle, bas, haut in (("course_mm", 0.1, 5000.0), ("pas_mm", 0.2, 50.0), ("amplitude_deg", 1.0, 36000.0)):
+        v = brut.get(cle)
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not bas <= v <= haut:
+            return f"liaison {numero} ({type_}) : {cle} = {v} hors de [{bas:g}, {haut:g}]"
+        liaison[cle] = float(v)
+    s = _slug(str(brut.get("sens") or ""))
+    liaison["sens"] = -1 if s in ("gauche", "a_gauche", "lh", "inverse", "senestre") else 1
+    f = _slug(str(brut.get("filetage") or ""))
+    if f in ("metrique", "iso", "m", "iso_metrique", "triangulaire"):
+        liaison["filetage"] = "metrique"
+    elif f:
+        liaison["filetage"] = "trapezoidal"
+    if isinstance(brut.get("arret_axial"), bool):
+        liaison["arret_axial"] = brut["arret_axial"]
+    if type_ == "glissiere" and "course_mm" not in liaison:
+        return (f"liaison {numero} (glissiere entre {', '.join(liaison['entre'])}) : course_mm requise (déplacement voulu "
+                "de la pièce qui coulisse, en mm), avec axe (x, y ou z) : la direction du coulissement")
+    return None
+
+
+def _normaliser_filetages(pieces: list[dict[str, Any]], liaisons: list[dict[str, Any]],
+                          hypotheses: list[str]) -> list[str]:
+    """Une liaison hélicoïdale reçoit son filetage normalisé ; la vis prend le diamètre nominal de la norme."""
+    ecarts = []
+    par_id = {p["id"]: p for p in pieces}
+    for l in liaisons:
+        if l["type"] != "helicoidale":
+            continue
+        duo = [par_id[e] for e in l["entre"]]
+        cylindres = [p for p in duo if p["forme"] == "cylindre"]
+        traversants = [p for p in cylindres if (p.get("position") or {}).get("cote") == "traverse"]
+        if len(traversants) == 1:
+            vis = traversants[0]
+        elif len(cylindres) == 1:
+            vis = cylindres[0]
+        elif len(cylindres) == 2:
+            vis = min(cylindres, key=lambda p: p["dims"][0])
+        else:
+            ecarts.append(f"liaison {l['id']} (helicoidale) : la vis est une pièce cylindre qui traverse l'autre pièce "
+                          "(position cote traverse) ; l'autre pièce reçoit le taraudage")
+            continue
+        spec = specification_filetage(vis["dims"][0], l.get("filetage"), l.get("pas_mm"), l.get("sens"))
+        if abs(spec["d"] - vis["dims"][0]) > 1e-6:
+            hypotheses.append(f"{vis['id']} : diamètre {vis['dims'][0]:g} mm ramené à {spec['d']:g} mm, diamètre nominal "
+                              f"normalisé le plus proche ({spec['norme']}, {spec['designation']})")
+            vis["dims"][0] = spec["d"]
+        if l.get("pas_mm") and abs(spec["pas"] - l["pas_mm"]) > 1e-9:
+            hypotheses.append(f"{l['id']} : pas {l['pas_mm']:g} mm hors série pour Ø{spec['d']:g}, pas {spec['pas']:g} mm "
+                              f"retenu ({spec['norme']} : {', '.join(f'{x:g}' for x in spec['pas_possibles'])})")
+        l["_filetage"] = spec
+        l["_vis"] = vis["id"]
+    return ecarts
+
+
+# --------------------------------------------------------------------------- placement traversant
+
+def _axe_tige(p: Piece) -> tuple[np.ndarray, int]:
+    lettre = p.axe if p.forme in ("cylindre", "tube") else (p.position or {}).get("axe", "z")
+    k = "xyz".index(lettre)
+    return rotation_z(p.orientation_deg)[:3, :3] @ np.eye(3)[k], k
+
+
+def _poser_traversant(p: Piece, ref: Piece, centre_ref: Piece, pos: dict[str, Any], decal_motif: dict | None) -> None:
+    """Tige le long d'un axe de sa référence : centrée dans le plan (décalages permis), et le long de l'axe soit
+    centrée, soit dépassant de `depassement_mm` du côté `sortie` (par défaut, entrée affleurante de l'autre côté)."""
+    lettre = pos["axe"]
+    p.orientation_deg = ref.orientation_deg
+    if p.forme in ("cylindre", "tube"):
+        p.axe = lettre
+    a, k = _axe_tige(p)
+    L = float(p.taille_locale()[k])
+    Rc = rotation_z(centre_ref.orientation_deg)[:3, :3]
+    c = np.asarray(centre_ref.centre, dtype=float).copy()
+    dv = np.zeros(3)
+    decalage = pos.get("decalage_mm")
+    if isinstance(decalage, list) and 1 <= len(decalage) <= 3 and all(isinstance(x, (int, float)) for x in decalage):
+        dv[:len(decalage)] = decalage
+    if decal_motif:
+        dv["xyz".index(decal_motif["axe"])] += decal_motif["valeur"]
+    c = c + Rc @ dv
+    haut, bas = projection_max(ref, a), -projection_max(ref, -a)
+    if pos.get("sortie"):
+        s = 1.0 if float(COTES[pos["sortie"]][k]) > 0 else -1.0
+        face = haut if s > 0 else bas
+        dep = pos.get("depassement_mm")
+        dep = float(dep) if isinstance(dep, (int, float)) else L - (haut - bas)
+        axial = face + s * dep - s * L / 2.0 + float((Rc @ dv) @ a)
+    else:
+        axial = float(c @ a)
+    p.centre = c + a * (axial - float(c @ a))
+    p.solide = solide_de_forme(p)
+
+
+def _segments_sur_axe(solide, point, a, t0: float, t1: float) -> list[tuple[float, float]]:
+    """Segments de matière du solide sur la droite (point, a), en abscisses le long de a."""
+    b = boite_englobante(solide)
+    grand = float(np.linalg.norm(b[1] - b[0])) + abs(t1 - t0) + 10.0
+    o = np.asarray(point, dtype=float)
+    s0 = float(o @ a)
+    debut, fin = o + a * (min(t0, s0) - grand - s0), o + a * (max(t1, s0) + grand - s0)
+    longueur = float(np.linalg.norm(fin - debut))
+    hits = solide.ray_cast(tuple(map(float, debut)), tuple(map(float, fin)))
+    abscisses = [float(debut @ a) + float(h.distance) * longueur for h in hits]
+    if len(abscisses) % 2:
+        sommets = np.asarray(solide.to_mesh64().vert_properties, dtype=float)[:, :3] @ a
+        return [(float(sommets.min()), float(sommets.max()))]
+    return [(abscisses[i], abscisses[i + 1]) for i in range(0, len(abscisses), 2)]
+
+
+def _paroi_autour(solide, point, a, rayon_dans, stations: list[float], n_dir: int = 16) -> float:
+    """Plus petite épaisseur de matière autour d'un alésage : rayons lancés depuis sa paroi, vers l'extérieur."""
+    o = np.asarray(point, dtype=float)
+    w0 = _radial(a)
+    w1 = np.cross(a, w0)
+    b = boite_englobante(solide)
+    grand = float(np.linalg.norm(b[1] - b[0])) + 10.0
+    mini = math.inf
+    for s in stations:
+        x0 = o + a * (s - float(o @ a))
+        for i in range(n_dir):
+            ang = 2.0 * math.pi * i / n_dir
+            w = w0 * math.cos(ang) + w1 * math.sin(ang)
+            depart = x0 + w * rayon_dans(w)
+            hits = solide.ray_cast(tuple(map(float, depart)), tuple(map(float, depart + w * grand)))
+            # dans la matière si la première face rencontrée est une sortie (normale dans le sens du rayon) ; la
+            # parité du nombre d'impacts se trompe quand le rayon frôle une arête partagée par deux triangles
+            sortie = bool(hits) and float(np.asarray(hits[0].normal, dtype=float) @ w) > 0.0
+            mur = float(hits[0].distance) * grand if sortie else 0.0
+            mini = min(mini, mur)
+    return 0.0 if mini is math.inf else mini
+
+
+def _traversees(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+    """Pour chaque tige traversante : pièces rencontrées, liaison avec chacune, alésage percé au bon jeu."""
+    from application.engineering_mates import ligament_min
+    traversants = [p for p in pieces.values() if (p.position or {}).get("cote") == "traverse"]
+    paires: dict[frozenset, tuple[Piece, Piece]] = {}
+    for t in traversants:
+        ref_ids = set(_membres_de(t.position.get("_contenant") or t.position["par_rapport_a"], pieces))
+        bt = boite_englobante(t.solide)
+        rencontrees = []
+        for q in pieces.values():
+            if q is t or q.est_quincaillerie or not _chevauchent(bt, boite_englobante(q.solide)):
+                continue
+            if volume(t.solide ^ q.solide) > TOL_PENETRATION_MM3:
+                rencontrees.append(q)
+        if not ref_ids & {q.id for q in rencontrees}:
+            raise ErreurConception(f"{t.id} : placée « traverse » de {t.position['par_rapport_a']} mais ne la rencontre pas "
+                                   "(décalage ou dépassement hors de la pièce) : corrige decalage_mm ou depassement_mm")
+        for q in rencontrees:
+            cle = frozenset((t.id, q.id))
+            if cle in paires:
+                # deux traversantes qui se croisent : la tige est celle qui se réfère à l'autre
+                autre_t, autre_q = paires[cle]
+                if (autre_t.position or {}).get("par_rapport_a") in (autre_q.id, autre_q.base_id):
+                    continue
+            paires[cle] = (t, q)
+    for t, q in paires.values():
+        ls = _liaisons_de_paire(graphe["liaisons"], t, q)
+        admises = [l for l in ls if l["type"] in NATURE_PAR_LIAISON]
+        autres = [l for l in ls if l["type"] not in NATURE_PAR_LIAISON]
+        if autres:
+            raise ErreurConception(
+                f"{t.id} traverse {q.id} : une liaison {autres[0]['type']} ne convient pas à une pièce traversante ; écris "
+                "pivot (elle y tourne), glissiere (elle y coulisse), helicoidale (vis dans un taraudage), emmanchement "
+                "(serrée) ou colle")
+        if not admises:
+            raise ErreurConception(
+                f"{t.id} traverse {q.id} sans liaison entre elles : ajoute une liaison pivot (elle y tourne), glissiere "
+                f"(elle y coulisse), helicoidale (vis dans un taraudage), emmanchement (serrée) ou colle — ou décale {t.id} "
+                f"pour qu'elle ne rencontre pas {q.id}")
+        if len(admises) > 1:
+            raise ErreurConception(f"{t.id} et {q.id} : une seule liaison par traversée "
+                                   f"(reçu {', '.join(l['type'] for l in admises)})")
+        l = admises[0]
+        nature = NATURE_PAR_LIAISON[l["type"]]
+        if q.origine == "achete":
+            raise ErreurConception(f"{t.id} traverse le composant acheté {q.id}, qu'on ne perce pas : décris-le en tube "
+                                   "(forme tube, son alésage existe) ou fais passer la tige ailleurs")
+        if nature in ("tournant", "filete") and t.forme != "cylindre":
+            raise ErreurConception(f"{t.id} doit être un cylindre pour tourner dans {q.id} ({l['type']})")
+        if nature == "filete" and l.get("_vis") not in (t.id, t.base_id):
+            raise ErreurConception(f"liaison {l['id']} : la vis est {l.get('_vis')}, mais c'est {t.id} qui traverse {q.id}")
+        a, k = _axe_tige(t)
+        o = np.asarray(t.centre, dtype=float)
+        L = float(t.taille_locale()[k])
+        t0, t1 = float(o @ a) - L / 2.0, float(o @ a) + L / 2.0
+        segments = [(e, x) for e, x in _segments_sur_axe(q.solide, o, a, t0, t1) if x > t0 + 1e-6 and e < t1 - 1e-6]
+        if not segments:
+            sommets = np.asarray(q.solide.to_mesh64().vert_properties, dtype=float)[:, :3] @ a
+            segments = [(max(float(sommets.min()), t0), min(float(sommets.max()), t1))]
+        paroi_q = float(normes.PROCEDES[q.procede]["paroi_min"])
+        b0, b1 = t0, t1
+        borgne = [False, False]
+        for e, x in segments:
+            if e < t0 < x and e < t1 < x:
+                raise ErreurConception(f"{t.id} est noyée dans {q.id} (ses deux bouts dans la matière) : impossible à monter ; "
+                                       f"fais-la dépasser d'un côté (sortie, depassement_mm)")
+            if nature == "filete" and (e < t0 < x or e < t1 < x):
+                # un écrou de manœuvre est taraudé de part en part : la vis y avance ; un fond l'arrêterait au premier tour
+                b0, b1 = min(b0, e - 1.0), max(b1, x + 1.0)
+                decisions.append({"sujet": f"{t.id}/{q.id}", "decision": "taraudage débouchant",
+                                  "raison": f"{t.id} finit dans {q.id}, mais une vis de manœuvre doit pouvoir y avancer"})
+                continue
+            if e < t0 < x:
+                borgne[0] = True
+                if t0 - e < paroi_q:
+                    b0 = e - 1.0
+                    borgne[0] = False
+                    decisions.append({"sujet": f"{t.id}/{q.id}", "decision": "alésage débouchant",
+                                      "raison": f"il ne resterait que {t0 - e:.1f} mm au fond (< {paroi_q:g} mm de paroi minimale)"})
+            if e < t1 < x:
+                borgne[1] = True
+                if x - t1 < paroi_q:
+                    b1 = x + 1.0
+                    borgne[1] = False
+                    decisions.append({"sujet": f"{t.id}/{q.id}", "decision": "alésage débouchant",
+                                      "raison": f"il ne resterait que {x - t1:.1f} mm au fond (< {paroi_q:g} mm de paroi minimale)"})
+        if nature == "filete":
+            spec = l["_filetage"]
+            jeu_rot = max(float(normes.PROCEDES[pp]["rotation"]) for pp in (t.procede, q.procede))
+            j = 2.0 * spec["ac"] + jeu_rot
+            detail = {"nature": nature, "filetage": spec["designation"], "norme": spec["norme"], "jeu_sommet_ac_mm": spec["ac"],
+                      "jeu_rotation_procede_mm": jeu_rot, "retenu_mm": j,
+                      "origine": "D4 = d + 2 ac (ISO 2904) plus le jeu de rotation du procédé ; filet cosmétique dans "
+                                 "l'assemblage, filet réel dans le fichier du mécanisme"}
+            d_nom = spec["d"]
+        else:
+            d_nom = float(t.dims[0]) if t.forme in ("cylindre", "tube") else float(
+                min(np.delete(t.taille_locale(), k)))
+            j, detail = jeu_fonctionnel(d_nom, nature, [t.procede, q.procede])
+        if t.forme in ("cylindre", "tube"):
+            r_b = (float(t.dims[0]) + j) / 2.0
+
+            def rayon_dans(w, r_b=r_b):
+                return r_b
+            alesage = cylindre(r_b, b1 - b0, a, o + a * ((b0 + b1) / 2.0 - float(o @ a)))
+        else:
+            R = rotation_z(t.orientation_deg)[:3, :3]
+            demi = t.taille_locale() / 2.0 + j / 2.0
+            demi[k] = (b1 - b0) / 2.0
+
+            def rayon_dans(w, R=R, demi=demi, k=k):
+                loc = np.abs(R.T @ w)
+                return min(float(demi[i] / loc[i]) for i in range(3) if i != k and loc[i] > 1e-9)
+            centre_b = o + a * ((b0 + b1) / 2.0 - float(o @ a))
+            alesage = boite(2.0 * demi).transform(matrice_vers_3x4(translation(centre_b) @ rotation_z(t.orientation_deg)))
+            r_b = float(min(np.delete(demi, k)))
+        lig = float(ligament_min(q, 2.0 * r_b))
+        stations = []
+        for e, x in segments:
+            lo, hi = max(e, b0), min(x, b1)
+            if hi - lo > 1.0:
+                stations += [lo + 0.5, (lo + hi) / 2.0, hi - 0.5]
+        mur = _paroi_autour(q.solide, o, a, rayon_dans, stations) if stations else 0.0
+        if mur + 1e-6 < lig:
+            raise ErreurConception(
+                f"{t.id} traverse {q.id} : alésage Ø{2 * r_b:.2f} mm, il ne reste que {mur:.1f} mm de matière autour "
+                f"(≥ {lig:.1f} mm exigés : paroi minimale du procédé ou proportion du diamètre, engineering_mates.ligament_min) : "
+                f"agrandis {q.id}, éloigne l'axe de son bord (decalage_mm) ou réduis le diamètre de {t.id}")
+        q.solide = q.solide - alesage
+        info = {"tige": t.id, "piece": q.id, "liaison": l["id"], "type": l["type"], "nature": nature,
+                "axe": a.tolist(), "point": o.tolist(), "intervalle_tige": [t0, t1], "intervalle_alesage": [b0, b1],
+                "matiere": [[float(e), float(x)] for e, x in segments], "diametre_nominal_mm": d_nom,
+                "alesage_mm": round(2.0 * r_b, 4), "jeu_mm": round(j, 4), "ajustement": detail,
+                "paroi_mesuree_mm": round(mur, 2), "ligament_exige_mm": round(lig, 2), "borgne": borgne}
+        t.traversees[q.id] = info
+        q.traversees[t.id] = info
+        l.setdefault("_traversees", []).append(info)
+        decisions.append({"sujet": f"{t.id}/{q.id}",
+                          "decision": f"alésage Ø{2 * r_b:.2f} mm ({'borgne' if any(borgne) else 'débouchant'}) pour "
+                                      f"{l['type']}" + (f", {detail.get('ajustement')}" if detail.get("ajustement") else ""),
+                          "raison": f"{t.id} traverse {q.id} ; jeu {j:+.3f} mm — {detail['origine']} ; paroi restante "
+                                    f"{mur:.1f} mm ≥ {lig:.1f} mm"})
+
+
+def interface_de_traversee(a: Piece, b: Piece, info: dict[str, Any]) -> Interface:
+    """Portée d'un alésage : rectangle longueur en prise × diamètre, normale radiale, en contact."""
+    from shapely.geometry import Polygon
+    ax = np.asarray(info["axe"], dtype=float)
+    o = np.asarray(info["point"], dtype=float)
+    w = _radial(ax)
+    n = w if a.id == info["piece"] else -w
+    b0, b1 = info["intervalle_alesage"]
+    lo = max(b0, min(e for e, _ in info["matiere"]))
+    hi = min(b1, max(x for _, x in info["matiere"]))
+    if hi <= lo:
+        lo, hi = b0, b1
+    m = np.cross(n, ax)
+    origine = o + ax * (lo - float(o @ ax))
+    e1, e2 = base_plan(n)
+    r = info["alesage_mm"] / 2.0
+    coins = [origine + m * (-r), origine + m * r, origine + ax * (hi - lo) + m * r, origine + ax * (hi - lo) - m * r]
+    poly = Polygon([(float((q - origine) @ e1), float((q - origine) @ e2)) for q in coins]).buffer(0)
+    return Interface(a=a.id, b=b.id, normale=n, origine=origine, e1=e1, e2=e2, polygone=poly, ecart=0.0,
+                     face_a=poly, face_b=poly)
+
+
+# --------------------------------------------------------------------------- arrêt axial d'un pivot
+
+def _arrets_axiaux(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+    """Un pivot à arrêt axial : épaulement contre une face de la pièce, goupille ISO 2338 transversale contre l'autre.
+
+    L'épaulement est du côté où la tige ne traverse rien d'autre (il ne pourrait pas passer dans les autres
+    alésages au montage) ; la goupille, posée après, retient de l'autre côté avec le jeu axial du procédé."""
+    from application.engineering_mates import ligament_min
+    for l in graphe["liaisons"]:
+        if l["type"] != "pivot" or not l.get("_traversees"):
+            continue
+        info = l["_traversees"][0]
+        t, q = pieces[info["tige"]], pieces[info["piece"]]
+        if l.get("arret_axial") is False or any(info["borgne"]):
+            l["_arret"] = None
+            l["_unilateral"] = any(info["borgne"])
+            if any(info["borgne"]):
+                decisions.append({"sujet": l["id"], "decision": "pivot sans goupille d'arrêt : la tige pousse par le fond de l'alésage",
+                                  "raison": f"{t.id} finit dans {q.id} (alésage borgne) ; l'entraînement n'agit qu'en poussée"})
+            continue
+        a = np.asarray(info["axe"], dtype=float)
+        o = np.asarray(info["point"], dtype=float)
+        t0, t1 = info["intervalle_tige"]
+        e = min(s for s, _ in info["matiere"])
+        x = max(s for _, s in info["matiere"])
+        autres = []
+        for inf in t.traversees.values():
+            if inf is info:
+                continue
+            if inf["tige"] == t.id:
+                autres.append(sum(inf["intervalle_alesage"]) / 2.0)
+            else:
+                autres.append(float(np.asarray(inf["point"], dtype=float) @ a))
+        if autres and all(m > x for m in autres):
+            cote = -1
+        elif autres and all(m < e for m in autres):
+            cote = 1
+        elif not autres:
+            cote = -1 if (e - t0) >= (t1 - x) else 1
+        else:
+            raise ErreurConception(f"pivot {l['id']} : {t.id} traverse d'autres pièces des deux côtés de {q.id} ; un épaulement "
+                                   "d'arrêt ne pourrait pas passer au montage — déclare arret_axial false (la tige pousse) "
+                                   "ou réorganise les pièces")
+        D = float(t.dims[0])
+        lig = float(ligament_min(t, D))
+        ep = lig
+        D_c = D + 2.0 * lig
+        face_ep = e if cote < 0 else x
+        if (face_ep - t0 if cote < 0 else t1 - face_ep) < ep - 1e-6:
+            raise ErreurConception(f"pivot {l['id']} : {t.id} ne dépasse de {q.id} que de "
+                                   f"{(face_ep - t0 if cote < 0 else t1 - face_ep):.1f} mm côté épaulement ; l'épaulement "
+                                   f"d'arrêt en exige {ep:.1f} (allonge {t.id} : depassement_mm)")
+        c_ep = o + a * (face_ep + cote * ep / 2.0 - float(o @ a))
+        collet = cylindre(D_c / 2.0, ep, a, c_ep)
+        jeu_ax = max(float(normes.PROCEDES[pp]["axial"]) for pp in (t.procede, q.procede))
+        candidats = [d for d in sorted(normes.ISO2338) if (D - d) / 2.0 >= ligament_min(t, d)]
+        if not candidats:
+            raise ErreurConception(f"pivot {l['id']} : {t.id} (Ø{D:g}) trop fine pour une goupille d'arrêt ISO 2338")
+        d_g = next((d for d in candidats if d >= 0.25 * D), candidats[-1])
+        L_g = normes.longueur_normalisee(normes.SERIE_GOUPILLES, D + 2.0 * d_g, None, normes.ISO2338[d_g])
+        if L_g is None:
+            raise ErreurConception(f"pivot {l['id']} : aucune goupille ISO 2338 Ø{d_g:g} assez longue pour Ø{D:g}")
+        face_g = x if cote < 0 else e
+        s_g = face_g - cote * (jeu_ax + d_g / 2.0)
+        reste = (t1 - (s_g + d_g / 2.0)) if cote < 0 else ((s_g - d_g / 2.0) - t0)
+        lig_g = float(ligament_min(t, d_g))
+        if reste < lig_g - 1e-6:
+            raise ErreurConception(f"pivot {l['id']} : {t.id} ne dépasse pas assez de {q.id} pour sa goupille d'arrêt "
+                                   f"({reste:.1f} mm au-delà du trou, ≥ {lig_g:.1f} exigés) : allonge {t.id}")
+        w = _radial(a)
+        c_g = o + a * (s_g - float(o @ a))
+        serrage = float(normes.PROCEDES[t.procede]["serrage"])
+        goupille = cylindre(d_g / 2.0, float(L_g), w, c_g)
+        trou = cylindre((d_g - serrage) / 2.0, D + 2.0, w, c_g)
+        t.solide = (t.solide + collet) - trou
+        tau = float(normes.MATIERES["acier"]["cisaillement"])
+        capacite = 2.0 * math.pi * d_g ** 2 / 4.0 * tau
+        l["_arret"] = {"goupille": goupille, "d": d_g, "L": int(L_g), "direction": w.tolist(), "centre": c_g.tolist(),
+                       "serrage_mm": serrage, "jeu_axial_mm": jeu_ax, "epaulement_mm": [round(D_c, 2), round(ep, 2)],
+                       "cote_epaulement": cote, "double_cisaillement_N": round(capacite, 0)}
+        decisions.append({"sujet": l["id"], "decision": f"arrêt axial : épaulement Ø{D_c:.1f}×{ep:.1f} et goupille ISO 2338 "
+                                                        f"Ø{normes.format_mm(d_g)}×{L_g}",
+                          "raison": f"épaulement côté {'−' if cote < 0 else '+'} (la tige ne traverse rien d'autre de ce côté) ; "
+                                    f"portée et épaisseur = ligament minimal ({lig:.1f} mm) ; goupille Ø ≈ D/4 laissant "
+                                    f"{(D - d_g) / 2:.1f} mm de matière de chaque côté ; jeu axial {jeu_ax:g} mm ; "
+                                    f"double cisaillement ≈ {capacite:.0f} N (acier, estimation)"})
+
+
+# --------------------------------------------------------------------------- chaîne cinématique
+
+def _corps(graphe: dict[str, Any], pieces: dict[str, Piece], avec_quincaillerie: bool = False) -> dict[str, str]:
+    """Corps rigides : pièces unies par toute liaison qui n'est ni un mouvement, ni une articulation, ni une fermeture."""
+    parent = {p: p for p in pieces}
+
+    def trouver(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for l in graphe["liaisons"]:
+        if l["type"] in TYPES_MOUVEMENT or l["type"] in ("charniere", "aimant", "clip"):
+            continue
+        membres = [m for e in l["entre"] for m in _membres_de(e, pieces)]
+        for m in membres[1:]:
+            ra, rb = trouver(membres[0]), trouver(m)
+            if ra != rb:
+                parent[rb] = ra
+    for p in pieces.values():
+        if avec_quincaillerie and p.est_quincaillerie and p.hote in pieces:
+            ra, rb = trouver(p.hote), trouver(p.id)
+            if ra != rb:
+                parent[rb] = ra
+    return {p: trouver(p) for p in pieces}
+
+
+def _paire_de(l: dict[str, Any], pieces: dict[str, Piece]) -> tuple[str, str]:
+    if l.get("_traversees"):
+        inf = l["_traversees"][0]
+        ordre = [inf["piece"], inf["tige"]]
+        if l["entre"][0] in (inf["tige"], pieces[inf["tige"]].base_id):
+            ordre.reverse()
+        return ordre[0], ordre[1]
+    ma, mb = _membres_de(l["entre"][0], pieces), _membres_de(l["entre"][1], pieces)
+    for x in ma:
+        for y in mb:
+            itf = interface_principale(pieces[x], pieces[y])
+            if itf is not None and itf.ecart <= 1e-3:
+                return x, y
+    return ma[0], mb[0]
+
+
+def _transformation(u: np.ndarray, s: float, theta_deg: float, ligne) -> np.ndarray:
+    M = translation(u * s)
+    if abs(theta_deg) > 1e-12:
+        M = M @ rotation_axe(u, math.radians(theta_deg), ligne)
+    return M
+
+
+def _boite_deplacee(b: np.ndarray, M: np.ndarray) -> np.ndarray:
+    coins = np.array([[b[i][0], b[j][1], b[k][2]] for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+    c = coins @ M[:3, :3].T + M[:3, 3]
+    return np.array([c.min(axis=0), c.max(axis=0)])
+
+
+class _Balayage:
+    """Solides par corps et mouvement linéaire de chaque corps en fonction d'un pilote : s = S·d, θ = Θ·d."""
+
+    def __init__(self, solides: dict[str, Any], fixes, mouvements: dict[str, tuple[float, float, np.ndarray]], u,
+                 noms: dict[str, str]):
+        self.solides = solides
+        self.u = np.asarray(u, dtype=float)
+        self.mouvements = {b: m for b, m in mouvements.items() if abs(m[0]) > 1e-12 or abs(m[1]) > 1e-12}
+        # `fixes` : liste (nom, solide) des pièces hors de la chaîne ; les corps de la chaîne qui ne bougent pas s'y ajoutent
+        self.fixes = list(fixes) + [(noms[b], s) for b, s in solides.items() if b not in self.mouvements]
+        self.fixe = union([s for _, s in self.fixes])
+        self.noms = noms
+        self.boites = {b: boite_englobante(s) for b, s in solides.items() if not s.is_empty()}
+        self.boite_fixe = boite_englobante(self.fixe) if not self.fixe.is_empty() else None
+        mobiles = list(self.mouvements)
+        self.paires = [(b, None) for b in mobiles] + [
+            (x, y) for i, x in enumerate(mobiles) for y in mobiles[i + 1:]
+            if abs(self.mouvements[x][0] - self.mouvements[y][0]) > 1e-12 or abs(self.mouvements[x][1] - self.mouvements[y][1]) > 1e-12]
+        self.repos = {pa: self._volume(pa, 0.0) for pa in self.paires}
+
+    def M(self, b, d):
+        S, T, ligne = self.mouvements[b]
+        return _transformation(self.u, S * d, T * d, ligne)
+
+    def _volume(self, paire, d) -> float:
+        x, y = paire
+        Mx = self.M(x, d)
+        bx = _boite_deplacee(self.boites[x], Mx)
+        if y is None:
+            if self.boite_fixe is None or not _chevauchent(bx, self.boite_fixe):
+                return 0.0
+            return volume(self.solides[x].transform(matrice_vers_3x4(Mx)) ^ self.fixe)
+        My = self.M(y, d)
+        if not _chevauchent(bx, _boite_deplacee(self.boites[y], My)):
+            return 0.0
+        return volume(self.solides[x].transform(matrice_vers_3x4(Mx)) ^ self.solides[y].transform(matrice_vers_3x4(My)))
+
+    def collision(self, d) -> dict[str, Any] | None:
+        for pa in self.paires:
+            v = self._volume(pa, d)
+            if v > self.repos[pa] + TOL_PENETRATION_MM3:
+                autre = "parties fixes" if pa[1] is None else self.noms[pa[1]]
+                if pa[1] is None:
+                    deplace = self.solides[pa[0]].transform(matrice_vers_3x4(self.M(pa[0], d)))
+                    touches = [nom for nom, s in self.fixes if volume(deplace ^ s) > TOL_PENETRATION_MM3]
+                    autre = ", ".join(touches) or autre
+                return {"corps": [self.noms[pa[0]], autre], "pilote": round(float(d), 3),
+                        "volume_mm3": round(v - self.repos[pa], 3)}
+        return None
+
+    def pas(self, epaisseur_min: float) -> float:
+        """Pas du pilote tel qu'aucun point ne se déplace de plus de 0,45 × la plus petite épaisseur (règle de
+        `engineering_assembly_checks._trajet_libre`) : une pièce ne peut pas en sauter une autre entre deux essais."""
+        deplacement = max(0.3, min(2.0, 0.45 * epaisseur_min))
+        taux = 0.0
+        for b, (S, T, ligne) in self.mouvements.items():
+            r = 0.0
+            if abs(T) > 1e-12:
+                v = np.asarray(self.solides[b].to_mesh64().vert_properties, dtype=float)[:, :3] - np.asarray(ligne)
+                v = v - np.outer(v @ self.u, self.u)
+                r = float(np.linalg.norm(v, axis=1).max()) if len(v) else 0.0
+            taux = max(taux, abs(S) + r * abs(T) * math.pi / 180.0)
+        return deplacement / taux if taux > 0 else 1.0
+
+    def course_libre(self, signe: int, maximum: float, pas: float) -> tuple[float, dict[str, Any] | None, float]:
+        n = int(math.ceil(maximum / pas)) if maximum > 0 else 0
+        if n > ECHANTILLONS_MAX:
+            pas = maximum / ECHANTILLONS_MAX
+            n = ECHANTILLONS_MAX
+        libre = 0.0
+        for k in range(1, n + 1):
+            d = signe * min(k * pas, maximum)
+            c = self.collision(d)
+            if c is not None:
+                return libre, c, pas
+            libre = abs(d)
+        return libre, None, pas
+
+    def verifier(self, bas: float, haut: float, pas: float) -> tuple[dict[str, Any] | None, int]:
+        n = max(2, int(math.ceil((haut - bas) / pas)) + 1)
+        n = min(n, 2 * ECHANTILLONS_MAX)
+        for d in np.linspace(bas, haut, n):
+            c = self.collision(float(d))
+            if c is not None:
+                return c, n
+        return None, n
+
+
+def _analyser_chaines(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+    corps_de = _corps(graphe, pieces)
+    racines = _membres_de(graphe["racine"], pieces)
+    sol_global = corps_de[racines[0]] if racines else None
+    joints = []
+    for l in graphe["liaisons"]:
+        if l["type"] not in TYPES_MOUVEMENT:
+            continue
+        pa, pb = _paire_de(l, pieces)
+        A, B = corps_de[pa], corps_de[pb]
+        if A == B:
+            raise ErreurConception(
+                f"liaison {l['type']} {l['id']} : {pa} et {pb} sont déjà rendues solidaires par d'autres liaisons (fixations "
+                "entre les mêmes corps) ; une liaison de mouvement ne pourrait pas bouger — retire la fixation entre elles")
+        j = {"liaison": l, "type": l["type"], "A": A, "B": B, "pa": pa, "pb": pb, "tige": None}
+        if l.get("_traversees"):
+            inf = l["_traversees"][0]
+            j["a"] = np.asarray(inf["axe"], dtype=float)
+            j["o"] = np.asarray(inf["point"], dtype=float)
+            j["tige"] = inf["tige"]
+            if l["type"] == "glissiere" and l.get("axe"):
+                donne = rotation_z(pieces[pa].orientation_deg)[:3, :3] @ np.eye(3)["xyz".index(l["axe"])]
+                if np.linalg.norm(np.cross(donne, j["a"])) > 1e-3:
+                    raise ErreurConception(f"glissiere {l['id']} : axe {l['axe']} non parallèle à la tige {inf['tige']} qui "
+                                           "coulisse dans son alésage ; une glissière par tige suit l'axe de la tige")
+        else:
+            if l["type"] != "glissiere":
+                raise ErreurConception(f"liaison {l['type']} {l['id']} : l'une des deux pièces doit traverser l'autre "
+                                       "(position cote traverse, avec axe)")
+            if not l.get("axe"):
+                raise ErreurConception(f"glissiere {l['id']} : donne axe (x, y ou z), la direction du coulissement")
+            itf = interface_principale(pieces[pa], pieces[pb])
+            if itf is None or itf.ecart > 1e-3:
+                raise ErreurConception(f"glissiere {l['id']} : la pièce qui coulisse doit reposer sur son guidage (contact "
+                                       f"entre {pa} et {pb}) ; pose-la dessus (cote dessus) ou fais-la traverser une tige")
+            a = rotation_z(pieces[pa].orientation_deg)[:3, :3] @ np.eye(3)["xyz".index(l["axe"])]
+            if abs(float(a @ itf.normale)) > 1e-3:
+                raise ErreurConception(f"glissiere {l['id']} : l'axe {l['axe']} n'est pas parallèle à la face d'appui entre "
+                                       f"{pa} et {pb} (il la traverse) ; choisis un axe dans le plan de contact")
+            j["a"], j["o"], j["itf"] = a, np.asarray(itf.origine, dtype=float), itf
+            # la pièce qui coulisse : celle qui est posée sur l'autre
+            ref_a = (pieces[pa].position or {}).get("par_rapport_a")
+            j["coulisseau"], j["guide"] = (pa, pb) if ref_a is not None and ref_a in (pb, pieces[pb].base_id) else (pb, pa)
+        if l["type"] == "helicoidale":
+            if corps_de[j["tige"]] == A:
+                j["A"], j["B"], j["pa"], j["pb"] = B, A, pb, pa
+            j["spec"] = l["_filetage"]
+        joints.append(j)
+    graphe["_mecanismes"] = []
+    vus: set[str] = set()
+    adj: dict[str, list] = {}
+    for j in joints:
+        adj.setdefault(j["A"], []).append(j)
+        adj.setdefault(j["B"], []).append(j)
+    for depart in list(adj):
+        if depart in vus:
+            continue
+        comp, pile = set(), [depart]
+        while pile:
+            b = pile.pop()
+            if b in comp:
+                continue
+            comp.add(b)
+            for j in adj[b]:
+                pile.extend([j["A"], j["B"]])
+        vus |= comp
+        js = [j for j in joints if j["A"] in comp]
+        graphe["_mecanismes"].append(_resoudre_chaine(graphe, pieces, corps_de, comp, js, sol_global, decisions))
+
+
+def _resoudre_chaine(graphe, pieces, corps_de, comp, js, sol_global, decisions) -> dict[str, Any]:
+    u = js[0]["a"] / np.linalg.norm(js[0]["a"])
+    for j in js:
+        if np.linalg.norm(np.cross(j["a"], u)) > 1e-3:
+            lettres = lambda v: "xyz"[int(np.argmax(np.abs(v)))]  # noqa: E731
+            raise ErreurConception(
+                f"chaîne de mouvement : {js[0]['type']} {js[0]['liaison']['id']} (axe {lettres(u)}) et {j['type']} "
+                f"{j['liaison']['id']} (axe {lettres(j['a'])}) ne sont pas parallèles ; une vis qui entraîne une pièce, "
+                "et la glissière qui la guide, doivent avoir le même axe — corrige l'axe de l'une des deux")
+        if float(j["a"] @ u) < 0:
+            j["a"] = -j["a"]
+    sol = sol_global if sol_global in comp else max(comp, key=lambda b: sum(
+        volume(pieces[p].solide) for p, c in corps_de.items() if c == b))
+    corps = sorted(b for b in comp if b != sol)
+    idx = {b: i for i, b in enumerate(corps)}
+    n = len(corps)
+
+    def vec(termes):
+        v = np.zeros(2 * n)
+        for b, var, coef in termes:
+            if b != sol:
+                v[2 * idx[b] + var] += coef
+        return v
+    lignes, G = [], []
+    for j in js:
+        rs = vec([(j["B"], 0, 1.0), (j["A"], 0, -1.0)])
+        rt = vec([(j["B"], 1, 1.0), (j["A"], 1, -1.0)])
+        if j["type"] == "glissiere":
+            lignes.append(rt)
+            G.append(rs)
+        elif j["type"] == "pivot":
+            lignes.append(rs)
+            G.append(rt)
+        else:
+            j["k"] = j["spec"]["sens"] * j["spec"]["pas"] / 360.0          # mm par degré
+            lignes.append(rs - j["k"] * rt)
+            G.append(rt)
+    A = np.array(lignes)
+    G = np.array(G)
+    _, sv, vt = np.linalg.svd(A) if len(A) else (None, np.zeros(0), np.eye(2 * n))
+    rang = int(np.sum(sv > 1e-9))
+    N = vt[rang:].T
+    mobilite = N.shape[1]
+    noms_j = ", ".join(f"{j['type']} {j['liaison']['id']}" for j in js)
+    if mobilite == 0:
+        raise ErreurConception(f"mécanisme bloqué : les liaisons {noms_j} se contredisent (aucun mouvement possible) ; "
+                               "retire la liaison en trop")
+    Q = G @ N
+    priorite = {"helicoidale": 0, "glissiere": 1, "pivot": 2}
+    ordre = sorted(range(len(js)), key=lambda i: priorite[js[i]["type"]])
+    choisis: list[int] = []
+    for i in ordre:
+        if np.linalg.matrix_rank(Q[choisis + [i]], tol=1e-9) > len(choisis):
+            choisis.append(i)
+        if len(choisis) == mobilite:
+            break
+    X = N @ np.linalg.inv(Q[choisis])           # inconnues des corps pour un pilote unitaire
+    lam = G @ X                                 # coordonnée de chaque liaison pour un pilote unitaire
+    # ligne de rotation de chaque corps qui tourne : celle de ses liaisons tournantes, toutes coaxiales
+    lignes_rot: dict[str, np.ndarray] = {}
+    for b in corps:
+        if np.max(np.abs(X[2 * idx[b] + 1])) < 1e-12:
+            continue
+        axes = [j["o"] for i, j in enumerate(js) if j["type"] in ("pivot", "helicoidale") and b in (j["A"], j["B"])
+                and np.max(np.abs(lam[i])) > 1e-12]
+        if not axes:
+            raise ErreurConception(f"le corps de {b} tournerait sans pivot ni vis qui le porte : rotation transmise par une "
+                                   "glissière, non gérée")
+        for o in axes[1:]:
+            d = (o - axes[0]) - u * float((o - axes[0]) @ u)
+            if np.linalg.norm(d) > 0.05:
+                raise ErreurConception(f"les axes de rotation de {b} ne sont pas confondus (écart {np.linalg.norm(d):.2f} mm) : "
+                                       "ses pivots et sa vis doivent être coaxiaux")
+        lignes_rot[b] = axes[0]
+    membres = {b: [p for p, c in corps_de.items() if c == b] for b in comp}
+    noms = {b: "+".join(sorted(membres[b])) for b in comp}
+    extras: dict[str, list] = {}
+    for j in js:
+        arret = j["liaison"].get("_arret")
+        if arret:
+            extras.setdefault(corps_de[j["liaison"]["_traversees"][0]["tige"]], []).append(arret["goupille"])
+
+    def solides_corps():
+        return {b: union([pieces[p].solide for p in membres[b]] + extras.get(b, [])) for b in comp}
+    fixes = [(p.id, p.solide) for p in pieces.values() if corps_de.get(p.id) not in comp and not p.est_quincaillerie]
+    epaisseur = min([float(min(pieces[p].taille_locale())) for b in comp if b != sol for p in membres[b]]
+                    + [float(e["d"]) for j in js for e in [j["liaison"].get("_arret") or {"d": math.inf}]])
+    pilotes = []
+    for i_p, i_j in enumerate(choisis):
+        jp = js[i_j]
+        unite = "mm" if jp["type"] == "glissiere" else "deg"
+        besoins = []
+        for i, j in enumerate(js):
+            li = abs(float(lam[i, i_p]))
+            if li < 1e-12:
+                continue
+            l = j["liaison"]
+            if j["type"] == "glissiere":
+                besoins.append((l["course_mm"] / li, f"glissiere {l['id']} : course {l['course_mm']:g} mm"))
+            elif j["type"] == "helicoidale" and l.get("course_mm"):
+                besoins.append((l["course_mm"] / (abs(j["k"]) * li), f"helicoidale {l['id']} : course {l['course_mm']:g} mm"))
+            elif j["type"] == "pivot" and l.get("amplitude_deg"):
+                besoins.append((l["amplitude_deg"] / li, f"pivot {l['id']} : amplitude {l['amplitude_deg']:g}°"))
+        if not besoins:
+            besoins = [(360.0 / abs(float(lam[i_j, i_p])), f"{jp['type']} {jp['liaison']['id']} : un tour complet")]
+        requis, motif_requis = max(besoins, key=lambda b: b[0])
+        mouvements = {b: (float(X[2 * idx[b], i_p]), float(X[2 * idx[b] + 1, i_p]), lignes_rot.get(b, jp["o"]))
+                      for b in corps}
+        bal = _Balayage(solides_corps(), fixes, mouvements, u, noms)
+        for pa, v0 in bal.repos.items():
+            if v0 > TOL_PENETRATION_MM3:
+                raise ErreurConception(f"au repos, {noms[pa[0]]} pénètre {'les parties fixes' if pa[1] is None else noms[pa[1]]} "
+                                       f"de {v0:.1f} mm³ : corrige les positions")
+        pas = bal.pas(epaisseur)
+        # bout du guidage : un coulisseau posé reste entièrement sur son guide (au-delà, il n'est plus guidé)
+        bornes = {+1: (requis, None), -1: (requis, None)}
+        for i, j in enumerate(js):
+            li = float(lam[i, i_p])
+            if j["type"] != "glissiere" or j["liaison"].get("_traversees") or abs(li) < 1e-12:
+                continue
+            s_c = li * (1.0 if corps_de_piece(j, "coulisseau") == j["B"] else -1.0)   # mm du coulisseau par unité
+            pc = np.asarray(pieces[j["coulisseau"]].solide.to_mesh64().vert_properties, dtype=float)[:, :3] @ u
+            pg = np.asarray(pieces[j["guide"]].solide.to_mesh64().vert_properties, dtype=float)[:, :3] @ u
+            avant, arriere = float(pg.max() - pc.max()), float(pc.min() - pg.min())   # place libre en +u et en −u
+            for signe in (+1, -1):
+                place = avant if signe * s_c > 0 else arriere
+                cap = max(0.0, place) / abs(s_c)
+                if cap < bornes[signe][0]:
+                    bornes[signe] = (cap, {"corps": [j["coulisseau"], f"bout du guidage {j['guide']}"],
+                                           "pilote": round(signe * cap, 3), "volume_mm3": 0.0})
+        plus, butee_plus, pas_p = bal.course_libre(+1, bornes[+1][0], pas)
+        if butee_plus is None and bornes[+1][1] is not None and plus < requis - 1e-9:
+            butee_plus = bornes[+1][1]
+        moins, butee_moins, pas_m = (0.0, None, pas)
+        if plus < requis - 1e-9:
+            moins, butee_moins, pas_m = bal.course_libre(-1, min(requis - plus, bornes[-1][0]), pas)
+            if butee_moins is None and bornes[-1][1] is not None and moins < requis - plus - 1e-9:
+                butee_moins = bornes[-1][1]
+        haut, bas = plus, -min(moins, requis - plus)
+        if haut - bas < requis * (1 - 1e-6) - 1e-9:
+            def dire(b):
+                return "libre" if b is None else f"{b['corps'][0]} heurte {b['corps'][1]}"
+            libre_j = (haut - bas)
+            details = []
+            for i, j in enumerate(js):
+                li = abs(float(lam[i, i_p]))
+                if j["type"] == "glissiere" and li > 1e-12:
+                    details.append(f"{li * libre_j:.1f} mm pour la glissiere {j['liaison']['id']}")
+            raise ErreurConception(
+                f"course insuffisante : {motif_requis}, mais le mouvement n'est libre que sur "
+                f"{'; '.join(details) or f'{libre_j:.1f} {unite}'} (sens + : {dire(butee_plus)} ; sens − : {dire(butee_moins)}) "
+                "— réduis course_mm, allonge le guidage ou écarte ce qui gêne")
+        _controles_extremes(js, lam, i_p, (bas, haut), pieces, u, decisions)
+        pilotes.append({"liaison": jp["liaison"]["id"], "type": jp["type"], "unite": unite, "intervalle": [bas, haut],
+                        "requis": requis, "motif": motif_requis, "butee_plus": butee_plus, "butee_moins": butee_moins,
+                        "pas": min(pas_p, pas_m), "_balayage": bal})
+    # rails des glissières posées : le long de la course réellement retenue
+    for i, j in enumerate(js):
+        if j["type"] == "glissiere" and not j["liaison"].get("_traversees"):
+            intervalles = [sorted((float(lam[i, k]) * p["intervalle"][0], float(lam[i, k]) * p["intervalle"][1]))
+                           for k, p in enumerate(pilotes)]
+            q_bas = sum(v[0] for v in intervalles)
+            q_haut = sum(v[1] for v in intervalles)
+            _rail_queue_aronde(j, (q_bas, q_haut), pieces, decisions)
+    # vérification de toute la course avec les rails, goupilles et épaulements : rien ne se traverse
+    extras_rails: dict[str, list] = {}
+    for j in js:
+        rail = (j["liaison"].get("_glissiere") or {}).get("rail_rapporte")
+        if rail is not None:
+            extras_rails.setdefault(corps_de[j["guide"]], []).append(rail)
+    for b, s in extras_rails.items():
+        extras.setdefault(b, []).extend(s)
+    resultat = {"corps": membres, "sol": sol, "axe": u.tolist(), "pilotes": [], "liaisons": [j["liaison"]["id"] for j in js],
+                "mobilite": mobilite}
+    for i_p, p in enumerate(pilotes):
+        mouvements = {b: (float(X[2 * idx[b], i_p]), float(X[2 * idx[b] + 1, i_p]), lignes_rot.get(b, js[choisis[i_p]]["o"]))
+                      for b in corps}
+        bal = _Balayage(solides_corps(), fixes, mouvements, u, noms)
+        coll, n_ech = bal.verifier(p["intervalle"][0], p["intervalle"][1], p["pas"])
+        if coll is not None:
+            raise ErreurConception(f"en cours de course ({p['type']} {p['liaison']} à {coll['pilote']:g} {p['unite']}), "
+                                   f"{coll['corps'][0]} pénètre {coll['corps'][1]} de {coll['volume_mm3']:.1f} mm³ : rien ne doit "
+                                   "se traverser sur toute la course — réduis la course ou écarte ces pièces")
+        p.pop("_balayage", None)
+        p["echantillons_verifies"] = n_ech
+        p["mouvements"] = {b: {"translation_par_unite_mm": m[0], "rotation_par_unite_deg": m[1],
+                               "ligne": np.asarray(m[2], dtype=float).tolist()} for b, m in mouvements.items()}
+        resultat["pilotes"].append(p)
+    for i, j in enumerate(js):
+        l = j["liaison"]
+        coords = [sorted((float(lam[i, k]) * p["intervalle"][0], float(lam[i, k]) * p["intervalle"][1]))
+                  for k, p in enumerate(resultat["pilotes"])]
+        meca = {"type": j["type"], "degre_de_liberte": {"glissiere": "translation", "pivot": "rotation",
+                                                        "helicoidale": "rotation et translation liées par le pas"}[j["type"]],
+                "axe": u.tolist(), "point": j["o"].tolist(), "corps_fixe": noms[j["A"]], "corps_mobile": noms[j["B"]],
+                "unite": "mm" if j["type"] == "glissiere" else "deg",
+                "intervalle": [sum(c[0] for c in coords), sum(c[1] for c in coords)],
+                "pilotes": {p["liaison"]: float(lam[i, k]) for k, p in enumerate(resultat["pilotes"])}}
+        if j["type"] == "helicoidale":
+            meca["pas_mm"] = j["spec"]["pas"]
+            meca["avance_par_tour_mm"] = round(j["k"] * 360.0, 6)
+            meca["course_mm"] = round(abs(j["k"]) * (meca["intervalle"][1] - meca["intervalle"][0]), 3)
+        if j["type"] == "glissiere":
+            meca["course_mm"] = round(meca["intervalle"][1] - meca["intervalle"][0], 3)
+        if l.get("_unilateral"):
+            meca["entrainement"] = "unilatéral (poussée par le fond de l'alésage)"
+        l["_mecanisme"] = meca
+    for p in resultat["pilotes"]:
+        decisions.append({"sujet": p["liaison"], "decision": f"course retenue [{p['intervalle'][0]:.1f} ; {p['intervalle'][1]:.1f}] "
+                                                             f"{p['unite']} ({p['echantillons_verifies']} positions vérifiées)",
+                          "raison": f"{p['motif']} ; butée + : "
+                                    + ("aucune avant la course" if p["butee_plus"] is None else
+                                       f"{p['butee_plus']['corps'][0]} contre {p['butee_plus']['corps'][1]}")})
+    return resultat
+
+
+def _controles_extremes(js, lam, i_p, bornes, pieces, u, decisions) -> None:
+    """En butée de chaque côté : la vis reste en prise, le coulisseau reste sur son guidage sans s'arc-bouter."""
+    helices = [j for j in js if j["type"] == "helicoidale"]
+    for d in (0.0, bornes[0], bornes[1]):
+        for i, j in enumerate(js):
+            q = float(lam[i, i_p]) * d
+            l = j["liaison"]
+            if j["type"] == "helicoidale":
+                inf = l["_traversees"][0]
+                sig = 1.0 if float(np.asarray(inf["axe"]) @ u) > 0 else -1.0
+                delta = j["k"] * q * sig                  # déplacement de la vis le long de SON axe
+                t0, t1 = inf["intervalle_tige"]
+                prise = sum(max(0.0, min(x, t1 + delta) - max(e, t0 + delta)) for e, x in inf["matiere"])
+                ecrou = pieces[inf["piece"]]
+                fam = normes.MATIERES[ecrou.matiere]["famille"]
+                mini = PRISE_MIN_PAR_FAMILLE[fam] * j["spec"]["d"]
+                longueur_ecrou = sum(x - e for e, x in inf["matiere"])
+                if longueur_ecrou < mini - 1e-6:
+                    raise ErreurConception(f"{inf['piece']} : écrou de {longueur_ecrou:.1f} mm de long pour {j['spec']['designation']} ; "
+                                           f"une prise ≥ {mini:.1f} mm est exigée ({PRISE_MIN_PAR_FAMILLE[fam]:g} d en {fam}, "
+                                           "règle des écrous de transmission) : épaissis-le le long de l'axe")
+                if prise < mini - 1e-6:
+                    raise ErreurConception(f"{inf['tige']} ne reste en prise que sur {prise:.1f} mm dans {inf['piece']} "
+                                           + (f"en butée ({d:.0f} {'mm' if j['type'] == 'glissiere' else 'deg'} du pilote)"
+                                              if d else "au repos") + f" (≥ {mini:.1f} mm exigés, "
+                                           f"{PRISE_MIN_PAR_FAMILLE[fam]:g} d en {fam}) : la course de la vis ne couvre pas celle "
+                                           "du mouvement — allonge la vis (depassement_mm) ou réduis la course")
+            elif j["type"] == "glissiere" and not l.get("_traversees"):
+                s_c = 1.0 if corps_de_piece(j, "coulisseau") == j["B"] else -1.0
+                dep = q * s_c
+                pc = np.asarray(pieces[j["coulisseau"]].solide.to_mesh64().vert_properties, dtype=float)[:, :3] @ u
+                pg = np.asarray(pieces[j["guide"]].solide.to_mesh64().vert_properties, dtype=float)[:, :3] @ u
+                guide_l = min(pc.max() + dep, pg.max()) - max(pc.min() + dep, pg.min())
+                if guide_l <= 0:
+                    raise ErreurConception(f"glissiere {l['id']} : {j['coulisseau']} quitte son guidage {j['guide']} en fin de "
+                                           "course : allonge le guidage ou réduis la course")
+                for h in helices:
+                    n = j["itf"].normale
+                    e = abs(float((h["o"] - j["o"]) @ n))
+                    mu, origine = frottement(pieces[j["coulisseau"]].matiere, pieces[j["guide"]].matiere)
+                    if guide_l < 2.0 * mu * e:
+                        raise ErreurConception(
+                            f"glissiere {l['id']} : longueur guidée {guide_l:.1f} mm < 2·μ·e = {2 * mu * e:.1f} mm (vis à "
+                            f"{e:.1f} mm du plan de guidage, {origine}) : le coulisseau s'arc-bouterait — rapproche la vis "
+                            "du guidage ou allonge le coulisseau")
+            elif j["type"] == "glissiere":
+                inf = l["_traversees"][0]
+                sig = 1.0 if float(np.asarray(inf["axe"]) @ u) > 0 else -1.0
+                delta = q * sig * (1.0 if inf["tige"] in (j["pb"],) else -1.0)
+                t0, t1 = inf["intervalle_tige"]
+                prise = sum(max(0.0, min(x, t1 + delta) - max(e, t0 + delta)) for e, x in inf["matiere"])
+                if prise <= 0:
+                    raise ErreurConception(f"glissiere {l['id']} : {inf['tige']} sort de son alésage dans {inf['piece']} en fin "
+                                           "de course : allonge-la ou réduis la course")
+
+
+def corps_de_piece(j: dict[str, Any], role: str) -> str:
+    return j["B"] if j[role] == j["pb"] else j["A"]
+
+
+def _rail_queue_aronde(j: dict[str, Any], intervalle: tuple[float, float], pieces: dict[str, Piece],
+                       decisions: list[dict[str, Any]]) -> None:
+    """Glissière posée : rail en queue d'aronde sur le guidage, rainure au jeu glissant dans le coulisseau."""
+    from application.engineering_mates import dans_la_masse
+    l = j["liaison"]
+    guide, cour = pieces[j["guide"]], pieces[j["coulisseau"]]
+    itf = interface_principale(guide, cour)
+    n = np.asarray(itf.normale, dtype=float)                # du guide vers le coulisseau
+    u = np.asarray(j["a"], dtype=float)
+    v = np.cross(n, u)
+    v /= np.linalg.norm(v)
+    s_c = 1.0 if corps_de_piece(j, "coulisseau") == j["B"] else -1.0
+    q_bas, q_haut = sorted((intervalle[0] * s_c, intervalle[1] * s_c))
+    vc = np.asarray(cour.solide.to_mesh64().vert_properties, dtype=float)[:, :3]
+    vg = np.asarray(guide.solide.to_mesh64().vert_properties, dtype=float)[:, :3]
+    cu, cv = vc @ u, vc @ v
+    W = float(cv.max() - cv.min())
+    v_mil = float(cv.max() + cv.min()) / 2.0
+    h0 = float(np.asarray(itf.origine) @ n)
+    debut = max(float((vg @ u).min()), float(cu.min()) + q_bas)
+    fin = min(float((vg @ u).max()), float(cu.max()) + q_haut)
+    pc_c, pc_g = normes.PROCEDES[cour.procede], normes.PROCEDES[guide.procede]
+    paroi = max(float(pc_c["paroi_min"]), float(pc_g["paroi_min"]))
+    w_b = RAIL_LARGEUR_RELATIVE * W
+    c, detail = jeu_fonctionnel(w_b, "glissant", [guide.procede, cour.procede])
+    # profondeur de matière disponible au-dessus du plan d'appui, dans le coulisseau (alésages compris)
+    dispo = math.inf
+    for fu in np.linspace(0.1, 0.9, 5):
+        for fv in (-0.5, 0.0, 0.5):
+            p0 = u * (float(cu.min()) + fu * float(cu.max() - cu.min())) + v * (v_mil + fv * w_b) + n * (h0 + 1e-3)
+            p1 = p0 + n * (float((vc @ n).max() - h0) + 1.0)
+            hits = cour.solide.ray_cast(tuple(map(float, p0)), tuple(map(float, p1)))
+            if hits:
+                dispo = min(dispo, float(hits[0].distance) * float(np.linalg.norm(p1 - p0)))
+    tan_f = 1.0 / math.tan(math.radians(ANGLE_QUEUE_ARONDE_DEG))
+    h = min(RAIL_HAUTEUR_RELATIVE * w_b, dispo - c - paroi)
+    detail_min = max(float(pc_c["detail_min"]), float(pc_g["detail_min"]))
+    if h < max(1.0, 2.0 * detail_min):
+        raise ErreurConception(f"glissiere {l['id']} : {cour.id} trop mince au-dessus de son appui pour une rainure de guidage "
+                               f"({dispo:.1f} mm de matière, il faut ≥ {max(1.0, 2 * detail_min) + c + paroi:.1f}) : épaissis-le")
+    w_t = w_b + 2.0 * h * tan_f
+    if (W - w_t - c) / 2.0 < paroi:
+        raise ErreurConception(f"glissiere {l['id']} : {cour.id} trop étroit ({W:.1f} mm) pour une queue d'aronde de guidage")
+    if fin - debut < 1.0:
+        raise ErreurConception(f"glissiere {l['id']} : aucun recouvrement entre {cour.id} et {guide.id} le long de l'axe")
+    rail_pts = [(-w_b / 2, -0.5), (w_b / 2, -0.5), (w_b / 2, 0.0), (w_t / 2, h), (-w_t / 2, h), (-w_b / 2, 0.0)]
+    dh = (c / 2.0) / math.sin(math.radians(ANGLE_QUEUE_ARONDE_DEG))
+    rainure_pts = [(-(w_b / 2 + dh), -0.5), (w_b / 2 + dh, -0.5), (w_t / 2 + dh + (c / 2) * tan_f, h + c / 2.0),
+                   (-(w_t / 2 + dh + (c / 2) * tan_f), h + c / 2.0)]
+
+    def repere(depart):
+        M = np.eye(4)
+        M[:3, 0], M[:3, 1], M[:3, 2] = v, n, u
+        M[:3, 3] = u * depart + v * v_mil + n * h0
+        return M
+    rail = extrusion_profil(rail_pts, fin - debut, repere(debut))
+    rainure = extrusion_profil(rainure_pts, float(cu.max() - cu.min()) + 2.0, repere(float(cu.min()) - 1.0))
+    cour.solide = cour.solide - rainure
+    rapporte = None
+    if dans_la_masse(guide):
+        guide.solide = guide.solide + rail
+    else:
+        rapporte = rail
+    l["_glissiere"] = {"guidage": f"queue d'aronde {ANGLE_QUEUE_ARONDE_DEG:g}°", "largeur_base_mm": round(w_b, 2),
+                       "largeur_haut_mm": round(w_t, 2), "hauteur_mm": round(h, 2), "longueur_rail_mm": round(fin - debut, 2),
+                       "jeu_mm": round(c, 3), "ajustement": detail, "rail_rapporte": rapporte, "direction": u.tolist(),
+                       "coulisseau": cour.id, "guide": guide.id}
+    decisions.append({"sujet": l["id"], "decision": f"glissière en queue d'aronde {ANGLE_QUEUE_ARONDE_DEG:g}° : rail "
+                                                    f"{w_b:.1f}→{w_t:.1f} × {h:.1f} mm sur {fin - debut:.1f} mm",
+                      "raison": f"rail sur {guide.id} " + ("(dans la masse)" if rapporte is None else "(rapporté, collé)")
+                                + f", rainure dans {cour.id} au jeu {c:.2f} mm ({detail['origine']}) ; la queue d'aronde "
+                                  "retient le coulisseau contre le basculement"})
+
+
+def preparer_mecanismes(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+    """Traversées percées, pivots arrêtés, chaînes de mouvement résolues et balayées ; annotations pour les liaisons."""
+    _brancher_liaisons_de_mouvement()
+    graphe["_mecanismes"] = []
+    traversants = [p for p in pieces.values() if (p.position or {}).get("cote") == "traverse"]
+    mouvement = [l for l in graphe["liaisons"] if l["type"] in TYPES_MOUVEMENT]
+    if not traversants and not mouvement:
+        return
+    for l in graphe["liaisons"]:
+        for cle in ("_traversees", "_arret", "_mecanisme", "_glissiere"):
+            l.pop(cle, None)
+    _traversees(graphe, pieces, decisions)
+    for l in mouvement:
+        if l.get("_traversees"):
+            continue
+        if l["type"] == "pivot":
+            l["type"] = "charniere"
+            decisions.append({"sujet": l["id"], "decision": "pivot réalisé en charnière",
+                              "raison": "aucune des deux pièces ne traverse l'autre : l'axe est posé sur leur bord commun"})
+        elif l["type"] == "helicoidale":
+            raise ErreurConception(f"helicoidale {l['id']} : la vis doit traverser la pièce taraudée — écris pour la vis "
+                                   f"\"position\": {{\"par_rapport_a\": \"<pièce taraudée>\", \"cote\": \"traverse\", \"axe\": "
+                                   "\"x|y|z\"}}")
+    _arrets_axiaux(graphe, pieces, decisions)
+    if any(l["type"] in TYPES_MOUVEMENT for l in graphe["liaisons"]):
+        _analyser_chaines(graphe, pieces, decisions)
+
+
+# --------------------------------------------------------------------------- réalisation des liaisons
+
+def _json_sur(v):
+    if isinstance(v, dict):
+        return {k: _json_sur(x) for k, x in v.items() if not k.startswith("_") and not hasattr(x, "is_empty")}
+    if isinstance(v, (list, tuple)):
+        return [_json_sur(x) for x in v]
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    if isinstance(v, (np.floating, np.integer)):
+        return v.item()
+    return v
+
+
+def realiser_liaison_mouvement(liaison: dict[str, Any], pieces: dict[str, Piece]):
+    """Liaison de mouvement, ou fixation d'une tige traversante : les usinages sont déjà dans les pièces (le placement
+    les a percés) ; on rend la quincaillerie, les serrages voulus, les sens de montage et les calculs."""
+    from application import engineering_mates as em
+    type_ = liaison["type"]
+    infos = liaison.get("_traversees") or []
+    entre = [infos[0]["tige"], infos[0]["piece"]] if infos else [m for e in liaison["entre"] for m in _membres_de(e, pieces)[:1]]
+    r = em.Resultat(liaison["id"], type_, entre)
+    if not infos and type_ in ("pivot", "helicoidale"):
+        raise ErreurConception(f"{liaison['id']} : liaison {type_} non préparée par le placement (aucune traversée)")
+    for inf in infos:
+        a = np.asarray(inf["axe"], dtype=float)
+        r.contraintes.append({"piece": inf["tige"], "par_rapport_a": inf["piece"], "glissement": a.tolist()})
+        r.contraintes.append({"piece": inf["piece"], "par_rapport_a": inf["tige"], "glissement": a.tolist()})
+        if inf["nature"] == "serre":
+            v = volume(pieces[inf["tige"]].solide ^ pieces[inf["piece"]].solide)
+            r.interferences.append({"pieces": [inf["tige"], inf["piece"]], "nature": "serrage", "volume_attendu_mm3": v,
+                                    "liaison": liaison["id"]})
+        r.interface = {"type": "traversee", "alesage_mm": inf["alesage_mm"], "jeu_mm": inf["jeu_mm"],
+                       "portee_mm": round(sum(min(x, inf["intervalle_alesage"][1]) - max(e, inf["intervalle_alesage"][0])
+                                              for e, x in inf["matiere"]), 2),
+                       "paroi_mesuree_mm": inf["paroi_mesuree_mm"], "ligament_exige_mm": inf["ligament_exige_mm"]}
+        r.calculs.update({"alesage_mm": inf["alesage_mm"], "jeu_mm": inf["jeu_mm"], "ajustement": _json_sur(inf["ajustement"]),
+                          "borgne": any(inf["borgne"])})
+        r.etapes.append(f"Engager {pieces[inf['tige']].nom} dans {pieces[inf['piece']].nom} le long de son axe.")
+    arret = liaison.get("_arret")
+    if arret:
+        tige = infos[0]["tige"]
+        art = em.article(f"goupille cylindrique ISO 2338 – {normes.format_mm(arret['d'])} m6 × {arret['L']} – acier (arrêt axial)",
+                         "ISO 2338", arret["d"], arret["L"])
+        g = em.quincaillerie(f"{liaison['id']}_goupille", f"goupille d'arrêt Ø{arret['d']:g}×{arret['L']}", arret["goupille"],
+                             "acier", art, tige, arret["direction"], liaison["id"])
+        r.quincaillerie.append(g)
+        v = volume(arret["goupille"] ^ pieces[tige].solide)
+        if v > 0:
+            r.interferences.append({"pieces": [g.id, tige], "nature": "serrage", "volume_attendu_mm3": v,
+                                    "liaison": liaison["id"]})
+        r.calculs["arret_axial"] = _json_sur(arret)
+        r.etapes.append(f"Enfoncer la goupille d'arrêt Ø{arret['d']:g} en travers de {pieces[tige].nom}.")
+    gl = liaison.get("_glissiere")
+    if gl:
+        r.contraintes.append({"piece": gl["coulisseau"], "par_rapport_a": gl["guide"], "glissement": gl["direction"]})
+        if gl.get("rail_rapporte") is not None:
+            r.quincaillerie.append(em.piece_rapportee(f"{liaison['id']}_rail", "rail de glissière", gl["rail_rapporte"],
+                                                      pieces[gl["guide"]], [0.0, 0.0, 1.0], liaison["id"]))
+        r.calculs["guidage"] = _json_sur(gl)
+        r.etapes.append(f"Faire glisser {pieces[gl['coulisseau']].nom} sur son rail.")
+        r.entre = [gl["guide"], gl["coulisseau"]]
+    meca = liaison.get("_mecanisme")
+    if meca:
+        r.calculs["mecanisme"] = _json_sur(meca)
+    spec = liaison.get("_filetage")
+    if type_ == "helicoidale" and spec:
+        r.calculs["filetage"] = _json_sur(spec)
+        ecrou = pieces[infos[0]["piece"]]
+        vis = pieces[infos[0]["tige"]]
+        mu, origine = frottement(vis.matiere, ecrou.matiere)
+        lam = math.atan(spec["pas"] / (math.pi * spec["d2"]))
+        phi = math.atan(mu / math.cos(math.radians(spec["demi_angle_deg"])))
+        r.calculs["irreversible"] = lam < phi
+        r.calculs["angle_helice_deg"] = round(math.degrees(lam), 2)
+        r.calculs["angle_frottement_deg"] = round(math.degrees(phi), 2)
+        r.calculs["rendement_estime"] = round(math.tan(lam) / math.tan(lam + phi), 3)
+        r.calculs["frottement"] = origine
+        if liaison.get("effort_N"):
+            r.calculs["couple_pour_effort_Nm"] = round(liaison["effort_N"] * spec["d2"] / 2.0 * math.tan(lam + phi) / 1000.0, 3)
+        r.decisions.append({"sujet": liaison["id"], "decision": f"vis {spec['designation']} ({spec['norme']})",
+                            "raison": f"hélice {math.degrees(lam):.1f}° {'<' if lam < phi else '≥'} frottement "
+                                      f"{math.degrees(phi):.1f}° : {'irréversible (tient seule en serrage)' if lam < phi else 'réversible'} "
+                                      f"— {origine}"})
+    return em._sans_usiner_les_achats(r, pieces)
+
+
+def _brancher_liaisons_de_mouvement() -> None:
+    """Branche la réalisation des liaisons de mouvement et des fixations traversantes dans le répartiteur de
+    `engineering_mates` (qui exige sinon une interface plane, qu'une tige dans un alésage n'a pas).
+
+    Point d'extension temporaire : la place naturelle de cet aiguillage est `engineering_mates._generer_type`."""
+    from application import engineering_mates as em
+    if getattr(em._generer_type, "_mouvement", False):
+        return
+    precedent = em._generer_type
+
+    def _generer_type(liaison, pieces):
+        if liaison["type"] in TYPES_MOUVEMENT or liaison.get("_traversees"):
+            return realiser_liaison_mouvement(liaison, pieces)
+        return precedent(liaison, pieces)
+    _generer_type._mouvement = True
+    em._generer_type = _generer_type
+    for t in TYPES_MOUVEMENT:
+        em.REPLIS.setdefault(t, [])
+
+
+# --------------------------------------------------------------------------- contrôle final et fichier animé
+
+def _mouvements_pilote(meca: dict[str, Any], pilote: dict[str, Any]) -> dict[str, tuple[float, float, np.ndarray]]:
+    corps_par_nom = {"+".join(sorted(m)): b for b, m in meca["corps"].items()}
+    return {corps_par_nom.get(b, b): (m["translation_par_unite_mm"], m["rotation_par_unite_deg"], np.asarray(m["ligne"]))
+            for b, m in pilote["mouvements"].items()}
+
+
+def controle_mecanismes(graphe: dict[str, Any], pieces: dict[str, Piece], solides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Balayage de toute la course sur les solides FINAUX (usinages de toutes les liaisons, quincaillerie portée)."""
+    solides = solides or {p.id: (p.final if p.final is not None else p.solide) for p in pieces.values()}
+    corps_de = _corps(graphe, pieces, avec_quincaillerie=True)
+    sortie = []
+    for meca in graphe.get("_mecanismes") or []:
+        comp = set(meca["corps"])
+        membres = {b: [p for p, c in corps_de.items() if c == b] for b in comp}
+        noms = {b: "+".join(sorted(m for m in membres[b] if not pieces[m].est_quincaillerie)) for b in comp}
+        u = np.asarray(meca["axe"])
+        fixes = [(p, solides[p]) for p in pieces if corps_de[p] not in comp]
+        solides_c = {b: union([solides[p] for p in membres[b]]) for b in comp}
+        epaisseur = min(float(min(boite_englobante(solides[p])[1] - boite_englobante(solides[p])[0]))
+                        for b in comp if b != meca["sol"] for p in membres[b])
+        for pil in meca["pilotes"]:
+            bal = _Balayage(solides_c, fixes, _mouvements_pilote(meca, pil), u, noms)
+            repos = {f"{noms[a]}/{'fixe' if b is None else noms[b]}": round(v, 3) for (a, b), v in bal.repos.items()}
+            coll, n = bal.verifier(pil["intervalle"][0], pil["intervalle"][1], bal.pas(epaisseur))
+            sortie.append({"pilote": pil["liaison"], "unite": pil["unite"], "intervalle": pil["intervalle"],
+                           "positions_verifiees": n, "collision": coll, "volumes_au_repos_mm3": repos})
+    return {"ok": all(s["collision"] is None for s in sortie), "balayages": sortie}
+
+
+def _filets_geometriques(graphe: dict[str, Any], pieces: dict[str, Piece], solides: dict[str, Any]) -> list[dict[str, Any]]:
+    """Remplace, dans les solides du fichier de mécanisme, le filet cosmétique par le filet réel (vis et écrou)."""
+    faits = []
+    for meca in graphe.get("_mecanismes") or []:
+        for lid in meca["liaisons"]:
+            l = next(x for x in graphe["liaisons"] if x["id"] == lid)
+            if l["type"] != "helicoidale" or not l.get("_traversees"):
+                continue
+            inf = l["_traversees"][0]
+            spec = l["_filetage"]
+            a = np.asarray(inf["axe"], dtype=float)
+            o = np.asarray(inf["point"], dtype=float)
+            sig = 1.0 if float(a @ np.asarray(meca["axe"])) > 0 else -1.0
+            m = l["_mecanisme"]
+            deltas = [sig * m["avance_par_tour_mm"] / 360.0 * q for q in m["intervalle"]]
+            e = min(s for s, _ in inf["matiere"])
+            x = max(s for _, s in inf["matiere"])
+            t0, t1 = inf["intervalle_tige"]
+            z0 = max(t0 + 0.01, e - max(deltas) - spec["pas"])
+            z1 = min(t1 - 0.01, x - min(deltas) + spec["pas"])
+            if z1 - z0 < spec["pas"]:
+                continue
+            P = spec["pas"]
+            jeu_rot = max(float(normes.PROCEDES[pieces[p].procede]["rotation"]) for p in (inf["tige"], inf["piece"]))
+            c_r = spec["ac"] + jeu_rot / 2.0
+            base = o + a * (z0 - float(o @ a))
+            filet = solide_filete(spec, z1 - z0, base, a)
+            tige = solides[inf["tige"]]
+            zone = cylindre(spec["d"] / 2.0 + 0.05, z1 - z0, a, o + a * ((z0 + z1) / 2.0 - float(o @ a)))
+            solides[inf["tige"]] = (tige - zone) + filet
+            k0 = math.floor((e - 1.0 - z0) / P)
+            k1 = math.ceil((x + 1.0 - z0) / P)
+            interieur = solide_filete(spec, (k1 - k0) * P, o + a * (z0 + k0 * P - float(o @ a)), a, jeu_radial=c_r)
+            r_b = inf["alesage_mm"] / 2.0
+            remplissage = union([cylindre(r_b + 0.01, xx - ee, a, o + a * ((ee + xx) / 2.0 - float(o @ a)))
+                                 for ee, xx in inf["matiere"]])
+            solides[inf["piece"]] = (solides[inf["piece"]] + remplissage) - interieur
+            faits.append({"liaison": lid, "filetage": spec["designation"], "zone_vis_mm": [round(z0, 2), round(z1, 2)],
+                          "jeu_radial_mm": round(c_r, 3)})
+    return faits
+
+
+def ecrire_mecanisme_gltf(chemin, graphe: dict[str, Any], pieces: dict[str, Piece], *, filets_reels: bool = True,
+                          secondes_par_tour: float = 0.8, mm_par_seconde: float = 20.0) -> dict[str, Any]:
+    """GLB du mécanisme en mouvement : chaque corps mobile porté par un nœud sur sa ligne de rotation ; une animation
+    « mecanisme » parcourt chaque pilote de 0 à sa butée haute, puis basse, puis revient. Les clés sont uniformes dans
+    le pilote : translation et angle y sont linéaires, l'interpolation LINEAR (slerp pour l'angle) reproduit donc
+    exactement le mouvement hélicoïdal entre deux clés — une vis tourne d'un tour et avance d'un pas à tout instant."""
+    from pathlib import Path
+    from application import engineering_assembly_export as ex
+    chemin = Path(chemin)
+    solides = {p.id: (p.final if p.final is not None else p.solide) for p in pieces.values()}
+    filets = _filets_geometriques(graphe, pieces, solides) if filets_reels else []
+    corps_de = _corps(graphe, pieces, avec_quincaillerie=True)
+    tampon = ex._Tampon()
+    materiaux, index_mat = [], {}
+    noeuds: list[dict[str, Any]] = [{"name": "mecanisme", "children": []}]
+    maillages = []
+    porteurs: dict[str, int] = {}
+    lignes: dict[str, np.ndarray] = {}
+    mecas = graphe.get("_mecanismes") or []
+    for meca in mecas:
+        for pil in meca["pilotes"]:
+            for b, (S, T, ligne) in _mouvements_pilote(meca, pil).items():
+                if abs(S) > 1e-12 or abs(T) > 1e-12:
+                    lignes.setdefault(b, np.asarray(ligne, dtype=float))
+    for b, ligne in lignes.items():
+        noeuds.append({"name": f"corps:{b}", "translation": [float(x) for x in ex.vers_gltf(ligne)], "children": [],
+                       "extras": {"aurora_corps_mobile": {"ligne_cad_mm": ligne.tolist(), "pieces": sorted(
+                           p for p, c in corps_de.items() if c == b)}}})
+        porteurs[b] = len(noeuds) - 1
+        noeuds[0]["children"].append(len(noeuds) - 1)
+    for pid, p in pieces.items():
+        cle = f"{p.matiere}:{p.id if not p.est_quincaillerie else ''}"
+        if cle not in index_mat:
+            materiaux.append(ex._materiau(p))
+            index_mat[cle] = len(materiaux) - 1
+        m = ex._maillage_lisse(solides[pid])
+        # les booléens du filet réel laissent quelques triangles d'aire nulle : sans eux, et normales renormées, chaque
+        # normale est unitaire (glTF 2.0 l'exige ; mesuré par juge_3d.fichier le 21/11/2026 : 8 normales nulles sur 116 403)
+        m.update_faces(m.nondegenerate_faces(height=1e-9))
+        m.remove_unreferenced_vertices()
+        normales = np.asarray(m.vertex_normals, dtype=float).copy()
+        longueurs = np.linalg.norm(normales, axis=1)
+        nulles = longueurs < 1e-6
+        if nulles.any():
+            # sommet sans face d'aire utile autour : normale de la face qui le porte
+            for i in np.nonzero(nulles)[0]:
+                faces_i = np.nonzero((m.faces == i).any(axis=1))[0]
+                normales[i] = m.face_normals[faces_i[0]] if len(faces_i) else np.array([0.0, 0.0, 1.0])
+            longueurs = np.linalg.norm(normales, axis=1)
+        normales = normales / longueurs[:, None]
+        b = corps_de[pid]
+        origine = lignes.get(b, np.zeros(3))
+        a_pos = tampon.ajouter(ex.vers_gltf(m.vertices - origine).astype(np.float32), "VEC3", 5126, 34962, bornes=True)
+        a_nor = tampon.ajouter((ex.C @ normales.T).T.astype(np.float32), "VEC3", 5126, 34962)
+        a_ind = tampon.ajouter(np.asarray(m.faces, dtype=np.uint32).reshape(-1), "SCALAR", 5125, 34963)
+        maillages.append({"name": pid, "primitives": [{"attributes": {"POSITION": a_pos, "NORMAL": a_nor}, "indices": a_ind,
+                                                        "material": index_mat[cle]}]})
+        noeuds.append({"name": pid, "mesh": len(maillages) - 1,
+                       "extras": {"aurora_piece": {"id": pid, "nom": p.nom, "matiere": normes.MATIERES[p.matiere]["nom"],
+                                                   "corps": b, "designation": (p.article or {}).get("designation")}}})
+        noeuds[porteurs.get(b, 0)]["children"].append(len(noeuds) - 1)
+    # chronologie : pilotes l'un après l'autre, 0 → haut → bas → 0
+    cles: dict[str, list] = {b: [] for b in lignes}
+    t = 0.0
+    chrono = []
+    for meca in mecas:
+        u = np.asarray(meca["axe"], dtype=float)
+        for pil in meca["pilotes"]:
+            mv = _mouvements_pilote(meca, pil)
+            bas, haut = pil["intervalle"]
+            vitesse = 360.0 / secondes_par_tour if pil["unite"] == "deg" else mm_par_seconde
+            rot_max = max([abs(T) for (S, T, _) in mv.values()] + [1e-12])
+            for d0, d1 in ((0.0, haut), (haut, bas), (bas, 0.0)):
+                if abs(d1 - d0) < 1e-9:
+                    continue
+                duree = abs(d1 - d0) / vitesse
+                n = max(2, int(math.ceil(abs(d1 - d0) * rot_max / 15.0)) + 1, int(math.ceil(duree * 12)) + 1)
+                for kk, d in enumerate(np.linspace(d0, d1, n)):
+                    if kk == 0 and t > 0:
+                        continue             # clé déjà posée à la fin du segment précédent
+                    tt = t + duree * kk / (n - 1)
+                    for b in lignes:
+                        S, T, ligne = mv.get(b, (0.0, 0.0, lignes[b]))
+                        pos = ex.vers_gltf(lignes[b] + u * S * d)
+                        ax_g = ex.vecteur_gltf(u)
+                        ang = math.radians(T * d)
+                        cles[b].append((tt, [float(x) for x in pos],
+                                        [*(float(x) for x in ax_g * math.sin(ang / 2.0)), float(math.cos(ang / 2.0))]))
+                chrono.append({"pilote": pil["liaison"], "de": d0, "a": d1, "debut_s": round(t, 3), "fin_s": round(t + duree, 3),
+                               "unite": pil["unite"]})
+                t += duree
+    canaux, echant = [], []
+    for b, ks in cles.items():
+        if not ks:
+            continue
+        temps = np.asarray([k[0] for k in ks], dtype=np.float32)
+        a_t = tampon.ajouter(temps, "SCALAR", 5126, bornes=True)
+        a_p = tampon.ajouter(np.asarray([k[1] for k in ks], dtype=np.float32), "VEC3", 5126)
+        a_r = tampon.ajouter(np.asarray([k[2] for k in ks], dtype=np.float32), "VEC4", 5126)
+        echant += [{"input": a_t, "output": a_p, "interpolation": "LINEAR"}, {"input": a_t, "output": a_r, "interpolation": "LINEAR"}]
+        canaux += [{"sampler": len(echant) - 2, "target": {"node": porteurs[b], "path": "translation"}},
+                   {"sampler": len(echant) - 1, "target": {"node": porteurs[b], "path": "rotation"}}]
+    liaisons_doc = [{"id": l["id"], **_json_sur(l["_mecanisme"])} for l in graphe["liaisons"] if l.get("_mecanisme")]
+    doc = {"asset": {"version": "2.0", "generator": "AuroraIA engineering_assembly (mécanisme)"}, "scene": 0,
+           "scenes": [{"name": "mecanisme", "nodes": [0]}], "nodes": noeuds, "meshes": maillages, "materials": materiaux}
+    if canaux:
+        doc["animations"] = [{"name": "mecanisme", "channels": canaux, "samplers": echant}]
+    doc["accessors"] = tampon.accesseurs
+    doc["bufferViews"] = tampon.vues
+    while len(tampon.donnees) % 4:
+        tampon.donnees.append(0)
+    doc["buffers"] = [{"byteLength": len(tampon.donnees)}]
+    doc["extras"] = {"aurora_mecanisme": {"schema": "aurora.mecanisme.v1", "liaisons": liaisons_doc, "chronologie": chrono,
+                                          "filets_reels": filets, "unites": "glTF en mètres ; cotes en mm",
+                                          "convention": "+Y haut, face avant +Z, droite vue de face +X"}}
+    ex._ecrire_glb(chemin, doc, bytes(tampon.donnees))
+    return {"chemin": str(chemin), "duree_s": round(t, 3), "chronologie": chrono, "filets_reels": filets,
+            "corps_mobiles": len(lignes)}
+
+
+def concevoir_mecanisme(exigences: dict[str, Any], dossier, *, demande: str = "", rendre_f3d: bool = True) -> dict[str, Any]:
+    """Conception complète par le pipeline d'assemblage, puis contrôle de course sur les solides finaux et fichier
+    du mécanisme animé (filets réels). `concevoir` ne rendant que son rapport, les solides sont reconstruits par
+    les mêmes étapes, déterministes."""
+    import json as _json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from application import engineering_assembly_pipeline as pl
+    from application.engineering_assembly_checks import construire
+    dossier = Path(dossier)
+    rapport = pl.concevoir(copy.deepcopy(exigences), dossier, demande=demande, rendre_f3d=rendre_f3d)
+    decisions: list[dict[str, Any]] = []
+    g = pl.fermetures_sans_outil(normaliser(copy.deepcopy(exigences)), decisions)
+    g = decomposer_contenants(developper_motifs(g, decisions), decisions)
+    pieces = placer(g, decisions)
+    resultats, _ = pl.generer_liaisons(g, pieces, decisions)
+    construire(pieces, resultats)
+    controle = controle_mecanismes(g, pieces)
+    fichier = ecrire_mecanisme_gltf(dossier / "modele" / "mecanisme.glb", g, pieces) if g.get("_mecanismes") else None
+    rapport["controles"]["mecanisme"] = {**controle, "chaines": _json_sur([{k: v for k, v in m.items()} for m in g["_mecanismes"]])}
+    rapport["verdict"] = "conforme" if all(c["ok"] for c in rapport["controles"].values()) else "non_conforme"
+    rapport["fichiers"]["mecanisme"] = fichier["chemin"] if fichier else None
+    rapport["mecanisme"] = fichier
+    if fichier and rendre_f3d:
+        f3d = str(Path.home() / ".local" / "bin" / "f3d")
+        if Path(f3d).is_file() or shutil.which("f3d"):
+            f3d = f3d if Path(f3d).is_file() else shutil.which("f3d")
+            apercus = dossier / "apercus"
+            apercus.mkdir(parents=True, exist_ok=True)
+            from application import engineering_assembly_export as ex
+            studio = ex.environnement_studio(dossier / "travail" / "studio.png")
+            rendus = {}
+            for nom, tt in (("f3d_07_mecanisme_repos.png", 0.0), ("f3d_08_mecanisme_butee.png", (fichier["chronologie"] or [{}])[0].get("fin_s", 0.0))):
+                sortie = apercus / nom
+                subprocess.run([f3d, fichier["chemin"], f"--output={sortie}", "--camera-direction=-1,-0.78,-1.3",
+                                "--resolution=1100,858", "--up=+Y", "--ambient-occlusion=true", "--anti-aliasing=true",
+                                "--tone-mapping=true", "--grid=false", "--axis=false", "--filename=false",
+                                "--bg-color=0.86,0.88,0.91", "--animation-progress=false", "--progress=false",
+                                f"--hdri-file={studio}", "--hdri-ambient=true", "--animation-index=0",
+                                f"--animation-time={tt}"], check=False, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=180)
+                if sortie.is_file():
+                    rendus[nom] = str(sortie)
+            rapport["fichiers"]["apercus"] = {**(rapport["fichiers"].get("apercus") or {}), **rendus}
+    (dossier / "rapport.json").write_text(_json.dumps(rapport, ensure_ascii=False, indent=2, default=pl._json), encoding="utf-8")
+    return rapport
