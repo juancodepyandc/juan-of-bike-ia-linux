@@ -1309,6 +1309,49 @@ Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses t
 - Les styles qui changent la forme (facettes, blocs, matière unique) ne sont portés que par l'image de référence : aucun traitement géométrique ne les garantit, et `style_respecte` n'a pas d'instrument.
 - La fidélité à une référence sans canal alpha passe par un détourage refait au moment du jugement.
 
+### 1.50 Rejeu des créneaux corrigés par le pipeline natif, et ce qu'il a fait corriger — 21 novembre 2026 (suite)
+
+**Rejeu (observé).** `python -m banc_3d.lanceur --sortie application/output/3d/banc/20261121_corrige --tour 0 --essais 1 --creneau …` sur sept créneaux, puis `--rejuger`. Plus aucun abandon : les sept demandes livrent un modèle (les deux objets conçus ne tombent plus sur un manque de mémoire, le personnage connu et le personnage inventé passent l'étape d'identité). Verdict mesuré, silhouette en avis :
+
+| Créneau | Verdict | Ce qui manque |
+|---|---|---|
+| sculpture, 15 cm de haut | incomplet | rien de jugé ne manque : volume, fragments et **échelle réelle** tenus ; style et impression non jugés |
+| personnage connu | incomplet | rien de jugé ne manque, mais l'identité est FAUSSE (voir plus bas) et `fidelite_identite` n'a pas de contrôle |
+| mécanisme imprimable | refusé | échelle (aucune taille donnée) ; passé par la voie visuelle : la vis centrale manque |
+| objet à plusieurs matières | refusé | transparence (tout l'objet transmissif), dépliage étiré (31 pour 4), échelle |
+| personnage inventé | refusé | rig (étirement 44,5 pour 5, captation 0,31 pour 0,02) |
+| photo en buste | refusé | contours internes 0,07 pour 0,10 : le modèle est livré penché (pose retrouvée à 26° de hauteur) |
+| style à facettes | refusé | forme « plaque » |
+
+**Lecture de la demande, validée par le vrai modèle** (dix demandes, `application/output/3d/juge/lecture/20261121/`) : conception justifiée par des mots de la demande (étau : oui, « vis de serrage » ; lanterne : non) ; une description n'est plus un nom (« exploratrice polaire ») ; cote lue sur son axe (« 15 cm de haut », « 20 cm de large ») ; nouveaux champs `usages` (impression, jeu, film, web, chacun justifié par des mots de la demande — « à imprimer en 3D » n'est plus lu comme un style « figurine »), `taille_usuelle_m` (fourchette ESTIMÉE par le modèle, distincte de la cote) et `style.construction` (facettes, blocs). Observé : cinq minutes par lecture quand la machine est chargée par d'autres travaux.
+
+**Corrections tirées du rejeu (code et tests ; non rejouées de bout en bout à cette date).**
+
+- **Silhouette en avis** (`exigences.py`, `controles.py`) : les trois contrôles de silhouette refusaient chaque livraison, bonnes reproductions comprises (recouvrement 0,81 à 0,90), et séparaient à peine celles-ci des mauvaises (0,74 et 0,77). L'instrument mesure avec une caméra orthographique ; une référence dessinée est en perspective. Un contrôle dont l'instrument a un biais connu porte désormais `avis` : il affiche mesure et seuil sans le droit de refuser. Aucun seuil n'a bougé ; couleur et contours internes décident toujours.
+- **Référence détourée** (`juge_livraison.reference_detouree`) : la référence est cherchée là où la livraison l'a rangée ; un détourage impossible rend son motif, écrit dans l'audit (`juge_reference`).
+- **Style, source unique** (`enhance_flux_prompt(style_demande=…)`) : le style lu dans la demande pilote seul les indications de style de la consigne d'image. Sans mot de style, le rendu est réaliste ; le classeur de styles lit les mots de la demande, plus le texte enrichi (il y trouvait « anime » dans la liste des exclusions).
+- **Identité déjà lue** (`faithful_scene_prompt.detect_facets(identite=…)`) : le contrat de fidélité ne redemande plus à un second modèle si la demande nomme quelqu'un.
+- **Moteur de forme** (`moteurs_de_forme`) : il ne se choisit plus sur des mots de la demande (« car », « voiture », « machine »… cherchés comme sous-chaînes, plus tout sujet classé véhicule). Un seul moteur principal ; l'autre sert de repli ou sur demande explicite.
+- **Matières par zone** (`zones_en_primitives.py`, `glb_material_writer.apply_manifest`) : quand deux zones masquées visent le même matériau, la primitive est découpée, une primitive et un matériau par zone, mêmes accesseurs de sommets. Observé sur les deux fichiers réels : part opaque 0 → 0,35 (verre à pied) et 0 → 0,76 (lanterne). La garde d'intégrité géométrique compare les triangles (`maillage.memes_triangles`) et un fichier aux matières par zone ne reçoit plus de profil optique global (`pbr_cartography.matieres_portees_par_zone`).
+- **Mémoire graphique** (`memoire_gpu.avec_reprise`) : la lecture de la demande et le moteur de scènes rendent la mémoire des autres programmes et rechargent le MÊME modèle après une panne, au lieu d'échouer ou de se replier sur un modèle plus petit. Observé sur le banc : les deux scènes (intérieur, extérieur) n'avaient rien construit pour cette raison.
+- **Échelle par défaut** : sans cote dans la demande et sans photo, le fichier prend la taille habituelle estimée du sujet ; l'audit dit `estimee` et le juge n'en fait pas une exigence.
+- **Usages** : les usages dits par la demande deviennent des exigences (`imprimable`, `pret_jeu`, `pret_film`).
+- **Autres voies** : les scènes composées et les assemblages d'ingénierie passent devant le juge dans l'enveloppe `run_pipeline`.
+- **Meilleur essai** (`essais_generation.py`) : chaque essai refusé est mis de côté entier avec son nombre de contrôles manqués ; si aucun n'est accepté, celui qui en manque le moins reprend la place du dossier du run.
+
+**Banc de référence rejugé (observé).** Les dix-sept créneaux sont refusés par le verdict mesuré ; cinq n'avaient rien livré, les deux scènes comprises.
+
+**Chantiers ouverts, dans l'ordre de leur poids mesuré.**
+
+1. Rig : poids de peau recalculés par distance géodésique et riggeur neuronal pour toute morphologie (en cours, sous-agents).
+2. Identité : une affiche de foule a été retenue comme identité d'un personnage connu ; le juge « même individu » a expiré trois fois à 90 s (en cours).
+3. Fidélité : caméra de mesure en perspective, puis réétalonnage et retour des contrôles de silhouette à la décision (en cours).
+4. Instruments à intégrer : mouvement, impression, fichier, vérité terrain ; scène ; style géométrique et son traitement (en cours).
+5. Dépliage de texture refait quand l'étirement est mesuré (médiane 18,7 sur une lanterne aux arêtes multiples).
+6. Contrôle de `fidelite_identite` et de l'orientation du modèle livré.
+7. Choix du moteur par la mesure quand la forme est refusée ; raffinage de forme (UltraShape) ; vues multiples par édition d'image.
+8. Jugement du fichier composé après les matières (émissions, liquide contenu) ; affichage du verdict dans l'interface.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.
