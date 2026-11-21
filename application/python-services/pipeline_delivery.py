@@ -32,6 +32,15 @@ def preserve_failed_mesh(result, output_dir, run_id):
     if run_id and (output_dir.name in {'conversations','3d','output'} or (output_dir/run_id).is_dir()):
         output_dir=output_dir/run_id
     root=output_dir.parent if output_dir.name in {'work','models'} and output_dir.parent.name==run_id else output_dir
+    # Une livraison deja rangee n'est pas rangee une seconde fois. Mesure le 21/11/2026 (banc, personnage anime
+    # refuse par le juge) : `final_mesh` designait alors le fichier ANIME, et le second rangement l'a pose a la
+    # place de modele/modele_couleurs.glb — le modele statique etait ecrase par le fichier anime, et
+    # mouvement/mouvement_couleurs.glb disparaissait. Le refus arrive apres le rangement : les fichiers sont deja
+    # a leur place, le resultat le dit, rien n'est deplace.
+    rangee=result.get('livraison') if isinstance(result.get('livraison'),dict) else {}
+    modele_range=rangee.get('modele_couleurs')
+    if isinstance(modele_range,str) and Path(modele_range).is_file() and valid_mesh(modele_range):
+        return {**result,'mesh_produced':True,'validation_status':'failed','livraison_deja_rangee':True}
     candidates=[Path(result[k]) for k in ('final_mesh','rejected_mesh','raw_mesh') if isinstance(result.get(k),str)]
     candidates+=sorted(output_dir.glob(run_id+'_*.glb'),key=lambda p:p.stat().st_mtime,reverse=True)
     candidate=next((p for p in candidates if p.resolve().is_relative_to(root.resolve()) and valid_mesh(p)),None)
