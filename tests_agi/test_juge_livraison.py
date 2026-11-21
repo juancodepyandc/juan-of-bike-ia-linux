@@ -94,17 +94,28 @@ def test_la_reference_detouree_est_rendue_telle_quelle_ou_detouree_par_l_outil_d
     detouree = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
     detouree.paste((200, 30, 30, 255), (4, 4, 12, 12))
     detouree.save(tmp_path / "deja.png")
-    assert juge_livraison.reference_detouree(tmp_path / "deja.png", tmp_path / "x.png") == str(tmp_path / "deja.png")
+    assert juge_livraison.reference_detouree(tmp_path / "deja.png", tmp_path / "x.png") == (str(tmp_path / "deja.png"), None)
     Image.new("RGB", (16, 16), (240, 240, 240)).save(tmp_path / "pleine.png")
     monkeypatch.setattr(volume_multivues, "detourer", lambda chemin: detouree)
-    rendu = juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "reference" / "face_detouree.png")
-    assert rendu == str(tmp_path / "reference" / "face_detouree.png") and Image.open(rendu).mode == "RGBA"
-    # un détourage qui ne sépare rien du fond ne donne pas de silhouette
+    rendu, motif = juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "reference" / "face_detouree.png")
+    assert rendu == str(tmp_path / "reference" / "face_detouree.png") and motif is None
+    assert Image.open(rendu).mode == "RGBA"
+
+
+def test_une_reference_sans_silhouette_rend_son_motif(tmp_path, monkeypatch):
+    import volume_multivues
+
+    Image.new("RGB", (16, 16), (240, 240, 240)).save(tmp_path / "pleine.png")
     monkeypatch.setattr(volume_multivues, "detourer", lambda chemin: Image.new("RGBA", (16, 16), (9, 9, 9, 255)))
-    assert juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "y.png") is None
+    assert juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "y.png") == (
+        None, "le détourage n'a rien séparé du fond")
 
     def panne(chemin):
         raise RuntimeError("modèle de détourage absent")
+
     monkeypatch.setattr(volume_multivues, "detourer", panne)
-    assert juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "z.png") is None
-    assert juge_livraison.reference_detouree(None, tmp_path / "z.png") is None
+    chemin, motif = juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "z.png")
+    assert chemin is None and "modèle de détourage absent" in motif
+    assert juge_livraison.reference_detouree(None, tmp_path / "z.png") == (None, "aucune image de référence")
+    chemin, motif = juge_livraison.reference_detouree(tmp_path / "absente.png", tmp_path / "z.png")
+    assert chemin is None and "introuvable" in motif

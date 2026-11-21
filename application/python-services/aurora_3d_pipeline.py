@@ -8527,9 +8527,14 @@ def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, referen
         attente = "volume" if etre_vivant else next(
             ((e.get("attente") or {}).get("forme") for e in reversed(audit)
              if e.get("stage") == "volume_mesure" and e.get("attente")), "inconnue")
-        detouree = juge_livraison.reference_detouree(
-            str(reference) if reference and Path(str(reference)).is_file() else None,
-            racine / "reference" / "face_detouree.png")
+        # La référence a été rangée dans la livraison : c'est là qu'elle se trouve, plus à son chemin de travail.
+        _candidates_ref = [livraison.get("reference_face"), racine / "reference" / "face.png", reference]
+        _ref_livree = next((str(c) for c in _candidates_ref if c and Path(str(c)).is_file()), None)
+        detouree, _motif_ref = juge_livraison.reference_detouree(_ref_livree, racine / "reference" / "face_detouree.png")
+        if _motif_ref:
+            # Une fidélité qu'on ne peut pas mesurer est dite : elle n'est ni tenue ni passée sous silence.
+            print("PROGRESS:juge:fidélité à la référence non jugée — %s" % _motif_ref, flush=True)
+            audit.append({"stage": "juge_reference", "ok": False, "motif": _motif_ref})
         exigences, contexte = juge_livraison.exigences_de_la_demande(
             sujet_unique=sujet_unique, forme_attendue="volume" if attente in ("volume", "inconnue") else attente,
             texture=bool(f_statique and _a_de_la_couleur(f_statique)), reference=detouree,

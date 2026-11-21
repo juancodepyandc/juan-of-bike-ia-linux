@@ -63,30 +63,35 @@ def exigences_de_la_demande(*, sujet_unique: bool, forme_attendue: str | None, t
     return exigences, contexte
 
 
-def reference_detouree(reference: str | Path | None, sortie: str | Path) -> str | None:
-    """La référence avec sa silhouette. Une image sans canal alpha est détourée par l'outil du pipeline et écrite
-    dans `sortie` ; une image déjà détourée est rendue telle quelle. `None` si aucune silhouette n'est obtenue."""
-    if not reference or not Path(reference).is_file():
-        return None
+def reference_detouree(reference: str | Path | None, sortie: str | Path) -> tuple[str | None, str | None]:
+    """La référence avec sa silhouette, et le motif quand elle n'est pas obtenue : (chemin, None) ou (None, motif).
+
+    Une image sans canal alpha est détourée par l'outil du pipeline et écrite dans `sortie` ; une image déjà
+    détourée est rendue telle quelle. Sans silhouette la fidélité ne se mesure pas : le motif est rendu pour être
+    dit, jamais avalé.
+    """
+    if not reference:
+        return None, "aucune image de référence"
+    if not Path(reference).is_file():
+        return None, "image de référence introuvable : %s" % reference
     from PIL import Image
 
     try:
         with Image.open(reference) as image:
             if image.mode in ("RGBA", "LA") and image.getchannel("A").getextrema()[0] < 250:
-                return str(reference)
+                return str(reference), None
         import volume_multivues
 
         rgba = volume_multivues.detourer(reference)
-        alpha = rgba.getchannel("A")
-        bas, haut = alpha.getextrema()
+        bas, haut = rgba.getchannel("A").getextrema()
         if bas >= 250 or haut == 0:
-            return None                      # rien n'a été séparé du fond : pas de silhouette à comparer
+            return None, "le détourage n'a rien séparé du fond"
         sortie = Path(sortie)
         sortie.parent.mkdir(parents=True, exist_ok=True)
         rgba.save(sortie)
-        return str(sortie)
-    except Exception:  # noqa: BLE001 - sans silhouette la fidélité sera dite non mesurée par le verdict
-        return None
+        return str(sortie), None
+    except Exception as erreur:  # noqa: BLE001 - la panne est rendue comme motif
+        return None, "détourage en panne : %s: %s" % (type(erreur).__name__, str(erreur)[:200])
 
 
 def _reparer(fichiers: dict[str, str | None], exigences: list[str], dire: Callable[[str], None] | None) -> list[dict]:

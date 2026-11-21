@@ -125,3 +125,43 @@ def test_la_cote_de_la_demande_est_appliquee_aux_fichiers_livres_puis_jugee(tmp_
     assert "echelle_reelle" in rapport["exigences"] and rapport["verdict"] == "accepte"
     rapport, _ = _juger(tmp_path, couleurs, cote_m={"hauteur": 0.30})
     assert rapport["verdict"] == "refuse" and rapport["regenerable"] is False     # une échelle fausse ne se tire pas au sort
+
+
+def test_la_reference_est_cherchee_la_ou_la_livraison_l_a_rangee(tmp_path, monkeypatch):
+    from PIL import Image
+
+    run = tmp_path / "run"
+    (run / "reference").mkdir(parents=True)
+    detouree = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    detouree.paste((200, 30, 30, 255), (8, 8, 24, 24))
+    detouree.save(run / "reference" / "face.png")
+    vu = {}
+
+    def faux(statique, anime, exigences, contexte=None, **k):
+        vu.update(exigences=exigences, contexte=contexte)
+        return {"verdict": "accepte", "resume": "", "manques": [], "non_jugees": [], "regenerable": False,
+                "controles_manques": 0}
+
+    monkeypatch.setattr(juge_livraison, "juger_la_livraison", faux)
+    modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
+    audit = []
+    # le chemin de travail de la référence n'existe plus : elle a été déplacée dans la livraison
+    pipeline._juger_la_livraison_mesuree(None, modele, None, tmp_path / "travail" / "run_reference.png", run_id="run",
+                                         output_dir=run, audit=audit, etre_vivant=True, sujet_unique=True,
+                                         mouvement_demande=False, kind="object")
+    assert "fidelite_reference" in vu["exigences"]
+    assert vu["contexte"]["reference"] == str(run / "reference" / "face.png")
+    assert not [e for e in audit if e["stage"] == "juge_reference"]
+
+
+def test_une_reference_introuvable_est_dite_dans_l_audit(tmp_path, monkeypatch):
+    monkeypatch.setattr(juge_livraison, "juger_la_livraison", lambda *a, **k: {
+        "verdict": "accepte", "resume": "", "manques": [], "non_jugees": [], "regenerable": False, "controles_manques": 0})
+    modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
+    (tmp_path / "run").mkdir()
+    audit = []
+    pipeline._juger_la_livraison_mesuree(None, modele, None, None, run_id="run", output_dir=tmp_path / "run",
+                                         audit=audit, etre_vivant=True, sujet_unique=True, mouvement_demande=False,
+                                         kind="object")
+    etape = next(e for e in audit if e["stage"] == "juge_reference")
+    assert etape["ok"] is False and "référence" in etape["motif"]
