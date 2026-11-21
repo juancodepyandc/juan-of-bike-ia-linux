@@ -4417,6 +4417,34 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
                     result["final_mesh"] = rapport["glb"]
     except Exception as exc:  # noqa: BLE001 — le modèle reste disponible et l'effet manqué est rapporté
         result.setdefault("audit_trail", []).append({"stage": "matieres", "ok": False, "error": str(exc)[:240]})
+    # JUGE MESURÉ SUR LES AUTRES VOIES (21/11/2026). La reconstruction d'un sujet est jugée à la fin de son
+    # pipeline ; un assemblage d'ingénierie, une scène composée ou un lieu entier rendaient leur résultat sans
+    # passer devant le juge. Ils y passent ici, avec ce que leur voie promet.
+    try:
+        if (isinstance(result, dict) and result.get("ok") and result.get("final_mesh") and "juge" not in result
+                and Path(str(result["final_mesh"])).is_file() and os.environ.get("AURORA_JUGE_MESURE", "decide") != "0"):
+            import juge_livraison
+            _exig_av, _ctx_av = juge_livraison.exigences_d_une_autre_voie(
+                scene=bool(result.get("is_scene")), assemblage=result.get("kind") == "assemblage",
+                cote_m=lecture.get("cote_m"), usages=lecture.get("usages"))
+            _fichier_av = Path(str(result["final_mesh"]))
+            print("PROGRESS:juge:mesure de la livraison (%s)" % ", ".join(_exig_av), flush=True)
+            _juge_av = juge_livraison.juger_la_livraison(
+                _fichier_av, None, _exig_av, _ctx_av, reparer=False,
+                journal=_fichier_av.parent.parent / "journal" / "verdict_mesure.json")
+            _juge_av["mode"] = os.environ.get("AURORA_JUGE_MESURE", "decide")
+            _juge_av["decide"] = _juge_av["mode"] == "decide"
+            result["juge"] = _juge_av
+            result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": _juge_av["verdict"] != "refuse", **{
+                k: _juge_av.get(k) for k in ("verdict", "resume", "exigences", "etats", "avis", "controles_manques", "mode", "journal")}})
+            print("PROGRESS:juge:%s — %s" % (_juge_av["verdict"].upper(), str(_juge_av.get("resume"))[:300]), flush=True)
+            if _juge_av["decide"] and _juge_av["verdict"] == "refuse":
+                result["ok"] = False
+                result["error"] = "juge_mesure: %s" % str(_juge_av.get("resume"))[:400]
+                result["regenerable"] = bool(_juge_av.get("regenerable"))
+    except Exception as _exc_jav:  # noqa: BLE001 — une panne du juge est dite, elle ne passe pas pour un refus
+        result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False,
+                                                     "error": "panne du juge mesuré : %r" % (_exc_jav,)})
     demande = lecture.get("demande")
     if isinstance(result, dict) and lecture.get("source") == "llm" and demande and result.get("prompt") != demande:
         result["sujet_reference"] = result.get("prompt")
@@ -8437,7 +8465,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             _mettre_a_la_cote(_liv_dict, final_mesh_path, rigged_mesh, _estimee, audit, estimee=_usuelle)
     _juge = _juger_la_livraison_mesuree(
         _liv_dict, final_mesh_path, rigged_mesh, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
-        cote_m=_cote_m,
+        cote_m=_cote_m, usages=_lecture_fin.get("usages"),
         etre_vivant=bool(locals().get("_is_real_human") or locals().get("_corps_articule")),
         sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1),
         mouvement_demande=bool(motion_prompt or locals().get("_mouvement_reference")), kind=kind)
@@ -8525,7 +8553,7 @@ def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, aud
 
 def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, reference, *, run_id: str, output_dir: Path,
                                 audit: list, etre_vivant: bool, sujet_unique: bool, mouvement_demande: bool,
-                                kind: str | None, cote_m: dict | None = None) -> dict | None:
+                                kind: str | None, cote_m: dict | None = None, usages: list | None = None) -> dict | None:
     """Juge mesuré des fichiers livrés (`juge_livraison`). Rend son rapport, ou None s'il est coupé.
 
     AURORA_JUGE_MESURE : « decide » (défaut) — le verdict décide de la livraison ; « avis » — il est mesuré et
@@ -8560,7 +8588,7 @@ def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, referen
             sujet_unique=sujet_unique, forme_attendue="volume" if attente in ("volume", "inconnue") else attente,
             texture=bool(f_statique and _a_de_la_couleur(f_statique)), reference=detouree,
             fichier_anime=bool(f_anime), mouvement_demande=mouvement_demande,
-            squelette_attendu="humanoide" if kind == "humanoid" else None, cote_m=cote_m)
+            squelette_attendu="humanoide" if kind == "humanoid" else None, cote_m=cote_m, usages=usages)
         print("PROGRESS:juge:mesure de la livraison (%s)" % ", ".join(exigences), flush=True)
         rapport = juge_livraison.juger_la_livraison(
             f_statique, f_anime, exigences, contexte, journal=racine / "journal" / "verdict_mesure.json",

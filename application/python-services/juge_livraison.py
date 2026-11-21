@@ -32,10 +32,20 @@ SCHEMA = "aurora.juge-livraison.v1"
 DEPEND_DU_TIRAGE = frozenset({"solidite", "texture", "fidelite", "verite"})
 
 
+# Usage dit par la demande → exigence de livraison. L'affichage web n'ajoute rien à ce que tout fichier doit tenir.
+EXIGENCE_D_USAGE = {"impression": "imprimable", "jeu": "pret_jeu", "film": "pret_film"}
+
+
+def exigences_d_usage(usages: list | None) -> list[str]:
+    """Exigences des usages que la demande a dits (contrat de lecture : liste de {usage, justification})."""
+    noms = [u.get("usage") if isinstance(u, dict) else u for u in (usages or [])]
+    return [EXIGENCE_D_USAGE[n] for n in dict.fromkeys(noms) if n in EXIGENCE_D_USAGE]
+
+
 def exigences_de_la_demande(*, sujet_unique: bool, forme_attendue: str | None, texture: bool,
                             reference: str | Path | None, fichier_anime: bool, mouvement_demande: bool = False,
-                            squelette_attendu: str | None = None, cote_m: dict[str, float] | None = None
-                            ) -> tuple[list[str], dict[str, Any]]:
+                            squelette_attendu: str | None = None, cote_m: dict[str, float] | None = None,
+                            usages: list | None = None) -> tuple[list[str], dict[str, Any]]:
     """Exigences et contexte d'une demande, à partir de ses faits. Aucun sujet, aucun mot de la demande."""
     exigences = ["fichier_valide"]
     contexte: dict[str, Any] = {}
@@ -60,6 +70,24 @@ def exigences_de_la_demande(*, sujet_unique: bool, forme_attendue: str | None, t
     if cote_m:
         exigences.append("echelle_reelle")
         contexte["cote_m"] = dict(cote_m)
+    exigences += exigences_d_usage(usages)
+    return exigences, contexte
+
+
+def exigences_d_une_autre_voie(*, scene: bool, assemblage: bool, cote_m: dict[str, float] | None = None,
+                               usages: list | None = None) -> tuple[list[str], dict[str, Any]]:
+    """Exigences d'une livraison qui ne vient pas de la reconstruction d'un sujet : scène composée, assemblage
+    d'ingénierie. Ce que tout fichier doit tenir, plus ce que cette voie promet."""
+    exigences = ["fichier_valide"]
+    contexte: dict[str, Any] = {}
+    if scene:
+        exigences.append("scene_coherente")
+    if assemblage:
+        exigences.append("mecanisme_juste")
+    if cote_m:
+        exigences.append("echelle_reelle")
+        contexte["cote_m"] = dict(cote_m)
+    exigences += exigences_d_usage(usages)
     return exigences, contexte
 
 

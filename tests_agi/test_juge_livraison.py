@@ -119,3 +119,23 @@ def test_une_reference_sans_silhouette_rend_son_motif(tmp_path, monkeypatch):
     assert juge_livraison.reference_detouree(None, tmp_path / "z.png") == (None, "aucune image de référence")
     chemin, motif = juge_livraison.reference_detouree(tmp_path / "absente.png", tmp_path / "z.png")
     assert chemin is None and "introuvable" in motif
+
+
+def test_les_usages_dits_par_la_demande_deviennent_des_exigences():
+    assert juge_livraison.exigences_d_usage([{"usage": "impression", "justification": "a imprimer"},
+                                             {"usage": "web"}, {"usage": "jeu"}, {"usage": "impression"}]) == [
+        "imprimable", "pret_jeu"]
+    assert juge_livraison.exigences_d_usage(None) == []
+    exigences, _ = juge_livraison.exigences_de_la_demande(
+        sujet_unique=True, forme_attendue="volume", texture=False, reference=None, fichier_anime=False,
+        usages=[{"usage": "film"}])
+    assert exigences[-1] == "pret_film"
+
+
+def test_une_scene_ou_un_assemblage_passent_aussi_devant_le_juge():
+    exigences, contexte = juge_livraison.exigences_d_une_autre_voie(scene=True, assemblage=False)
+    assert exigences == ["fichier_valide", "scene_coherente"] and contexte == {}
+    exigences, contexte = juge_livraison.exigences_d_une_autre_voie(
+        scene=False, assemblage=True, cote_m={"largeur": 0.2}, usages=[{"usage": "impression"}])
+    assert exigences == ["fichier_valide", "mecanisme_juste", "echelle_reelle", "imprimable"]
+    assert contexte == {"cote_m": {"largeur": 0.2}}
