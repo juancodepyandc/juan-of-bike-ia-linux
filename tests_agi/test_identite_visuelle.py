@@ -331,8 +331,15 @@ class TestAgreement(unittest.TestCase):
             retenues_p = {r["source_url"] for r in p["retenues"]}
             self.assertTrue(retenues_p <= set(pilou))
             self.assertGreaterEqual(len(retenues_p), 3)
-            # the search only ever received the contract's own queries
-            self.assertEqual(sorted(set(monde.requetes)), sorted(n["requetes"] + p["requetes"]))
+            # the search only ever received the contract's own queries: the subjects' queries, and the
+            # same-nature witness queries (nature words only, never the name — 21/11/2026)
+            self.assertEqual(n["requetes_temoins"], ["hyena", "une hyène"])
+            self.assertEqual(p["requetes_temoins"], ["shark", "un requin"])
+            self.assertEqual(sorted(set(monde.requetes)), sorted(n["requetes"] + p["requetes"]
+                                                                 + n["requetes_temoins"] + p["requetes_temoins"]))
+            # this fake web returns its whole catalogue to every query: every witness is a candidate's own
+            # address, so all are set aside and the vote falls back on the former reference, as before
+            self.assertEqual((n["categorie"], n["epreuve_des_ancres"]), (False, "non_evaluee"))
             ecrit = json.loads((journal / "identite.json").read_text(encoding="utf-8"))
             self.assertEqual(ecrit["schema"], "aurora.identite-visuelle.v1")
             for cle in ("requetes", "candidats", "telechargements", "decoupes", "votes", "ancres", "temps"):

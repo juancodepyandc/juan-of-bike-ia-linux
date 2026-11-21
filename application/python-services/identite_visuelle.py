@@ -33,16 +33,43 @@ Chaîne, pour chaque sujet `nomme=true` du contrat `aurora.lecture-demande.v2` :
      la plus probable seulement si elle est au moins deux fois plus probable que la suivante.
   6. Accord : graphe des k plus proches voisins MUTUELS des empreintes DINOv2 parmi les découpes du
      sujet ; on garde la composante soutenue par le plus de domaines (≥ 3 découpes, ≥ 2 domaines),
-     strictement plus soutenue que la suivante, et dont la cohésion dépasse le fond de plus de deux
-     écarts-types de ce fond (sinon ce sont des voisins de hasard). Une découpe plus proche, en
-     moyenne, du groupe retenu d'un autre sujet est retirée.
+     strictement plus soutenue que la suivante.
+  6 bis. Groupe ou hasard, contre de VRAIS étrangers : une recherche TÉMOIN faite des seuls mots de
+     nature du contrat (`nature_en`, `nature`), sans le nom, rend au plus `TEMOINS_PAR_SUJET` images
+     quelconques de la même nature, téléchargées, détourées et embarquées par les mêmes fonctions. La
+     silhouette de la tête face à la médiane tête × témoins doit atteindre SILHOUETTE_MIN. Sinon la
+     tête est « indistincte des témoins » : soit le nom est une catégorie, soit la nature désigne déjà
+     le sujet (les témoins SONT lui). La statistique ne sépare pas ces deux cas : le groupe est gardé,
+     l'ancienne référence est calculée comme repli, et l'épreuve des ancres (7 bis) tranche. Sans assez
+     de témoins (panne, vide), repli sur l'ancienne référence (fond de la même recherche, autres
+     identités), dit au journal.
+     Une découpe plus proche, en moyenne, du groupe retenu d'un autre sujet est retirée.
   7. Ancres : le membre le plus NET du groupe (médoïde corrigé : central dans le groupe et le moins
      semblable à ce qui n'est pas le sujet — une découpe où le sujet touche un autre personnage perd),
      plus le plus net d'un AUTRE domaine (corps entier préféré, pas exigé), écrites en PNG RGBA sous
      `cache_dir/<sujet>/`. Le `score` des retenues est cette netteté.
+  7 bis. Épreuve des ancres : `meme_individu(ancre_1, ancre_2, nature_en)` injecté (vision locale par
+     défaut, `meme_individu_par_defaut`). Table de décision :
+       - tête distincte des témoins (ou repli sans témoins) : « individus différents » → catégorie ;
+         « même individu » ou « non évaluée » (juge absent, None, panne) → établi ;
+       - tête indistincte des témoins : « individus différents » → catégorie ; « même individu » →
+         établi (la nature désigne déjà cette identité, les témoins n'étaient pas des étrangers) ;
+         « non évaluée » → l'ancienne référence décide comme avant les témoins (tenue → établi, non
+         tenue → non établi, jamais catégorie).
+     `categorie=true` n'est JAMAIS posé par la statistique seule : il exige un « individus différents ».
   8. Attributs : seulement par la vision injectée `decrire(ancres, nature_en)` ; sans elle,
      `source: "non_evalue"` — jamais d'attribut inventé.
   Sans accord : `etabli=false` et la raison précise ; l'appelant pose la question à l'utilisateur.
+  Catégorie (`etabli=false`, `categorie=true`) : deux sources indépendantes montrent des individus
+  différents (banc du 21/11/2026 : « exploratrice polaire » = quinze personnes différentes en parka) ;
+  l'appelant traite le sujet comme générique.
+
+LOI DU HASARD (21/11/2026). Une identité existe si des sources indépendantes montrent le MÊME individu,
+et si les images trouvées avec le NOM s'accordent davantage entre elles que des images quelconques de
+la même NATURE. L'ancien « fond » était le reste de la même recherche : d'autres images du même nom.
+Quand toute la recherche concordait (Astérix : huit dessins isolés et des vues de groupe du village),
+le test concluait au hasard (silhouette 0,07) ; quand des inconnus en tenue semblable se ressemblaient
+plus qu'au décor, il concluait à une identité.
 
 Pourquoi des règles relatives seulement : DINOv2 sépare mieux deux personnages d'une même série que
 CLIP, mais ses similarités absolues se chevauchent (mesuré le 15/11 : Sharko réel contre Sharko réel
@@ -51,7 +78,8 @@ CLIP, mais ses similarités absolues se chevauchent (mesuré le 15/11 : Sharko r
 l'échelle.
 
 Tout appel de modèle ou de réseau est injectable (`chercher`, `telecharger`, `decouper`, `embarquer`,
-`scorer_texte`, `decrire`) : les tests tournent sur des images synthétiques, sans poids ni réseau.
+`scorer_texte`, `decrire`, `meme_individu`) : les tests tournent sur des images synthétiques, sans
+poids ni réseau. Les témoins passent par les mêmes `chercher`, `telecharger`, `decouper`, `embarquer`.
 
 CLI : `--contrat <json> --cache <dossier> [--journal <dossier>]` imprime UNE ligne JSON (le dossier
 `aurora.identite-visuelle.v1`) ; les traces vont sur stderr. Avec `--journal`, `identite.json` (le
@@ -102,6 +130,48 @@ MIN_DOMAINES_GROUPE = 2
 # hasard 0,08. Une première règle « fond + 2 écarts-types » refusait Zig et Sharko : leur fond n'était
 # pas du bruit mais eux-mêmes, et sa dispersion écrasait l'écart.
 SILHOUETTE_MIN = 0.25
+# Témoins de même nature (banc du 21/11/2026). Le « fond » d'une recherche par NOM est fait d'autres
+# images du même nom : quand toute la recherche montre le sujet (huit dessins isolés d'Astérix plus des
+# vues de groupe du village), le fond EST le sujet et la silhouette tombe à 0,07 — refus à tort. À
+# l'inverse, quinze personnes différentes en parka se ressemblent plus entre elles qu'à cinq découpes de
+# décor : « exploratrice polaire » passait pour une identité. Le vrai hasard, ce sont des images
+# QUELCONQUES de la même nature, cherchées avec les seuls mots de nature du contrat, sans le nom.
+#
+# SILHOUETTE_MIN reste 0,25 face aux témoins, pour trois raisons. (1) C'est le cadre où l'indice de
+# Rousseeuw a son sens propre : b est la distance à une AUTRE population (des individus quelconques de
+# la nature), pas à un résidu de la même recherche ; « < 0,25 : aucune structure substantielle » est
+# exactement l'hypothèse nulle à rejeter. (2) Les témoins de même nature sont une référence PLUS dure
+# que l'ancien fond de logos et de décor (ils ressemblent davantage au sujet) : garder 0,25 n'assouplit
+# rien. (3) Ils sont une référence plus JUSTE que le fond fait du sujet lui-même : le seuil n'a pas à
+# être baissé pour accepter Astérix. Les tests de `test_identite_visuelle_temoins.py` le prouvent dans
+# les deux sens : la même recherche concordante est refusée par l'ancien fond et établie par les
+# témoins ; des images du nom aussi dispersées que les témoins ne sont PAS établies d'office.
+#
+# Une tête indistincte des témoins n'est pas pour autant une catégorie : un personnage très célèbre de
+# nature étroite ramène ses propres images comme témoins (la recherche de sa seule nature le rend, lui).
+# « Catégorie » ou « la nature désigne déjà le sujet » : seule l'épreuve des ancres les sépare, et la
+# statistique seule ne pose jamais `categorie`.
+#
+# Au plus TEMOINS_PAR_SUJET témoins par sujet : la moitié de `max_par_sujet` (16), ce qui borne le coût
+# ajouté (téléchargement + détourage BiRefNet ≈ 7 s par image sur CPU, mis en cache par contenu) à la
+# moitié de celui des candidats, tout en donnant au moins 3 × 3 = 9 paires tête × témoins à la médiane.
+# En dessous de MIN_TEMOINS témoins retenus (le même nombre qu'un groupe), la médiane serait l'avis d'une
+# ou deux images : on retombe sur l'ancienne référence, et le journal dit pourquoi.
+TEMOINS_PAR_SUJET = 8
+MIN_TEMOINS = MIN_DECOUPES_GROUPE
+REFERENCE_TEMOINS = "témoins de même nature"
+# Épreuve des ancres : un groupe statistiquement réel peut être une CATÉGORIE (des personnes différentes
+# habillées pareil). Deux ancres de domaines différents doivent montrer le MÊME individu. La vision locale
+# vote VOTES_MEME_INDIVIDU fois (ordre des images alterné contre le biais de position), majorité stricte
+# de TOUS les votes prévus : une panne est une abstention, jamais un « oui ».
+VOTES_MEME_INDIVIDU = 3
+EPREUVE_MEME = "meme_individu"
+EPREUVE_DIFFERENTS = "individus_differents"
+EPREUVE_NON_EVALUEE = "non_evaluee"
+RAISON_CATEGORIE_TEMOINS = ("les images trouvées pour ce nom ne se distinguent pas d'images quelconques de "
+                            "même nature : il ne désigne pas une identité visuelle propre")
+RAISON_CATEGORIE_ANCRES = ("des sources indépendantes montrent des individus différents : ce nom désigne une "
+                           "catégorie, pas une identité")
 # BiRefNet travaille en 1024×1024 : au-delà, les pixels ne servent qu'à coûter de la mémoire.
 COTE_MAX_IMAGE = 1024
 # dHash 8×8 horizontal + 8×8 vertical = 128 bits, pris sur le contenu recadré (deux sujets posés sur des
@@ -133,6 +203,7 @@ Decouper = Callable[[Image.Image], Image.Image]
 Embarquer = Callable[[list], np.ndarray]
 ScorerTexte = Callable[[list, list], np.ndarray]
 Decrire = Callable[[list, str], dict]
+MemeIndividu = Callable[[str, str, str], Any]
 
 
 def _dire(message: str) -> None:
@@ -195,6 +266,31 @@ def construire_requetes(contrat: dict, index: int) -> list[str]:
     for requete in brutes:
         if _normaliser(requete) not in {_normaliser(r) for r in requetes}:
             requetes.append(requete)
+    return requetes
+
+
+def _contient_mots(texte: str, mots: str) -> bool:
+    """`mots` (normalisés) apparaissent dans `texte` comme suite de mots entiers."""
+    t, m = _normaliser(texte), _normaliser(mots)
+    return bool(m) and re.search(rf"(?<![a-z0-9]){re.escape(m)}(?![a-z0-9])", t) is not None
+
+
+def construire_requetes_temoins(contrat: dict, index: int) -> list[str]:
+    """Requêtes TÉMOINS d'un sujet : ses seuls mots de nature (`nature_en`, puis `nature`), SANS le nom.
+
+    Elles rendent des images quelconques de la même nature — le vrai hasard auquel comparer les images
+    trouvées avec le nom. Une requête qui contiendrait le nom (nature recopiée du nom par le lecteur de
+    demande) n'est pas un témoin : elle chercherait le sujet lui-même. Doublons retirés.
+    """
+    sujet = (contrat.get("sujets") or [])[index]
+    nom = _texte(sujet.get("nom"))
+    requetes: list[str] = []
+    for cle in ("nature_en", "nature"):
+        nature = _texte(sujet.get(cle))
+        if not nature or (nom and _contient_mots(nature, nom)):
+            continue
+        if _normaliser(nature) not in {_normaliser(r) for r in requetes}:
+            requetes.append(nature)
     return requetes
 
 
@@ -805,6 +901,116 @@ def decrire_par_defaut(ancres: list[str], nature_en: str, *, cache_dir: Path | N
     return resultat
 
 
+_QUESTION_MEME_INDIVIDU = (
+    "Image 1 and image 2 each show a {nature}. Question: do they show the SAME individual (the same specific "
+    "person, the same specific character, the same specific object), and not merely two different individuals "
+    "of the same kind, type or outfit? A different drawing style, pose, angle or lighting of one individual is "
+    "still the same individual. Two different people dressed alike are NOT the same individual.\n"
+    'Reply STRICTLY in JSON: {{"meme_individu": true | false | null, "justification": "..."}} '
+    "(null if you cannot tell)."
+)
+
+
+def _lire_vote_meme_individu(reponse: Any) -> bool | None:
+    """Le vote d'une réponse de vision : un booléen JSON (ou son écriture littérale), sinon None."""
+    valeur = reponse.get("meme_individu") if isinstance(reponse, dict) else None
+    if isinstance(valeur, (bool, np.bool_)):
+        return bool(valeur)
+    if isinstance(valeur, str) and valeur.strip().casefold() in ("true", "false"):
+        return valeur.strip().casefold() == "true"
+    return None
+
+
+def majorite_stricte(votes: Sequence[bool | None]) -> bool | None:
+    """Décision d'une épreuve : vrai (ou faux) seulement si PLUS DE LA MOITIÉ de tous les votes le disent.
+
+    Un vote None (panne, réponse illisible, « je ne sais pas ») compte comme une abstention : il ne
+    rejoint jamais un camp, et trop d'abstentions rendent None.
+    """
+    n = len(votes)
+    if not n:
+        return None
+    oui = sum(1 for v in votes if v is True)
+    non = sum(1 for v in votes if v is False)
+    if 2 * oui > n:
+        return True
+    if 2 * non > n:
+        return False
+    return None
+
+
+def meme_individu_par_defaut(chemin_a: str, chemin_b: str, nature_en: str, *, cache_dir: Path | None = None,
+                             votes: list | None = None) -> bool | None:
+    """Ces deux ancres montrent-elles le MÊME individu ? Vision locale (`vlm_judge.ask_vlm`), plusieurs votes.
+
+    Construit comme `decrire_par_defaut` (images posées sur blanc, cache JSON sous `_epreuves`), avec la
+    même prudence : toute panne rend None, jamais True. `VOTES_MEME_INDIVIDU` votes, ordre des images
+    alterné ; décision par `majorite_stricte`. Les votes bruts sont ajoutés à `votes` si la liste est
+    donnée (l'appelant les écrit au journal). Seule une décision (vrai ou faux) est mise en cache.
+    """
+    def noter(bruts: list) -> None:
+        if votes is not None:
+            votes.extend(bruts)
+
+    try:
+        chemins = [Path(chemin_a).resolve(), Path(chemin_b).resolve()]
+        if not all(p.is_file() for p in chemins):
+            noter([{"vote": None, "erreur": "ancre illisible : " + ", ".join(str(p) for p in chemins)}])
+            return None
+        racine = Path(cache_dir) if cache_dir is not None else (
+            chemins[0].parents[1] if len(chemins[0].parents) >= 2 else CACHE_PAR_DEFAUT)
+        dossier = racine / "_epreuves"
+        dossier.mkdir(parents=True, exist_ok=True)
+        question = _QUESTION_MEME_INDIVIDU.format(nature=nature_en or "subject")
+        h = hashlib.sha1()
+        h.update(f"{question}|{VOTES_MEME_INDIVIDU}".encode("utf-8"))
+        for p in chemins:
+            st = p.stat()
+            h.update(f"|{p}:{st.st_size}:{st.st_mtime_ns}".encode("utf-8"))
+        cle = h.hexdigest()[:20]
+        cache_json = dossier / f"{cle}.json"
+        if cache_json.is_file():
+            try:
+                lu = json.loads(cache_json.read_text(encoding="utf-8"))
+                if isinstance(lu, dict) and isinstance(lu.get("decision"), bool):
+                    noter([dict(v, cache=True) for v in lu.get("votes") or []])
+                    return lu["decision"]
+            except Exception:  # noqa: BLE001 — cache corrompu : on revote
+                pass
+        images: list[str] = []
+        for rang, p in enumerate(chemins):
+            with Image.open(p) as im:
+                cible = dossier / f"{cle}_{rang}_blanc.png"
+                if not cible.is_file():
+                    sur_blanc(im).save(cible, format="PNG")
+            images.append(str(cible))
+        vlm_judge = _importer_voisin("vlm_judge")
+    except Exception as exc:  # noqa: BLE001 — préparation impossible : non évalué
+        noter([{"vote": None, "erreur": f"{type(exc).__name__}: {exc}"[:300]}])
+        return None
+    bruts: list[dict] = []
+    for k in range(VOTES_MEME_INDIVIDU):
+        ordre = "AB" if k % 2 == 0 else "BA"
+        paire = images if ordre == "AB" else images[::-1]
+        try:
+            reponse = vlm_judge.ask_vlm(list(paire), question, timeout=90)
+            bruts.append({"ordre": ordre, "vote": _lire_vote_meme_individu(reponse),
+                          "reponse": _json_propre(reponse) if isinstance(reponse, dict) else str(reponse)[:300]})
+        except Exception as exc:  # noqa: BLE001 — un vote en panne est une abstention
+            bruts.append({"ordre": ordre, "vote": None, "erreur": f"{type(exc).__name__}: {exc}"[:300]})
+    decision = majorite_stricte([v["vote"] for v in bruts])
+    noter(bruts)
+    if decision is not None:
+        try:
+            provisoire = cache_json.with_suffix(".tmp.json")
+            provisoire.write_text(json.dumps({"decision": decision, "votes": bruts}, ensure_ascii=False, indent=1),
+                                  encoding="utf-8")
+            os.replace(provisoire, cache_json)
+        except OSError:
+            pass
+    return decision
+
+
 # ---------------------------------------------------------------------------
 #  Structures de travail
 # ---------------------------------------------------------------------------
@@ -1361,43 +1567,104 @@ def choisir_tete(membres_sujet: list[int], noeuds: list[Noeud], similarites: np.
 
 
 def valider_tete(vote: dict, similarites: np.ndarray, groupes_de_tete: Sequence[Sequence[int]],
-                 propres: Sequence[int] = ()) -> dict:
-    """Second temps du vote : groupe ou hasard ? Silhouette de la tête face aux paires non jumelles.
+                 propres: Sequence[int] = (), similarites_temoins: np.ndarray | None = None,
+                 motif_repli: str | None = None) -> dict:
+    """Second temps du vote : groupe ou hasard ? Silhouette de la tête face à une référence d'étrangers.
+
+    Référence, dans l'ordre :
+    1. « témoins de même nature » — `similarites_temoins` (forme (découpes du run, témoins)) : des images
+       quelconques de la nature du sujet, cherchées SANS le nom. Médiane des similarités tête × témoins
+       (robuste : quelques témoins qui seraient le sujet lui-même ne déplacent pas la médiane).
+       Si la tête ne s'en distingue pas (silhouette < SILHOUETTE_MIN), le constat a DEUX explications que
+       la statistique ne sépare pas : (a) le nom est une catégorie (des individus différents) ; (b) la
+       nature désigne déjà ce sujet (les témoins SONT le sujet : un personnage très célèbre de nature
+       étroite). Seule l'épreuve des ancres (« même individu ? ») les sépare. Le vote ne pose donc PAS
+       `categorie` : il note `indistinct_des_temoins` (le constat chiffré), calcule l'ancienne référence
+       comme repli (`repli_ancienne_reference` : référence, silhouette, tenue ou non) et rend le groupe,
+       pour que les ancres soient choisies et que `etablir` fasse trancher l'épreuve.
+    2. Repli, sans au moins MIN_TEMOINS témoins (recherche en panne, vide, témoins écartés) : l'ancienne
+       référence de `reference_non_jumelles` (« fond » de la même recherche, ou « autres identités »),
+       et `motif_repli` dit pourquoi. Un refus sur cette référence n'est PAS une catégorie : rien n'a été
+       mesuré contre des étrangers, l'identité est seulement introuvable.
+    `categorie` n'est jamais posé ici : il exige un « individus différents » du juge.
 
     `groupes_de_tete` : les têtes de TOUS les sujets du run (leurs paires internes ne sont pas une
     référence d'étrangers). Sans aucune paire non jumelle, « se ressembler entre soi » ne se distingue
     plus de « n'avoir que soi » : l'accord n'est pas démontrable.
     """
+    vote.setdefault("categorie", False)
     tete = vote.get("tete")
     if not tete:
         return vote
-    nature, reference, paires = reference_non_jumelles(similarites, groupes_de_tete, tete, propres)
     cohesion = float(vote.get("cohesion") or 0.0)
+    nombre_temoins = 0 if similarites_temoins is None else int(np.shape(similarites_temoins)[1])
+    if nombre_temoins >= MIN_TEMOINS:
+        valeurs = np.asarray(similarites_temoins, dtype=np.float64)[list(tete), :].ravel()
+        nature, reference, paires = REFERENCE_TEMOINS, float(np.median(valeurs)), int(valeurs.size)
+        vote["reference_motif"] = (f"{nombre_temoins} témoins de même nature, cherchés sans le nom : ils "
+                                   f"remplacent le fond de la même recherche")
+    else:
+        nature, reference, paires = reference_non_jumelles(similarites, groupes_de_tete, tete, propres)
+        vote["reference_motif"] = "repli sur l'ancienne référence : " + (
+            motif_repli or f"{nombre_temoins} témoin(s) retenu(s), il en faut au moins {MIN_TEMOINS}")
     if reference is None:
         vote["raison"] = (f"aucun élément de comparaison : les {len(tete)} découpes forment un seul groupe et "
                           f"aucune autre découpe n'existe dans le run — l'accord n'est pas démontrable")
         return vote
-    # Contre le fond : une vraie structure (silhouette ≥ SILHOUETTE_MIN). Contre d'autres identités seules :
-    # au moins plus proche de soi que d'elles — leur séparation fine est le rôle de l'exclusion croisée.
-    minimum = SILHOUETTE_MIN if nature == "fond" else 0.0
+    # Contre les témoins ou le fond : une vraie structure (silhouette ≥ SILHOUETTE_MIN). Contre d'autres
+    # identités seules : au moins plus proche de soi que d'elles — leur séparation fine est le rôle de
+    # l'exclusion croisée.
+    minimum = SILHOUETTE_MIN if nature in ("fond", REFERENCE_TEMOINS) else 0.0
     valeur = silhouette(cohesion, reference)
     vote.update({"reference": nature, "reference_mediane": _arrondi(reference), "paires_reference": paires,
                  "silhouette": _arrondi(valeur), "silhouette_min": minimum})
     if valeur < minimum or valeur <= 0.0:
-        vote["raison"] = (f"groupe non séparé du hasard : silhouette {valeur:.2f} < {minimum:g} face au {nature} "
-                          f"(cohésion {cohesion:.3f}, médiane des paires non jumelles {reference:.3f}) ; "
-                          f"des voisins de hasard, pas une identité")
+        if nature == REFERENCE_TEMOINS:
+            vote["indistinct_des_temoins"] = (
+                f"{RAISON_CATEGORIE_TEMOINS} (silhouette {valeur:.2f} < {minimum:g} face aux {nombre_temoins} "
+                f"témoins ; cohésion {cohesion:.3f}, médiane tête × témoins {reference:.3f})")
+            vote["repli_ancienne_reference"] = _juger_ancienne_reference(
+                cohesion, similarites, groupes_de_tete, tete, propres)
+            vote["groupe"] = list(tete)  # l'épreuve des ancres tranchera (a) catégorie ou (b) nature = sujet
+            return vote
+        vote["raison"] = _raison_hasard(valeur, minimum, nature, cohesion, reference)
         return vote
     vote["groupe"] = list(tete)
     return vote
 
 
+def _raison_hasard(valeur: float, minimum: float, nature: str, cohesion: float, reference: float) -> str:
+    return (f"groupe non séparé du hasard : silhouette {valeur:.2f} < {minimum:g} face au {nature} "
+            f"(cohésion {cohesion:.3f}, médiane des paires non jumelles {reference:.3f}) ; "
+            f"des voisins de hasard, pas une identité")
+
+
+def _juger_ancienne_reference(cohesion: float, similarites: np.ndarray, groupes_de_tete: Sequence[Sequence[int]],
+                              tete: Sequence[int], propres: Sequence[int]) -> dict[str, Any]:
+    """Le verdict qu'aurait rendu l'ancienne référence (fond, autres identités) : repli quand la vision ne
+    peut pas départager une tête indistincte des témoins."""
+    nature, reference, paires = reference_non_jumelles(similarites, groupes_de_tete, tete, propres)
+    if reference is None:
+        return {"reference": None, "reference_mediane": None, "paires_reference": 0, "silhouette": None,
+                "silhouette_min": None, "tenue": False,
+                "raison": (f"aucun élément de comparaison : les {len(tete)} découpes forment un seul groupe et "
+                           f"aucune autre découpe n'existe dans le run — l'accord n'est pas démontrable")}
+    minimum = SILHOUETTE_MIN if nature == "fond" else 0.0
+    valeur = silhouette(cohesion, reference)
+    tenue = not (valeur < minimum or valeur <= 0.0)
+    return {"reference": nature, "reference_mediane": _arrondi(reference), "paires_reference": paires,
+            "silhouette": _arrondi(valeur), "silhouette_min": minimum, "tenue": tenue,
+            "raison": None if tenue else _raison_hasard(valeur, minimum, nature, cohesion, reference)}
+
+
 def voter(membres_sujet: list[int], noeuds: list[Noeud], similarites: np.ndarray,
-          autres_tetes: Sequence[Sequence[int]] = ()) -> dict:
-    """Vote d'accord complet d'un sujet : tête du graphe mutuel, puis silhouette face aux paires non jumelles."""
+          autres_tetes: Sequence[Sequence[int]] = (), similarites_temoins: np.ndarray | None = None) -> dict:
+    """Vote d'accord complet d'un sujet : tête du graphe mutuel, puis silhouette face aux témoins (ou au repli)."""
     vote = choisir_tete(membres_sujet, noeuds, similarites)
     if vote.get("tete"):
-        vote = valider_tete(vote, similarites, [vote["tete"], *autres_tetes])
+        vote = valider_tete(vote, similarites, [vote["tete"], *autres_tetes],
+                            similarites_temoins=similarites_temoins)
+    vote.setdefault("categorie", False)
     return vote
 
 
@@ -1477,6 +1744,188 @@ def _json_propre(valeur: Any) -> Any:
     return valeur
 
 
+def _journal_vide() -> dict[str, list]:
+    return {"requetes": [], "telechargements": [], "doublons_images": [], "decoupes_erreurs": [],
+            "doublons_decoupes": []}
+
+
+def _preparer_temoins(requetes_temoins: dict[int, list[str]], noms: dict[int, str], noeuds: list[Noeud],
+                      empreintes_candidats: np.ndarray, urls_candidats: set[str], *, chercher: Chercher,
+                      telecharger: Telecharger, decouper: Decouper, embarquer: Embarquer, cache_dir: Path,
+                      nombre: int, journal: dict) -> dict[int, dict[str, Any]]:
+    """Témoins de même nature : recherche SANS le nom, puis les mêmes fonctions que les candidats.
+
+    Rend, par sujet, {"similarites": (découpes du run × témoins retenus) ou None, "motif": pourquoi None}.
+    Un témoin n'est jamais candidat ni ancre. Écartés : l'adresse d'une image candidate (c'est le même
+    fichier), une découpe identique à une découpe candidate (mêmes empreintes de doublon : elle peut être
+    le sujet lui-même), une bannière ou un logo (pas une image de la nature). Toute panne est écrite dans
+    `journal["temoins"]` et `journal["pannes"]` ; elle ne fait que renvoyer au repli, jamais établir.
+    """
+    tj: dict[str, Any] = journal.setdefault("temoins", {})
+    tj.update({"nombre_max": nombre, "minimum": MIN_TEMOINS, **_journal_vide(), "par_sujet": {}})
+    sortie: dict[int, dict[str, Any]] = {}
+    par_sujet: dict[int, dict[str, Any]] = {}
+    for i, requetes in requetes_temoins.items():
+        par_sujet[i] = {"requetes": list(requetes), "retenus": [], "ecartes": [], "reference": "repli", "motif": None}
+        tj["par_sujet"][noms[i]] = par_sujet[i]
+        sortie[i] = {"similarites": None, "motif": None}
+
+    def conclure(i: int, motif: str) -> None:
+        if sortie[i]["similarites"] is None and not sortie[i]["motif"]:
+            sortie[i]["motif"] = motif
+            par_sujet[i]["motif"] = motif
+
+    def panne(phase: str, erreur: str) -> None:
+        journal["pannes"].append({"phase": f"témoins : {phase}", "erreur": erreur[:400]})
+
+    actifs = {i: r for i, r in requetes_temoins.items() if r}
+    for i in requetes_temoins:
+        if i not in actifs:
+            conclure(i, "aucun mot de nature sans le nom dans le contrat : aucune requête témoin possible")
+    if not actifs:
+        return sortie
+    sous = {k: tj[k] for k in _journal_vide()}
+    try:
+        candidats = _rechercher(actifs, chercher, 2 * nombre, sous)
+    except Exception as exc:  # noqa: BLE001 — défense : `_rechercher` note déjà les requêtes mortes
+        panne("recherche", f"{type(exc).__name__}: {exc}")
+        for i in actifs:
+            conclure(i, f"recherche témoin en panne : {type(exc).__name__}: {exc}"[:300])
+        return sortie
+    erreurs = {r["requete"]: r["erreur"] for r in sous["requetes"] if r.get("erreur")}
+    for i, liste in candidats.items():
+        gardes = []
+        for c in liste:
+            if c.url in urls_candidats:
+                par_sujet[i]["ecartes"].append({"url": c.url, "domaine": domaine(c.page or c.url),
+                                                "motif": "même adresse qu'une image candidate du nom"})
+            else:
+                gardes.append(c)
+        candidats[i] = gardes
+        if not gardes:
+            mortes = [erreurs[r] for r in actifs[i] if r in erreurs]
+            if mortes and len(mortes) == len(actifs[i]):
+                panne("recherche", " | ".join(mortes))
+                conclure(i, "recherche témoin en panne : " + " | ".join(mortes)[:280])
+            else:
+                conclure(i, "recherche témoin vide : aucune image de même nature hors des images du nom")
+    candidats = {i: c for i, c in candidats.items() if c}
+    if not candidats:
+        return sortie
+    try:
+        copies = _telecharger(candidats, telecharger, cache_dir / "_images", nombre, sous)
+    except Exception as exc:  # noqa: BLE001
+        panne("téléchargement", f"{type(exc).__name__}: {exc}")
+        copies = []
+    if not copies:
+        for i in candidats:
+            conclure(i, "aucun témoin téléchargé")
+        return sortie
+    try:
+        sources_t = _fusionner_images(copies, sous)
+        noeuds_t = _decouper_images(sources_t, decouper, sous)
+    except Exception as exc:  # noqa: BLE001 — détourage absent : dit, renvoie au repli
+        panne("détourage", f"{type(exc).__name__}: {exc}")
+        for i in candidats:
+            conclure(i, f"détourage des témoins impossible : {type(exc).__name__}: {exc}"[:300])
+        return sortie
+    par_id = {s.id: s for s in sources_t}
+    signatures_c = [signature_visuelle(n.rgba, recadrer=False) for n in noeuds]
+    retenus_globaux: list[int] = []
+    retenus_par_sujet: dict[int, list[int]] = {i: [] for i in candidats}
+    for t, noeud in enumerate(noeuds_t):
+        trouveurs = {i for image_id in noeud.images for copie in par_id[image_id].copies for i in copie.sujets}
+        chemin = cache_dir / "_decoupes" / f"{noeud.id}.png"
+        try:
+            if not chemin.is_file():
+                _ecrire_png(noeud.rgba, chemin)
+        except OSError:
+            chemin = None
+        trace = {"id": noeud.id, "chemin": str(chemin) if chemin else None, "domaine": noeud.domaine,
+                 "source_url": noeud.source_url}
+        motif = None
+        if noeud.banniere_ou_logo:
+            motif = "bannière ou logo : pas une image de la nature"
+        else:
+            signature = signature_visuelle(noeud.rgba, recadrer=False)
+            jumeau = next((noeuds[c].id for c, s in enumerate(signatures_c) if sont_doublons(signature, s)), None)
+            if jumeau is not None:
+                motif = f"identique à la découpe candidate {jumeau} : peut être le sujet lui-même"
+        for i in trouveurs & set(candidats):
+            if motif:
+                par_sujet[i]["ecartes"].append(dict(trace, motif=motif))
+            else:
+                par_sujet[i]["retenus"].append(trace)
+                retenus_par_sujet[i].append(len(retenus_globaux))
+        if not motif and trouveurs & set(candidats):
+            retenus_globaux.append(t)
+    for i, liste in retenus_par_sujet.items():
+        if len(liste) < MIN_TEMOINS:
+            conclure(i, f"{len(liste)} témoin(s) retenu(s), il en faut au moins {MIN_TEMOINS}")
+    utiles = [i for i, liste in retenus_par_sujet.items() if len(liste) >= MIN_TEMOINS]
+    if not utiles:
+        return sortie
+    try:
+        empreintes_t = np.asarray(embarquer([carre_blanc(noeuds_t[t].rgba) for t in retenus_globaux]),
+                                  dtype=np.float64)
+        if empreintes_t.ndim != 2 or empreintes_t.shape != (len(retenus_globaux), empreintes_candidats.shape[1]):
+            raise RuntimeError(f"empreintes des témoins de forme {empreintes_t.shape}, "
+                               f"{(len(retenus_globaux), empreintes_candidats.shape[1])} attendue")
+        empreintes_t /= np.maximum(np.linalg.norm(empreintes_t, axis=1, keepdims=True), 1e-12)
+    except Exception as exc:  # noqa: BLE001 — DINOv2 muet sur les témoins : repli, dit
+        panne("empreintes", f"{type(exc).__name__}: {exc}")
+        for i in utiles:
+            conclure(i, f"empreintes des témoins impossibles : {type(exc).__name__}: {exc}"[:300])
+        return sortie
+    croisees = empreintes_candidats @ empreintes_t.T
+    for i in utiles:
+        sortie[i] = {"similarites": croisees[:, retenus_par_sujet[i]], "motif": None}
+        par_sujet[i]["reference"] = "utilisee"
+    return sortie
+
+
+def _epreuve_des_ancres(meme_individu: MemeIndividu | None, ancres: Sequence[str], domaines: Sequence[str],
+                        nature: str) -> dict[str, Any]:
+    """Les deux ancres (domaines différents) montrent-elles le même individu ? Rend le compte rendu.
+
+    `resultat` : EPREUVE_MEME, EPREUVE_DIFFERENTS ou EPREUVE_NON_EVALUEE (juge absent, réponse None,
+    panne, ou ancres d'un même domaine). Seul un `False` explicite fait d'un nom une catégorie.
+    """
+    rapport: dict[str, Any] = {"ancres": list(ancres), "domaines": list(domaines), "nature": nature,
+                               "decision": None, "votes": [], "resultat": EPREUVE_NON_EVALUEE, "motif": None}
+    if meme_individu is None:
+        rapport["motif"] = "aucun juge « même individu » fourni"
+        return rapport
+    if len(ancres) < 2 or len(set(domaines)) < 2:
+        rapport["motif"] = "il faut deux ancres de domaines différents"
+        return rapport
+    votes: list = []
+    try:
+        import inspect
+
+        try:
+            parametres = inspect.signature(meme_individu).parameters
+            accepte = "votes" in parametres or any(p.kind is inspect.Parameter.VAR_KEYWORD
+                                                    for p in parametres.values())
+        except (TypeError, ValueError):
+            accepte = False
+        reponse = meme_individu(ancres[0], ancres[1], nature, **({"votes": votes} if accepte else {}))
+    except Exception as exc:  # noqa: BLE001 — vision en panne : non évaluée, jamais « même individu »
+        rapport["motif"] = f"panne du juge : {type(exc).__name__}: {exc}"[:300]
+        rapport["votes"] = votes
+        return rapport
+    if isinstance(reponse, dict):  # forme étendue {"decision": ..., "votes": [...]}
+        votes.extend(reponse.get("votes") or [])
+        reponse = reponse.get("decision")
+    rapport["votes"] = _json_propre(votes)
+    if isinstance(reponse, (bool, np.bool_)):
+        rapport["decision"] = bool(reponse)
+        rapport["resultat"] = EPREUVE_MEME if reponse else EPREUVE_DIFFERENTS
+    else:
+        rapport["motif"] = "le juge n'a pas tranché (None)"
+    return rapport
+
+
 # ---------------------------------------------------------------------------
 #  Point d'entrée
 # ---------------------------------------------------------------------------
@@ -1485,12 +1934,20 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             chercher: Chercher | None = None, telecharger: Telecharger | None = None,
             decouper: Decouper | None = None, embarquer: Embarquer | None = None,
             scorer_texte: ScorerTexte | None = None, decrire: Decrire | None = None,
-            max_par_sujet: int = 16) -> dict:
+            meme_individu: MemeIndividu | None = None, max_par_sujet: int = 16,
+            max_temoins: int = TEMOINS_PAR_SUJET) -> dict:
     """Établit le dossier d'identité (`aurora.identite-visuelle.v1`) des sujets nommés du contrat.
 
     Ne lève pas pour une panne de réseau ou de modèle : chaque sujet touché reçoit `etabli=false` et la
     raison exacte (modèle local absent nommé, aucun résultat, aucun accord...), pour que l'appelant
     pose la question au lieu d'inventer. Les fonctions injectées remplacent réseau et modèles.
+
+    `categorie=true` (avec `etabli=false`) dit autre chose : deux sources indépendantes montrent deux
+    individus différents (`meme_individu` a rendu False) — le nom ne désigne PAS une identité visuelle.
+    Une tête qui ne se distingue pas des témoins de même nature ne suffit jamais : sans un « individus
+    différents » du juge, l'ancienne référence décide (voir la table de décision de l'en-tête).
+    L'appelant traite une catégorie comme un sujet générique au lieu de questionner l'utilisateur.
+    `meme_individu(chemin_a, chemin_b, nature_en) -> bool | None` : voir `meme_individu_par_defaut`.
     """
     debut = time.monotonic()
     cache_dir = Path(cache_dir).expanduser().resolve()
@@ -1499,24 +1956,28 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
     demande = _texte(contrat.get("demande"))
     sujets_contrat = contrat.get("sujets") if isinstance(contrat.get("sujets"), list) else []
     max_par_sujet = max(1, int(max_par_sujet))
+    max_temoins = max(0, int(max_temoins))
     temps: dict[str, float] = {}
     journal: dict[str, Any] = {
         "schema_contrat": contrat.get("schema"), "parametres": {
             "max_par_sujet": max_par_sujet, "part_min_composante": PART_MIN_COMPOSANTE,
             "rapport_clip_min": RAPPORT_CLIP_MIN, "min_decoupes_groupe": MIN_DECOUPES_GROUPE,
             "min_domaines_groupe": MIN_DOMAINES_GROUPE, "part_bits_doublon": PART_BITS_DOUBLON,
-            "silhouette_min": SILHOUETTE_MIN,
+            "silhouette_min": SILHOUETTE_MIN, "temoins_par_sujet": max_temoins, "min_temoins": MIN_TEMOINS,
+            "votes_meme_individu": VOTES_MEME_INDIVIDU,
             "k": "max(1, min(n-2, round(sqrt(n))))"},
         "requetes": [], "telechargements": [], "doublons_images": [], "decoupes_erreurs": [],
         "doublons_decoupes": [], "decoupes": [], "votes": {}, "exclusions": [], "ancres": {},
-        "pannes": [], "temps": temps,
+        "epreuve_des_ancres": {}, "pannes": [], "temps": temps,
     }
     if contrat.get("schema") not in (None, SCHEMA_CONTRAT):
         journal["avertissement"] = f"contrat de schéma {contrat.get('schema')!r}, {SCHEMA_CONTRAT!r} attendu"
     nommes = sujets_nommes(contrat)
     requetes = {i: construire_requetes(contrat, i) for i in nommes}
+    requetes_temoins = {i: construire_requetes_temoins(contrat, i) for i in nommes}
     etats: dict[int, dict[str, Any]] = {i: {"etabli": False, "raison": None, "ancres": [], "retenues": [],
-                                           "domaines": [], "attributs": _attributs_non_evalues()} for i in nommes}
+                                           "domaines": [], "attributs": _attributs_non_evalues(),
+                                           "categorie": False, "epreuve": EPREUVE_NON_EVALUEE} for i in nommes}
 
     def echec_global(phase: str, exc: BaseException | str) -> None:
         message = exc if isinstance(exc, str) else f"{type(exc).__name__}: {exc}"
@@ -1528,6 +1989,8 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
     noeuds: list[Noeud] = []
     sources: list[ImageSource] = []
     similarites = np.zeros((0, 0))
+    empreintes_candidats = np.zeros((0, 0))
+    decoupeur: Any = None
     if nommes:
         _dire(f"{len(nommes)} sujet(s) nommé(s) ; requêtes : " + " | ".join(r for i in nommes for r in requetes[i]))
         t = time.monotonic()
@@ -1591,6 +2054,7 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
                         raise RuntimeError(f"empreintes de forme {empreintes.shape}, {len(noeuds)} lignes attendues")
                     empreintes /= np.maximum(np.linalg.norm(empreintes, axis=1, keepdims=True), 1e-12)
                     similarites = empreintes @ empreintes.T
+                    empreintes_candidats = empreintes
                 except Exception as exc:  # noqa: BLE001 — DINOv2 absent : aucun vote possible, dit
                     echec_global("empreintes DINOv2", exc)
                 temps["empreintes_s"] = round(time.monotonic() - t, 2)
@@ -1629,13 +2093,53 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             attribues = {j: [m for m, n in enumerate(noeuds) if n.sujet == j] for j in votes}
             tetes = [v["tete"] if v.get("tete") else attribues[j] for j, v in votes.items()]
             tetes = [t for t in tetes if t]
+            # Témoins de même nature, cherchés seulement pour les sujets qui ont une tête à juger : un sujet
+            # sans groupe est refusé de toute façon, ses témoins ne coûteraient que du temps.
+            avec_tete = [i for i in nommes if votes[i].get("tete")]
+            temoins: dict[int, dict[str, Any]] = {}
+            if avec_tete and max_temoins > 0:
+                t_temoins = time.monotonic()
+                urls_candidats = {c.url for liste in candidats.values() for c in liste}
+                # le détoureur des candidats, rouvert au besoin (sa session a été rendue après eux)
+                decoupeur_t = decoupeur if decoupeur is not None else (
+                    decouper or DecoupeurBiRefNet(cache_dir / "_detourages"))
+                try:
+                    temoins = _preparer_temoins(
+                        {i: requetes_temoins[i] for i in avec_tete},
+                        {i: _texte(sujets_contrat[i].get("nom")) for i in avec_tete}, noeuds,
+                        empreintes_candidats, urls_candidats, chercher=chercher or chercher_par_defaut,
+                        telecharger=telecharger or telecharger_par_defaut,
+                        decouper=decoupeur_t, embarquer=embarquer or embarquer_par_defaut, cache_dir=cache_dir,
+                        nombre=max_temoins, journal=journal)
+                except Exception as exc:  # noqa: BLE001 — défense : les témoins ne cassent jamais le vote
+                    journal["pannes"].append({"phase": "témoins", "erreur": f"{type(exc).__name__}: {exc}"[:400]})
+                    temoins = {i: {"similarites": None, "motif": f"témoins impossibles : {type(exc).__name__}: "
+                                                                f"{exc}"[:300]} for i in avec_tete}
+                finally:
+                    if hasattr(decoupeur_t, "fermer"):
+                        decoupeur_t.fermer()
+                if isinstance(decoupeur_t, DecoupeurBiRefNet):
+                    journal.setdefault("temoins", {})["detourage"] = {
+                        "calcules_total": decoupeur_t.appels, "depuis_cache_total": decoupeur_t.depuis_cache}
+                temps["temoins_s"] = round(time.monotonic() - t_temoins, 2)
+                _dire("témoins de même nature : " + ", ".join(
+                    f"{_texte(sujets_contrat[i].get('nom'))} "
+                    + (f"{temoins[i]['similarites'].shape[1]} retenus" if temoins.get(i, {}).get("similarites")
+                       is not None else f"repli ({temoins.get(i, {}).get('motif')})") for i in avec_tete)
+                     + f" en {temps['temoins_s']} s")
+            elif avec_tete:
+                temoins = {i: {"similarites": None, "motif": "recherche témoin désactivée (max_temoins = 0)"}
+                           for i in avec_tete}
             for i in nommes:
-                vote = valider_tete(votes[i], similarites, tetes, attribues.get(i, []))
+                info = temoins.get(i) or {}
+                vote = valider_tete(votes[i], similarites, tetes, attribues.get(i, []),
+                                    similarites_temoins=info.get("similarites"), motif_repli=info.get("motif"))
                 journal["votes"][_texte(sujets_contrat[i].get("nom"))] = vote
                 if vote["groupe"]:
                     groupes[i] = vote["groupe"]
                 else:
                     etats[i]["raison"] = vote["raison"]
+                    etats[i]["categorie"] = bool(vote.get("categorie"))
             groupes = _exclure_croisement(groupes, similarites, noeuds, contrat, journal)
             for i, groupe in groupes.items():
                 nom = _texte(sujets_contrat[i].get("nom"))
@@ -1684,6 +2188,44 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
                 except OSError as exc:
                     etats[i]["raison"] = f"écriture des ancres impossible : {exc}"
                     continue
+                # Épreuve des ancres : un groupe réel peut être une catégorie (des individus différents qui
+                # se ressemblent par le type). Deux sources indépendantes doivent montrer le MÊME individu.
+                nature_sujet = _texte(sujets_contrat[i].get("nature_en")) or _texte(sujets_contrat[i].get("nature"))
+                epreuve = _epreuve_des_ancres(meme_individu, ancres,
+                                              [noeuds[medoide].domaine, noeuds[second].domaine], nature_sujet)
+                journal["epreuve_des_ancres"][nom] = epreuve
+                etats[i]["epreuve"] = epreuve["resultat"]
+                if epreuve["motif"] and epreuve["motif"].startswith("panne"):
+                    journal["pannes"].append({"phase": "épreuve des ancres", "sujet": nom, "erreur": epreuve["motif"]})
+                vote_i = journal["votes"][nom]
+                indistinct = vote_i.get("indistinct_des_temoins")
+                if epreuve["resultat"] == EPREUVE_DIFFERENTS:
+                    raison = RAISON_CATEGORIE_ANCRES + (f" ; et {indistinct}" if indistinct else "")
+                    etats[i].update({"categorie": True, "raison": raison})
+                    vote_i["categorie"] = True
+                    if indistinct:
+                        vote_i["decision_temoins"] = ("catégorie : tête indistincte des témoins ET individus "
+                                                      "différents selon l'épreuve des ancres")
+                    continue
+                if indistinct and epreuve["resultat"] == EPREUVE_MEME:
+                    vote_i["decision_temoins"] = (
+                        "établi : la nature désigne déjà cette identité — les témoins n'étaient pas des "
+                        "étrangers mais le sujet lui-même (épreuve des ancres : même individu)")
+                elif indistinct:
+                    # la vision ne peut pas trancher (a) catégorie ou (b) nature = sujet : l'ancienne
+                    # référence décide, comme avant les témoins — jamais une catégorie sans le juge
+                    repli = vote_i.get("repli_ancienne_reference") or {}
+                    if not repli.get("tenue"):
+                        etats[i]["raison"] = (f"{repli.get('raison') or 'ancienne référence non tenue'} ; "
+                                              f"de plus, {indistinct} ; l'épreuve des ancres n'a pas tranché "
+                                              f"({epreuve.get('motif')})")
+                        vote_i["decision_temoins"] = ("non établi : tête indistincte des témoins, épreuve des "
+                                                      "ancres non évaluée, ancienne référence non tenue")
+                        continue
+                    vote_i["decision_temoins"] = (
+                        f"établi par repli : tête indistincte des témoins, épreuve des ancres non évaluée "
+                        f"({epreuve.get('motif')}) ; l'ancienne référence ({repli.get('reference')}, silhouette "
+                        f"{repli.get('silhouette')}) tient, comme avant les témoins")
                 compte: dict[str, int] = {}
                 for m in groupe:
                     compte[noeuds[m].domaine] = compte.get(noeuds[m].domaine, 0) + 1
@@ -1743,13 +2285,17 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             "attributs": etats[i]["attributs"],
             "requetes": requetes[i],
             "domaines": etats[i]["domaines"],
+            "categorie": bool(etats[i]["categorie"]),
+            "epreuve_des_ancres": etats[i]["epreuve"],
+            "requetes_temoins": requetes_temoins[i],
         } for i in nommes],
         "duree_s": round(time.monotonic() - debut, 2),
     }
     temps["total_s"] = dossier["duree_s"]
     for sujet in dossier["sujets"]:
         _dire(f"{sujet['nom']} : " + ("ÉTABLI, ancres " + ", ".join(sujet["ancres"]) if sujet["etabli"]
-                                      else "non établi — " + str(sujet["raison"])))
+                                      else ("CATÉGORIE — " if sujet["categorie"] else "non établi — ")
+                                      + str(sujet["raison"])))
     if journal_dir is not None:
         journal_dir = Path(journal_dir).expanduser().resolve()
         journal_dir.mkdir(parents=True, exist_ok=True)
@@ -1811,6 +2357,28 @@ def _tronquer_texte(dessin: ImageDraw.ImageDraw, texte: str, police, max_px: int
     return (texte[:lo] + "…") if lo < len(texte) else texte
 
 
+def _couper_lignes(dessin: ImageDraw.ImageDraw, texte: str, police, max_px: int, max_lignes: int = 4) -> list[str]:
+    """Le texte coupé en lignes de moins de `max_px` pixels (aux espaces), au plus `max_lignes`."""
+    lignes: list[str] = []
+    courante = ""
+    for mot in str(texte).split():
+        essai = f"{courante} {mot}".strip()
+        try:
+            tient = dessin.textlength(essai, font=police) <= max_px
+        except Exception:  # noqa: BLE001
+            tient = len(essai) * 7 <= max_px
+        if tient or not courante:
+            courante = essai
+        else:
+            lignes.append(courante)
+            courante = mot
+    if courante:
+        lignes.append(courante)
+    if len(lignes) > max_lignes:
+        lignes = lignes[:max_lignes - 1] + [_tronquer_texte(dessin, " ".join(lignes[max_lignes - 1:]), police, max_px)]
+    return [_tronquer_texte(dessin, ligne, police, max_px) for ligne in lignes]
+
+
 def _damier(taille: tuple[int, int], case: int = 10) -> Image.Image:
     fond = Image.new("RGB", taille, (236, 236, 236))
     dessin = ImageDraw.Draw(fond)
@@ -1845,11 +2413,32 @@ def ecrire_planche(dossier: dict, chemin: Path, journal: dict | None = None, vig
     découpes attribuées au sujet que le vote a écartées (cadre rouge ; orange pour le groupe de tête d'un
     sujet non établi), avec leur proximité moyenne au groupe de tête. Sur damier : l'alpha est visible."""
     police, police_titre = _police(12), _police(16)
-    couleurs = {"ancre": (0, 150, 60), "retenue": (170, 170, 170), "tete": (230, 140, 0), "ecartee": (200, 40, 40)}
-    blocs: list[tuple[str, list[list[tuple[str, str, str]]]]] = []
+    couleurs = {"ancre": (0, 150, 60), "retenue": (170, 170, 170), "tete": (230, 140, 0), "ecartee": (200, 40, 40),
+                "temoin": (40, 90, 200), "contredite": (150, 40, 170)}
+    largeur = 12 + par_ligne * (vignette + 8)
+    mesure = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    blocs: list[tuple[str, list[str], list[tuple[str, list[tuple[str, str, str]]]]]] = []
+    journal = journal or {}
     for sujet in dossier.get("sujets", []):
-        etat = "ÉTABLI" if sujet.get("etabli") else f"NON ÉTABLI — {sujet.get('raison')}"
-        titre = f"{sujet.get('nom')} ({sujet.get('nature_en')}) : {etat}"
+        nom = sujet.get("nom")
+        etat = ("ÉTABLI" if sujet.get("etabli") else "CATÉGORIE (sujet générique)" if sujet.get("categorie")
+                else "NON ÉTABLI")
+        epreuve = sujet.get("epreuve_des_ancres")
+        titre = f"{nom} ({sujet.get('nature_en')}) : {etat}" + (f" · épreuve des ancres : {epreuve}" if epreuve else "")
+        vote = (journal.get("votes") or {}).get(nom) or {}
+        details = [f"raison : {sujet.get('raison')}"] if sujet.get("raison") else []
+        if vote.get("reference"):
+            details.append(f"référence de la silhouette : {vote.get('reference')} (médiane "
+                           f"{vote.get('reference_mediane')}, silhouette {vote.get('silhouette')}) — "
+                           f"{vote.get('reference_motif') or ''}")
+        if vote.get("indistinct_des_temoins"):
+            repli = vote.get("repli_ancienne_reference") or {}
+            details.append(f"constat : {vote['indistinct_des_temoins']} — ancienne référence "
+                           f"{repli.get('reference')} (silhouette {repli.get('silhouette')}, "
+                           f"{'tenue' if repli.get('tenue') else 'non tenue'})")
+        if vote.get("decision_temoins"):
+            details.append(f"décision : {vote['decision_temoins']}")
+        lignes_texte = [ligne for d in details for ligne in _couper_lignes(mesure, d, police, largeur - 24)]
         retenues_par_id = {Path(r["chemin"]).stem[:10]: r for r in sujet.get("retenues", [])}
 
         def _tag_completude(info: dict | None, path_str: str) -> str:
@@ -1875,28 +2464,42 @@ def ecrire_planche(dossier: dict, chemin: Path, journal: dict | None = None, vig
         for r in sujet.get("retenues", []):
             gardees.append((r["chemin"], f"{r.get('domaine')} · {r.get('score')}{_tag_completude(r, r['chemin'])}",
                             "retenue"))
-        rangees = [gardees]
+        rangees: list[tuple[str, list[tuple[str, str, str]]]] = [("gardées (ancres, retenues)", gardees)]
+        rapport = (journal.get("epreuve_des_ancres") or {}).get(nom) or {}
+        if rapport.get("resultat") == EPREUVE_DIFFERENTS:
+            rangees.append(("ancres contredites : deux individus différents selon l'épreuve", [
+                (c, f"ancre {k} · {d}", "contredite")
+                for k, (c, d) in enumerate(zip(rapport.get("ancres") or [], rapport.get("domaines") or []), 1)]))
         if journal:
-            rangees.append(_vues_ecartees(sujet, journal))
-        blocs.append((titre, rangees))
+            rangees.append(("attribuées, écartées par le vote", _vues_ecartees(sujet, journal)))
+            temoins_s = ((journal.get("temoins") or {}).get("par_sujet") or {}).get(nom)
+            if temoins_s is not None:
+                vues_t = [(t["chemin"], f"témoin · {t.get('domaine')}", "temoin")
+                          for t in temoins_s.get("retenus") or [] if t.get("chemin")]
+                requetes_t = " | ".join(temoins_s.get("requetes") or []) or "aucune requête"
+                rangees.append((f"témoins de même nature (« {requetes_t} », sans le nom)"
+                                + ("" if temoins_s.get("reference") == "utilisee"
+                                   else f" — repli : {temoins_s.get('motif')}"), vues_t))
+        blocs.append((titre, lignes_texte, rangees))
     hauteur_ligne = vignette + 28
 
-    def lignes(vues: list) -> int:
-        return max(1, math.ceil(len(vues) / par_ligne))
+    def lignes(vues: list) -> int:  # une rangée vide ne garde que son en-tête « : aucune »
+        return math.ceil(len(vues) / par_ligne)
 
-    hauteur = 12 + sum(32 + sum(lignes(v) * hauteur_ligne + 20 for v in rangees) for _, rangees in blocs)
-    largeur = 12 + par_ligne * (vignette + 8)
+    hauteur = 12 + sum(32 + 16 * len(textes) + sum(lignes(v) * hauteur_ligne + 20 for _, v in rangees)
+                       for _, textes, rangees in blocs)
     planche = Image.new("RGB", (largeur, max(hauteur, 60)), (255, 255, 255))
     dessin = ImageDraw.Draw(planche)
     y = 12
-    for titre, rangees in blocs:
+    for titre, textes, rangees in blocs:
         dessin.text((12, y), _tronquer_texte(dessin, titre, police_titre, largeur - 24),
                     fill=(20, 20, 20), font=police_titre)
         y += 32
-        for numero, vues in enumerate(rangees):
-            entete = ("gardées (ancres, retenues)" if numero == 0 else "attribuées, écartées par le vote") + (
-                "" if vues else " : aucune"
-            )
+        for ligne in textes:
+            dessin.text((12, y), ligne, fill=(60, 60, 60), font=police)
+            y += 16
+        for entete, vues in rangees:
+            entete = entete + ("" if vues else " : aucune")
             dessin.text((12, y), _tronquer_texte(dessin, entete, police, largeur - 24), fill=(90, 90, 90), font=police)
             y += 20
             for position, (fichier, legende, genre) in enumerate(vues):
@@ -1933,6 +2536,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="dossier des images, détourages et ancres (hors de l'arborescence servie)")
     parser.add_argument("--journal", help="dossier où écrire identite.json et planche_identite.png")
     parser.add_argument("--max-par-sujet", type=int, default=16)
+    parser.add_argument("--max-temoins", type=int, default=TEMOINS_PAR_SUJET,
+                        help="témoins de même nature par sujet (0 : ancienne référence seule)")
+    parser.add_argument("--epreuve-des-ancres", action="store_true",
+                        help="soumettre les deux ancres à la vision locale (même individu ?)")
     args = parser.parse_args(argv)
     # Borne locale au processus CLI (lue par torch à son import) : le poste est partagé.
     os.environ.setdefault("OMP_NUM_THREADS", str(_fils_cpu()))
@@ -1946,8 +2553,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                          ensure_ascii=False), file=sortie, flush=True)
         return 2
     with contextlib.redirect_stdout(sys.stderr):  # une bibliothèque bavarde ne casse pas la ligne JSON
-        dossier = etablir(contrat, Path(args.cache), Path(args.journal) if args.journal else None,
-                          max_par_sujet=args.max_par_sujet)
+        options: dict[str, Any] = {"max_par_sujet": args.max_par_sujet, "max_temoins": args.max_temoins}
+        if args.epreuve_des_ancres:
+            options["meme_individu"] = meme_individu_par_defaut
+        dossier = etablir(contrat, Path(args.cache), Path(args.journal) if args.journal else None, **options)
     print(json.dumps(_json_propre(dossier), ensure_ascii=False), file=sortie, flush=True)
     return 0
 

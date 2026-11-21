@@ -3735,17 +3735,40 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
         or os.environ.get("AURORA_IDENTITE_DECRIRE") == "always"
     )
     _fn_decrire = getattr(identite_visuelle, "decrire_par_defaut", None) if _veut_decrire else None
-    dossier = (identite_visuelle.etablir(contrat, REPO_ROOT / ".aurora" / "identite", journal, decrire=_fn_decrire)
-               if _fn_decrire is not None
-               else identite_visuelle.etablir(contrat, REPO_ROOT / ".aurora" / "identite", journal))
+    # ÉPREUVE DES ANCRES (21/11/2026). Deux sources indépendantes doivent montrer le MÊME individu : sans elle,
+    # « une exploratrice polaire » (une description, pas un nom) était « établie » sur quinze personnes
+    # différentes en parka, puis toute référence était refusée contre ces ancres et la demande échouait.
+    _options_identite = {}
+    if _fn_decrire is not None:
+        _options_identite["decrire"] = _fn_decrire
+    _fn_meme = getattr(identite_visuelle, "meme_individu_par_defaut", None)
+    if _fn_meme is not None and os.environ.get("AURORA_IDENTITE_EPREUVE", "1") != "0":
+        _options_identite["meme_individu"] = _fn_meme
+    dossier = identite_visuelle.etablir(contrat, REPO_ROOT / ".aurora" / "identite", journal, **_options_identite)
     planche_path = journal / "planche_identite.png"
     if planche_path.is_file():
         print(f"PROGRESS:reference:planche_identite:{planche_path}", flush=True)
     nommes = [s for s in dossier.get("sujets") or [] if s.get("nom")]
-    manquants = [s for s in nommes if not s.get("etabli")]
+    # Un nom dont les images montrent des individus différents désigne une CATÉGORIE : le sujet est générique,
+    # il se génère d'après la demande, sans identité à tenir. Ce n'est pas une identité « introuvable ».
+    categories = [s for s in nommes if not s.get("etabli") and s.get("categorie")]
+    manquants = [s for s in nommes if not s.get("etabli") and not s.get("categorie")]
     audit.append({"stage": "identite_visuelle", "ok": not manquants,
                   "planche_identite": str(planche_path) if planche_path.is_file() else None,
-                  "sujets": [{k: s.get(k) for k in ("nom", "etabli", "raison", "domaines")} for s in nommes]})
+                  "sujets": [{k: s.get(k) for k in ("nom", "etabli", "categorie", "epreuve_des_ancres", "raison",
+                                                    "domaines")} for s in nommes]})
+    if categories and not manquants:
+        _noms_generiques = {str(s.get("nom")) for s in categories}
+        for _sc in contrat.get("sujets") or []:
+            if str(_sc.get("nom")) in _noms_generiques:
+                # Les étapes suivantes tiennent tout sujet qui porte un nom pour une identité à vérifier : le
+                # nom est retiré (gardé à part pour la trace), les mots de la demande restent dans `sujet`.
+                _sc["nom_generique"], _sc["nom"], _sc["nomme"] = _sc.get("nom"), None, False
+        print("PROGRESS:reference:identité — %s : une catégorie, pas une identité ; sujet générique, généré d'après "
+              "la demande" % ", ".join(sorted(_noms_generiques)), flush=True)
+        if len(categories) == len(nommes):
+            return {"ok": True, "generique": True, "identite": str(journal / "identite.json"),
+                    "planche_identite": str(planche_path) if planche_path.is_file() else None}
     if manquants:
         raisons = "; ".join(f"{s.get('nom')} : {s.get('raison')}" for s in manquants)
         print("PROGRESS:reference:identité non établie — " + raisons[:200], flush=True)
@@ -4672,14 +4695,16 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     "error": _ri.get("error") or "référence par identité impossible",
                     "identite_non_etablie": bool(_ri.get("identite_non_etablie")),
                     "identite": _ri.get("identite"), "audit_trail": audit}
-        images = [_ri["front_ref"]]
-        _dossier_identite = _ri.get("dossier")
-        _anat_sujets = dict(_ri.get("anatomie_par_sujet") or {})
-        if _anat_sujets:
-            _ANATOMIE_MULTIVUES_PAR_RUN[run_id] = _anat_sujets
-        os.environ["AURORA_SYNTHETIC_REFERENCES"] = "::".join(
-            [p for p in os.environ.get("AURORA_SYNTHETIC_REFERENCES", "").split("::") if p] + [_ri["front_ref"]])
-        allow_scene = False
+        if not _ri.get("generique"):
+            images = [_ri["front_ref"]]
+            _dossier_identite = _ri.get("dossier")
+            _anat_sujets = dict(_ri.get("anatomie_par_sujet") or {})
+            if _anat_sujets:
+                _ANATOMIE_MULTIVUES_PAR_RUN[run_id] = _anat_sujets
+            os.environ["AURORA_SYNTHETIC_REFERENCES"] = "::".join(
+                [p for p in os.environ.get("AURORA_SYNTHETIC_REFERENCES", "").split("::") if p] + [_ri["front_ref"]])
+            allow_scene = False
+        # Sujet générique (le « nom » était une catégorie) : aucune identité à tenir, la voie ordinaire continue.
 
     # SCENE MULTI-OBJETS. "un homme assis sur une chaise" doit produire un homme ET
     # une chaise: sans ce branchement, l'orchestrateur existait mais n'etait appele
