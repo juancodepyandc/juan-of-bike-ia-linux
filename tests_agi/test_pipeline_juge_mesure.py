@@ -177,3 +177,21 @@ def test_une_echelle_estimee_est_appliquee_et_dite_estimee(tmp_path):
     etape = next(e for e in audit if e["stage"] == "echelle_reelle")
     assert etape["ok"] is True and etape["estimee"] == {"axe": "hauteur", "min": 0.25, "max": 0.45}
     assert echelle_reelle.etendue(couleurs)[1] == pytest.approx(0.335, rel=1e-4)
+
+
+@pytest.mark.parametrize("choix,attendu", [
+    ("auto", ("trellis", "hunyuan3d")), (None, ("trellis", "hunyuan3d")), ("trellis", ("trellis", "hunyuan3d")),
+    ("hunyuan3d", ("hunyuan3d", "trellis")), ("hunyuanworld", ("hunyuan3d", "trellis")),
+])
+def test_le_moteur_de_forme_ne_depend_que_d_une_demande_explicite(choix, attendu):
+    assert pipeline.moteurs_de_forme(choix) == attendu
+
+
+def test_aucun_mot_de_la_demande_ne_choisit_le_moteur_de_forme():
+    """Banc du 21/11/2026 : « camion », « voiture », « machine », « car » (dans « carafe ») envoyaient vers un
+    moteur dont la sortie était une plaque en lambeaux."""
+    import inspect
+
+    source = inspect.getsource(pipeline._run_pipeline_core)
+    assert "_is_tech_or_planar" not in source and "_is_character_or_figurine" not in source
+    assert "moteurs_de_forme(_engine_choice)" in source

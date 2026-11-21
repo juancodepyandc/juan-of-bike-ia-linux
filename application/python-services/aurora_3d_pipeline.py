@@ -338,6 +338,14 @@ def resolve_photo_framing_and_identity(
     return framing_norm, is_real_human
 
 
+def moteurs_de_forme(choix: str | None) -> tuple[str, str]:
+    """Moteur de forme principal et moteur de repli. Le choix ne dépend que de ce que l'appelant demande
+    explicitement, jamais du sujet : (« trellis », « hunyuan3d ») par défaut, l'inverse sur demande."""
+    if choix in ("hunyuan3d", "hunyuanworld", "hunyuanworldmirror"):
+        return "hunyuan3d", "trellis"
+    return "trellis", "hunyuan3d"
+
+
 def _identite_du_contrat(lecture) -> dict:
     """Ce que la lecture de la demande sait déjà de l'identité, pour le contrat de fidélité : `{"identite": nom}`
     (ou None quand aucun sujet n'est nommé). Sans lecture valide : rien, le contrat cherche lui-même."""
@@ -6050,33 +6058,17 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                           "note": "mesh existant reutilise tel quel: aucune etape destructrice "
                                   "(fidelity/taubin/optimize/normal-bake sautes)"})
     else:
-        # === STAGE 2 — GENERATEUR 3D NEURAL MULTI-MOTEURS (Hunyuan3D-2 & TRELLIS.2) ===
-        # Selection intelligente selon la nature du sujet:
-        # - Hunyuan3D-2 : cartes meres, composants electroniques, hardware, surfaces dures, bas-reliefs, objets complexes, textures PBR
-        # - TRELLIS.2   : personnages organiques, creatures, modeles tournants
-        # Chaque moteur dispose d'un repli automatique sur l'autre en cas d'echec.
+        # === STAGE 2 — GENERATEUR 3D NEURAL (TRELLIS.2, repli Hunyuan3D-2) ===
+        # Le moteur ne se choisit plus sur des mots de la demande (21/11/2026). Une liste (« car », « voiture »,
+        # « machine », « camera »…, cherchés comme sous-chaînes, plus tout sujet classé véhicule, mécanique ou
+        # électronique) envoyait ces sujets vers Hunyuan3D-2. Mesuré sur le banc : « un camion de pompiers en
+        # low-poly » y est sorti en plaque à la texture en lambeaux (forme « plaque », 100 000 faces), là où la
+        # même référence passe par TRELLIS.2 pour tout autre sujet. Un seul moteur principal pour tout sujet ;
+        # l'autre sert de repli en cas d'échec, ou quand il est demandé explicitement (--engine hunyuan3d).
         _shape_ok = False
-        _prompt_low = (prompt or "").lower()
-        _is_character_or_figurine = any(k in _prompt_low for k in [
-            "figurine", "personnage", "character", "yo-kai", "yokai", "jibanyan",
-            "zig", "sharko", "mark evans", "inazuma", "kratos", "harry potter",
-        ]) or kind in ("character", "humanoid", "creature", "quadruped")
-        _is_tech_or_planar = (not _is_character_or_figurine) and (any(k in _prompt_low for k in [
-            "motherboard", "carte mere", "carte mère", "pcb", "gpu", "electronic", "circuit",
-            "hardware", "component", "chipset", "console", "keyboard", "device", "gadget", "phone",
-            "wristwatch", "montre", "camera", "avion", "car", "voiture", "moteur", "engine", "machine", "rog"
-        ]) or kind in ("mechanical", "electronics", "vehicle"))
-
+        _primary_engine, _secondary_engine = moteurs_de_forme(_engine_choice)
         if _engine_choice in ("hunyuanworld", "hunyuanworldmirror"):
             print("PROGRESS:engine:Moteur HunyuanWorldMirror (réplication stricte) demandé.", flush=True)
-            _primary_engine = "hunyuan3d"
-            _secondary_engine = "trellis"
-        elif _engine_choice == "hunyuan3d" or (_engine_choice == "auto" and _is_tech_or_planar):
-            _primary_engine = "hunyuan3d"
-            _secondary_engine = "trellis"
-        else:
-            _primary_engine = "trellis"
-            _secondary_engine = "hunyuan3d"
 
         # VOIE LOCALE PAR DEFAUT (decision du proprietaire, 20/11/2026): rien
         # ne quitte la machine et chaque essai mesure le moteur local seul.
