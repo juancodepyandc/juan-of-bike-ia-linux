@@ -7011,8 +7011,16 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     _trellis_ok = True
                     audit.append({"stage": "trellis2", "ok": True, "mesh_path": str(mesh_path),
                                   "faces": _tr.get("faces"), "verts": _tr.get("verts"),
-                                  "peak_vram_gb": _tr.get("peak_vram_gb"), "quality": _tr.get("quality")})
+                                  "peak_vram_gb": _tr.get("peak_vram_gb"), "quality": _tr.get("quality"),
+                                  # dépliage : rapport des axes de l'atlas mesuré, et ce qui a été corrigé
+                                  "atlas": _tr.get("atlas")})
                     print(f"PROGRESS:shape:geometrie native posee — {_tr.get('faces') or '?'} faces ({_tr.get('quality')})", flush=True)
+                    _atlas_tr = _tr.get("atlas") if isinstance(_tr.get("atlas"), dict) else None
+                    if _atlas_tr and _atlas_tr.get("rapport_des_axes"):
+                        print("PROGRESS:shape:atlas de texture — rapport des axes %.3f, étirement médian %.3f → %.3f%s"
+                              % (_atlas_tr["rapport_des_axes"], _atlas_tr.get("anisotropie_mediane") or 0.0,
+                                 _atlas_tr.get("anisotropie_mediane_livree") or 0.0,
+                                 " (corrigé)" if _atlas_tr.get("corrige") else ""), flush=True)
                     # BALAYAGE CAPILLAIRE : deja effectue en memoire par pbr_cartography
                     # (_prune_disconnected_micro_crumbs) avant l'injection des extensions
                     # KHR_materials_*. Desactive par defaut pour ne pas ecraser les extensions glTF.

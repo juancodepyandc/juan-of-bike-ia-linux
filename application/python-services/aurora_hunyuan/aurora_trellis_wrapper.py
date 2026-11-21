@@ -2066,6 +2066,18 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
         _remesh_sequence = [True, False] if _use_remesh else [False, True]
         _raw_mesh_faces = getattr(mesh, "faces", None)
         _src_faces_cnt = len(_raw_mesh_faces) if _raw_mesh_faces is not None else 0
+        # Garder le maillage DÉCODÉ (avant remaillage, dépliage et cuisson) quand on le demande : c'est l'entrée
+        # de l'export, sans laquelle un défaut de l'export (double paroi, trous) ne se rejoue pas hors ligne.
+        _garder_decode = os.environ.get("AURORA_TRELLIS2_GARDER_DECODE")
+        if _garder_decode and _raw_mesh_faces is not None:
+            try:
+                os.makedirs(_garder_decode, exist_ok=True)
+                np.savez_compressed(
+                    os.path.join(_garder_decode, Path(str(out_glb)).stem + "_decode.npz"),
+                    vertices=mesh.vertices.detach().float().cpu().numpy(),
+                    faces=mesh.faces.detach().cpu().numpy(), voxel_size=float(mesh.voxel_size))
+            except Exception as _decode_exc:  # noqa: BLE001 - une copie de travail manquée ne bloque pas l'export
+                log.warning("[trellis2] maillage decode non garde: %r", _decode_exc)
 
         def _call_to_glb_highres_dc(**_kw):
             """Débloque la résolution Dual Contouring au-delà du plafond hardcodé 512 de o_voxel
@@ -2109,6 +2121,23 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
             except Exception:
                 return o_voxel.postprocess.to_glb(**_kw)
 
+        # ATLAS ISOTROPE (21/11/2026). L'empaqueteur de l'export natif n'a pas de taille d'atlas imposée : un seul
+        # îlot très long (un barreau de 72 triangles, mesuré sur une lanterne) agrandit l'atlas dix-huit fois plus
+        # large que haut, et la texture carrée cuite ensuite écrase tous les autres îlots (anisotropie 18,7 contre
+        # 1,0 à 1,5). Le dépliage est encadré le temps de l'export : résolution et borne d'îlot données à
+        # l'empaqueteur, rapport des axes mesuré, reste corrigé (`atlas_isotrope`). AURORA_ATLAS_ISOTROPE=0 coupe.
+        import contextlib as _ctx_atlas
+        _atlas_journal: list = []
+        _atlas_pile = _ctx_atlas.ExitStack()
+        _atlas_iso = None
+        if os.environ.get("AURORA_ATLAS_ISOTROPE", "1") == "1":
+            try:
+                import atlas_isotrope as _atlas_mod
+                _atlas_iso = _atlas_pile.enter_context(_atlas_mod.depliage_isotrope(_atlas_journal))
+            except Exception as _atlas_exc:  # noqa: BLE001 - sans encadrement l'export natif reste ce qu'il était
+                _atlas_journal.append({"empaquetage_panne": "encadrement impossible : %r" % (_atlas_exc,)})
+                log.warning("[trellis2] atlas isotrope indisponible: %r", _atlas_exc)
+
         glb = None
         for _remesh_try in _remesh_sequence:
             if glb is not None:
@@ -2120,6 +2149,8 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                     import gc
                     gc.collect()
                     torch.cuda.empty_cache()
+                    if _atlas_iso is not None:
+                        _atlas_iso.taille_texture = int(_ts)
                     _a_arg = mesh.attrs
                     _c_arg = mesh.coords
                     if torch.cuda.is_available():
@@ -2188,6 +2219,18 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                 finally:
                     _a_arg = None
                     _c_arg = None
+        _atlas_pile.close()
+        _atlas_bilan = None
+        try:
+            import atlas_isotrope as _atlas_mod_b
+            _atlas_bilan = _atlas_mod_b.resume(_atlas_journal)
+            if _atlas_bilan:
+                log.info("[trellis2] atlas: rapport des axes %s, anisotropie mediane %s -> %s (corrige=%s, pannes=%s)",
+                         _atlas_bilan.get("rapport_des_axes"), _atlas_bilan.get("anisotropie_mediane"),
+                         _atlas_bilan.get("anisotropie_mediane_livree"), _atlas_bilan.get("corrige"),
+                         _atlas_bilan.get("pannes"))
+        except Exception as _atlas_exc_b:  # noqa: BLE001
+            log.warning("[trellis2] bilan de l'atlas indisponible: %r", _atlas_exc_b)
         try:
             del mesh
             import gc as _gc_m
@@ -2359,7 +2402,9 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
         return {"ok": True, "out_glb": out_glb, "faces": faces, "verts": verts,
                 "peak_vram_gb": round(peak, 2), "quality": used_q,
                 "texture_size": int(texture_size) * (2 if up16 else 1),
-                "auto_exposed": exposed}
+                "auto_exposed": exposed,
+                # ce que le dépliage a mesuré et corrigé (rapport des axes de l'atlas, anisotropie)
+                "atlas": _atlas_bilan}
     except Exception as e:  # noqa: BLE001
         import traceback
         tb = traceback.format_exc()
