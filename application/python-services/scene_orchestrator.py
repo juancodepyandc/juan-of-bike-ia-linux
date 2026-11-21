@@ -55,9 +55,23 @@ def _un_appel(modele: str, prompt: str, timeout: int) -> str:
 
 def _ollama(prompt: str, timeout: int = 90) -> str:
     """Appel unique; le modele est decharge ensuite (keep_alive:0) pour laisser
-    la memoire aux etapes lourdes qui suivent."""
-    try:
+    la memoire aux etapes lourdes qui suivent.
+
+    Une panne de memoire du gros modele n'est pas une raison de passer au petit : mesure le 21/11/2026, le modele
+    rechargé trois secondes apres sa propre decharge tombe en « CUDA error: out of memory » (la carte n'a pas
+    fini de rendre la memoire du precedent) et l'analyse de scene partait sur le modele de 8 Go. La memoire est
+    d'abord rendue et ATTENDUE, puis le meme modele est rappele une fois (`memoire_gpu.avec_reprise`) ; le repli
+    ne vient qu'apres une seconde panne."""
+    def _appel_principal() -> str:
         return _un_appel(_LLM, prompt, timeout)
+
+    try:
+        try:
+            import memoire_gpu
+        except ImportError:
+            return _appel_principal()
+        return memoire_gpu.avec_reprise(
+            _appel_principal, dire=lambda _m: print("SCENE_ORCH: %s" % _m, file=sys.stderr))
     except Exception as exc:  # noqa: BLE001
         if _LLM_REPLI and _LLM_REPLI != _LLM:
             print("SCENE_ORCH: %s indisponible (%r) -> repli sur %s"
