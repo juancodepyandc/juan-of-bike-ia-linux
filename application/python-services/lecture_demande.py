@@ -632,10 +632,20 @@ def lire_demande(demande: str, *, interroger: Callable[[str], str] | None = None
     except Exception as exc:  # noqa: BLE001 — modèle injoignable : lecture non disponible, pas inventée
         return lecture_indisponible(demande, f"{type(exc).__name__}: {exc}")
     if lecture is None:
-        return lecture_indisponible(demande, f"réponse du modèle hors contrat : {raison}")
+        indisponible = lecture_indisponible(demande, f"réponse du modèle hors contrat : {raison}")
+        indisponible["reponse_modele"] = reponse[:REPONSE_GARDEE]
+        return indisponible
+    # La réponse telle que le modèle l'a écrite, pour le journal : un champ écarté par la validation (unité,
+    # fourchette, justification) ne se diagnostique qu'avec elle (21/11/2026 : deux échelles perdues sans trace).
+    lecture["reponse_modele"] = reponse[:REPONSE_GARDEE]
     if cle is not None:
         _cache[cle] = dict(lecture)
     return lecture
+
+
+# Longueur gardée de la réponse brute : une réponse au contrat tient en 1 500 à 2 500 caractères (mesuré le
+# 21/11/2026 sur les demandes du banc) ; au-delà, c'est du bavardage hors contrat que le journal n'a pas à porter.
+REPONSE_GARDEE = 4000
 
 
 def main() -> int:

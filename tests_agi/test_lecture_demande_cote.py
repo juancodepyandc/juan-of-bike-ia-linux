@@ -167,3 +167,9 @@ def test_une_cote_convertie_doit_egaler_la_quantite_ecrite(cote, attendu):
         assert lecture["source"] != "llm"
     else:
         assert lecture["cote_m"] == pytest.approx(attendu)
+
+
+def test_la_reponse_du_modele_est_gardee_pour_le_journal():
+    lecture = _lire("une statuette de heron en laiton", taille_usuelle={"min": 20, "max": 40, "unite": "brasses"})
+    assert lecture["source"] == "llm" and lecture["taille_usuelle_m"] is None
+    assert "brasses" in lecture["reponse_modele"]          # le champ écarté reste lisible dans la réponse gardée
