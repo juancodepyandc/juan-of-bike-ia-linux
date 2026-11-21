@@ -8829,6 +8829,8 @@ def main() -> int:
             _contrat_cli = json.loads(Path(args.contrat).read_text(encoding="utf-8"))
         except (OSError, ValueError) as _ce:
             print("PROGRESS:comprehension:contrat illisible (%s) — le pipeline relit la demande" % _ce, flush=True)
+    _essais_gardes: list[dict] = []
+    _dossier_des_essais = Path(args.output_dir) / args.run_id
     for _essai in range(1, _essais_max + 1):
         os.environ["AURORA_PERFECTION_TIRAGE"] = str(_essai)
         result = run_pipeline(
@@ -8881,26 +8883,29 @@ def main() -> int:
             if (_rd is not None and _rd.is_dir()
                     and _rd.resolve() != _racine.resolve()
                     and _racine.resolve() in _rd.resolve().parents):
-                # ARCHIVER l'essai refuse avant purge: les tirages varient
-                # enormement — jeter le meilleur d'hier pour un pire demain a
-                # deja coute un excellent mesh. Le score est dans le nom.
-                _sc = "xx"
-                _m = _re.search(r"score (\d+)", _err)
-                if _m:
-                    _sc = _m.group(1)
-                _arch = _rd.parent / ("essais_" + args.run_id)
-                _arch.mkdir(parents=True, exist_ok=True)
-                for _cand in _rd.glob("*.glb"):
-                    _shu.copyfile(_cand, _arch / ("essai%d_score%s_%s"
-                                                  % (_essai, _sc, _cand.name)))
-                # la REFERENCE part avec l'essai: sans elle, aucun juge ne
-                # peut re-evaluer l'archive (paye: archive muette).
-                for _cand in _rd.glob("*_reference.png"):
-                    _shu.copyfile(_cand, _arch / "reference.png")
-                _shu.rmtree(_rd, ignore_errors=True)
-                _rd.mkdir(parents=True, exist_ok=True)
+                # L'essai refusé est mis de côté ENTIER (renommage du dossier, rien n'est supprimé) avec le
+                # nombre de contrôles qu'il manque : si aucun essai n'est accepté, le meilleur reprendra sa place.
+                # Avant le 21/11/2026 seuls les GLB de la racine étaient copiés et le DERNIER essai était livré,
+                # même pire que les précédents.
+                import essais_generation as _eg
+                _fiche = _eg.archiver(_rd, _essai, result)
+                if _fiche:
+                    _essais_gardes.append(_fiche)
+                    _dossier_des_essais = _rd
         except Exception as _pe:  # noqa: BLE001
             print("PROGRESS:perfection:purge impossible (%r)" % (_pe,), flush=True)
+    if not result.get("ok") and _essais_gardes:
+        # Aucun essai accepté : celui qui manque le moins de contrôles reprend la place du dossier du run.
+        try:
+            import essais_generation as _eg
+            _retenu = _eg.restaurer(_dossier_des_essais, _essai, result, _essais_gardes)
+            if _retenu is not result:
+                print("PROGRESS:perfection:meilleur essai gardé — essai %s (%s contrôle(s) manqué(s)) au lieu du dernier (%s)"
+                      % (_retenu["essai_retenu"]["numero"], _retenu["essai_retenu"]["controles_manques"],
+                         _retenu["essai_retenu"]["dernier_essai"]["controles_manques"]), flush=True)
+                result = _retenu
+        except Exception as _exc_eg:  # noqa: BLE001
+            print("PROGRESS:perfection:meilleur essai non restauré (%r) — dernier essai gardé" % (_exc_eg,), flush=True)
     if not result.get("ok"):
         from pipeline_delivery import preserve_failed_mesh
         _pf_dir = Path(args.output_dir) / args.run_id if Path(args.output_dir).name in {"conversations", "3d", "output"} else Path(args.output_dir)
