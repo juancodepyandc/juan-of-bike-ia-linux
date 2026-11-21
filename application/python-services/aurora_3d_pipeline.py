@@ -469,20 +469,21 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
         if _excluded:
             out = out.rstrip(",.") + ", strictly exclude: " + ", ".join(_excluded)
 
-    # Les garde-fous de style du moteur de styles sont écrits pour des personnages (« character », « full body
-    # standing », yeux, bouche). Ils ne sont ajoutés qu'à un sujet qui a un corps : accolés à un objet, ils lui
-    # donnaient une silhouette de personnage (banc du 21/11/2026). Pour un objet, le style reste porté par les
-    # mots de la demande et par la description dirigée, qui parlent du sujet demandé.
-    if _est_corps:
-        try:
-            from universal_style_engine import classify_style as _classify_flux_style
-            _s_prof = _classify_flux_style(out)
-            if _s_prof and _s_prof.get("style_id") != "photorealistic_pbr":
-                _pos_g = (_s_prof.get("2d_positive_guardrails") or "").strip()
-                if _pos_g and _pos_g[:32].lower() not in out.lower():
-                    out = out.rstrip(",.") + ", " + _pos_g
-        except Exception:  # noqa: BLE001
-            pass
+    # Les garde-fous de style du moteur de styles mêlent le médium (trait, matière, blocs) et, parce qu'ils ont
+    # été écrits pour des personnages, la figure (« character », « full body standing », yeux, bouche). Accolées
+    # à un objet, les clauses de figure lui donnaient une silhouette de personnage (banc du 21/11/2026) : un
+    # sujet sans corps ne reçoit que les clauses du médium.
+    try:
+        from universal_style_engine import classify_style as _classify_flux_style, garde_fous_sans_figure
+        _s_prof = _classify_flux_style(out)
+        if _s_prof and _s_prof.get("style_id") != "photorealistic_pbr":
+            _pos_g = (_s_prof.get("2d_positive_guardrails") or "").strip()
+            if not _est_corps:
+                _pos_g = garde_fous_sans_figure(_pos_g)
+            if _pos_g and _pos_g[:32].lower() not in out.lower():
+                out = out.rstrip(",.") + ", " + _pos_g
+    except Exception:  # noqa: BLE001
+        pass
 
     # Layer 2 — faithful-scene contract (compound prompts only; no-op otherwise).
     # JAMAIS pour un objet SEUL d'une scene. L'orchestrateur genere une entite

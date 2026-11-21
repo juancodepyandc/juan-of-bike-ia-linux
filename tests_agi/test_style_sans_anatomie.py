@@ -20,7 +20,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "application" / "python-services"))
 import aurora_3d_pipeline as pipeline  # noqa: E402
 
-ANATOMIE = re.compile(r"\b(head|hair|limbs?|eyes?|pedestal|character|standing|chibi)\b", re.I)
+# « no pedestal » est une interdiction faite au générateur d'image : elle est voulue, seul un socle DEMANDÉ est une faute.
+ANATOMIE = re.compile(r"\b(head|hair|limbs?|eyes?|(?<!no )pedestal|character|standing|chibi)\b", re.I)
 
 
 @pytest.fixture(autouse=True)
@@ -72,3 +73,21 @@ def test_la_description_dirigee_d_un_style_ne_decrit_aucune_anatomie(demande):
     for champ in ("directed_prompt_en", "english_subject"):
         texte = str(decision.get(champ) or "")
         assert ANATOMIE.search(texte) is None, (champ, texte)
+
+
+def test_un_garde_fou_de_style_garde_le_medium_et_perd_la_figure():
+    from universal_style_engine import garde_fous_sans_figure
+
+    voxel = ("authentic 3D cubic voxel character, crisp 90-degree orthogonal block geometry, "
+             "clean pixel-art block textures without organic rounding, standing full body on white background, no pedestal")
+    assert garde_fous_sans_figure(voxel) == ("crisp 90-degree orthogonal block geometry, "
+                                             "clean pixel-art block textures without organic rounding, no pedestal")
+    verre = ("optically clear faceted crystal and refractive glass material, crisp caustics and specular highlights, "
+             "clean outer silhouette on neutral studio background, isolated physical object only")
+    assert garde_fous_sans_figure(verre) == verre          # rien n'y parle d'un corps : rien n'est retiré
+    assert garde_fous_sans_figure("") == "" and garde_fous_sans_figure(None) == ""
+
+
+def test_un_objet_stylise_garde_les_indications_de_medium_de_son_style():
+    consigne = pipeline.enhance_flux_prompt("une theiere en style voxel", subject_kind="product", corps_articule=False)
+    assert "block" in consigne.lower() and ANATOMIE.search(consigne) is None

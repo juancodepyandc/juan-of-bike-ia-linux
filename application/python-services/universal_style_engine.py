@@ -1108,6 +1108,23 @@ def aligner_sur_cible(profil: dict[str, Any], cible: str | None, texte: str = ""
     return nouveau
 
 
+# Un garde-fou de style mêle deux choses : le MÉDIUM (trait, matière, blocs, lumière) et, parce que ces textes ont
+# été écrits pour des personnages, la FIGURE (corps debout, yeux, bouche, peau). Accolées à un objet, les clauses
+# de figure lui donnaient une silhouette de personnage (banc du 21/11/2026 : un camion « low-poly » sorti en
+# personnage à corps de camion). Vocabulaire fermé du corps et de sa posture, appliqué à NOS textes de style,
+# jamais à la demande de l'utilisateur.
+_MOTS_DE_FIGURE = re.compile(
+    r"\b(characters?|figures?|body|bodies|standing|upright|facing|eyes?|sclera|mouth|chest|skin|cheeks?|face|facial|"
+    r"hands?|fingers?|limbs?|head|hair|anatomical|anatomy|pose|posture)\b", re.I)
+
+
+def garde_fous_sans_figure(texte: str) -> str:
+    """Les clauses d'un garde-fou de style qui ne parlent que du médium : celles qui décrivent un corps sont
+    retirées. Pour un sujet qui n'a pas de corps."""
+    clauses = [c.strip() for c in str(texte or "").split(",")]
+    return ", ".join(c for c in clauses if c and not _MOTS_DE_FIGURE.search(c))
+
+
 def classify_style(prompt: str | None) -> dict[str, Any]:
     """Identifie la famille de style d'une requête (2D ou 3D) ou synthétise à la volée
     un profil multi-axes sur-mesure pour tout style inédit ou hybride."""
