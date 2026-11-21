@@ -16,8 +16,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Callable
 
 from application import engineering_standards as normes
@@ -170,6 +172,30 @@ def _modeles() -> tuple[dict[str, float], set[str]]:
     return tailles, charges
 
 
+def _memoire_gpu():
+    """Le module qui fait de la place sur la carte graphique, commun à toute la génération 3D."""
+    services = str(Path(__file__).resolve().parent / "python-services")
+    if services not in sys.path:
+        sys.path.insert(0, services)
+    import memoire_gpu
+    return memoire_gpu
+
+
+def faire_place_pour(prefere: str | None = None, dire: Callable[[str], None] | None = None) -> dict[str, Any] | None:
+    """Avant de choisir un modèle : rendre la mémoire graphique que d'autres programmes gardent sans s'en servir.
+
+    Le choix du modèle dépend de la mémoire libre. Sans cette libération, une carte encore pleine des modèles
+    d'image de la demande précédente fait choisir un petit modèle, ou charger le grand à moitié et échouer en
+    cours de réponse (« CUDA error: out of memory », banc du 21/11/2026).
+    """
+    tailles, charges = _modeles()
+    ordre = ([prefere] if prefere else []) + [m for m in PREFERENCES if m != prefere]
+    vise = next((m for m in ordre if m in tailles), None)
+    if vise is None:
+        return None
+    return _memoire_gpu().faire_place(tailles[vise] * 1024, garder=[vise] if vise in charges else [], dire=dire)
+
+
 def choisir_modele(prefere: str | None = None) -> dict[str, Any]:
     """Premier modèle de la liste qui tient dans RAM + VRAM libres (le swap ne compte pas)."""
     tailles, charges = _modeles()
@@ -202,7 +228,8 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
     else:
         corps = {"model": modele, "stream": False, "format": SCHEMA_JSON,
                  "options": {"temperature": 0.1, "num_predict": 14000, "num_ctx": 20480}, "messages": messages}
-    for essai in range(2):
+    sans_reflexion_retiree = place_refaite = False
+    while True:
         requete = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(corps).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})
         try:
@@ -210,11 +237,19 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
                 return str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
         except urllib.error.HTTPError as exc:
             texte = exc.read().decode("utf-8", "replace")[:300]
-            if essai == 0 and "think" in texte.lower():
+            if not sans_reflexion_retiree and "think" in texte.lower():
                 corps.pop("think", None)        # modèle sans mode de réflexion
+                sans_reflexion_retiree = True
+                continue
+            if not place_refaite and _memoire_gpu().est_un_manque_de_memoire(texte):
+                # La mémoire a manqué EN COURS de réponse : un autre programme tenait la carte quand le modèle
+                # s'est chargé. Tout rendre, y compris ce modèle mal réparti, puis le recharger une fois.
+                place_refaite = True
+                bilan = _memoire_gpu().faire_place()
+                print("PROGRESS:memoire:manque de mémoire graphique pendant la conception, %s Mo rendus — nouvel essai"
+                      % ("?" if bilan.get("apres_mo") is None else round(bilan["apres_mo"])), flush=True)
                 continue
             raise RuntimeError(f"Ollama HTTP {exc.code} : {texte}") from exc
-    raise RuntimeError("Ollama : réponse impossible")
 
 
 def _extraire(texte: str) -> dict[str, Any] | None:
@@ -240,6 +275,10 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
         return {"ok": False, "raison": "demande vide"}
     choix = {"ok": True, "modele": modele or "fourni"}
     if interroger is None:
+        try:
+            faire_place_pour(modele)
+        except Exception as exc:  # noqa: BLE001 — la libération est un secours : sa panne est dite, le choix se fait quand même
+            journal.append({"memoire_gpu": f"libération impossible : {exc!r}"[:200]})
         choix = choisir_modele(modele)
         if not choix["ok"]:
             return {"ok": False, "raison": choix["raison"], "schema": SCHEMA}

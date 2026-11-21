@@ -1,0 +1,206 @@
+"""Faire de la place sur la carte graphique avant de charger un modèle : un seul endroit, pour toute la génération.
+
+Plusieurs programmes se partagent la même carte sans se connaître : ComfyUI garde ses modèles d'image en mémoire
+après une référence, Ollama garde « chaud » le dernier modèle de langage ou de vision, et chaque étape lourde du
+pipeline tourne dans son propre processus. Mesuré sur le banc du 21/11/2026 : deux demandes d'objets à concevoir
+ont échoué en trois minutes sur « CUDA error: out of memory », parce que la carte était encore pleine des modèles
+de la demande précédente au moment où le modèle de conception s'est chargé.
+
+Ce module ne connaît ni sujet ni modèle. Il mesure la mémoire libre, demande aux autres programmes de rendre la
+leur, attend que ce soit RÉELLEMENT fait (une décharge n'est pas instantanée), et dit ce qu'il a obtenu. Il ne
+décide pas à la place de l'appelant : si la place manque encore, il le dit, chiffres à l'appui.
+
+Toutes les entrées-sorties passent par `Sondes`, pour que la logique se prouve sans carte graphique.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable
+
+SCHEMA = "aurora.memoire-gpu.v1"
+
+ATTENTE_MAX_S = 90.0        # mesuré : la décharge d'un modèle de 13 Go par Ollama prend plusieurs dizaines de secondes
+PAS_S = 1.0                 # intervalle entre deux lectures de la mémoire
+STABLE_S = 4.0              # la mémoire libre ne bouge plus depuis ce temps : la décharge est finie
+STABLE_MO = 64.0            # variation en dessous de laquelle deux lectures sont tenues pour égales
+MARGE_MO = 512.0            # un modèle demande un peu plus que sa taille (contexte, tampons de calcul)
+
+# Ce que disent les pilotes et les serveurs quand la mémoire manque. Reconnaître la panne permet de la traiter
+# (faire de la place, recommencer) au lieu de la rapporter comme une erreur du modèle.
+_MOTS_DU_MANQUE = ("out of memory", "outofmemory", "cuda error: out of memory", "insufficient memory",
+                   "not enough memory", "failed to allocate", "unable to allocate", "mémoire insuffisante")
+
+
+def est_un_manque_de_memoire(texte: Any) -> bool:
+    """Vrai si un message d'erreur dit que la mémoire (graphique ou vive) a manqué."""
+    bas = str(texte or "").lower()
+    return any(mot in bas for mot in _MOTS_DU_MANQUE)
+
+
+def _url_ollama() -> str:
+    return os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+
+
+def _url_comfyui() -> str:
+    return os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
+
+
+def _lire_vram() -> dict[str, float] | None:
+    try:
+        sortie = subprocess.run(["nvidia-smi", "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits"],
+                                capture_output=True, text=True, timeout=10)
+        libre = total = 0.0
+        for ligne in sortie.stdout.strip().splitlines():
+            a, b = (float(x) for x in ligne.split(","))
+            libre, total = libre + a, total + b
+        return {"libre_mo": libre, "total_mo": total} if total > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _ollama_charges() -> list[str]:
+    with urllib.request.urlopen(_url_ollama() + "/api/ps", timeout=8) as reponse:
+        return [str(m.get("name")) for m in json.loads(reponse.read().decode("utf-8")).get("models", []) if m.get("name")]
+
+
+def _ollama_decharger(nom: str) -> None:
+    requete = urllib.request.Request(_url_ollama() + "/api/generate",
+                                     data=json.dumps({"model": nom, "keep_alive": 0, "stream": False}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(requete, timeout=30).read()
+
+
+def _comfyui_liberer() -> None:
+    requete = urllib.request.Request(_url_comfyui() + "/free",
+                                     data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(requete, timeout=10).read()
+
+
+@dataclass
+class Sondes:
+    """Les accès au monde réel. Un test les remplace ; la production garde les valeurs par défaut."""
+    vram: Callable[[], dict[str, float] | None] = _lire_vram
+    ollama_charges: Callable[[], list[str]] = _ollama_charges
+    ollama_decharger: Callable[[str], None] = _ollama_decharger
+    comfyui_liberer: Callable[[], None] = _comfyui_liberer
+    horloge: Callable[[], float] = time.monotonic
+    dormir: Callable[[float], None] = time.sleep
+
+
+@dataclass
+class Bilan:
+    """Ce qui a été fait et ce qui a été obtenu, chiffré."""
+    besoin_mo: float | None
+    avant_mo: float | None = None
+    apres_mo: float | None = None
+    total_mo: float | None = None
+    liberes: list[str] = field(default_factory=list)
+    pannes: list[str] = field(default_factory=list)
+    attente_s: float = 0.0
+    suffisant: bool | None = None
+    action: str = "aucune"
+
+    def dict(self) -> dict[str, Any]:
+        return {"schema": SCHEMA, **self.__dict__}
+
+
+def _attendre(sondes: Sondes, besoin_mo: float | None, attente_max_s: float) -> tuple[float | None, float]:
+    """Attend que la mémoire soit rendue : le besoin est couvert, ou la mémoire libre ne bouge plus."""
+    debut = sondes.horloge()
+    precedent = None
+    stable_depuis = debut
+    libre = None
+    while True:
+        etat = sondes.vram()
+        if etat is None:
+            return None, sondes.horloge() - debut
+        libre = etat["libre_mo"]
+        maintenant = sondes.horloge()
+        if besoin_mo is not None and libre >= besoin_mo:
+            break
+        if precedent is None or abs(libre - precedent) > STABLE_MO:
+            stable_depuis = maintenant
+        elif maintenant - stable_depuis >= STABLE_S:
+            break
+        if maintenant - debut >= attente_max_s:
+            break
+        precedent = libre
+        sondes.dormir(PAS_S)
+    return libre, sondes.horloge() - debut
+
+
+def faire_place(besoin_mo: float | None = None, *, garder: Iterable[str] = (), attente_max_s: float = ATTENTE_MAX_S,
+                dire: Callable[[str], None] | None = None, sondes: Sondes | None = None) -> dict[str, Any]:
+    """Rend la mémoire graphique tenue par les AUTRES programmes, puis attend qu'elle soit réellement libre.
+
+    `besoin_mo` : mémoire que l'appelant veut charger ; s'il est donné et déjà disponible (marge comprise), rien
+    n'est déchargé — vider le cache d'un autre programme a un coût, son rechargement. Sans besoin, tout est rendu.
+    `garder` : modèles Ollama à ne pas décharger (celui que l'appelant va justement utiliser).
+    Le bilan dit ce qui a été libéré, la mémoire avant et après, et si le besoin est couvert. Une sonde en panne
+    est notée dans `pannes` : elle n'arrête pas les autres libérations et n'est jamais prise pour un succès.
+    """
+    sondes = sondes or Sondes()
+    bilan = Bilan(besoin_mo=None if besoin_mo is None else float(besoin_mo))
+    cible = None if besoin_mo is None else float(besoin_mo) + MARGE_MO
+    etat = sondes.vram()
+    if etat is None:
+        bilan.pannes.append("mémoire graphique illisible (nvidia-smi)")
+    else:
+        bilan.avant_mo, bilan.total_mo = etat["libre_mo"], etat["total_mo"]
+        # Un besoin plus grand que la carte ne sera jamais couvert par la carte seule : le serveur de modèles
+        # répartit alors entre carte et mémoire vive. On vise donc au plus toute la carte.
+        if cible is not None:
+            cible = min(cible, etat["total_mo"])
+        if cible is not None and etat["libre_mo"] >= cible:
+            bilan.apres_mo, bilan.suffisant = etat["libre_mo"], True
+            return bilan.dict()
+    a_garder = {str(n) for n in garder}
+    try:
+        for nom in sondes.ollama_charges():
+            if nom in a_garder:
+                continue
+            try:
+                sondes.ollama_decharger(nom)
+                bilan.liberes.append("ollama:" + nom)
+            except Exception as erreur:  # noqa: BLE001 - une décharge refusée est dite, les autres continuent
+                bilan.pannes.append("décharge de %s : %s" % (nom, erreur))
+    except Exception as erreur:  # noqa: BLE001 - Ollama arrêté ne tient pas de mémoire : dit, pas bloquant
+        bilan.pannes.append("liste des modèles Ollama : %s" % erreur)
+    try:
+        sondes.comfyui_liberer()
+        bilan.liberes.append("comfyui")
+    except Exception as erreur:  # noqa: BLE001 - ComfyUI arrêté ne tient pas de mémoire : dit, pas bloquant
+        bilan.pannes.append("libération de ComfyUI : %s" % erreur)
+    bilan.action = "liberation"
+    if etat is not None:
+        bilan.apres_mo, bilan.attente_s = _attendre(sondes, cible, attente_max_s)
+        bilan.attente_s = round(bilan.attente_s, 1)
+        if bilan.apres_mo is not None:
+            bilan.suffisant = True if cible is None else bilan.apres_mo >= cible
+    if dire:
+        dire("mémoire graphique : %s Mo libres avant, %s après (%s)" % (
+            "?" if bilan.avant_mo is None else round(bilan.avant_mo),
+            "?" if bilan.apres_mo is None else round(bilan.apres_mo),
+            ", ".join(bilan.liberes) or "rien à libérer"))
+    return bilan.dict()
+
+
+def main() -> int:
+    import argparse
+    a = argparse.ArgumentParser(description="Rendre la mémoire graphique tenue par ComfyUI et Ollama")
+    a.add_argument("--besoin-mo", type=float, help="mémoire à obtenir ; rien n'est déchargé si elle est déjà libre")
+    a.add_argument("--garder", action="append", default=[], help="modèle Ollama à ne pas décharger")
+    args = a.parse_args()
+    bilan = faire_place(args.besoin_mo, garder=args.garder, dire=print)
+    print(json.dumps(bilan, ensure_ascii=False, indent=1))
+    return 0 if bilan["suffisant"] is not False else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

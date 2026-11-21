@@ -31,7 +31,8 @@ _CONSIGNE = (
     "Tu lis une demande de création 3D et tu la sépares en informations. "
     "Réponds UNIQUEMENT par un objet JSON de cette forme exacte :\n"
     '{"sujet": "...", "sujet_en": "...", "mouvement": "...", "exemplaires": 1, "corps_articule": false, '
-    '"conception": false, "sujets": [{"nom": "...", "nomme": true, "nature": "...", "nature_en": "...", '
+    '"conception": false, "conception_justification": "", '
+    '"sujets": [{"nom": "...", "nomme": true, "nature": "...", "nature_en": "...", '
     '"clause": "...", "mouvement": "...", "mouvement_en": "...", "milieu": {"matiere": "solide", '
     '"relation": "sur", "justification": "..."}, "emission": {"type": null, "point": null, "justification": ""}, '
     '"contenu_liquide": null, "cadrage": null, "cadrage_justification": "", "modifications": null}], '
@@ -57,7 +58,11 @@ _CONSIGNE = (
     "- conception : true si la demande porte sur la CONCEPTION d'un objet à fabriquer et assembler — elle parle "
     "de pièces, de fixations ou d'assemblage (vis, charnière, loquet, clips, collage, soudure), de fabrication, de "
     "cotes ou de fonctionnement mécanique ; false pour un personnage, un animal, une créature, une sculpture, une "
-    "scène, ou un objet demandé seulement pour son apparence ou son animation.\n"
+    "scène, ou un objet demandé seulement pour son apparence ou son animation. Nommer les parties d'un objet et "
+    "leurs matières décrit son APPARENCE, pas sa fabrication : ce n'est pas une conception. "
+    "conception_justification : les mots EXACTS de la demande qui parlent de fabrication, de fixation ou "
+    "d'assemblage, de cotes ou de fonctionnement mécanique ; chaîne vide si conception vaut false. Sans de tels "
+    "mots dans la demande, conception vaut false.\n"
     "- sujets : UN élément par sujet distinct de la demande, dans l'ordre où elle les nomme.\n"
     "  · nom : le nom propre du sujet, réel ou fictif, copié tel qu'écrit dans la demande, même tout "
     "en minuscules ou mal orthographié. Cela vaut aussi pour un monument ou bâtiment précis : "
@@ -302,6 +307,9 @@ def _valider_sujets(brut: dict[str, Any], demande: str) -> tuple[list[dict[str, 
     return sujets, style, ""
 
 
+_CONCEPTION_NON_JUSTIFIEE = "conception_justification"
+
+
 def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] | None, str]:
     """Rend (lecture normalisée, "") ou (None, la règle du contrat qui n'est pas respectée)."""
     if not isinstance(brut, dict):
@@ -324,6 +332,15 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
     sujet_en = brut.get("sujet_en", "")
     if not isinstance(sujet_en, str):
         sujet_en = ""
+    # L'aiguillage vers la conception d'ingénierie remplace la reconstruction visuelle par un assemblage de pièces
+    # usinées, sans texture : il doit s'appuyer sur des mots de la demande, pas sur une impression du modèle
+    # (banc du 21/11/2026 : un objet décrit par ses seules matières était lu comme une conception).
+    conception = brut.get("conception") is True
+    conception_justification = " ".join(str(brut.get("conception_justification") or "").split())
+    if conception and not (conception_justification and _dans(conception_justification, demande)):
+        return None, (_CONCEPTION_NON_JUSTIFIEE + " doit être un morceau exact de la demande qui parle de fabrication, "
+                      "de fixation ou d'assemblage, de cotes ou de fonctionnement mécanique ; si la demande n'en "
+                      "contient pas, conception vaut false")
     sujets, style, raison_v2 = _valider_sujets(brut, demande)
     if sujets is None:
         return None, raison_v2
@@ -344,7 +361,8 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
         "exemplaires": exemplaires,
         # champs ajoutés les 14 et 15/11/2026 : absent ou non booléen = faux
         "corps_articule": brut.get("corps_articule") is True,
-        "conception": brut.get("conception") is True,
+        "conception": conception,
+        "conception_justification": conception_justification if conception else "",
         # contrat v2 (15/11/2026) : un élément par sujet, le style à part
         "sujets": sujets,
         "style": style,
@@ -418,7 +436,14 @@ def lire_demande(demande: str, *, interroger: Callable[[str], str] | None = None
             # Une seule correction, la règle enfreinte nommée : un refus muet renvoyait toute la
             # phrase, mouvement compris, vers la référence (personnage reconstruit en pleine course).
             reponse = str(interroger(_correction(demande, reponse, raison)))
-            lecture, raison = _valider(_extraire_json(reponse), demande)
+            brut = _extraire_json(reponse)
+            lecture, raison = _valider(brut, demande)
+            if lecture is None and isinstance(brut, dict) and raison.startswith(_CONCEPTION_NON_JUSTIFIEE):
+                # Deux fois « conception » sans un mot de la demande pour l'appuyer : la conception est écartée,
+                # le reste de la lecture (sujet, mouvement, style) reste valable.
+                lecture, raison = _valider({**brut, "conception": False}, demande)
+                if lecture is not None:
+                    lecture["conception_ecartee"] = "aucun mot de la demande ne parle de fabrication ou d'assemblage"
     except Exception as exc:  # noqa: BLE001 — modèle injoignable : lecture non disponible, pas inventée
         return lecture_indisponible(demande, f"{type(exc).__name__}: {exc}")
     if lecture is None:
