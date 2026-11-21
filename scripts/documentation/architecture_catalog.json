@@ -15,11 +15,11 @@
    "working_tree_drafts_included": false
   }
  },
- "source_files": 2657,
- "source_lines": 1022957,
+ "source_files": 2663,
+ "source_lines": 1023470,
  "static_route_declarations": 734,
  "by_repository": {
-  "AuroraIA": 2336,
+  "AuroraIA": 2342,
   "aurora-remote-cli": 317,
   "aurora-live": 4
  },
@@ -309,8 +309,8 @@
   {
    "repo": "AuroraIA",
    "path": "agi_core/prompt_intelligence.py",
-   "sha256": "fc749d56292aa8249efd759b3e72d1b08e1f922f392f770e8da4963d17f935ed",
-   "lines": 3088,
+   "sha256": "135c8fc1f7a6e90c2b20162cc417ebc4abdab0f56b5a521461d0e5e8a73fdadd",
+   "lines": 3091,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -2299,8 +2299,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/aurora_3d_pipeline.py",
-   "sha256": "7eb6bce7a7dc766a6c26474f456699824ff564c2b59dfe51e2ee1b0f24aa6f4d",
-   "lines": 8836,
+   "sha256": "b777a1d7edd4ae67ed9438a0eb219f52edfe0bc211d16493d9ee62235676eaf8",
+   "lines": 8877,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -2881,8 +2881,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/banc_3d/lanceur.py",
-   "sha256": "697fe2f7c378be4747293f1d7bac1b34cb2517f330f8aaaf7525c29c01bb2789",
-   "lines": 378,
+   "sha256": "08b30b89d3cf7811afc43644a261e1e9b723d80a0f6cb6c1b3fdb49d0c7008c9",
+   "lines": 382,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3203,6 +3203,14 @@
    "path": "application/python-services/echantillon_animation.py",
    "sha256": "7145a2de555df9fbb1eadb1ba98041600586abf3fc1ba87066ed8f353d156183",
    "lines": 453,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "application/python-services/echelle_reelle.py",
+   "sha256": "fdcffae01fa3b4e115823c7e2fcf7123804363c46d4dceb85ced0a94e0729c76",
+   "lines": 114,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3825,8 +3833,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/juge_livraison.py",
-   "sha256": "b70a272b17f3ad7c224612557144ac890e983e5d41d643fbd7133d2a3346003d",
-   "lines": 139,
+   "sha256": "e6d6a72e9d0f819fc123443d5c77be8266c37b7905e6995910fc7ea4ed06f3e0",
+   "lines": 140,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -3839,8 +3847,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/python-services/lecture_demande.py",
-   "sha256": "f5fc4e2db680939855be5b6b3721abe347fbe6a3f138331808dfc823ec6c1b30",
-   "lines": 478,
+   "sha256": "787aebadd075a5aea5818857860ff5a1e9c4b73171e8f529f8a40d0b3a2aeffe",
+   "lines": 518,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21124,6 +21132,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/conftest.py",
+   "sha256": "73cd4cc8c6792f374484e924c732b6cd573efabdcae09b84b09606b1d67b8600",
+   "lines": 55,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/engineering_viewer_fixture.py",
    "sha256": "80051a031f4b3ae5911f4a77605e840a1b2dfb8345b1cbccaf64d155c7acad06",
    "lines": 38,
@@ -21262,8 +21278,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_banc_3d_lanceur.py",
-   "sha256": "d99329c29a081a07576b33e96cb4d8b32729e73310c494f0cfc93d8dc550aea8",
-   "lines": 148,
+   "sha256": "ea7d038b9e812d218226327f62a4ea98cd977e50bd2fd0a9ccfcf9c34324fb42",
+   "lines": 157,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21447,6 +21463,14 @@
   },
   {
    "repo": "AuroraIA",
+   "path": "tests_agi/test_echelle_reelle.py",
+   "sha256": "a9d4d72b363ede80a669426285a094180ed29c01cebc7281ce6119b5b52f3bb7",
+   "lines": 71,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
    "path": "tests_agi/test_engineering_api.py",
    "sha256": "b1c24eb403b6e2246aa91efaf2a71aac355e99bf69b43d9ac6990f0886587811",
    "lines": 112,
@@ -21562,6 +21586,14 @@
    "path": "tests_agi/test_fragments_flottants.py",
    "sha256": "1d551efdc245fd176768f2f9c8df05d6468f650d448ad911aa4b50a331a35d59",
    "lines": 180,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_garde_des_modeles.py",
+   "sha256": "f7aace60bf66ae5e36eec0ac9e03019d4b293b403c31a40a24936ab8f93d7cf2",
+   "lines": 25,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21784,8 +21816,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_juge_livraison.py",
-   "sha256": "46cf23ede5634001c30bd9ef071aeaaa700eaa41cbd3cbaa16fc89a7d019dcad",
-   "lines": 109,
+   "sha256": "f669f366663bb3ee0e7e943a29a3aba3371ce4ce91a0b624dead9a0d4709607d",
+   "lines": 110,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21802,6 +21834,14 @@
    "path": "tests_agi/test_lecture_demande_conception.py",
    "sha256": "101dffa1727549504ebe6d866900d73d79becc54e13a50200577cf2143f29223",
    "lines": 66,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_lecture_demande_cote.py",
+   "sha256": "199399dd0db6e12cefc465ff6ee06136fc2cdb676806dd03d83b8f4ec3706a6c",
+   "lines": 57,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -22192,8 +22232,8 @@
   {
    "repo": "AuroraIA",
    "path": "tests_agi/test_pipeline_juge_mesure.py",
-   "sha256": "0a257d00b0ce38c8e0e06c000948ada40c7b5cb82f5830e7c707e764cf454949",
-   "lines": 109,
+   "sha256": "cfc8124816b5f0cd1c690ca758aff97b749ad7999b332872767a56bb328fdb92",
+   "lines": 127,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -22338,6 +22378,14 @@
    "path": "tests_agi/test_style_demande.py",
    "sha256": "d7fdb837f05c000ce4346f02d5f416fa7c55fe8ddf775119ddeadffbd7c78927",
    "lines": 70,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_style_sans_anatomie.py",
+   "sha256": "06975fac85a88e4116ae4f61cfab38ab09bfbeb5487a0d5b14692fdaf71fcbcc",
+   "lines": 74,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },

@@ -1293,7 +1293,10 @@ Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses t
 - **Nom propre** : la consigne de lecture dit qu'un métier, un rôle, une espèce ou une description ne sont pas des noms.
 - **Vote d'identité** (`identite_visuelle.py`) : la référence de hasard n'est plus le reste de la même recherche mais des **témoins de même nature**, cherchés sans le nom ; puis l'**épreuve des ancres** demande si deux sources indépendantes montrent le même individu. Une catégorie n'est déclarée que sur un « individus différents » du juge ; le pipeline traite alors le sujet comme générique et continue (`AURORA_IDENTITE_EPREUVE=0` coupe l'épreuve).
 - **Livraison sans perte** (`blender_bridge.py`) : la compression Draco du fichier animé est coupée par défaut (`AURORA_GLB_DRACO=1` la rend).
-- Non prouvé de bout en bout : ces cinq corrections sont testées sur des entrées simulées ; le rejeu des créneaux concernés reste à faire.
+- **Un style ne décrit pas le sujet** (`agi_core/prompt_intelligence.py`, `enhance_flux_prompt`) : observé sur le créneau « style à facettes », « un camion de pompiers en low-poly » recevait un gabarit de personnage voxel (tête, cheveux, membres, socle) ; la référence dessinée était un personnage à corps de camion, le maillage une plaque en lambeaux, et la porte de vision lui donnait 95/100. Les gabarits de style ne disent plus que la matière et la construction ; les garde-fous de style écrits pour des personnages ne vont qu'aux sujets qui ont un corps ; le contrat de fidélité se calcule sur les mots de la demande et non sur le texte enrichi.
+- **Échelle réelle** (`lecture_demande.py`, `echelle_reelle.py`) : la cote donnée par la demande (« 15 cm de haut ») est lue sur ses mots, jamais estimée, rendue en mètres sur son axe (`cote_m`), appliquée aux fichiers livrés par un nœud racine qui laisse la géométrie intacte, puis jugée (`echelle_reelle`).
+- **Tests** (`tests_agi/conftest.py`) : toute connexion aux serveurs de modèles locaux est refusée pendant les tests (`AURORA_TESTS_MODELES=1` l'ouvre). Observé : `enhance_flux_prompt` interroge un modèle de 30 milliards de paramètres (`faithful_scene_prompt._identifier_via_llm`) même avec `AURORA_DISABLE_PROMPT_LLM=1`, question à laquelle la lecture de la demande a déjà répondu.
+- Non prouvé de bout en bout : ces corrections sont testées sur des entrées simulées ; le rejeu des créneaux concernés par le pipeline natif est lancé dans `application/output/3d/banc/20261121_corrige/`.
 
 **Banc.** `mesurer_la_livraison` appelle le verdict sur le modèle statique et le fichier animé, avec la référence détourée, la vérité terrain et sa cote quand elles existent ; le corpus porte les attentes de chaque créneau et, par sujet, la cote demandée ou la taille plausible. `--rejuger` remesure un banc déjà joué sans rien générer.
 
@@ -1302,7 +1305,8 @@ Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses t
 - Le rig lui-même n'est pas corrigé : toute demande animée voit son mouvement refusé tant que les poids et le choix du squelette ne sont pas refaits.
 - L'ancien juge `representative_judge_oracle.py` n'est pas archivé : `auto_rl/dual_vm_orchestrator.py` l'importe encore pour son audit des treize modules.
 - Un fichier compressé en Draco n'est pas relu par les instruments.
-- La cote demandée n'est pas encore lue dans la demande ni appliquée au fichier livré.
+- Sans dimension dans la demande, le fichier garde la taille arbitraire de la reconstruction : aucune taille réelle n'est estimée.
+- Les styles qui changent la forme (facettes, blocs, matière unique) ne sont portés que par l'image de référence : aucun traitement géométrique ne les garantit, et `style_respecte` n'a pas d'instrument.
 - La fidélité à une référence sans canal alpha passe par un détourage refait au moment du jugement.
 
 ## 2. Vue d’ensemble
