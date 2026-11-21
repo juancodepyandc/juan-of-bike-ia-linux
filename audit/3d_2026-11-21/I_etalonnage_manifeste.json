@@ -1,0 +1,129 @@
+{
+ "schema": "aurora.juge-3d.etalonnage.manifeste.v1",
+ "date": "2026-11-21",
+ "entrees": [
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/AnimatedMorphCube/AnimatedMorphCube.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/BoomBox/BoomBox.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/CesiumMan/CesiumMan.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/DamagedHelmet/DamagedHelmet.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/DragonAttenuation/DragonAttenuation.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/Fox/Fox.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/MorphStressTest/MorphStressTest.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/MosquitoInAmber/MosquitoInAmber.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/RiggedFigure/RiggedFigure.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/RiggedSimple/RiggedSimple.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/ToyCar/ToyCar.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "Inputs/banc_3d/references_ouvertes/TransmissionTest/TransmissionTest.glb",
+   "etiquette": "référence professionnelle ouverte (Khronos glTF Sample Assets)"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/creature_inedite_t0/mouvement/mouvement_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (creature_inedite, pipeline : annonce_ok)",
+   "reference": "application/output/3d/banc/20261121_base/creature_inedite_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/creature_inedite_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (creature_inedite, pipeline : annonce_ok) — modèle statique",
+   "reference": "application/output/3d/banc/20261121_base/creature_inedite_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/machine_rigide_t0/mouvement/mouvement_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (machine_rigide, pipeline : annonce_ok)",
+   "reference": "application/output/3d/banc/20261121_base/machine_rigide_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/machine_rigide_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (machine_rigide, pipeline : annonce_ok) — modèle statique",
+   "reference": "application/output/3d/banc/20261121_base/machine_rigide_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/multi_photos_verite_terrain_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (multi_photos_verite_terrain, pipeline : annonce_refus)",
+   "reference": "application/output/3d/banc/20261121_base/multi_photos_verite_terrain_t0/reference/face.png",
+   "verite": "application/output/3d/banc/20261121_base/_entrees/multi_photos_verite_terrain_t0/verite.glb"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/personnage_anime_mouvement_t0/mouvement/mouvement_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (personnage_anime_mouvement, pipeline : annonce_ok)",
+   "reference": "application/output/3d/banc/20261121_base/personnage_anime_mouvement_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/personnage_anime_mouvement_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (personnage_anime_mouvement, pipeline : annonce_ok) — modèle statique",
+   "reference": "application/output/3d/banc/20261121_base/personnage_anime_mouvement_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/photo_buste_voisins_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (photo_buste_voisins, pipeline : annonce_ok)",
+   "reference": "application/output/3d/banc/20261121_base/photo_buste_voisins_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/photo_portrait_sombre_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (photo_portrait_sombre, pipeline : annonce_refus)",
+   "reference": "application/output/3d/banc/20261121_base/photo_portrait_sombre_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/quadrupede_locomotion_t0/mouvement/mouvement_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (quadrupede_locomotion, pipeline : annonce_ok)",
+   "reference": "application/output/3d/banc/20261121_base/quadrupede_locomotion_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/quadrupede_locomotion_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (quadrupede_locomotion, pipeline : annonce_ok) — modèle statique",
+   "reference": "application/output/3d/banc/20261121_base/quadrupede_locomotion_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/banc/20261121_base/recipient_liquide_t0/modele/modele_couleurs.glb",
+   "etiquette": "livraison du banc de référence du 21/11/2026 (recipient_liquide, pipeline : annonce_ok)",
+   "reference": "application/output/3d/banc/20261121_base/recipient_liquide_t0/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/preuves_frontiere/1_photo1_kitsune_1536/modele/modele_couleurs.glb",
+   "etiquette": "défaut connu : coque mince, photo extrudée (20/11/2026)",
+   "reference": "application/output/3d/preuves_frontiere/1_photo1_kitsune_1536/reference/face.png"
+  },
+  {
+   "fichier": "application/output/3d/essais/volume_buste/20261120_decision/buste_mesh_monovue_coque.glb",
+   "etiquette": "défaut connu : coque mono-vue gardée à côté du volume reconstruit (20/11/2026)"
+  },
+  {
+   "fichier": "application/output/3d/essais/volume_buste/20261120_natif/buste.glb",
+   "etiquette": "volume reconstruit en multi-vues (20/11/2026)",
+   "reference": "application/output/3d/essais/volume_buste/20261120_natif/reference.png"
+  }
+ ]
+}

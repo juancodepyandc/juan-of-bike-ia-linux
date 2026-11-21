@@ -3037,10 +3037,13 @@ bpy.ops.object.origin_set(type="ORIGIN_CENTER_OF_VOLUME")
 # Export
 out_path = os.path.join(output_dir, f"{run_id}_procedural.{fmt}")
 if fmt == "glb":
+    # Livraison sans perte par défaut : la compression Draco quantifie positions et coordonnées de texture
+    # (12 bits = un texel d'erreur sur un atlas 4096) et impose un décodeur au lecteur. AURORA_GLB_DRACO=1
+    # la rend pour qui veut un fichier allégé.
     bpy.ops.export_scene.gltf(
         filepath=out_path, export_format="GLB",
         export_animations=False, export_extras=True,
-        export_draco_mesh_compression_enable=True,
+        export_draco_mesh_compression_enable=os.environ.get("AURORA_GLB_DRACO", "0") == "1",
         export_draco_mesh_compression_level=6,
         export_draco_position_quantization=14,
         export_draco_normal_quantization=10,
@@ -3795,7 +3798,11 @@ if aurora_motion_path and os.path.isfile(aurora_motion_path):
         print("AURORA_MOTION_WARN: %s" % _exc)
 
 out_path = os.path.join(output_dir, f"{run_id}_rigged.glb")
-# iter11.A: Draco mesh compression to keep rigged GLBs under ~10 MB.
+# Livraison sans perte par défaut (21/11/2026). Le fichier animé partait compressé en Draco « pour rester sous
+# 10 Mo » : positions sur 14 bits, coordonnées de texture sur 12 bits (un texel d'erreur sur un atlas 4096),
+# poids de peau quantifiés, et un décodeur exigé du lecteur — alors que les textures embarquées pèsent dix
+# fois la géométrie. Mesuré sur le banc : aucun instrument ne pouvait relire ce livrable. AURORA_GLB_DRACO=1
+# rend la compression à qui veut un fichier allégé.
 _export_kw = dict(
     filepath=out_path,
     export_format="GLB",
@@ -3803,9 +3810,7 @@ _export_kw = dict(
     export_skins=True,
     export_yup=True,
     export_apply=False,
-    # Rig-only GLBs remain readable for measured joint planning, without
-    # lossy position/UV quantization or a Draco decode dependency.
-    export_draco_mesh_compression_enable=bool(test_action or aurora_motion_path),
+    export_draco_mesh_compression_enable=os.environ.get("AURORA_GLB_DRACO", "0") == "1",
     export_draco_mesh_compression_level=6,
     export_draco_position_quantization=14,
     export_draco_normal_quantization=10,
