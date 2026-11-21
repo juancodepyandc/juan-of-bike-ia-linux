@@ -7709,6 +7709,36 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         except Exception as _ure:  # noqa: BLE001
             audit.append({"stage": "universal_rig_only", "ok": False, "error": repr(_ure)})
 
+    # POIDS DE PEAU (21/11/2026). Mesuré sur le banc : les rigs livrés déchirent le maillage (étirement p99 de 44
+    # à 169 sous l'épreuve de pose, contre 0,1 à 4,7 pour quatre rigs professionnels), parce que leurs poids
+    # suivent la distance à l'os dans l'espace : une main contre la hanche part avec le bassin. Ils sont
+    # recalculés le long de la SURFACE pour le même squelette (`poids_de_peau`), ici, avant la planche argile,
+    # les portes et le rangement, pour que tout ce qui suit voie le rig livré. Le fichier n'est remplacé que si le
+    # rig MESURÉ est meilleur ; sinon il reste tel quel et l'audit dit pourquoi. AURORA_POIDS_DE_PEAU=0 coupe.
+    if rigged_mesh and os.environ.get("AURORA_POIDS_DE_PEAU", "1") == "1":
+        _a_reponderer = [str(rigged_mesh)] + [
+            str(_p.get("rigged_glb")) for _p in (_PERSONNAGES_PLACES.get(run_id) or [])
+            if _p.get("rigged_glb") and Path(str(_p.get("rigged_glb"))).is_file()
+            and str(_p.get("rigged_glb")) != str(rigged_mesh)]
+        for _fichier_rig in _a_reponderer:
+            try:
+                import poids_de_peau as _pdp
+                _pp = _pdp.recalculer(_fichier_rig)
+                audit.append({"stage": "poids_de_peau", "ok": True, "fichier": Path(_fichier_rig).name, **{
+                    _k: _pp.get(_k) for _k in ("modifie", "motif", "avant", "apres", "duree_s", "memoire_max_mo")}})
+                _av, _ap = _pp.get("avant") or {}, _pp.get("apres") or {}
+                if _pp.get("modifie"):
+                    print("PROGRESS:rig:poids de peau recalculés le long de la surface (%s) — étirement sous pose "
+                          "%.3g → %.3g, surface captée par un os voisin %.3g → %.3g"
+                          % (Path(_fichier_rig).name, _av.get("etirement_p99") or 0.0, _ap.get("etirement_p99") or 0.0,
+                             _av.get("captation") or 0.0, _ap.get("captation") or 0.0), flush=True)
+                else:
+                    print("PROGRESS:rig:poids de peau gardés (%s) — %s"
+                          % (Path(_fichier_rig).name, str(_pp.get("motif"))[:200]), flush=True)
+            except Exception as _ppe:  # noqa: BLE001 - le fichier d'origine est intact : le juge mesuré tranchera
+                audit.append({"stage": "poids_de_peau", "ok": False, "fichier": Path(_fichier_rig).name,
+                              "error": repr(_ppe)})
+
     # MOUVEMENT EN ARGILE. Pendant anime du {run}_GEOMETRIE.png statique:
     # les couleurs masquent les defauts de deformation (dechirures, plis,
     # glissements de pieds); la planche argile les montre. Produit pour CHAQUE
