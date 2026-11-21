@@ -39,7 +39,8 @@ _CONSIGNE = (
     '"style": {"texte": "...", "cible": null, '
     '"justification": "..."}, "lieu": {"type": null, "justification": "..."}, '
     '"cote": {"valeur": null, "unite": null, "axe": null, "justification": ""}, '
-    '"usages": [{"usage": "impression", "justification": "..."}]}\n'
+    '"usages": [{"usage": "impression", "justification": "..."}], '
+    '"taille_usuelle": {"min": null, "max": null, "unite": null, "axe": null}}\n'
     "- sujet : ce qu'une photo de référence doit montrer — l'objet, l'être ou la scène, nommés avec les "
     "mots de la demande, avec SEULEMENT les matières, couleurs et détails que la demande donne, dans "
     "l'état où le sujet se trouve AVANT que le mouvement commence. N'ajoute aucune apparence que la "
@@ -114,6 +115,11 @@ _CONSIGNE = (
     "- usages : à quoi le modèle doit servir, SI la demande le dit. Liste d'éléments {usage, justification} avec "
     "usage ∈ impression|jeu|film|web et justification : les mots EXACTS de la demande (« à imprimer en 3D »). "
     "Liste vide si la demande ne dit rien de l'usage : n'en devine aucun.\n"
+    "- taille_usuelle : la taille habituelle, dans le monde réel, du sujet TEL QUE LA DEMANDE LE DÉCRIT (un buste "
+    "n'est pas un corps entier ; un jouet ou une maquette n'a pas la taille de son modèle). C'est une ESTIMATION "
+    "de ta part, à ne pas confondre avec cote : donne une fourchette min et max, unite ∈ mm|cm|m, axe ∈ "
+    "hauteur|largeur|profondeur. Tout à null si le sujet n'a pas de taille réelle connue (être ou objet imaginaire "
+    "sans indication de taille).\n"
     "- lieu : quel est le périmètre spatial du sujet principal demandé ? type ∈ architecture|interieur|ville|"
     "nature|null. architecture : un bâtiment, monument ou ensemble architectural qui forme un seul sujet "
     "visuel, précis ou générique. Une construction demandée entière, avec ses ailes et dépendances, reste "
@@ -392,6 +398,8 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
         "cote_m": cote_m,
         # usages de livraison dits par la demande (21/11/2026) : impression, jeu, film, web
         "usages": _valider_usages(brut.get("usages"), demande),
+        # taille réelle habituelle, ESTIMÉE par le modèle (pas un fait de la demande) : sert d'échelle par défaut
+        "taille_usuelle_m": _valider_taille_usuelle(brut.get("taille_usuelle")),
     }, ""
 
 
@@ -429,6 +437,31 @@ def _valider_usages(brut: Any, demande: str) -> list[dict[str, str]]:
             vus.add(usage)
             usages.append({"usage": usage, "justification": justification})
     return usages
+
+
+FOURCHETTE_MAXIMALE = 20.0      # au-delà d'un rapport de vingt entre min et max, la fourchette ne dit plus rien
+
+
+def _valider_taille_usuelle(brut: Any) -> dict[str, Any] | None:
+    """Fourchette de taille réelle ESTIMÉE par le modèle, en mètres : {"axe", "min", "max"} ou None.
+
+    Ce n'est pas un fait de la demande : une estimation hors forme est écartée sans invalider la lecture, et
+    l'appelant qui s'en sert doit dire que l'échelle est estimée.
+    """
+    if not isinstance(brut, dict):
+        return None
+    unite = str(brut.get("unite") or "").strip().lower()
+    try:
+        mini = float(str(brut.get("min")).replace(",", "."))
+        maxi = float(str(brut.get("max")).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if unite not in ("mm", "cm", "m") or not 0 < mini <= maxi or maxi / mini > FOURCHETTE_MAXIMALE:
+        return None
+    axe = str(brut.get("axe") or "").strip().lower()
+    facteur = {"mm": 0.001, "cm": 0.01, "m": 1.0}[unite]
+    return {"axe": axe if axe in ("hauteur", "largeur", "profondeur") else "plus_grande",
+            "min": round(mini * facteur, 6), "max": round(maxi * facteur, 6)}
 
 
 UNITES_M = {"mm": 0.001, "cm": 0.01, "m": 1.0}

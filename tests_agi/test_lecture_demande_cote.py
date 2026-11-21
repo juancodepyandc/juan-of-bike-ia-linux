@@ -70,3 +70,19 @@ def test_les_usages_dits_par_la_demande_sont_lus_et_un_usage_devine_est_ecarte()
     assert lecture["source"] == "llm"
     assert lecture["usages"] == [{"usage": "impression", "justification": "a imprimer en 3D"}]
     assert _lire("une statuette de heron en laiton")["usages"] == []
+
+
+@pytest.mark.parametrize("brut,attendu", [
+    ({"min": 25, "max": 45, "unite": "cm", "axe": "hauteur"}, {"axe": "hauteur", "min": 0.25, "max": 0.45}),
+    ({"min": "1,5", "max": "1,9", "unite": "m", "axe": None}, {"axe": "plus_grande", "min": 1.5, "max": 1.9}),
+    ({"min": None, "max": None, "unite": None, "axe": None}, None),
+    ({"min": 40, "max": 20, "unite": "cm", "axe": "hauteur"}, None),          # fourchette à l'envers
+    ({"min": 1, "max": 500, "unite": "cm", "axe": "hauteur"}, None),          # fourchette qui ne dit rien
+    ({"min": 20, "max": 40, "unite": "pieds", "axe": "hauteur"}, None),
+    (None, None),
+])
+def test_la_taille_usuelle_est_une_estimation_qui_n_invalide_jamais_la_lecture(brut, attendu):
+    lecture = _lire("une statuette de heron en laiton", taille_usuelle=brut)
+    assert lecture["source"] == "llm"
+    assert lecture["taille_usuelle_m"] == (pytest.approx(attendu) if attendu else None)
+    assert lecture["cote_m"] is None                       # une estimation n'est jamais une cote de la demande

@@ -8422,9 +8422,19 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         _planche_identite_out = _liv_dict["planche_identite"]
     # ÉCHELLE RÉELLE (21/11/2026). Quand la demande donne une dimension (« 15 cm de haut »), les fichiers livrés
     # la portent : glTF compte en mètres, et un modèle reconstruit sort à une taille arbitraire.
-    _cote_m = (locals().get("_lecture") or {}).get("cote_m") if isinstance(locals().get("_lecture"), dict) else None
+    _lecture_fin = locals().get("_lecture") if isinstance(locals().get("_lecture"), dict) else {}
+    _cote_m = _lecture_fin.get("cote_m")
     if _cote_m:
         _mettre_a_la_cote(_liv_dict, final_mesh_path, rigged_mesh, _cote_m, audit)
+    else:
+        # Sans cote dans la demande : la taille habituelle du sujet, estimée par la lecture, donne l'échelle par
+        # défaut (un personnage à 1,7 m plutôt qu'à la taille arbitraire de la reconstruction). Seulement pour une
+        # demande en texte : une photo peut ne montrer qu'un buste, que la lecture ne voit pas. L'échelle est dite
+        # ESTIMÉE et le juge ne la tient pas pour une exigence de la demande.
+        _usuelle = _lecture_fin.get("taille_usuelle_m")
+        if isinstance(_usuelle, dict) and not locals().get("_photos_utilisateur"):
+            _estimee = {_usuelle["axe"]: round(float(_usuelle["min"] * _usuelle["max"]) ** 0.5, 6)}
+            _mettre_a_la_cote(_liv_dict, final_mesh_path, rigged_mesh, _estimee, audit, estimee=_usuelle)
     _juge = _juger_la_livraison_mesuree(
         _liv_dict, final_mesh_path, rigged_mesh, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
         cote_m=_cote_m,
@@ -8486,8 +8496,10 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     }
 
 
-def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, audit: list) -> None:
-    """Applique la cote demandée à chaque fichier livré (couleurs et géométrie, modèle et mouvement)."""
+def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, audit: list,
+                      estimee: dict | None = None) -> None:
+    """Applique la cote à chaque fichier livré (couleurs et géométrie, modèle et mouvement). `estimee` : la
+    fourchette dont la cote est tirée quand elle n'est pas donnée par la demande ; l'audit le dit."""
     livraison = livraison if isinstance(livraison, dict) else {}
     fichiers = {cle: livraison.get(cle) for cle in ("modele_couleurs", "modele_geometrie", "mouvement_couleurs",
                                                     "mouvement_geometrie")}
@@ -8506,8 +8518,8 @@ def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, aud
         rapports["panne"] = repr(_exc_cote)
     audit.append({"stage": "echelle_reelle", "ok": "panne" not in rapports and all(
         r.get("modifie") or "déjà" in str(r.get("motif")) for r in rapports.values()), "cote_m": cote_m,
-        "fichiers": rapports})
-    print("PROGRESS:livraison:échelle réelle %s — %s" % (cote_m, ", ".join(
+        "estimee": estimee, "fichiers": rapports})
+    print("PROGRESS:livraison:échelle réelle %s%s — %s" % (cote_m, " (estimée)" if estimee else "", ", ".join(
         "%s %s m" % (cle, r.get("apres_m")) for cle, r in rapports.items() if isinstance(r, dict))), flush=True)
 
 

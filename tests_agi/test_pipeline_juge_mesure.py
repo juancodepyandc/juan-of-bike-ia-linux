@@ -165,3 +165,15 @@ def test_une_reference_introuvable_est_dite_dans_l_audit(tmp_path, monkeypatch):
                                          kind="object")
     etape = next(e for e in audit if e["stage"] == "juge_reference")
     assert etape["ok"] is False and "référence" in etape["motif"]
+
+
+def test_une_echelle_estimee_est_appliquee_et_dite_estimee(tmp_path):
+    import echelle_reelle
+
+    couleurs = _ecrire(tmp_path / "modele_couleurs.glb", [[CORPS]], texture=False)
+    audit = []
+    pipeline._mettre_a_la_cote({"modele_couleurs": str(couleurs)}, None, None, {"hauteur": 0.335}, audit,
+                               estimee={"axe": "hauteur", "min": 0.25, "max": 0.45})
+    etape = next(e for e in audit if e["stage"] == "echelle_reelle")
+    assert etape["ok"] is True and etape["estimee"] == {"axe": "hauteur", "min": 0.25, "max": 0.45}
+    assert echelle_reelle.etendue(couleurs)[1] == pytest.approx(0.335, rel=1e-4)
