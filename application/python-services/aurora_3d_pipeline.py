@@ -343,7 +343,8 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                         objet_isole: bool = False,
                         corps_articule: bool | None = None,
                         framing_type: str | None = None,
-                        style_demande: dict | None = None) -> str:
+                        style_demande: dict | None = None,
+                        sujets_nommes: list | None = None) -> str:
     """Build the faithful FLUX prompt for the CLI/tunnel/extension path.
 
     Three layers, keeping the user's verbatim intent at the front:
@@ -513,8 +514,11 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
     # devenait « l'eau doit être rendue », « standing » d'un gabarit devenait un sujet secondaire à dessiner).
     if compose_faithful_prompt is not None and not objet_isole:
         try:
+            # `sujets_nommes` : les noms propres que la lecture de la demande a trouvés (liste vide = aucun).
+            # Quand l'appelant la fournit, le contrat ne redemande pas l'identité à un second modèle.
+            _options_contrat = {} if sujets_nommes is None else {"identite": (sujets_nommes[0] if sujets_nommes else None)}
             composed = compose_faithful_prompt(
-                _demande_nue, subject_kind=subject_kind, motion_prompt=motion_prompt,
+                _demande_nue, subject_kind=subject_kind, motion_prompt=motion_prompt, **_options_contrat,
             )
             _texte_contrat = str(composed.get("prompt") or "")
             if composed.get("applied") and _texte_contrat.startswith(_demande_nue):
@@ -5662,6 +5666,8 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             framing_type=_framing_type,
             style_demande=(_lecture.get("style") if isinstance(_lecture, dict) and _lecture.get("source") == "llm"
                            else None),
+            sujets_nommes=([str(_s.get("nom")) for _s in (_lecture.get("sujets") or []) if _s.get("nomme") and _s.get("nom")]
+                           if isinstance(_lecture, dict) and _lecture.get("source") == "llm" else None),
         )
         if flux_prompt != prompt:
             faithful_analysis = None

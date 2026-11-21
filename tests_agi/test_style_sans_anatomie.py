@@ -122,3 +122,18 @@ def test_un_style_demande_reste_applique_a_un_personnage(monkeypatch):
     consigne = pipeline.enhance_flux_prompt("une escrimeuse en style anime", subject_kind="character", corps_articule=True,
                                             style_demande={"texte": "en style anime", "cible": "cel_2d"})
     assert "anime" in consigne.lower().replace("une escrimeuse en style anime", "")
+
+
+def test_l_identite_deja_lue_n_est_pas_redemandee_a_un_second_modele(monkeypatch):
+    import faithful_scene_prompt
+
+    appels = []
+    monkeypatch.setattr(faithful_scene_prompt, "_detect_identity", lambda texte: appels.append(texte) or None)
+    pipeline.enhance_flux_prompt("une lanterne de marine en laiton", subject_kind="product", corps_articule=False,
+                                 sujets_nommes=[])
+    assert appels == []                                   # la lecture a dit : aucun nom, rien n'est redemandé
+    analyse = faithful_scene_prompt.detect_facets("Tavik le renard dans la neige", identite="Tavik")
+    assert appels == [] and analyse["identity"] == {"name": "Tavik", "basis": "named_identity", "source": "contrat"}
+    assert faithful_scene_prompt.detect_facets("un renard dans la neige", identite=None)["identity"] is None
+    pipeline.enhance_flux_prompt("une lanterne de marine en laiton", subject_kind="product", corps_articule=False)
+    assert len(appels) == 1                               # ancien appelant : la détection propre au module demeure

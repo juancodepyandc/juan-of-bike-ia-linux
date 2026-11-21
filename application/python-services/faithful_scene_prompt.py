@@ -445,7 +445,10 @@ def _extract_secondary_subjects(text: str) -> list[str]:
     return seen
 
 
-def detect_facets(prompt: str, motion_prompt: str | None = None) -> dict:
+_IDENTITE_A_CHERCHER = object()      # sentinelle : l'appelant ne sait pas, le module cherche lui-même
+
+
+def detect_facets(prompt: str, motion_prompt: str | None = None, *, identite=_IDENTITE_A_CHERCHER) -> dict:
     """Decompose a prompt into requested facets.
 
     Returns a dict:
@@ -460,7 +463,13 @@ def detect_facets(prompt: str, motion_prompt: str | None = None) -> dict:
     if motion_prompt:
         text = f"{text} {motion_prompt}"
 
-    identity = _detect_identity(prompt or "")
+    # L'identité déjà lue dans la demande par l'appelant (`lecture_demande`) n'est pas redemandée à un autre
+    # modèle : `identite` vaut un nom, ou None quand la demande n'en nomme aucun. Sans elle, la détection
+    # interroge un modèle de langage (18 Go chargés puis déchargés) à chaque consigne.
+    if identite is _IDENTITE_A_CHERCHER:
+        identity = _detect_identity(prompt or "")
+    else:
+        identity = {"name": str(identite), "basis": "named_identity", "source": "contrat"} if identite else None
 
     facets: dict[str, list[str]] = {}
     for family, pattern in _FACET_PATTERNS:
@@ -561,7 +570,7 @@ _ISOLATED_KINDS = {"character", "humanoid", "creature"}
 
 
 def compose_faithful_prompt(prompt: str, *, subject_kind: str | None = None,
-                            motion_prompt: str | None = None) -> dict:
+                            motion_prompt: str | None = None, identite=_IDENTITE_A_CHERCHER) -> dict:
     """Build a faithful, fidelity-locked FLUX prompt from a compound request.
 
     Returns:
@@ -576,7 +585,7 @@ def compose_faithful_prompt(prompt: str, *, subject_kind: str | None = None,
     requests so single-subject generation behavior is unchanged.
     """
     base = (prompt or "").strip()
-    analysis = detect_facets(prompt, motion_prompt)
+    analysis = detect_facets(prompt, motion_prompt, identite=identite)
 
     if not analysis["compound"]:
         return {
