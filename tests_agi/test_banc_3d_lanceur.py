@@ -89,10 +89,12 @@ def test_le_bilan_distingue_ce_qui_est_annonce_de_ce_qui_est_livre(tmp_path, mon
     bilan = lanceur.jouer_un_creneau(creneau, 0, tmp_path, essais=2, delai_s=10)
     assert bilan["etat"] == etat and bilan["ok"] is ok
     if livre:
-        assert bilan["mesures"]["solidite"]["forme"] == "volume"
-        assert bilan["modele_principal"].endswith("modele/modele_couleurs.glb")
+        assert bilan["verdict"]["verdict"] == "accepte"
+        assert bilan["verdict"]["exigences"] == {"statique": {"volume_ferme": "tenue"}}
+        assert bilan["modele_principal"].endswith("modele/modele_couleurs.glb") and bilan["fichier_anime"] is None
+        assert (tmp_path / "objet_t0" / "banc_verdict.json").is_file()
     else:
-        assert bilan["mesures"]["solidite"]["mesurable"] is False
+        assert bilan["verdict"]["verdict"] == "refuse" and "aucun modèle livré" in bilan["verdict"]["resume"]
     assert json.loads((tmp_path / "objet_t0_resultat.json").read_text(encoding="utf-8")) == annonce
 
 
@@ -107,9 +109,32 @@ def test_rejuger_remesure_sans_rien_generer(tmp_path, monkeypatch):
         {"creneau": "objet_multi_matieres", "run_id": "objet_t0", "tour": 0, "etat": "annonce_ok", "mesures": {}}),
         encoding="utf-8")
     bilans = lanceur.rejuger(tmp_path, lanceur.charger_corpus())
-    assert len(bilans) == 1 and bilans[0]["mesures"]["solidite"]["forme"] == "volume"
+    etats = bilans[0]["verdict"]["exigences"]["statique"]
+    assert len(bilans) == 1 and etats["volume_ferme"] == "tenue" and etats["sans_fragment"] == "tenue"
+    # un cube nu n'a ni matières par zone ni transparence : l'exigence du créneau est manquée, et c'est dit
+    assert bilans[0]["verdict"]["verdict"] == "refuse" and etats["matieres_par_zone"] == "manquee"
     relu = json.loads((tmp_path / "objet_t0_bilan.json").read_text(encoding="utf-8"))
-    assert relu["mesures"]["solidite"]["forme"] == "volume"
+    assert relu["verdict"]["exigences"]["statique"]["volume_ferme"] == "tenue"
+
+
+def test_le_contexte_donne_au_verdict_la_reference_detouree_la_verite_et_sa_cote(tmp_path):
+    from PIL import Image
+
+    run = tmp_path / "objet_t0"
+    _cube_glb(run / "modele" / "modele_couleurs.glb")
+    (run / "reference").mkdir(parents=True)
+    Image.new("RGB", (8, 8), (200, 10, 10)).save(run / "reference" / "face.png")          # fond plein : pas de silhouette
+    livres = lanceur.fichiers_livres(run)
+    creneau = {"id": "objet", "exigences": [], "attentes": {"squelette_attendu": "humanoide"}}
+    contexte = lanceur.contexte_du_creneau(run, creneau, livres)
+    assert contexte == {"squelette_attendu": "humanoide"}
+    detouree = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+    detouree.paste((200, 10, 10, 255), (2, 2, 6, 6))
+    detouree.save(run / "reference" / "objet_t0_mesh_volume_vue_face.png")
+    _cube_glb(tmp_path / "_entrees" / "objet_t0" / "verite.glb")
+    contexte = lanceur.contexte_du_creneau(run, creneau, lanceur.fichiers_livres(run))
+    assert contexte["reference"].endswith("_vue_face.png") and contexte["verite"].endswith("verite.glb")
+    assert contexte["plus_grande_dimension_m"] > 0
 
 
 def test_un_verrou_orphelin_ne_bloque_pas_et_un_verrou_vivant_si(tmp_path, monkeypatch):

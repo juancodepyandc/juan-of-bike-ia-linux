@@ -82,7 +82,7 @@ def test_ce_que_la_demande_n_a_pas_fourni_est_nomme():
         solidite=_solide(), fidelite={"mesurable": False, "motif": "l'instrument fidelite a besoin de : reference"}))
     assert v["verdict"] == "refuse"
     assert v["exigences"]["fidelite_reference"]["motif"] == "non fourni par la demande : reference"
-    assert v["exigences"]["echelle_reelle"]["motif"] == "non fourni par la demande : plus_grande_dimension_m"
+    assert v["exigences"]["echelle_reelle"]["motif"] == "non fourni par la demande : cote_m"
     v = verdict.juger(None, ["echelle_reelle"], contexte={"plus_grande_dimension_m": 1.0},
                       rapports=_rapports(solidite=_solide()), etat_seuils=VIDE)
     assert v["verdict"] == "accepte"
@@ -231,3 +231,20 @@ def test_une_livraison_animee_se_juge_sur_ses_deux_fichiers(tmp_path, monkeypatc
     vus.clear()
     v = verdict.juger_une_livraison("statique.glb", None, exig)
     assert vus == [("statique.glb", exig)] and v["verdict"] == "accepte"
+
+
+def test_l_echelle_se_lit_sur_l_axe_de_la_cote_ou_dans_une_plage_plausible():
+    solide = _rapports(solidite=_solide(etendue=[0.4, 1.0, 0.3]))          # largeur, hauteur, profondeur
+
+    def ecart(contexte):
+        v = verdict.juger(None, ["echelle_reelle"], contexte=contexte, rapports=solide, etat_seuils=VIDE)
+        return v["verdict"], v["exigences"]["echelle_reelle"]["controles"][0]["mesure"]
+
+    assert ecart({"cote_m": {"hauteur": 1.0}}) == ("accepte", 0.0)
+    assert ecart({"cote_m": {"largeur": 0.4}})[0] == "accepte"
+    assert ecart({"cote_m": {"largeur": 1.0}})[0] == "refuse"               # la cote porte sur son axe, pas sur le plus grand
+    assert ecart({"taille_plausible_m": [0.8, 1.2]}) == ("accepte", 0.0)
+    etat, mesure = ecart({"taille_plausible_m": [2.0, 3.0]})
+    assert etat == "refuse" and mesure == pytest.approx(1.0)                # deux fois trop petit
+    etat, mesure = ecart({"taille_plausible_m": [0.1, 0.5]})
+    assert etat == "refuse" and mesure == pytest.approx(1.0)                # deux fois trop grand

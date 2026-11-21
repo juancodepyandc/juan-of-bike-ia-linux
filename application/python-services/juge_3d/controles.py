@@ -68,21 +68,44 @@ exiger(
 )
 
 
+AXES_DE_COTE = {"largeur": 0, "hauteur": 1, "profondeur": 2}     # convention glTF : X largeur, Y vertical, Z profondeur
+
+
 def _ecart_d_echelle(rapports: Rapports, contexte: Contexte) -> float | None:
-    attendue = contexte.get("plus_grande_dimension_m")
+    """Écart relatif entre la dimension du fichier (glTF : le mètre) et ce que la demande en attend.
+
+    Trois façons de dire l'attente, de la plus précise à la plus lâche : `cote_m` (la cote que la demande donne,
+    sur son axe : {"hauteur": 0.15}), `plus_grande_dimension_m` (une cote exacte sans axe), `taille_plausible_m`
+    (une plage [min, max] pour la plus grande dimension : l'écart est nul dans la plage).
+    """
     etendue = mesures.lire(rapports, "solidite.etendue")
-    if not isinstance(attendue, (int, float)) or attendue <= 0 or not etendue:
+    if not etendue or len(etendue) != 3:
         return None
-    return abs(max(float(v) for v in etendue) / float(attendue) - 1.0)
+    etendue = [float(v) for v in etendue]
+    cote = contexte.get("cote_m")
+    if isinstance(cote, dict) and cote:
+        axe, attendue = next(iter(cote.items()))
+        mesuree = etendue[AXES_DE_COTE[axe]] if axe in AXES_DE_COTE else max(etendue)
+        return abs(mesuree / float(attendue) - 1.0) if attendue and float(attendue) > 0 else None
+    attendue = contexte.get("plus_grande_dimension_m")
+    if isinstance(attendue, (int, float)) and attendue > 0:
+        return abs(max(etendue) / float(attendue) - 1.0)
+    plage = contexte.get("taille_plausible_m")
+    if isinstance(plage, (list, tuple)) and len(plage) == 2 and 0 < plage[0] <= plage[1]:
+        plus_grande = max(etendue)
+        if plus_grande < plage[0]:
+            return plage[0] / plus_grande - 1.0 if plus_grande > 0 else None
+        return max(0.0, plus_grande / plage[1] - 1.0)
+    return None
 
 
 exiger(
     "echelle_reelle",
-    Controle("echelle.ecart_relatif", "écart entre la plus grande dimension du fichier (en mètres) et la cote attendue",
+    Controle("echelle.ecart_relatif", "écart entre la dimension du fichier (en mètres) et la cote attendue",
              _ecart_d_echelle, "max", 0.02,
              "définition : tolérance générale d'une cote non tolérancée, classe grossière (ISO 2768-c, de l'ordre "
              "de 2 % entre 30 et 120 mm)", "solidite", resserrable=False),
-    besoins=("plus_grande_dimension_m",),
+    besoins=("cote_m",),
 )
 
 # ------------------------------------------------------------------------------------------------ texture

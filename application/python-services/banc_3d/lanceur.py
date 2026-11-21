@@ -30,6 +30,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 ICI = Path(__file__).resolve().parent
 SERVICES = ICI.parent
 RACINE = SERVICES.parents[1]
@@ -167,37 +169,81 @@ def _modele_principal(livres: dict[str, list[str]]) -> str | None:
     return glbs[0] if glbs else None
 
 
-def mesurer_la_livraison(dossier_run: Path, creneau: dict[str, Any]) -> dict[str, Any]:
-    """Mesures des fichiers livrés par les instruments disponibles. Une mesure impossible est dite, avec son motif."""
-    livres = fichiers_livres(dossier_run)
-    bilan: dict[str, Any] = {"fichiers": livres, "modele_principal": _modele_principal(livres), "mesures": {}}
-    modele = bilan["modele_principal"]
-    if modele is None:
-        bilan["mesures"]["solidite"] = {"mesurable": False, "motif": "aucun modèle livré"}
-        return bilan
+def _fichier(livres: dict[str, list[str]], role: str, nom: str) -> str | None:
+    return next((c for c in livres[role] if c.endswith("/" + nom)), None)
 
-    def tenter(nom: str, calcul) -> None:
+
+def _reference_detouree(livres: dict[str, list[str]]) -> str | None:
+    """La référence de face AVEC sa silhouette : une image sans canal alpha ne dit pas où finit le sujet.
+
+    `face.png` est détourée quand la demande part d'une photo ; quand elle part d'un texte, la référence dessinée
+    est sur fond plein et seule la vue de face de la reconstruction en volume, si elle a eu lieu, est détourée.
+    """
+    from PIL import Image
+
+    candidats = [c for c in livres["reference"] if c.endswith("/face.png")]
+    candidats += [c for c in livres["reference"] if c.endswith("_vue_face.png")]
+    for chemin in candidats:
         try:
-            bilan["mesures"][nom] = calcul()
-        except Exception as erreur:  # noqa: BLE001 - un instrument en panne est consigné, il n'arrête pas le banc
-            bilan["mesures"][nom] = {"mesurable": False, "motif": "%s: %s" % (type(erreur).__name__, str(erreur)[:300])}
+            with Image.open(chemin) as image:
+                if image.mode in ("RGBA", "LA") and image.getchannel("A").getextrema()[0] < 255:
+                    return chemin
+        except OSError:
+            continue
+    return None
 
-    from juge_3d import solidite
 
-    tenter("solidite", lambda: {k: v for k, v in solidite.mesurer(modele).items() if k != "definitions"})
-    reference = next((c for c in livres["reference"] if c.endswith("/face.png")), None)
+def contexte_du_creneau(dossier_run: Path, creneau: dict[str, Any], livres: dict[str, list[str]]) -> dict[str, Any]:
+    """Ce que la demande fournit au verdict : référence détourée, vérité terrain et sa cote, attentes du créneau."""
+    contexte: dict[str, Any] = dict(creneau.get("attentes") or {})
+    tour = dossier_run.name.rpartition("_t")[2]
+    if tour.isdigit() and creneau.get("sujets"):
+        sujet = sujet_du_tour(creneau, int(tour))
+        contexte.update({k: sujet[k] for k in ("cote_m", "taille_plausible_m") if k in sujet})
+    reference = _reference_detouree(livres)
     if reference:
-        from juge_3d import pose_reference
+        contexte["reference"] = reference
+    verite = dossier_run.parent / "_entrees" / dossier_run.name / "verite.glb"
+    if verite.is_file():
+        from juge_3d import maillage
 
-        tenter("pose", lambda: pose_reference.retrouver(modele, pose_reference.masque_d_une_image(reference)))
+        contexte["verite"] = str(verite)
+        # La vérité est construite à l'échelle réelle : sa plus grande dimension est la cote attendue.
+        contexte["plus_grande_dimension_m"] = float(np.ptp(maillage.lire(verite).sommets, axis=0).max())
+    return contexte
+
+
+def mesurer_la_livraison(dossier_run: Path, creneau: dict[str, Any]) -> dict[str, Any]:
+    """Verdict mesuré de ce qui a été livré. Une mesure impossible est dite, avec son motif."""
+    livres = fichiers_livres(dossier_run)
+    statique = _modele_principal(livres)
+    anime = _fichier(livres, "mouvement", "mouvement_couleurs.glb")
+    bilan: dict[str, Any] = {"fichiers": livres, "modele_principal": statique, "fichier_anime": anime, "mesures": {}}
+    if statique is None and anime is None:
+        bilan["verdict"] = {"verdict": "refuse", "resume": "aucun modèle livré", "manques": [], "non_jugees": []}
+        return bilan
+    from juge_3d import verdict
+
     try:
-        from juge_3d import verdict
-    except ImportError:
-        bilan["verdict"] = {"rendu": False, "motif": "le verdict général n'est pas encore écrit"}
+        contexte = contexte_du_creneau(dossier_run, creneau, livres)
+        bilan["contexte"] = contexte
+        complet = verdict.juger_une_livraison(statique, anime, list(creneau["exigences"]), contexte=contexte)
+    except Exception as erreur:  # noqa: BLE001 - un juge en panne est consigné, il n'arrête pas le banc
+        bilan["verdict"] = {"verdict": "refuse", "resume": "panne du juge : %s: %s" % (type(erreur).__name__, erreur),
+                            "manques": [], "non_jugees": []}
     else:
-        tenter("verdict", lambda: verdict.juger(dossier_run, creneau))
-        bilan["verdict"] = bilan["mesures"].pop("verdict")
-    tenter("planche", lambda: planche(Path(modele), dossier_run / "banc_planche.png"))
+        # Les rapports d'instruments (lourds) restent dans leur propre fichier ; le bilan garde le verdict.
+        (dossier_run / "banc_verdict.json").write_text(json.dumps(complet, ensure_ascii=False, indent=1, default=str),
+                                                      encoding="utf-8")
+        bilan["verdict"] = {"verdict": complet["verdict"], "resume": complet["resume"], "manques": complet["manques"],
+                            "non_jugees": complet["non_jugees"],
+                            "exigences": {nom: {e: b["statut"] for e, b in v["exigences"].items()}
+                                          for nom, v in complet["fichiers"].items()}}
+    principal = anime or statique
+    try:
+        bilan["mesures"]["planche"] = planche(Path(principal), dossier_run / "banc_planche.png")
+    except Exception as erreur:  # noqa: BLE001
+        bilan["mesures"]["planche"] = {"ok": False, "motif": "%s: %s" % (type(erreur).__name__, str(erreur)[:300])}
     return bilan
 
 
@@ -255,9 +301,9 @@ def rejuger(sortie: Path, corpus: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _ligne(bilan: dict[str, Any]) -> str:
-    solidite = (bilan.get("mesures") or {}).get("solidite") or {}
-    return "%-30s %-14s %7s s  forme=%-9s %s" % (
-        bilan["creneau"], bilan.get("etat"), bilan.get("duree_s", "-"), solidite.get("forme", "-"),
+    verdict = (bilan.get("verdict") or {}).get("verdict", "-")
+    return "%-30s %-14s %7s s  juge=%-9s %s" % (
+        bilan["creneau"], bilan.get("etat"), bilan.get("duree_s", "-"), verdict,
         ((bilan.get("pipeline") or {}).get("erreur") or bilan.get("erreur") or "")[:90])
 
 
