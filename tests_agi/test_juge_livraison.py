@@ -1,0 +1,109 @@
+"""Le juge mesuré au bout du pipeline : exigences déduites de la demande, réparation, décision."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+SERVICES = Path(__file__).resolve().parents[1] / "application" / "python-services"
+sys.path.insert(0, str(SERVICES))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import juge_livraison  # noqa: E402
+from juge_3d import seuils, verdict  # noqa: E402
+from test_fragments_flottants import CORPS, ECLAT, _ecrire, _fusion  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def cliquet_a_part(monkeypatch, tmp_path):
+    """Aucun test n'écrit dans le cliquet réel."""
+    monkeypatch.setattr(seuils, "ETAT", tmp_path / "cliquet_de_test.json")
+    return tmp_path / "cliquet_de_test.json"
+
+
+def test_les_exigences_viennent_des_faits_de_la_demande():
+    exigences, contexte = juge_livraison.exigences_de_la_demande(
+        sujet_unique=True, forme_attendue="volume", texture=True, reference="ref.png", fichier_anime=False)
+    assert exigences == ["fichier_valide", "sans_fragment", "volume_ferme", "texture_360", "fidelite_reference"]
+    assert contexte == {"reference": "ref.png"}
+    exigences, contexte = juge_livraison.exigences_de_la_demande(
+        sujet_unique=False, forme_attendue="plaque", texture=False, reference=None, fichier_anime=True,
+        mouvement_demande=True, squelette_attendu="humanoide", cote_m={"hauteur": 0.15})
+    assert exigences == ["fichier_valide", "rig_complet", "mouvement_juste", "echelle_reelle"]
+    assert contexte == {"squelette_attendu": "humanoide", "doigts_attendus": True, "visage_attendu": True,
+                        "cote_m": {"hauteur": 0.15}}
+    # une forme inconnue n'exige pas un volume ; un quadrupède n'attend ni doigts ni visage humain
+    exigences, contexte = juge_livraison.exigences_de_la_demande(
+        sujet_unique=True, forme_attendue="inconnue", texture=False, reference=None, fichier_anime=True,
+        squelette_attendu="quadrupede")
+    assert "volume_ferme" not in exigences and contexte == {"squelette_attendu": "quadrupede"}
+
+
+def test_un_fragment_est_retire_avant_le_jugement_et_la_livraison_acceptee_nourrit_le_cliquet(tmp_path, cliquet_a_part):
+    modele = _ecrire(tmp_path / "modele.glb", [[_fusion(CORPS, ECLAT)]])
+    dits = []
+    r = juge_livraison.juger_la_livraison(modele, None, ["fichier_valide", "sans_fragment", "volume_ferme"],
+                                          journal=tmp_path / "journal" / "verdict_mesure.json", dire=dits.append)
+    assert r["verdict"] == "accepte" and r["manques"] == [] and r["regenerable"] is False
+    assert r["reparations"][0]["modifie"] is True and r["reparations"][0]["fragments_flottants"] == 1
+    assert any("fragment" in d for d in dits)
+    assert r["etats"] == {"statique": {"fichier_valide": "tenue", "sans_fragment": "tenue", "volume_ferme": "tenue"}}
+    journal = json.loads((tmp_path / "journal" / "verdict_mesure.json").read_text(encoding="utf-8"))
+    assert journal["verdict"] == "accepte" and "detail" in journal
+    assert "solidite.interieur_visible" in json.loads(cliquet_a_part.read_text(encoding="utf-8"))["echantillons"]
+
+
+def test_sans_reparation_le_fragment_fait_refuser_et_un_refus_ne_nourrit_rien(tmp_path, cliquet_a_part):
+    modele = _ecrire(tmp_path / "modele.glb", [[_fusion(CORPS, ECLAT)]])
+    r = juge_livraison.juger_la_livraison(modele, None, ["sans_fragment"], reparer=False)
+    assert r["verdict"] == "refuse" and r["controles_manques"] == 1
+    assert r["manques"][0]["cle"] == "solidite.fragments_flottants" and r["manques"][0]["instrument"] == "solidite"
+    assert r["regenerable"] is True                      # un autre tirage peut ne pas laisser d'éclat
+    assert not cliquet_a_part.exists()
+
+
+def _faux_verdict(instruments):
+    def juger(statique, anime, exigences, **k):
+        manques = [{"fichier": "anime", "exigence": "x", "cle": i + ".x", "instrument": i, "statut": "manque"}
+                   for i in instruments]
+        return {"verdict": "refuse" if manques else "accepte", "resume": "", "manques": manques, "non_jugees": [],
+                "fichiers": {}}
+    return juger
+
+
+@pytest.mark.parametrize("instruments,attendu", [
+    (["fidelite"], True), (["solidite", "texture"], True),
+    (["rig"], False),                       # un rig qui déchire déchirera au tirage suivant
+    (["fidelite", "rig"], False),           # regénérer ne lèverait pas le défaut du système
+    ([], False),
+])
+def test_un_refus_ne_merite_un_autre_tirage_que_si_tout_ce_qui_manque_depend_du_tirage(monkeypatch, instruments, attendu):
+    monkeypatch.setattr(verdict, "juger_une_livraison", _faux_verdict(instruments))
+    r = juge_livraison.juger_la_livraison("a.glb", "b.glb", ["rig_complet"], reparer=False)
+    assert r["regenerable"] is attendu and r["controles_manques"] == len(instruments)
+
+
+def test_la_reference_detouree_est_rendue_telle_quelle_ou_detouree_par_l_outil_du_pipeline(tmp_path, monkeypatch):
+    import volume_multivues
+
+    detouree = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    detouree.paste((200, 30, 30, 255), (4, 4, 12, 12))
+    detouree.save(tmp_path / "deja.png")
+    assert juge_livraison.reference_detouree(tmp_path / "deja.png", tmp_path / "x.png") == str(tmp_path / "deja.png")
+    Image.new("RGB", (16, 16), (240, 240, 240)).save(tmp_path / "pleine.png")
+    monkeypatch.setattr(volume_multivues, "detourer", lambda chemin: detouree)
+    rendu = juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "reference" / "face_detouree.png")
+    assert rendu == str(tmp_path / "reference" / "face_detouree.png") and Image.open(rendu).mode == "RGBA"
+    # un détourage qui ne sépare rien du fond ne donne pas de silhouette
+    monkeypatch.setattr(volume_multivues, "detourer", lambda chemin: Image.new("RGBA", (16, 16), (9, 9, 9, 255)))
+    assert juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "y.png") is None
+
+    def panne(chemin):
+        raise RuntimeError("modèle de détourage absent")
+    monkeypatch.setattr(volume_multivues, "detourer", panne)
+    assert juge_livraison.reference_detouree(tmp_path / "pleine.png", tmp_path / "z.png") is None
+    assert juge_livraison.reference_detouree(None, tmp_path / "z.png") is None

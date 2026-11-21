@@ -1,0 +1,139 @@
+"""Le juge mesuré au bout du pipeline : ce que la demande exige, ce qu'on répare, ce qu'on décide.
+
+Jusqu'au 21/11/2026 la livraison était décidée par un modèle de vision qui regardait une planche à 384 px : il
+donnait la même note à une coque plate et à un vrai volume, et laissait passer des rigs qui déchirent le maillage.
+Ici la décision repose sur des MESURES (`juge_3d`) confrontées à ce que la demande exige ; l'avis du modèle de
+vision reste consigné, il ne décide plus.
+
+Ce module ne connaît aucun sujet. Il fait trois choses :
+
+1. **Dire ce que la demande exige** (`exigences_de_la_demande`), à partir de faits de la demande : y a-t-il un
+   seul sujet, une forme en volume est-elle attendue, une référence existe-t-elle, un fichier animé est-il livré.
+2. **Réparer ce qui se répare exactement** avant de juger : aujourd'hui les fragments flottants. Une réparation
+   ne dégrade jamais le fichier ; si elle ne suffit pas, le fichier reste tel quel.
+3. **Décider** (`juger_la_livraison`) : accepté, ou refusé avec chaque contrôle manqué, sa mesure et son seuil.
+   Un refus dit aussi s'il vaut la peine de REGÉNÉRER : seulement si tous les contrôles manqués dépendent du
+   tirage (forme, texture, fidélité). Un défaut du système (un rig qui déchire) se retrouverait à l'identique
+   au tirage suivant : le refaire coûterait une demi-heure pour le même refus.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable
+
+SCHEMA = "aurora.juge-livraison.v1"
+
+# Instruments dont les mesures changent d'un tirage à l'autre de la génération. Les autres mesurent ce que le
+# système fabrique de façon déterministe à partir du même maillage (rig, export, échelle).
+DEPEND_DU_TIRAGE = frozenset({"solidite", "texture", "fidelite", "verite"})
+
+
+def exigences_de_la_demande(*, sujet_unique: bool, forme_attendue: str | None, texture: bool,
+                            reference: str | Path | None, fichier_anime: bool, mouvement_demande: bool = False,
+                            squelette_attendu: str | None = None, cote_m: dict[str, float] | None = None
+                            ) -> tuple[list[str], dict[str, Any]]:
+    """Exigences et contexte d'une demande, à partir de ses faits. Aucun sujet, aucun mot de la demande."""
+    exigences = ["fichier_valide"]
+    contexte: dict[str, Any] = {}
+    if sujet_unique:
+        exigences.append("sans_fragment")
+    if forme_attendue == "volume":
+        exigences.append("volume_ferme")
+    if texture:
+        exigences.append("texture_360")
+    if reference:
+        exigences.append("fidelite_reference")
+        contexte["reference"] = str(reference)
+    if fichier_anime:
+        exigences.append("rig_complet")
+        if squelette_attendu:
+            contexte["squelette_attendu"] = squelette_attendu
+        if squelette_attendu == "humanoide":
+            # Décision du 20/11/2026 : un personnage riggé porte des doigts articulés et un visage articulé.
+            contexte.update({"doigts_attendus": True, "visage_attendu": True})
+        if mouvement_demande:
+            exigences.append("mouvement_juste")
+    if cote_m:
+        exigences.append("echelle_reelle")
+        contexte["cote_m"] = dict(cote_m)
+    return exigences, contexte
+
+
+def reference_detouree(reference: str | Path | None, sortie: str | Path) -> str | None:
+    """La référence avec sa silhouette. Une image sans canal alpha est détourée par l'outil du pipeline et écrite
+    dans `sortie` ; une image déjà détourée est rendue telle quelle. `None` si aucune silhouette n'est obtenue."""
+    if not reference or not Path(reference).is_file():
+        return None
+    from PIL import Image
+
+    try:
+        with Image.open(reference) as image:
+            if image.mode in ("RGBA", "LA") and image.getchannel("A").getextrema()[0] < 250:
+                return str(reference)
+        import volume_multivues
+
+        rgba = volume_multivues.detourer(reference)
+        alpha = rgba.getchannel("A")
+        bas, haut = alpha.getextrema()
+        if bas >= 250 or haut == 0:
+            return None                      # rien n'a été séparé du fond : pas de silhouette à comparer
+        sortie = Path(sortie)
+        sortie.parent.mkdir(parents=True, exist_ok=True)
+        rgba.save(sortie)
+        return str(sortie)
+    except Exception:  # noqa: BLE001 - sans silhouette la fidélité sera dite non mesurée par le verdict
+        return None
+
+
+def _reparer(fichiers: dict[str, str | None], exigences: list[str], dire: Callable[[str], None] | None) -> list[dict]:
+    """Réparations exactes, avant le jugement. Chaque rapport dit ce qui a été fait, ou pourquoi rien ne l'a été."""
+    rapports = []
+    if "sans_fragment" in exigences:
+        import fragments_flottants
+
+        for role, chemin in fichiers.items():
+            if not chemin or not Path(chemin).is_file():
+                continue
+            try:
+                rapport = fragments_flottants.retirer(chemin)
+            except Exception as erreur:  # noqa: BLE001 - une réparation en panne laisse le fichier intact : le juge tranchera
+                rapport = {"modifie": False, "motif": "panne de la réparation : %s: %s" % (type(erreur).__name__, erreur)}
+            rapports.append({"reparation": "fragments_flottants", "fichier": role, **{
+                k: rapport.get(k) for k in ("modifie", "faces_retirees", "fragments_flottants", "part_aire_flottante",
+                                            "motif")}})
+            if rapport.get("modifie") and dire:
+                dire("%s : %d fragment(s) flottant(s) retiré(s) (%d triangles)" % (
+                    role, rapport.get("fragments_flottants") or 0, rapport.get("faces_retirees") or 0))
+    return rapports
+
+
+def juger_la_livraison(statique: str | Path | None, anime: str | Path | None, exigences: list[str],
+                       contexte: dict[str, Any] | None = None, *, journal: str | Path | None = None,
+                       reparer: bool = True, dire: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Répare ce qui se répare, juge, consigne une livraison acceptée, et dit si un refus mérite un autre tirage."""
+    from juge_3d import verdict
+
+    fichiers = {"statique": None if statique is None else str(statique), "anime": None if anime is None else str(anime)}
+    reparations = _reparer(fichiers, exigences, dire) if reparer else []
+    complet = verdict.juger_une_livraison(fichiers["statique"], fichiers["anime"], exigences, contexte=contexte,
+                                          dire=dire)
+    sortie: dict[str, Any] = {"schema": SCHEMA, "verdict": complet["verdict"], "resume": complet["resume"],
+                              "exigences": exigences, "manques": complet["manques"],
+                              "non_jugees": complet["non_jugees"], "reparations": reparations,
+                              "etats": {nom: {e: b["statut"] for e, b in v["exigences"].items()}
+                                        for nom, v in complet["fichiers"].items()}}
+    if complet["verdict"] == "accepte":
+        for v in complet["fichiers"].values():
+            verdict.consigner_si_accepte(v)
+    fautifs = {m.get("instrument") for m in complet["manques"]}
+    sortie["regenerable"] = bool(fautifs) and fautifs <= DEPEND_DU_TIRAGE
+    # Nombre de contrôles manqués : ce qui permet de garder le meilleur de plusieurs tirages refusés.
+    sortie["controles_manques"] = len(complet["manques"])
+    if journal:
+        journal = Path(journal)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(json.dumps({**sortie, "detail": complet}, ensure_ascii=False, indent=1, default=str),
+                           encoding="utf-8")
+        sortie["journal"] = str(journal)
+    return sortie

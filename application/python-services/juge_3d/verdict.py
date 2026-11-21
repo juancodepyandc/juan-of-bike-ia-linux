@@ -92,7 +92,8 @@ def juger(livrable: str | Path | None, exigences: list[str], *, contexte: Contex
         sortie["exigences"][exigence] = bloc
         for l in fautifs:
             sortie["manques"].append({"exigence": exigence, **{k: l.get(k) for k in
-                                                              ("cle", "libelle", "statut", "mesure", "seuil", "sens", "motif")}})
+                                                              ("cle", "libelle", "instrument", "statut", "mesure", "seuil",
+                                                               "sens", "motif")}})
     if sortie["manques"]:
         sortie["verdict"] = "refuse"
     elif sortie["non_jugees"]:
