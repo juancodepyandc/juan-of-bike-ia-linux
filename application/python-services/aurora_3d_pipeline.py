@@ -8233,8 +8233,13 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                              ("PARFAIT" if _v.get("parfait")
                               else "defauts: " + "; ".join(_v.get("defauts") or [])[:160]),
                              ), flush=True)
-                    if not _v.get("parfait") and os.environ.get(
-                            "AURORA_PERFECTION_STRICTE", "1") == "1":
+                    # JUGE MESURÉ (21/11/2026). La porte de vision répare et donne son AVIS ; la décision
+                    # appartient aux mesures de `juge_livraison`, prises sur les fichiers livrés. Mesuré sur le
+                    # banc : cette porte donnait la même note à une coque et à un volume, et laissait passer
+                    # des rigs qui étirent le maillage vingt fois plus que le pire rig professionnel.
+                    # AURORA_JUGE_MESURE=avis ou 0 lui rend la décision.
+                    if (not _v.get("parfait") and os.environ.get("AURORA_PERFECTION_STRICTE", "1") == "1"
+                            and os.environ.get("AURORA_JUGE_MESURE", "decide") in ("0", "avis")):
                         return {
                             "ok": False,
                             "error": "perfection_gate: %s refuse (%s)"
@@ -8395,18 +8400,46 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     _liv_dict = (livraison.get("livraison") if isinstance(livraison, dict) else None)
     if isinstance(_liv_dict, dict) and _liv_dict.get("planche_identite"):
         _planche_identite_out = _liv_dict["planche_identite"]
+    _juge = _juger_la_livraison_mesuree(
+        _liv_dict, final_mesh_path, rigged_mesh, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
+        etre_vivant=bool(locals().get("_is_real_human") or locals().get("_corps_articule")),
+        sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1),
+        mouvement_demande=bool(motion_prompt or locals().get("_mouvement_reference")), kind=kind)
+    _mouvement_refuse = None
+    if _juge and _juge.get("decide") and _juge["verdict"] == "refuse":
+        _fichiers_refuses = {m.get("fichier") for m in _juge["manques"]}
+        if rigged_mesh and _fichiers_refuses == {"anime"}:
+            # Le modèle tient toutes ses exigences, le fichier animé non : le modèle est livré, le mouvement
+            # est retiré de la livraison et la raison est dite. Rien de trompeur n'est présenté comme réussi.
+            _mouvement_refuse = {"fichier": str(rigged_mesh), "resume": _juge["resume"], "manques": _juge["manques"]}
+            print("PROGRESS:juge:mouvement REFUSÉ, modèle statique livré — %s" % _juge["resume"][:300], flush=True)
+            rigged_mesh = None
+        else:
+            print("PROGRESS:juge:livraison REFUSÉE — %s" % _juge["resume"][:300], flush=True)
+            return {
+                "ok": False, "schema": "aurora.pipeline.v1", "run_id": run_id, "prompt": prompt, "kind": kind,
+                "error": "juge_mesure: %s" % _juge["resume"][:400],
+                "juge": _juge, "regenerable": bool(_juge.get("regenerable")),
+                "controles_manques": _juge.get("controles_manques"),
+                "tache_service": _tache_service, "front_reference": str(front_ref),
+                "final_mesh": str(final_mesh_path if not rigged_mesh else rigged_mesh),
+                "livraison": _liv_dict, "elapsed_s": elapsed, "audit_trail": audit,
+            }
     return {
         "ok": True,
         "schema": "aurora.pipeline.v1",
         "run_id": run_id,
         "prompt": prompt,
         "kind": kind,
+        "juge": _juge,
+        "mouvement_refuse": _mouvement_refuse,
         "multi_view": multi_view,
         "motion_prompt": motion_prompt,
         "rigged_mesh": rigged_mesh,
         "rig_only": _rig_only_applied,
         "rig_report": _rig_only_report,
-        "rigging_message": (_rig_only_report or {}).get("user_message_fr"),
+        "rigging_message": ("Mouvement refusé par le juge mesuré, modèle statique livré : " + _mouvement_refuse["resume"][:400]
+                            if _mouvement_refuse else (_rig_only_report or {}).get("user_message_fr")),
         "planche_identite": _planche_identite_out,
         "dcc_traceability": _dcc_traceability,
         "front_reference": str(front_ref),
@@ -8425,6 +8458,56 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         "acceptance": final_acceptance,
         "audit_trail": audit,
     }
+
+
+def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, reference, *, run_id: str, output_dir: Path,
+                                audit: list, etre_vivant: bool, sujet_unique: bool, mouvement_demande: bool,
+                                kind: str | None) -> dict | None:
+    """Juge mesuré des fichiers livrés (`juge_livraison`). Rend son rapport, ou None s'il est coupé.
+
+    AURORA_JUGE_MESURE : « decide » (défaut) — le verdict décide de la livraison ; « avis » — il est mesuré et
+    consigné sans décider ; « 0 » — rien n'est mesuré. Une panne du juge est écrite dans l'audit et ne passe
+    jamais pour une acceptation : le rapport dit « refuse » avec la panne pour motif.
+    """
+    mode = os.environ.get("AURORA_JUGE_MESURE", "decide")
+    if mode == "0":
+        return None
+    racine = output_dir.parent if output_dir.name in {"models", "work"} and output_dir.parent.name == run_id else output_dir
+    livraison = livraison if isinstance(livraison, dict) else {}
+    f_statique = livraison.get("modele_couleurs") or (str(statique) if statique else None)
+    f_anime = livraison.get("mouvement_couleurs") or (str(anime) if anime else None)
+    if not anime:
+        f_anime = None
+    try:
+        import juge_livraison
+        # Forme attendue : un être vivant a un corps ; sinon la lecture de la référence faite à l'étape du
+        # volume ; sans raison de croire le sujet mince, un volume fermé est attendu.
+        attente = "volume" if etre_vivant else next(
+            ((e.get("attente") or {}).get("forme") for e in reversed(audit)
+             if e.get("stage") == "volume_mesure" and e.get("attente")), "inconnue")
+        detouree = juge_livraison.reference_detouree(
+            str(reference) if reference and Path(str(reference)).is_file() else None,
+            racine / "reference" / "face_detouree.png")
+        exigences, contexte = juge_livraison.exigences_de_la_demande(
+            sujet_unique=sujet_unique, forme_attendue="volume" if attente in ("volume", "inconnue") else attente,
+            texture=bool(f_statique and _a_de_la_couleur(f_statique)), reference=detouree,
+            fichier_anime=bool(f_anime), mouvement_demande=mouvement_demande,
+            squelette_attendu="humanoide" if kind == "humanoid" else None)
+        print("PROGRESS:juge:mesure de la livraison (%s)" % ", ".join(exigences), flush=True)
+        rapport = juge_livraison.juger_la_livraison(
+            f_statique, f_anime, exigences, contexte, journal=racine / "journal" / "verdict_mesure.json",
+            dire=lambda _m: print("PROGRESS:juge:%s" % _m, flush=True))
+    except Exception as _exc_juge:  # noqa: BLE001
+        rapport = {"verdict": "refuse", "resume": "panne du juge mesuré : %r" % (_exc_juge,), "manques": [],
+                   "non_jugees": [], "regenerable": False, "controles_manques": None, "panne": True}
+    rapport["mode"] = mode
+    # Une exigence « non jugée » (instrument pas encore écrit) rend le verdict incomplet : il ne refuse pas.
+    rapport["decide"] = mode == "decide" and not rapport.get("panne")
+    audit.append({"stage": "juge_mesure", "ok": rapport["verdict"] != "refuse", **{
+        k: rapport.get(k) for k in ("verdict", "resume", "exigences", "etats", "reparations", "regenerable",
+                                    "controles_manques", "mode", "journal")}})
+    print("PROGRESS:juge:%s — %s" % (rapport["verdict"].upper(), str(rapport.get("resume"))[:300]), flush=True)
+    return rapport
 
 
 def dry_run_prompt_preview(prompt: str, *, motion_prompt: str | None = None,
@@ -8674,9 +8757,14 @@ def main() -> int:
             defer_matter=args.defer_matter,
         )
         _err = str(result.get("error") or "")
+        # Un refus du juge mesuré ne vaut un autre tirage que si tout ce qui manque dépend du tirage : un
+        # défaut du système (un rig qui déchire) reviendrait à l'identique.
         _refus = (not result.get("ok")) and (
             _err.startswith("perfection_gate:")
-            or "final acceptance rejected" in _err)
+            or "final acceptance rejected" in _err
+            or (_err.startswith("juge_mesure:") and bool(result.get("regenerable"))))
+        if _refus and _err.startswith("juge_mesure:") and "score" not in _err:
+            _err += " score %s" % (result.get("controles_manques") if result.get("controles_manques") is not None else "xx")
         # le score du refus voyage dans _err pour l'archivage
         if _refus and "score" not in _err:
             for _e2 in (result.get("audit_trail") or [])[::-1]:

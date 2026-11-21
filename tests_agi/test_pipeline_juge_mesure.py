@@ -1,0 +1,109 @@
+"""Le pipeline confie la décision de livraison au juge mesuré : ce qu'il lui passe, et ce qu'il fait d'une panne."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "application" / "python-services"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aurora_3d_pipeline as pipeline  # noqa: E402
+import juge_livraison  # noqa: E402
+from juge_3d import seuils  # noqa: E402
+from test_fragments_flottants import CORPS, ECLAT, _ecrire, _fusion  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isole(monkeypatch, tmp_path):
+    monkeypatch.setattr(seuils, "ETAT", tmp_path / "cliquet_de_test.json")
+    monkeypatch.delenv("AURORA_JUGE_MESURE", raising=False)
+
+
+def _juger(tmp_path, statique, anime=None, **options):
+    audit = []
+    base = dict(run_id="run", output_dir=tmp_path / "run", audit=audit, etre_vivant=True, sujet_unique=True,
+                mouvement_demande=False, kind="object")
+    base.update(options)
+    (tmp_path / "run").mkdir(exist_ok=True)
+    return pipeline._juger_la_livraison_mesuree(None, statique, anime, None, **base), audit
+
+
+def test_un_volume_propre_est_accepte_et_le_verdict_est_ecrit_dans_le_run(tmp_path):
+    modele = _ecrire(tmp_path / "modele.glb", [[_fusion(CORPS, ECLAT)]], texture=False)
+    rapport, audit = _juger(tmp_path, modele)
+    assert rapport["verdict"] == "accepte" and rapport["decide"] is True and rapport["mode"] == "decide"
+    assert rapport["exigences"] == ["fichier_valide", "sans_fragment", "volume_ferme"]
+    assert rapport["reparations"][0]["modifie"] is True            # l'éclat a été retiré avant le jugement
+    journal = tmp_path / "run" / "journal" / "verdict_mesure.json"
+    assert json.loads(journal.read_text(encoding="utf-8"))["verdict"] == "accepte"
+    etape = next(e for e in audit if e["stage"] == "juge_mesure")
+    assert etape["ok"] is True and etape["verdict"] == "accepte" and etape["journal"] == str(journal)
+
+
+def test_une_feuille_est_refusee_pour_un_etre_vivant_et_merite_un_autre_tirage(tmp_path):
+    x, y = np.meshgrid(np.linspace(-1, 1, 40), np.linspace(-1, 1, 40), indexing="ij")
+    sommets = np.stack([x, y, 0.2 * np.sin(3 * x) * np.cos(2 * y)], axis=-1).reshape(-1, 3)
+    faces = np.asarray([(i * 40 + j, i * 40 + j + 1, (i + 1) * 40 + j + 1) for i in range(39) for j in range(39)]
+                       + [(i * 40 + j, (i + 1) * 40 + j + 1, (i + 1) * 40 + j) for i in range(39) for j in range(39)])
+    feuille = _ecrire(tmp_path / "feuille.glb", [[(sommets, faces)]], texture=False)
+    rapport, audit = _juger(tmp_path, feuille)
+    assert rapport["verdict"] == "refuse" and rapport["decide"] is True and rapport["regenerable"] is True
+    assert "solidite.est_un_volume" in {m["cle"] for m in rapport["manques"]}
+    assert next(e for e in audit if e["stage"] == "juge_mesure")["ok"] is False
+
+
+def test_la_forme_lue_a_l_etape_du_volume_dispense_un_objet_mince_d_etre_un_volume(tmp_path):
+    modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
+    audit = [{"stage": "volume_mesure", "attente": {"forme": "plaque", "source": "vision"}}]
+    rapport, _ = _juger(tmp_path, modele, etre_vivant=False, audit=audit)
+    assert "volume_ferme" not in rapport["exigences"]
+    rapport, _ = _juger(tmp_path, modele, etre_vivant=False, audit=[])
+    assert "volume_ferme" in rapport["exigences"]                    # sans raison de croire le sujet mince
+
+
+def test_un_fichier_anime_fait_exiger_le_rig_et_un_humanoide_ses_doigts_et_son_visage(tmp_path, monkeypatch):
+    vu = {}
+
+    def faux(statique, anime, exigences, contexte=None, **k):
+        vu.update(statique=statique, anime=anime, exigences=exigences, contexte=contexte)
+        return {"verdict": "accepte", "resume": "", "manques": [], "non_jugees": [], "regenerable": False,
+                "controles_manques": 0}
+
+    monkeypatch.setattr(juge_livraison, "juger_la_livraison", faux)
+    modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
+    _juger(tmp_path, modele, anime=str(modele), mouvement_demande=True, kind="humanoid")
+    assert vu["anime"] == str(modele) and vu["exigences"][-2:] == ["rig_complet", "mouvement_juste"]
+    assert vu["contexte"] == {"squelette_attendu": "humanoide", "doigts_attendus": True, "visage_attendu": True}
+    _juger(tmp_path, modele, anime=None, kind="humanoid")
+    assert vu["anime"] is None and "rig_complet" not in vu["exigences"]
+
+
+def test_une_panne_du_juge_est_dite_et_ne_decide_rien(tmp_path, monkeypatch):
+    def panne(*a, **k):
+        raise RuntimeError("instrument cassé")
+
+    monkeypatch.setattr(juge_livraison, "juger_la_livraison", panne)
+    modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
+    rapport, audit = _juger(tmp_path, modele)
+    assert rapport["verdict"] == "refuse" and rapport["panne"] is True and rapport["decide"] is False
+    assert "instrument cassé" in rapport["resume"]
+    assert next(e for e in audit if e["stage"] == "juge_mesure")["ok"] is False
+
+
+@pytest.mark.parametrize("mode,decide", [("decide", True), ("avis", False)])
+def test_le_mode_dit_si_le_verdict_decide(tmp_path, monkeypatch, mode, decide):
+    monkeypatch.setenv("AURORA_JUGE_MESURE", mode)
+    modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
+    rapport, _ = _juger(tmp_path, modele)
+    assert rapport["decide"] is decide and rapport["mode"] == mode
+
+
+def test_le_juge_se_coupe_entierement(tmp_path, monkeypatch):
+    monkeypatch.setenv("AURORA_JUGE_MESURE", "0")
+    modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
+    rapport, audit = _juger(tmp_path, modele)
+    assert rapport is None and audit == []
