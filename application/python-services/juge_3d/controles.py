@@ -471,3 +471,38 @@ exiger(
     Controle("film.noms_en_double", "matériaux portant le même nom", "fichier.noms.materials.noms_en_double", "max",
              0.0, "définition : deux matériaux de même nom se confondent à l'import", "fichier", resserrable=False),
 )
+
+# ------------------------------------------------------------------------------------------------ vérité terrain
+#
+# Instrument `verite` : le livrable recalé sur un maillage connu. Un seul fichier mesuré à ce jour (livraison
+# « multi_photos_verite_terrain » du banc du 21/11/2026 : F-score 0,71 à 1 %, 0,76 à 2 %, 0,90 à 5 % de la diagonale,
+# erreur d'orientation 0,09°). Le seul seuil décisif est donc une DÉFINITION ; le cliquet le resserrera sur les
+# livraisons acceptées, et les autres mesures informent en attendant un étalonnage sur plusieurs objets connus.
+
+_UNE_MESURE = ETALON + ", une seule livraison mesurée : "
+
+
+def _f_score(tolerance: str):
+    def lire(rapports: Rapports, contexte: Contexte) -> float | None:
+        scores = mesures.lire(rapports, "verite.f_score")
+        valeur = (scores or {}).get(tolerance, {}).get("f") if isinstance(scores, dict) else None
+        return float(valeur) if isinstance(valeur, (int, float)) and not isinstance(valeur, bool) else None
+    return lire
+
+
+exiger(
+    "fidelite_geometrique",
+    Controle("verite.meme_objet", "F-score à 5 % de la diagonale (part de la surface qui coïncide, dans les deux sens)",
+             _f_score("0.05"), "min", 0.5,
+             "définition : sous 0,5, moins de la moitié de la surface coïncide avec la vérité à 5 % près, ce n'est "
+             "pas le même objet. " + _UNE_MESURE + "0,895", "verite"),
+    Controle("verite.f_score_2", "F-score à 2 % de la diagonale", _f_score("0.02"), "min", 0.76,
+             _UNE_MESURE + "0,764", "verite", resserrable=False,
+             avis="un seul objet connu a été mesuré : ce seuil n'a pas encore d'étalonnage, la mesure informe"),
+    Controle("verite.orientation", "erreur d'orientation du livrable par rapport à la vérité (degrés)",
+             "verite.alignement.angle_deg", "max", 5.0,
+             _UNE_MESURE + "0,09°", "verite", resserrable=False,
+             avis="un seul objet connu a été mesuré, et un objet symétrique a plusieurs orientations équivalentes : "
+                  "la mesure informe"),
+    besoins=("verite",),
+)

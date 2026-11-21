@@ -433,3 +433,25 @@ def test_l_impression_se_juge_sur_le_modele_statique_pas_sur_le_fichier_anime(mo
     verdict.juger_une_livraison("statique.glb", "anime.glb", ["fichier_valide", "imprimable", "pret_jeu", "mouvement_juste"])
     assert vus == [("statique.glb", ["fichier_valide", "imprimable", "pret_jeu"]),
                    ("anime.glb", ["fichier_valide", "pret_jeu", "mouvement_juste"])]
+
+
+def test_la_fidelite_a_une_verite_terrain_decide_sur_la_seule_definition_et_informe_du_reste():
+    def verite(f5, f2, angle):
+        return {"mesurable": True, "alignement": {"angle_deg": angle},
+                "f_score": {"0.005": {"f": 0.6}, "0.01": {"f": 0.7}, "0.02": {"f": f2}, "0.05": {"f": f5}}}
+
+    # la livraison mesurée le 21/11/2026 : tenue, sans réserve
+    v = verdict.juger(None, ["fidelite_geometrique"], rapports=_rapports(verite=verite(0.895, 0.764, 0.09)),
+                      etat_seuils=VIDE)
+    assert v["verdict"] == "accepte" and v["avis"] == []
+    # un autre objet : moins de la moitié de la surface coïncide à 5 % près
+    v = verdict.juger(None, ["fidelite_geometrique"], rapports=_rapports(verite=verite(0.31, 0.2, 2.0)),
+                      etat_seuils=VIDE)
+    assert v["verdict"] == "refuse" and [m["cle"] for m in v["manques"]] == ["verite.meme_objet"]
+    # le même objet, moins précis et livré tourné : accepté, les deux mesures sans étalonnage sont dites
+    v = verdict.juger(None, ["fidelite_geometrique"], rapports=_rapports(verite=verite(0.8, 0.5, 30.0)),
+                      etat_seuils=VIDE)
+    assert v["verdict"] == "accepte" and {a["cle"] for a in v["avis"]} == {"verite.f_score_2", "verite.orientation"}
+    # sans vérité mesurée, rien n'est tenu
+    v = verdict.juger(None, ["fidelite_geometrique"], rapports=_rapports(), etat_seuils=VIDE)
+    assert v["verdict"] == "refuse"
