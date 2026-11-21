@@ -78,7 +78,8 @@ def test_les_usages_dits_par_la_demande_sont_lus_et_un_usage_devine_est_ecarte()
     ({"min": None, "max": None, "unite": None, "axe": None}, None),
     ({"min": 40, "max": 20, "unite": "cm", "axe": "hauteur"}, None),          # fourchette à l'envers
     ({"min": 1, "max": 500, "unite": "cm", "axe": "hauteur"}, None),          # fourchette qui ne dit rien
-    ({"min": 20, "max": 40, "unite": "pieds", "axe": "hauteur"}, None),
+    ({"min": 20, "max": 40, "unite": "brasses", "axe": "hauteur"}, None),    # pas une unité de longueur connue
+    ({"min": 2, "max": 3, "unite": "pieds", "axe": "hauteur"}, {"axe": "hauteur", "min": 0.6096, "max": 0.9144}),
     (None, None),
 ])
 def test_la_taille_usuelle_est_une_estimation_qui_n_invalide_jamais_la_lecture(brut, attendu):
@@ -128,3 +129,41 @@ def test_une_lecture_indisponible_ne_dit_rien_de_la_transparence():
     from lecture_demande import lecture_indisponible
 
     assert lecture_indisponible("un bocal", "modèle en panne")["voit_au_travers"]["present"] is None
+
+
+@pytest.mark.parametrize("unite,symbole", [
+    ("cm", "cm"), ("CM", "cm"), ("centimètres", "cm"), ("Centimetre", "cm"), ("centimeters", "cm"),
+    ("mm", "mm"), ("millimètres", "mm"), ("m", "m"), ("mètres", "m"), ("meter", "m"), ("metres", "m"), ("m.", "m"),
+    ("pouces", "in"), ("inches", "in"), ("in", "in"), ("pieds", "ft"), ("feet", "ft"), ("ft", "ft"),
+    ("ms", None), ("cms", "cm"), ("brasses", None), ("", None), (None, None), ("km", None),
+])
+def test_une_unite_de_longueur_se_lit_par_son_symbole_ou_par_son_nom(unite, symbole):
+    from lecture_demande import unite_de_longueur
+    assert unite_de_longueur(unite) == symbole
+
+
+def test_une_taille_usuelle_ecrite_en_toutes_lettres_donne_toujours_l_echelle():
+    # 21/11/2026 : deux cas du banc livrés sans échelle ; une unité écrite en toutes lettres était écartée en silence.
+    lecture = _lire("une statuette de heron en laiton",
+                    taille_usuelle={"min": 15, "max": 22, "unite": "centimètres", "axe": "hauteur"})
+    assert lecture["taille_usuelle_m"] == pytest.approx({"axe": "hauteur", "min": 0.15, "max": 0.22})
+
+
+def test_une_cote_ecrite_en_toutes_lettres_est_lue_en_metres():
+    lecture = _lire("une statuette de heron en laiton, 12 centimètres de haut",
+                    cote={"valeur": 12, "unite": "centimètres", "axe": "hauteur",
+                          "justification": "12 centimètres de haut"})
+    assert lecture["cote_m"] == pytest.approx({"hauteur": 0.12})
+
+
+@pytest.mark.parametrize("cote,attendu", [
+    ({"valeur": 12, "unite": "pouces", "axe": "hauteur", "justification": "12 pouces de haut"}, {"hauteur": 0.3048}),
+    ({"valeur": 30.5, "unite": "cm", "axe": "hauteur", "justification": "12 pouces de haut"}, {"hauteur": 0.305}),
+    ({"valeur": 12, "unite": "cm", "axe": "hauteur", "justification": "12 pouces de haut"}, None),   # contredit
+])
+def test_une_cote_convertie_doit_egaler_la_quantite_ecrite(cote, attendu):
+    lecture = _lire("une statuette de heron en laiton, 12 pouces de haut", cote=cote)
+    if attendu is None:
+        assert lecture["source"] != "llm"
+    else:
+        assert lecture["cote_m"] == pytest.approx(attendu)

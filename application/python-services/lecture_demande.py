@@ -19,6 +19,8 @@ inchangée : l'appelant décide alors par prudence, il ne reçoit jamais une lec
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 import urllib.request
 from typing import Any, Callable
 
@@ -481,22 +483,45 @@ def _valider_taille_usuelle(brut: Any) -> dict[str, Any] | None:
     """
     if not isinstance(brut, dict):
         return None
-    unite = str(brut.get("unite") or "").strip().lower()
+    unite = unite_de_longueur(brut.get("unite"))
     try:
         mini = float(str(brut.get("min")).replace(",", "."))
         maxi = float(str(brut.get("max")).replace(",", "."))
     except (TypeError, ValueError):
         return None
-    if unite not in ("mm", "cm", "m") or not 0 < mini <= maxi or maxi / mini > FOURCHETTE_MAXIMALE:
+    if unite is None or not 0 < mini <= maxi or maxi / mini > FOURCHETTE_MAXIMALE:
         return None
     axe = str(brut.get("axe") or "").strip().lower()
-    facteur = {"mm": 0.001, "cm": 0.01, "m": 1.0}[unite]
+    facteur = UNITES_M[unite]
     return {"axe": axe if axe in ("hauteur", "largeur", "profondeur") else "plus_grande",
             "min": round(mini * facteur, 6), "max": round(maxi * facteur, 6)}
 
 
-UNITES_M = {"mm": 0.001, "cm": 0.01, "m": 1.0}
+# Facteurs exacts, par définition : le mètre et ses sous-multiples (SI) ; le pouce et le pied internationaux (accord
+# international de 1959 : 1 pouce = 0,0254 m, 1 pied = 0,3048 m).
+UNITES_M = {"mm": 0.001, "cm": 0.01, "m": 1.0, "in": 0.0254, "ft": 0.3048}
+# Noms d'une même unité de longueur, sans accents, au singulier : symbole, nom français, nom anglais (les deux
+# orthographes anglaises du mètre). Le pluriel régulier en « s » est retiré avant la comparaison ; « feet » et
+# « inches » sont des pluriels irréguliers. Une réponse « centimètres » au lieu de « cm » est la même unité : la
+# rejeter faisait perdre l'échelle sans rien dire (mesuré le 21/11/2026 : deux cas du banc livrés sans échelle).
+NOMS_DES_UNITES = {
+    "mm": ("mm", "millimetre", "millimeter"),
+    "cm": ("cm", "centimetre", "centimeter"),
+    "m": ("m", "metre", "meter"),
+    "in": ("in", "inch", "inche", "pouce"),
+    "ft": ("ft", "foot", "feet", "pied"),
+}
 AXES_DE_COTE = ("hauteur", "largeur", "profondeur")
+
+
+def unite_de_longueur(texte: Any) -> str | None:
+    """Le symbole d'une unité de longueur écrite par son symbole ou par son nom (français ou anglais, singulier ou
+    pluriel, avec ou sans accents), ou None si ce n'est pas une unité de longueur connue."""
+    mot = unicodedata.normalize("NFKD", str(texte or "")).encode("ascii", "ignore").decode("ascii")
+    mot = re.sub(r"[^a-z]", "", mot.strip().lower())
+    if len(mot) > 2 and mot.endswith("s"):
+        mot = mot[:-1]
+    return next((symbole for symbole, noms in NOMS_DES_UNITES.items() if mot in noms), None)
 
 
 def _valider_cote(brut: Any, demande: str) -> tuple[dict[str, float] | None, str]:
@@ -512,8 +537,8 @@ def _valider_cote(brut: Any, demande: str) -> tuple[dict[str, float] | None, str
         valeur = float(str(valeur).replace(",", "."))
     except ValueError:
         return None, "cote.valeur doit être un nombre"
-    unite = str(brut.get("unite") or "").strip().lower()
-    if not valeur > 0 or unite not in UNITES_M:
+    unite = unite_de_longueur(brut.get("unite"))
+    if not valeur > 0 or unite is None:
         return None, "cote.valeur doit être positive et cote.unite valoir mm, cm ou m"
     axe = brut.get("axe")
     axe = None if axe in (None, "", "null") else str(axe).strip().lower()
@@ -522,7 +547,28 @@ def _valider_cote(brut: Any, demande: str) -> tuple[dict[str, float] | None, str
     justification = " ".join(str(brut.get("justification") or "").split())
     if not (_dans(justification, demande) and any(c.isdigit() for c in justification)):
         return None, "cote.justification doit être un morceau exact de la demande qui donne la dimension"
-    return {axe or "plus_grande": round(valeur * UNITES_M[unite], 6)}, ""
+    metres = valeur * UNITES_M[unite]
+    ecrites = _quantites_ecrites(justification)
+    if ecrites and not any(abs(metres - q) <= ECART_DE_CONVERSION * q for q in ecrites):
+        return None, ("cote.valeur et cote.unite (%g %s) contredisent la dimension écrite dans la demande (%s)"
+                      % (valeur, unite, justification))
+    return {axe or "plus_grande": round(metres, 6)}, ""
+
+
+# Une cote déclarée doit égaler une quantité écrite dans sa justification, convertie s'il le faut (« 120 mm » pour
+# « 12 cm ») : l'écart toléré est celui d'un arrondi de conversion à trois chiffres significatifs (au plus 0,5 %).
+ECART_DE_CONVERSION = 0.005
+
+
+def _quantites_ecrites(texte: str) -> list[float]:
+    """Les longueurs écrites dans un texte, en mètres : un nombre suivi d'une unité de longueur connue. Un nombre
+    sans unité n'est pas une longueur et n'est pas rendu."""
+    quantites = []
+    for nombre, mot in re.findall(r"(\d+(?:[.,]\d+)?)\s*([^\W\d_]+\.?)", texte):
+        unite = unite_de_longueur(mot)
+        if unite is not None:
+            quantites.append(float(nombre.replace(",", ".")) * UNITES_M[unite])
+    return quantites
 
 
 def _correction(demande: str, reponse: str, raison: str) -> str:
