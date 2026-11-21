@@ -140,7 +140,9 @@ def faces_vues(sommets: Any, faces: Any, *, occultantes: Any = None, directions:
             occultantes, dtype=torch.bool, device=faces.device)
         vues |= ~occ
         indices = torch.nonzero(occ, as_tuple=False).reshape(-1)
-        a_dessiner = faces[indices].contiguous()
+        # Le dessinateur de la carte ne prend que des positions en simple précision et des indices sur 32 bits.
+        sommets = sommets.float()
+        a_dessiner = faces[indices].int().contiguous()
         bas, haut = sommets.min(dim=0).values, sommets.max(dim=0).values
         centre, rayon = 0.5 * (bas + haut), float(0.5 * (haut - bas).norm()) * 1.02
         dessiner = dessiner or _dessinateur_carte()
@@ -232,6 +234,9 @@ def trier_le_decode(sommets: Any, faces: Any, journal: list | None = None) -> tu
     if journal is not None:
         journal.append(trace)
     try:
+        if hasattr(sommets, "is_cuda") and not sommets.is_cuda:
+            # L'export porte de toute façon le maillage sur la carte ; le dessin en a besoin dès maintenant.
+            sommets, faces = sommets.cuda(), faces.cuda()
         tri = garder_le_visible(sommets, faces)
         trace.update(tri["rapport"])
         return tri["sommets"], tri["faces"]

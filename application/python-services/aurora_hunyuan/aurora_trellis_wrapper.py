@@ -2138,6 +2138,24 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                 _atlas_journal.append({"empaquetage_panne": "encadrement impossible : %r" % (_atlas_exc,)})
                 log.warning("[trellis2] atlas isotrope indisponible: %r", _atlas_exc)
 
+        # PAROI EXTÉRIEURE (21/11/2026). Le remaillage par bande extrait les DEUX côtés de la surface décodée, qui
+        # porte elle-même des couches internes : mesuré, 19 à 40 % seulement des triangles livrés se voient de
+        # l'extérieur, le reste des triangles et de la texture va à des parois que personne ne verra. Quand le sujet
+        # est opaque (AURORA_PAROI_EXTERIEURE=1, posé par le pipeline d'après la lecture de la demande : rien dont
+        # on voie l'intérieur à travers), l'export ne garde que les faces qu'une direction de vue montre
+        # (`paroi_exterieure`) : remaillage encadré, ou maillage décodé trié quand l'export ne remaille pas.
+        _paroi_journal: list = []
+        _paroi_mod = None
+        _paroi_decode = None
+        if os.environ.get("AURORA_PAROI_EXTERIEURE", "0") == "1":
+            try:
+                import paroi_exterieure as _paroi_mod
+                _atlas_pile.enter_context(_paroi_mod.remaillage_sans_l_invisible(_paroi_journal))
+            except Exception as _paroi_exc:  # noqa: BLE001 - sans encadrement l'export natif reste ce qu'il était
+                _paroi_mod = None
+                _paroi_journal.append({"etape": "encadrement", "panne": "%r" % (_paroi_exc,)})
+                log.warning("[trellis2] tri de la paroi exterieure indisponible: %r", _paroi_exc)
+
         glb = None
         for _remesh_try in _remesh_sequence:
             if glb is not None:
@@ -2159,8 +2177,15 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                         if isinstance(_c_arg, torch.Tensor) and _c_arg.device.type != "cuda":
                             _c_arg = _c_arg.cuda(non_blocking=False)
                     _proj_cur = max(_remesh_proj, 0.92) if (_remesh_try and not _use_remesh) else _remesh_proj
+                    _v_arg, _f_arg = mesh.vertices, mesh.faces
+                    if _paroi_mod is not None and not _remesh_try:
+                        # Sans remaillage, c'est le maillage décodé lui-même qui perd ses faces invisibles (une
+                        # seule fois : les paliers de texture suivants reprennent le même tri).
+                        if _paroi_decode is None:
+                            _paroi_decode = _paroi_mod.trier_le_decode(mesh.vertices, mesh.faces, _paroi_journal)
+                        _v_arg, _f_arg = _paroi_decode
                     glb = _call_to_glb_highres_dc(
-                        vertices=mesh.vertices, faces=mesh.faces, attr_volume=_a_arg,
+                        vertices=_v_arg, faces=_f_arg, attr_volume=_a_arg,
                         coords=_c_arg, attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
                         aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
                         decimation_target=_dt, texture_size=_ts,
@@ -2231,6 +2256,19 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                          _atlas_bilan.get("pannes"))
         except Exception as _atlas_exc_b:  # noqa: BLE001
             log.warning("[trellis2] bilan de l'atlas indisponible: %r", _atlas_exc_b)
+        _paroi_bilan = None
+        _paroi_decode = None
+        if _paroi_journal:
+            try:
+                import paroi_exterieure as _paroi_mod_b
+                _paroi_bilan = _paroi_mod_b.resume(_paroi_journal)
+                if _paroi_bilan:
+                    log.info("[trellis2] paroi exterieure: %s, %s des faces vues, %s gardees sur %s (retire=%s, panne=%s)",
+                             _paroi_bilan.get("etape"), _paroi_bilan.get("part_des_faces_vues"),
+                             _paroi_bilan.get("faces_gardees"), _paroi_bilan.get("faces"),
+                             _paroi_bilan.get("retire"), _paroi_bilan.get("panne"))
+            except Exception as _paroi_exc_b:  # noqa: BLE001
+                log.warning("[trellis2] bilan de la paroi exterieure indisponible: %r", _paroi_exc_b)
         try:
             del mesh
             import gc as _gc_m
@@ -2404,7 +2442,9 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                 "texture_size": int(texture_size) * (2 if up16 else 1),
                 "auto_exposed": exposed,
                 # ce que le dépliage a mesuré et corrigé (rapport des axes de l'atlas, anisotropie)
-                "atlas": _atlas_bilan}
+                "atlas": _atlas_bilan,
+                # ce que le tri de la paroi extérieure a mesuré et retiré (None : tri non demandé)
+                "paroi": _paroi_bilan}
     except Exception as e:  # noqa: BLE001
         import traceback
         tb = traceback.format_exc()
