@@ -49,7 +49,8 @@ def test_un_fragment_est_retire_avant_le_jugement_et_la_livraison_acceptee_nourr
     r = juge_livraison.juger_la_livraison(modele, None, ["fichier_valide", "sans_fragment", "volume_ferme"],
                                           journal=tmp_path / "journal" / "verdict_mesure.json", dire=dits.append)
     assert r["verdict"] == "accepte" and r["manques"] == [] and r["regenerable"] is False
-    assert r["reparations"][0]["modifie"] is True and r["reparations"][0]["fragments_flottants"] == 1
+    fragments = next(x for x in r["reparations"] if x["reparation"] == "fragments_flottants")
+    assert fragments["modifie"] is True and fragments["fragments_flottants"] == 1
     assert any("fragment" in d for d in dits)
     assert r["etats"] == {"statique": {"fichier_valide": "tenue", "sans_fragment": "tenue", "volume_ferme": "tenue"}}
     journal = json.loads((tmp_path / "journal" / "verdict_mesure.json").read_text(encoding="utf-8"))
@@ -64,6 +65,28 @@ def test_sans_reparation_le_fragment_fait_refuser_et_un_refus_ne_nourrit_rien(tm
     assert r["manques"][0]["cle"] == "solidite.fragments_flottants" and r["manques"][0]["instrument"] == "solidite"
     assert r["regenerable"] is True                      # un autre tirage peut ne pas laisser d'éclat
     assert not cliquet_a_part.exists()
+
+
+def test_un_fichier_livre_est_allege_de_ses_images_inutilisees_avant_le_jugement(tmp_path):
+    from test_fichier_allege import _glb, _image
+
+    couleur = _image(1)
+    modele = _glb(tmp_path / "modele.glb", [couleur, _image(2, 30000), couleur],
+                  [{"source": 0}, {"source": 1}, {"source": 2}],
+                  [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 2}}}])
+    avant = modele.stat().st_size
+    dits = []
+    r = juge_livraison.juger_la_livraison(modele, None, ["fichier_valide"], dire=dits.append)
+    allege = next(x for x in r["reparations"] if x["reparation"] == "fichier_allege")
+    assert allege["modifie"] is True and allege["fichier"] == "statique"
+    assert allege["octets"] == {"avant": avant, "apres": modele.stat().st_size} and modele.stat().st_size < avant
+    assert any("allégé" in d for d in dits)
+    # sans réparation, le fichier n'est pas touché
+    intact = _glb(tmp_path / "intact.glb", [couleur, _image(2, 30000)], [{"source": 0}, {"source": 1}],
+                  [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}])
+    octets = intact.read_bytes()
+    assert juge_livraison.juger_la_livraison(intact, None, ["fichier_valide"], reparer=False)["reparations"] == []
+    assert intact.read_bytes() == octets
 
 
 def _faux_verdict(instruments):

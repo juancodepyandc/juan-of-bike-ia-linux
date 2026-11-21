@@ -37,7 +37,8 @@ def test_un_volume_propre_est_accepte_et_le_verdict_est_ecrit_dans_le_run(tmp_pa
     rapport, audit = _juger(tmp_path, modele)
     assert rapport["verdict"] == "accepte" and rapport["decide"] is True and rapport["mode"] == "decide"
     assert rapport["exigences"] == ["fichier_valide", "sans_fragment", "volume_ferme"]
-    assert rapport["reparations"][0]["modifie"] is True            # l'éclat a été retiré avant le jugement
+    fragments = next(x for x in rapport["reparations"] if x["reparation"] == "fragments_flottants")
+    assert fragments["modifie"] is True                            # l'éclat a été retiré avant le jugement
     journal = tmp_path / "run" / "journal" / "verdict_mesure.json"
     assert json.loads(journal.read_text(encoding="utf-8"))["verdict"] == "accepte"
     etape = next(e for e in audit if e["stage"] == "juge_mesure")

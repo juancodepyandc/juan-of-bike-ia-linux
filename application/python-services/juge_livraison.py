@@ -125,6 +125,23 @@ def reference_detouree(reference: str | Path | None, sortie: str | Path) -> tupl
 def _reparer(fichiers: dict[str, str | None], exigences: list[str], dire: Callable[[str], None] | None) -> list[dict]:
     """Réparations exactes, avant le jugement. Chaque rapport dit ce qui a été fait, ou pourquoi rien ne l'a été."""
     rapports = []
+    # Tout fichier livré : rien de ce que rien n'utilise (images sans texture, copies d'images). Mesuré le
+    # 21/11/2026 : jusqu'à 66 % du poids d'un fichier livré. Exact : ce qui s'affiche ne change pas.
+    import fichier_allege
+
+    for role, chemin in fichiers.items():
+        if not chemin or not Path(chemin).is_file():
+            continue
+        try:
+            rapport = fichier_allege.alleger(chemin)
+        except Exception as erreur:  # noqa: BLE001 - une réparation en panne laisse le fichier intact
+            rapport = {"modifie": False, "motif": "panne de la réparation : %s: %s" % (type(erreur).__name__, erreur)}
+        rapports.append({"reparation": "fichier_allege", "fichier": role, **{
+            k: rapport.get(k) for k in ("modifie", "octets", "part_retiree", "octets_d_images_retires", "motif")}})
+        if rapport.get("modifie") and dire:
+            dire("%s allégé : %d image(s) inutilisée(s) retirée(s), %.1f Mo → %.1f Mo" % (
+                role, len(rapport.get("images_retirees") or []), rapport["octets"]["avant"] / 1e6,
+                rapport["octets"]["apres"] / 1e6))
     if "sans_fragment" in exigences:
         import fragments_flottants
 
