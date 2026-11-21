@@ -1168,6 +1168,18 @@ def enhance_mesh_and_pbr_cartography(
     return meta
 
 
+def matieres_portees_par_zone(materiaux: list | None) -> bool:
+    """Vrai quand le fichier porte ses matières PAR ZONE : au moins un matériau écrit pour une zone (`extras.
+    aurora_zone`, posé par `glb_material_writer` quand il découpe une primitive par zone de matière).
+
+    Un tel fichier ne reçoit plus de profil global : l'indice, l'épaisseur ou la transmission d'un profil de
+    style, recopiés sur chaque matériau, rendraient au citron et aux glaçons la transparence du verre (banc du
+    21/11/2026 : verre, liquide et contenu livrés en une seule matière transmissive).
+    """
+    return any(isinstance(m, dict) and isinstance(m.get("extras"), dict) and m["extras"].get("aurora_zone")
+               for m in (materiaux or []))
+
+
 def inject_gltf_optical_extensions(glb_path: str | Path, meta: dict[str, Any] | None) -> bool:
     """Injecte proprement les 9 extensions optiques glTF 2.0 (`KHR_materials_ior`,
     `KHR_materials_specular`, `KHR_materials_clearcoat`, `KHR_materials_sheen`,
@@ -1193,6 +1205,8 @@ def inject_gltf_optical_extensions(glb_path: str | Path, meta: dict[str, Any] | 
 
         exts_used = set(doc.get("extensionsUsed") or [])
         materials = doc.get("materials") or []
+        if matieres_portees_par_zone(materials):
+            return False          # matières déjà écrites zone par zone : aucun profil global par-dessus
         if not materials:
             return False
 
@@ -1313,6 +1327,8 @@ def transfer_pbr_from_source_glb(
         dst_mats = dst_j.get("materials") or []
         if not src_mats or not dst_mats:
             return False
+        if matieres_portees_par_zone(dst_mats):
+            return False          # recopier le matériau source sur chaque zone effacerait leurs matières
 
         dst_blob_ba = bytearray(dst_blob)
         dst_bvs = dst_j.setdefault("bufferViews", [])

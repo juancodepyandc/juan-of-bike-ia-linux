@@ -1,4 +1,5 @@
 import argparse
+import copy
 import io
 import json
 import os
@@ -145,6 +146,7 @@ except ImportError:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import material_manifest
+import zones_en_primitives
 
 EXT_TRANSMISSION = "KHR_materials_transmission"
 EXT_VOLUME = "KHR_materials_volume"
@@ -227,13 +229,19 @@ def _rgb(value):
     return [round(c, 6) for c in rgb]
 
 
-def _apply_zone(g, zone, alpha_fallback, mask_cache):
+def _apply_zone(g, zone, alpha_fallback, mask_cache, idx=None, masque=True):
+    """Pose les canaux d'une zone sur un materiau.
+
+    `idx` : materiau vise (par defaut celui du manifeste). `masque=False` : la zone a sa propre primitive (voir
+    zones_en_primitives) ; la primitive EST le masque, la texture de masque n'est donc ni ajoutee ni referencee
+    et les facteurs scalaires (rugosite, metal, couleur) s'appliquent a toute la primitive.
+    """
     ch = zone.get("channels") or {}
-    idx = zone["target"]["material_index"]
+    idx = zone["target"]["material_index"] if idx is None else idx
     mat = g.materials[idx]
     ext = mat.extensions or {}
     mask_tex = None
-    mask = zone["target"].get("mask_png")
+    mask = zone["target"].get("mask_png") if masque else None
     if mask:
         if mask in mask_cache:
             mask_tex = mask_cache[mask]
@@ -247,7 +255,10 @@ def _apply_zone(g, zone, alpha_fallback, mask_cache):
         ext[EXT_TRANSMISSION] = t
         _ensure_used(g, EXT_TRANSMISSION)
     if "thickness" in ch or "attenuationColor" in ch:
-        v = {}
+        # Zone a primitive propre : son materiau est un clone de l'origine, la zone COMPLETE le volume herite
+        # (une couleur d'attenuation sans distance ni epaisseur n'a aucun effet : remplacer le volume entier
+        # rendait la teinte d'un liquide inerte).
+        v = dict(ext.get(EXT_VOLUME) or {}) if not masque else {}
         if "thickness" in ch:
             v["thicknessFactor"] = float(ch["thickness"])
         if "attenuationColor" in ch:
@@ -301,6 +312,14 @@ def _apply_zone(g, zone, alpha_fallback, mask_cache):
                 mat.pbrMetallicRoughness.roughnessFactor = float(ch["roughness"])
             if "metallic" in ch:
                 mat.pbrMetallicRoughness.metallicFactor = float(ch["metallic"])
+        elif not masque:
+            # Zone portee par sa propre primitive, carte ORM attachee : le metal declare par la zone est un
+            # scalaire de CETTE zone, multiplie par le canal B de la carte (0 = dielectrique force, ce que
+            # demande un verre ou un liquide ; 1 = la carte decide). Forcer 1.0 ici rendait un verre aussi
+            # metallique que le canal B de la carte. La rugosite garde le facteur du materiau d'origine : la
+            # dynamique par texel de la carte est conservee.
+            if "metallic" in ch:
+                mat.pbrMetallicRoughness.metallicFactor = float(ch["metallic"])
         else:
             # Si une carte ORM par-texel est deja attachee, ne pas ecraser le canal B (metallic)
             # par metallicFactor=0.0 ni ecraser la dynamique de rugosite par un facteur bas.
@@ -311,7 +330,7 @@ def _apply_zone(g, zone, alpha_fallback, mask_cache):
             if rgb is not None:
                 mat.pbrMetallicRoughness.baseColorFactor = [rgb[0], rgb[1], rgb[2], 1.0]
     flow = zone.get("flow")
-    if flow and mask_tex is not None:
+    if flow and (mask_tex is not None or not masque):
         extras = dict(getattr(mat, "extras", None) or {})
         extras["aurora_flow"] = {
             "vitesse": float(flow.get("vitesse", 1.0)),
@@ -328,6 +347,145 @@ def _apply_zone(g, zone, alpha_fallback, mask_cache):
         mat.pbrMetallicRoughness.baseColorFactor = bcf
     mat.extensions = ext
     return idx
+
+
+# Ce qui rend un materiau transparent. Un materiau sans transmission n'a plus d'usage d'un volume (l'epaisseur et
+# l'attenuation ne s'appliquent qu'a la lumiere transmise).
+EXT_DIFFUSE_TRANSMISSION = "KHR_materials_diffuse_transmission"
+TRANSPARENCE = (EXT_TRANSMISSION, EXT_VOLUME, EXT_DIFFUSE_TRANSMISSION)
+
+
+def _transmissive(zone):
+    return float((zone.get("channels") or {}).get("transmission", 0.0)) > 0.0
+
+
+def _sans_transparence(mat):
+    """Retire d'un materiau sa transparence : transmission, volume, et le repli alpha de cette transmission.
+
+    Un alphaMode BLEND porte par un materiau TRANSMISSIF est le repli de sa transmission pour les viewers qui ne
+    la calculent pas (alpha_fallback, profil optique) : il part avec elle. Sans transmission, un BLEND est une
+    propriete propre de la texture (cheveux, feuillage) et reste. Rend True si une transmission a ete retiree.
+    """
+    ext = dict(mat.extensions or {})
+    avait = EXT_TRANSMISSION in ext or EXT_DIFFUSE_TRANSMISSION in ext
+    for nom in TRANSPARENCE:
+        ext.pop(nom, None)
+    mat.extensions = ext
+    if avait and (mat.alphaMode or "OPAQUE") == "BLEND":
+        mat.alphaMode = "OPAQUE"
+        pbr = mat.pbrMetallicRoughness
+        if pbr is not None and pbr.baseColorFactor and len(pbr.baseColorFactor) == 4:
+            bcf = list(pbr.baseColorFactor)
+            bcf[3] = 1.0
+            pbr.baseColorFactor = bcf
+    return avait
+
+
+def _triangles_du_materiau(g, idx):
+    total = 0
+    for i_m, i_p in zones_en_primitives.primitives_du_materiau(g, idx):
+        prim = g.meshes[i_m].primitives[i_p]
+        if prim.indices is not None:
+            total += int(g.accessors[prim.indices].count) // 3
+        elif prim.attributes is not None and prim.attributes.POSITION is not None:
+            total += int(g.accessors[prim.attributes.POSITION].count) // 3
+    return total
+
+
+def _extras(objet):
+    valeur = getattr(objet, "extras", None)
+    return dict(valeur) if isinstance(valeur, dict) else {}
+
+
+def _decouper_materiau(g, idx, zones, alpha_fallback):
+    """Une primitive et un materiau par zone masquee d'un materiau (loi : zones_en_primitives).
+
+    Rend (ok, nouveaux materiaux touches, rapport du materiau, rapports des zones).
+    """
+    rapport = {"materiau_origine": idx, "zones": [z["zone_id"] for z in zones], "decoupe": False}
+    try:
+        masques = [zones_en_primitives.lire_masque(z["target"]["mask_png"]) for z in zones]
+    except Exception as exc:  # noqa: BLE001 - un masque illisible n'est pas une decoupe silencieusement fausse
+        rapport["motif"] = "masque illisible : %r" % (exc,)
+        return False, [], rapport, []
+    et = zones_en_primitives.etiqueter(g, idx, masques)
+    if not et["ok"]:
+        rapport["motif"] = et["motif"]
+        return False, [], rapport, []
+    prims = et["primitives"]
+    n_tri = sum(len(p["faces"]) for p in prims)
+    aire_tot = float(sum(float(p["aire"].sum()) for p in prims)) or 1.0
+    k = len(zones)
+    tri = [sum(int((p["etiquettes"] == e).sum()) for p in prims) for e in range(k + 1)]
+    aire = [sum(float(p["aire"][p["etiquettes"] == e].sum()) for p in prims) / aire_tot for e in range(k + 1)]
+    tri_init = [sum(int((p["initiales"] == e).sum()) for p in prims) for e in range(k + 1)]
+
+    origine = copy.deepcopy(g.materials[idx])
+    nom_origine = origine.name or "materiau_%d" % idx
+    materiau_par_etiquette = {0: idx}
+    crees, rapports_zones = [], []
+    for e, zone in enumerate(zones, start=1):
+        entree = {"zone_id": zone["zone_id"], "label": zone.get("label"), "materiau_origine": idx,
+                  "decoupee": True, "triangles": tri[e], "triangles_avant_vote": tri_init[e],
+                  "part_surface": round(aire[e], 6), "materiau_cree": None}
+        if tri[e] == 0:
+            entree["motif"] = ("aucun triangle : son masque ne couvre la majorite d'aucun triangle"
+                               if tri_init[e] == 0 else
+                               "aucun triangle apres le vote : ses triangles etaient isoles dans d'autres zones")
+            rapports_zones.append(entree)
+            continue
+        mat = copy.deepcopy(origine)
+        if not _transmissive(zone):
+            _sans_transparence(mat)
+        mat.name = "%s__%s" % (nom_origine, zone["zone_id"])
+        mat.extras = {**_extras(origine), "aurora_zone": {"zone_id": zone["zone_id"], "label": zone.get("label"),
+                                                          "materiau_origine": idx}}
+        g.materials.append(mat)
+        nouveau = len(g.materials) - 1
+        _apply_zone(g, zone, alpha_fallback, {}, idx=nouveau, masque=False)
+        materiau_par_etiquette[e] = nouveau
+        entree["materiau_cree"] = nouveau
+        crees.append(nouveau)
+        rapports_zones.append(entree)
+    if tri[0] > 0:
+        transmission_retiree = _sans_transparence(g.materials[idx])
+        g.materials[idx].extras = {**_extras(g.materials[idx]),
+                                   "aurora_zone": {"zone_id": None, "residuel": True, "materiau_origine": idx}}
+        crees.insert(0, idx)
+    else:
+        transmission_retiree = False
+    avant = sum(len(g.meshes[i_m].primitives) for i_m in {p["maillage"] for p in prims})
+    ecrit = zones_en_primitives.reecrire_primitives(g, et, materiau_par_etiquette)
+    apres = sum(len(g.meshes[i_m].primitives) for i_m in {p["maillage"] for p in prims})
+    rapport.update({
+        "decoupe": True,
+        "jeu_uv": et["jeu_uv"],
+        "triangles": n_tri,
+        "primitives_decoupees": len(prims),
+        "primitives_avant": avant,
+        "primitives_apres": apres,
+        "primitives_ecrites": ecrit["primitives_ecrites"],
+        "residuel": {"triangles": tri[0], "part_surface": round(aire[0], 6),
+                     "materiau": idx if tri[0] else None,
+                     "transmission_retiree": transmission_retiree},
+        "vote": {"tours": max(p["vote"]["tours"] for p in prims),
+                 "converge": all(p["vote"]["converge"] for p in prims),
+                 "triangles_rattaches": sum(p["vote"]["triangles_rattaches"] for p in prims)},
+        "regle": "majorite de couverture (> 1/2, la zone la plus specifique a egalite), puis vote "
+                 "d'anneau sur le maillage soude (>= 2 voisins d'arete, strictement majoritaire)",
+    })
+    return True, crees, rapport, rapports_zones
+
+
+def _nettoyer_extensions_materiaux(g):
+    """Retire de extensionsUsed/Required les KHR_materials_* qu'aucun materiau ne porte plus."""
+    portees = set()
+    for mat in g.materials or []:
+        portees.update((mat.extensions or {}).keys())
+    for champ in ("extensionsUsed", "extensionsRequired"):
+        liste = getattr(g, champ, None)
+        if liste:
+            setattr(g, champ, [e for e in liste if not str(e).startswith("KHR_materials_") or e in portees])
 
 
 def apply_manifest(glb_path, manifest, output_path, alpha_fallback=False, ao_path=None):
@@ -349,7 +507,44 @@ def apply_manifest(glb_path, manifest, output_path, alpha_fallback=False, ao_pat
                     "transmission", "ior", "thickness", "attenuationColor",
                     "anisotropy", "anisotropyStrength", "specular",
                     "roughness", "metallic")
-    for zone in manifest["zones"]:
+
+    # UNE PRIMITIVE PAR ZONE. L'indice, le volume, le metal, la rugosite et le vernis sont des scalaires par
+    # materiau : deux zones masquees d'un meme materiau ne peuvent pas le partager (21/11 : verre et limonade
+    # ecrits sur un seul materiau, tout l'objet en verre). Des que deux zones masquees visent le meme materiau,
+    # sa geometrie est decoupee ; une seule zone masquee, ou des zones sans masque : comportement d'origine.
+    masquees = {}
+    for rang, zone in enumerate(manifest["zones"]):
+        chemin = zone["target"].get("mask_png")
+        if chemin and Path(chemin).is_file():
+            masquees.setdefault(int(zone["target"]["material_index"]), []).append(rang)
+    decoupes, rapports_zones, decoupees = [], {}, set()
+    for idx, rangs in sorted(masquees.items()):
+        if len(rangs) < 2:
+            continue
+        ok_d, crees, rapport_d, rz = _decouper_materiau(
+            g, idx, [manifest["zones"][r] for r in rangs], alpha_fallback)
+        decoupes.append(rapport_d)
+        if ok_d:
+            decoupees.update(rangs)
+            touched.extend(crees)
+            for r, entree in zip(rangs, rz):
+                rapports_zones[r] = entree
+    for rang, zone in enumerate(manifest["zones"]):
+        if rang in decoupees:
+            continue
+        idx_z = int(zone["target"]["material_index"])
+        a_masque = rang in masquees.get(idx_z, [])
+        echec = next((d for d in decoupes if d["materiau_origine"] == idx_z and not d["decoupe"]), None)
+        rapports_zones[rang] = {
+            "zone_id": zone["zone_id"], "label": zone.get("label"), "materiau_origine": idx_z,
+            "decoupee": False, "triangles": _triangles_du_materiau(g, idx_z), "part_surface": None,
+            "materiau_cree": None,
+            "motif": ("decoupe impossible (%s) : canaux poses sur le materiau entier" % echec.get("motif")
+                      if echec is not None else
+                      "seule zone masquee de son materiau : canaux poses sur le materiau entier, "
+                      "transmission masquee par texture" if a_masque else
+                      "zone sans masque lisible : canaux poses sur le materiau entier"),
+        }
         z = zone
         if not zone.get("target", {}).get("mask_png"):
             ch = dict(zone.get("channels", {}))
@@ -365,21 +560,35 @@ def apply_manifest(glb_path, manifest, output_path, alpha_fallback=False, ao_pat
                 ch.pop("emissiveFactor", None)
                 ch.pop("emissiveStrength", None)
             if not ch:
+                rapports_zones[rang]["motif"] = ("aucun canal applicable sans masque (canaux de surface "
+                                                 "reserves aux zones masquees)")
+                rapports_zones[rang]["appliquee"] = False
                 continue
             z = dict(zone)
             z["channels"] = ch
         touched.append(_apply_zone(g, z, alpha_fallback, mask_cache))
+    if any(d["decoupe"] for d in decoupes):
+        _nettoyer_extensions_materiaux(g)
     if not touched and n_materials:
         touched = [0]
     ao_packed = False
     if ao_path:
         ao_bytes = Path(ao_path).read_bytes()
         ao_tex = _append_png_texture(g, ao_bytes, "aurora_ao")
+        mr_empaquetees = set()
         for idx in sorted(set(touched)):
             mat = g.materials[idx]
             mat.occlusionTexture = pygltflib.OcclusionTextureInfo(index=ao_tex)
+            # Les materiaux d'une decoupe partagent la meme carte metal-rugosite : elle s'empaquette une fois.
+            pbr = mat.pbrMetallicRoughness
+            mr = pbr.metallicRoughnessTexture.index if pbr is not None and pbr.metallicRoughnessTexture else None
+            source = g.textures[mr].source if mr is not None else None
+            if source is not None and source in mr_empaquetees:
+                ao_packed = True
+                continue
             if _pack_ao_into_mr(g, mat, ao_bytes):
                 ao_packed = True
+                mr_empaquetees.add(source)
     extras = g.extras if isinstance(g.extras, dict) else {}
     extras["aurora_material_intel"] = manifest
     g.extras = extras
@@ -393,6 +602,12 @@ def apply_manifest(glb_path, manifest, output_path, alpha_fallback=False, ao_pat
         "images_added": len(g.bufferViews) - original_bv_count,
         "ao_packed_in_mr": ao_packed,
         "size_bytes": Path(output_path).stat().st_size if Path(output_path).is_file() else 0,
+        # Une entree par zone, dans l'ordre du manifeste : triangles, part de surface, materiau cree.
+        "zones": [rapports_zones.get(r) for r in range(len(manifest["zones"]))],
+        # Une entree par materiau vise par au moins deux zones masquees (decoupe faite ou motif de refus).
+        "decoupes": decoupes,
+        "materials_created": sorted(m for d in rapports_zones.values() if d and d.get("materiau_cree") is not None
+                                    for m in [d["materiau_cree"]]),
     }
 
 

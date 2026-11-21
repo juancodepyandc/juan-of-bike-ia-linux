@@ -7732,37 +7732,16 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             # sinon elle est annulee et la chaine continue sur le fichier sain.
             if _mw_res.get("ok"):
                 try:
-                    import numpy as _np_ig
-                    import trimesh as _tm_ig
-                    _avant = _tm_ig.load(str(final_delivery_mesh),
-                                         force="mesh", process=False)
-                    _apres = _tm_ig.load(_mw_out, force="mesh", process=False)
-                    _ea = _avant.bounds[1] - _avant.bounds[0]
-                    _eb = _apres.bounds[1] - _apres.bounds[0]
-                    _der = float(_np_ig.abs(_eb - _ea).max()
-                                 / max(float(_ea.max()), 1e-6))
-                    # un ecrivain de MATERIAUX ne deplace AUCUN sommet: la
-                    # corruption "penchee" passait bbox+faces (invariants trop
-                    # laches). Comparaison directe des positions.
-                    _depl = 1e9
-                    if len(_apres.vertices) == len(_avant.vertices):
-                        _n_ech = min(20000, len(_avant.vertices))
-                        _ids = _np_ig.random.default_rng(7).choice(
-                            len(_avant.vertices), _n_ech, replace=False)
-                        _depl = float(_np_ig.linalg.norm(
-                            _np_ig.asarray(_apres.vertices)[_ids]
-                            - _np_ig.asarray(_avant.vertices)[_ids],
-                            axis=1).max()) / max(float(_ea.max()), 1e-6)
-                    if (len(_apres.faces) != len(_avant.faces)) or _der > 0.02 \
-                            or _depl > 1e-4:
+                    # Un écrivain de MATIÈRES ne déplace AUCUN sommet et ne retire aucun triangle. La garde
+                    # compare donc les triangles eux-mêmes, quel que soit leur découpage en primitives : comparer
+                    # un nombre de sommets annulait toute découpe par zone de matière (un lecteur qui recopie les
+                    # sommets de chaque primitive en compte trois fois plus pour trois primitives).
+                    from juge_3d import maillage as _mj_ig
+                    _memes, _ecart_ig = _mj_ig.memes_triangles(_mj_ig.lire(str(final_delivery_mesh)),
+                                                               _mj_ig.lire(_mw_out))
+                    if not _memes:
                         _mw_res = {"ok": False,
-                                   "error": "integrite geometrique violee "
-                                            "(faces %d->%d, derive bbox %.1f%%)"
-                                            % (len(_avant.faces),
-                                               len(_apres.faces), 100 * _der)
-                                            + (", deplacement sommets %.4f"
-                                               % _depl if _depl < 1e9 else
-                                               ", nb sommets change")}
+                                   "error": "integrite geometrique violee (%s)" % _ecart_ig}
                         print("PROGRESS:matieres:etape ANNULEE — integrite "
                               "geometrique violee, mesh precedent conserve",
                               flush=True)

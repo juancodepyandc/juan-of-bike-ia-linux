@@ -103,3 +103,30 @@ def normales(maillage: Maillage) -> np.ndarray:
     t = maillage.triangles
     n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
     return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-300)
+
+
+def memes_triangles(a: Maillage, b: Maillage, tolerance_relative: float = 1e-7) -> tuple[bool, str]:
+    """Les deux maillages portent-ils exactement les mêmes triangles, quel que soit leur découpage en
+    primitives, leur indexation ou l'ordre de leurs faces ? Rend (vrai, "") ou (faux, ce qui diffère).
+
+    C'est l'invariant d'une étape qui ne doit pas toucher à la géométrie (écriture de matières, découpe par
+    zone) : comparer un nombre de sommets ne le dit pas, un lecteur qui recopie les sommets de chaque
+    primitive en compte trois fois plus après une découpe en trois.
+    """
+    if len(a.faces) != len(b.faces):
+        return False, "nombre de triangles %d -> %d" % (len(a.faces), len(b.faces))
+    if len(a.faces) == 0:
+        return True, ""
+
+    def canonique(m: Maillage) -> np.ndarray:
+        t = m.sommets[m.faces]                                        # (F, 3, 3)
+        ordre = np.lexsort((t[:, :, 2], t[:, :, 1], t[:, :, 0]), axis=1)   # sommets de chaque triangle triés
+        t = np.take_along_axis(t, ordre[:, :, None], axis=1).reshape(len(t), 9)
+        return t[np.lexsort(t.T[::-1])]                               # triangles triés
+
+    ta, tb = canonique(a), canonique(b)
+    diagonale = float(np.linalg.norm(np.ptp(a.sommets, axis=0))) or 1.0
+    ecart = float(np.abs(ta - tb).max()) / diagonale
+    if ecart > tolerance_relative:
+        return False, "triangles déplacés (écart %.3g de la diagonale)" % ecart
+    return True, ""
