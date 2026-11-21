@@ -24,9 +24,10 @@ from typing import Any, Callable
 
 SCHEMA = "aurora.juge-livraison.v1"
 
-# Instruments dont les mesures changent d'un tirage à l'autre de la génération. Les autres mesurent ce que le
-# système fabrique de façon déterministe à partir du même maillage (rig, export, échelle).
-DEPEND_DU_TIRAGE = frozenset({"solidite", "texture", "fidelite", "verite"})
+# Familles de contrôles (le préfixe de leur clé) dont la mesure change d'un tirage à l'autre de la génération :
+# forme, texture, matières, fidélité. Les autres mesurent ce que le système fabrique de façon déterministe à
+# partir du même maillage (rig, mouvement, échelle, validité du fichier).
+DEPEND_DU_TIRAGE = frozenset({"solidite", "texture", "matiere", "transparence", "fidelite", "verite"})
 
 
 def exigences_de_la_demande(*, sujet_unique: bool, forme_attendue: str | None, texture: bool,
@@ -126,7 +127,7 @@ def juger_la_livraison(statique: str | Path | None, anime: str | Path | None, ex
     if complet["verdict"] == "accepte":
         for v in complet["fichiers"].values():
             verdict.consigner_si_accepte(v)
-    fautifs = {m.get("instrument") for m in complet["manques"]}
+    fautifs = {str(m.get("cle") or "").partition(".")[0] for m in complet["manques"]}
     sortie["regenerable"] = bool(fautifs) and fautifs <= DEPEND_DU_TIRAGE
     # Nombre de contrôles manqués : ce qui permet de garder le meilleur de plusieurs tirages refusés.
     sortie["controles_manques"] = len(complet["manques"])

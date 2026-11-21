@@ -37,7 +37,8 @@ _CONSIGNE = (
     '"relation": "sur", "justification": "..."}, "emission": {"type": null, "point": null, "justification": ""}, '
     '"contenu_liquide": null, "cadrage": null, "cadrage_justification": "", "modifications": null}], '
     '"style": {"texte": "...", "cible": null, '
-    '"justification": "..."}, "lieu": {"type": null, "justification": "..."}}\n'
+    '"justification": "..."}, "lieu": {"type": null, "justification": "..."}, '
+    '"cote": {"valeur": null, "unite": null, "axe": null, "justification": ""}}\n'
     "- sujet : ce qu'une photo de référence doit montrer — l'objet, l'être ou la scène, nommés avec les "
     "mots de la demande, avec SEULEMENT les matières, couleurs et détails que la demande donne, dans "
     "l'état où le sujet se trouve AVANT que le mouvement commence. N'ajoute aucune apparence que la "
@@ -115,6 +116,10 @@ _CONSIGNE = (
     "comme sujet (ville, village, quartier, rues). nature : un paysage, une forêt, une plage, une montagne, une "
     "île comme sujet. null pour les autres objets, personnages et créatures, même situés dans un lieu. "
     "justification : les mots EXACTS de la demande qui désignent ce lieu, chaîne vide si null.\n"
+    "- cote : la dimension réelle que la demande donne pour le sujet, si elle en donne une. valeur : le nombre ; "
+    "unite ∈ mm|cm|m ; axe ∈ hauteur|largeur|profondeur|null (null si la demande ne dit pas dans quel sens) ; "
+    "justification : les mots EXACTS de la demande qui donnent cette dimension (« 15 cm de haut »). Tout à null et "
+    "chaîne vide si la demande ne donne aucune dimension : n'estime jamais une dimension qu'elle ne donne pas.\n"
     "N'ajoute rien que la demande ne dit pas. Pas de texte hors du JSON."
 )
 
@@ -350,6 +355,9 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
     lieu, raison_lieu = _valider_lieu(brut.get("lieu"), demande)
     if lieu is None:
         return None, raison_lieu
+    cote_m, raison_cote = _valider_cote(brut.get("cote"), demande)
+    if raison_cote:
+        return None, raison_cote
     if lieu["type"] == "architecture":
         for i, s in enumerate(sujets):
             if s["nom"] and not _dans(s["nom"], sujet):
@@ -370,6 +378,8 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
         "sujets": sujets,
         "style": style,
         "lieu": lieu,
+        # cote réelle donnée par la demande (21/11/2026), en mètres ; None si elle n'en donne pas
+        "cote_m": cote_m,
     }, ""
 
 
@@ -389,6 +399,36 @@ def _valider_lieu(brut: Any, demande: str) -> tuple[dict[str, Any] | None, str]:
     if type_ is not None and not (justification and _dans(justification, demande)):
         return None, "lieu.justification doit être un morceau exact de la demande qui désigne le lieu"
     return {"type": type_, "justification": justification if type_ else ""}, ""
+
+
+UNITES_M = {"mm": 0.001, "cm": 0.01, "m": 1.0}
+AXES_DE_COTE = ("hauteur", "largeur", "profondeur")
+
+
+def _valider_cote(brut: Any, demande: str) -> tuple[dict[str, float] | None, str]:
+    """Cote réelle donnée par la demande, en mètres sur son axe : {"hauteur": 0.15}, ou {"plus_grande": x} quand
+    la demande ne dit pas dans quel sens. None si la demande n'en donne pas. Une cote se prouve par ses mots :
+    sa justification est un morceau exact de la demande et porte un chiffre."""
+    if not isinstance(brut, dict):
+        return None, ""
+    valeur = brut.get("valeur")
+    if valeur in (None, "", "null") or isinstance(valeur, bool):
+        return None, ""
+    try:
+        valeur = float(str(valeur).replace(",", "."))
+    except ValueError:
+        return None, "cote.valeur doit être un nombre"
+    unite = str(brut.get("unite") or "").strip().lower()
+    if not valeur > 0 or unite not in UNITES_M:
+        return None, "cote.valeur doit être positive et cote.unite valoir mm, cm ou m"
+    axe = brut.get("axe")
+    axe = None if axe in (None, "", "null") else str(axe).strip().lower()
+    if axe is not None and axe not in AXES_DE_COTE:
+        return None, "cote.axe doit valoir hauteur, largeur, profondeur ou null"
+    justification = " ".join(str(brut.get("justification") or "").split())
+    if not (_dans(justification, demande) and any(c.isdigit() for c in justification)):
+        return None, "cote.justification doit être un morceau exact de la demande qui donne la dimension"
+    return {axe or "plus_grande": round(valeur * UNITES_M[unite], 6)}, ""
 
 
 def _correction(demande: str, reponse: str, raison: str) -> str:

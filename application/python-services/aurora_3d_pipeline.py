@@ -8410,8 +8410,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     _liv_dict = (livraison.get("livraison") if isinstance(livraison, dict) else None)
     if isinstance(_liv_dict, dict) and _liv_dict.get("planche_identite"):
         _planche_identite_out = _liv_dict["planche_identite"]
+    # ÉCHELLE RÉELLE (21/11/2026). Quand la demande donne une dimension (« 15 cm de haut »), les fichiers livrés
+    # la portent : glTF compte en mètres, et un modèle reconstruit sort à une taille arbitraire.
+    _cote_m = (locals().get("_lecture") or {}).get("cote_m") if isinstance(locals().get("_lecture"), dict) else None
+    if _cote_m:
+        _mettre_a_la_cote(_liv_dict, final_mesh_path, rigged_mesh, _cote_m, audit)
     _juge = _juger_la_livraison_mesuree(
         _liv_dict, final_mesh_path, rigged_mesh, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
+        cote_m=_cote_m,
         etre_vivant=bool(locals().get("_is_real_human") or locals().get("_corps_articule")),
         sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1),
         mouvement_demande=bool(motion_prompt or locals().get("_mouvement_reference")), kind=kind)
@@ -8470,9 +8476,34 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     }
 
 
+def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, audit: list) -> None:
+    """Applique la cote demandée à chaque fichier livré (couleurs et géométrie, modèle et mouvement)."""
+    livraison = livraison if isinstance(livraison, dict) else {}
+    fichiers = {cle: livraison.get(cle) for cle in ("modele_couleurs", "modele_geometrie", "mouvement_couleurs",
+                                                    "mouvement_geometrie")}
+    if not fichiers["modele_couleurs"] and statique:
+        fichiers["modele_couleurs"] = str(statique)
+    if not fichiers["mouvement_couleurs"] and anime:
+        fichiers["mouvement_couleurs"] = str(anime)
+    rapports = {}
+    try:
+        import echelle_reelle
+        for cle, chemin in fichiers.items():
+            if chemin and Path(str(chemin)).is_file():
+                r = echelle_reelle.appliquer(str(chemin), cote_m)
+                rapports[cle] = {k: r.get(k) for k in ("modifie", "avant_m", "apres_m", "facteur", "motif")}
+    except Exception as _exc_cote:  # noqa: BLE001 - une mise à l'échelle en panne est dite ; le juge mesurera l'écart
+        rapports["panne"] = repr(_exc_cote)
+    audit.append({"stage": "echelle_reelle", "ok": "panne" not in rapports and all(
+        r.get("modifie") or "déjà" in str(r.get("motif")) for r in rapports.values()), "cote_m": cote_m,
+        "fichiers": rapports})
+    print("PROGRESS:livraison:échelle réelle %s — %s" % (cote_m, ", ".join(
+        "%s %s m" % (cle, r.get("apres_m")) for cle, r in rapports.items() if isinstance(r, dict))), flush=True)
+
+
 def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, reference, *, run_id: str, output_dir: Path,
                                 audit: list, etre_vivant: bool, sujet_unique: bool, mouvement_demande: bool,
-                                kind: str | None) -> dict | None:
+                                kind: str | None, cote_m: dict | None = None) -> dict | None:
     """Juge mesuré des fichiers livrés (`juge_livraison`). Rend son rapport, ou None s'il est coupé.
 
     AURORA_JUGE_MESURE : « decide » (défaut) — le verdict décide de la livraison ; « avis » — il est mesuré et
@@ -8502,7 +8533,7 @@ def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, referen
             sujet_unique=sujet_unique, forme_attendue="volume" if attente in ("volume", "inconnue") else attente,
             texture=bool(f_statique and _a_de_la_couleur(f_statique)), reference=detouree,
             fichier_anime=bool(f_anime), mouvement_demande=mouvement_demande,
-            squelette_attendu="humanoide" if kind == "humanoid" else None)
+            squelette_attendu="humanoide" if kind == "humanoid" else None, cote_m=cote_m)
         print("PROGRESS:juge:mesure de la livraison (%s)" % ", ".join(exigences), flush=True)
         rapport = juge_livraison.juger_la_livraison(
             f_statique, f_anime, exigences, contexte, journal=racine / "journal" / "verdict_mesure.json",

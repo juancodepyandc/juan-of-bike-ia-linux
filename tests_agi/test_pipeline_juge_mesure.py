@@ -107,3 +107,21 @@ def test_le_juge_se_coupe_entierement(tmp_path, monkeypatch):
     modele = _ecrire(tmp_path / "modele.glb", [[CORPS]], texture=False)
     rapport, audit = _juger(tmp_path, modele)
     assert rapport is None and audit == []
+
+
+def test_la_cote_de_la_demande_est_appliquee_aux_fichiers_livres_puis_jugee(tmp_path):
+    import echelle_reelle
+
+    couleurs = _ecrire(tmp_path / "modele_couleurs.glb", [[CORPS]], texture=False)
+    geometrie = _ecrire(tmp_path / "modele_geometrie.glb", [[CORPS]], texture=False)
+    audit = []
+    pipeline._mettre_a_la_cote({"modele_couleurs": str(couleurs), "modele_geometrie": str(geometrie)}, None, None,
+                               {"hauteur": 0.15}, audit)
+    etape = next(e for e in audit if e["stage"] == "echelle_reelle")
+    assert etape["ok"] is True and set(etape["fichiers"]) == {"modele_couleurs", "modele_geometrie"}
+    assert echelle_reelle.etendue(couleurs)[1] == pytest.approx(0.15, rel=1e-4)
+    assert echelle_reelle.etendue(geometrie)[1] == pytest.approx(0.15, rel=1e-4)
+    rapport, _ = _juger(tmp_path, couleurs, cote_m={"hauteur": 0.15})
+    assert "echelle_reelle" in rapport["exigences"] and rapport["verdict"] == "accepte"
+    rapport, _ = _juger(tmp_path, couleurs, cote_m={"hauteur": 0.30})
+    assert rapport["verdict"] == "refuse" and rapport["regenerable"] is False     # une échelle fausse ne se tire pas au sort
