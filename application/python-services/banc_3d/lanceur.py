@@ -154,6 +154,8 @@ def fichiers_livres(dossier_run: Path) -> dict[str, list[str]]:
         return sorted(str(p) for p in base.glob(motif)) if base.is_dir() else []
 
     return {"modele": lister("modele", "*.glb") + lister("modele", "*.stl"),
+            # une demande à plusieurs sujets est livrée comme une scène, chaque sujet gardant son dossier
+            "scene": lister("scene", "*.glb"),
             "personnages": lister("modele/personnages", "*.glb"),
             "mouvement": lister("mouvement", "*.glb"),
             "reference": lister("reference", "*.png"),
@@ -166,7 +168,9 @@ def _modele_principal(livres: dict[str, list[str]]) -> str | None:
             if chemin.endswith("/" + nom):
                 return chemin
     glbs = [c for c in livres["modele"] if c.endswith(".glb")]
-    return glbs[0] if glbs else None
+    if glbs:
+        return glbs[0]
+    return next((c for c in livres.get("scene", []) if c.endswith("/scene_couleurs.glb")), None)
 
 
 def _fichier(livres: dict[str, list[str]], role: str, nom: str) -> str | None:

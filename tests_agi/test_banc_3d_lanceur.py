@@ -146,3 +146,12 @@ def test_un_verrou_orphelin_ne_bloque_pas_et_un_verrou_vivant_si(tmp_path, monke
     assert not (tmp_path / "banc.verrou").exists()
     (tmp_path / "banc.verrou").write_text(str(os.getpid()), encoding="utf-8")   # ce processus-ci est bien vivant
     assert lanceur.main(["--sortie", str(tmp_path)]) == 2
+
+
+def test_une_scene_a_plusieurs_sujets_est_trouvee_dans_son_dossier(tmp_path):
+    run = tmp_path / "duo_t0"
+    _cube_glb(run / "scene" / "scene_couleurs.glb")
+    _cube_glb(run / "scene" / "scene_geometrie.glb")
+    _cube_glb(run / "premier" / "modele" / "modele_couleurs.glb")
+    livres = lanceur.fichiers_livres(run)
+    assert lanceur._modele_principal(livres).endswith("scene/scene_couleurs.glb")
