@@ -191,6 +191,56 @@ def faire_place(besoin_mo: float | None = None, *, garder: Iterable[str] = (), a
     return bilan.dict()
 
 
+def texte_d_une_erreur(erreur: BaseException) -> str:
+    """Tout ce qu'une erreur dit, corps de la réponse HTTP compris.
+
+    Le message d'une erreur HTTP ne porte que son code (« HTTP Error 500 ») ; la cause (« CUDA error: out of
+    memory ») est dans le corps. Le corps ne se lit qu'une fois : il est gardé sur l'erreur pour qui la relira.
+    """
+    texte = "%s: %s" % (type(erreur).__name__, erreur)
+    corps = getattr(erreur, "_aurora_corps", None)
+    if corps is None:
+        lire = getattr(erreur, "read", None)
+        if callable(lire):
+            try:
+                corps = lire().decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001 - corps déjà lu ou connexion fermée : il reste le message
+                corps = ""
+            try:
+                erreur._aurora_corps = corps
+            except Exception:  # noqa: BLE001
+                pass
+    return texte + (" | " + corps[:600] if corps else "")
+
+
+def est_une_panne_de_serveur(erreur: BaseException) -> bool:
+    """Erreur 5xx d'un serveur de modèles : le serveur a échoué en cours de travail (le plus souvent faute de
+    mémoire), la demande elle-même n'est pas en cause."""
+    code = getattr(erreur, "code", None)
+    return isinstance(code, int) and 500 <= code < 600
+
+
+def avec_reprise(appel: Callable[[], Any], *, dire: Callable[[str], None] | None = None,
+                 sondes: Sondes | None = None) -> Any:
+    """Lance `appel` ; s'il échoue faute de mémoire, rend la mémoire des autres programmes et recommence UNE fois.
+
+    Un modèle chargé pendant qu'un autre programme tient la carte se répartit mal et tombe en cours de réponse.
+    Le remède n'est pas un modèle plus petit (la qualité de la lecture en dépend) : c'est de faire de la place
+    et de recharger le même. Une seconde panne est rendue telle quelle, avec le corps de l'erreur.
+    """
+    try:
+        return appel()
+    except Exception as erreur:  # noqa: BLE001 - seules les pannes de mémoire sont reprises, le reste remonte
+        texte = texte_d_une_erreur(erreur)
+        if not (est_un_manque_de_memoire(texte) or est_une_panne_de_serveur(erreur)):
+            raise
+        bilan = faire_place(dire=dire, sondes=sondes)
+        if dire:
+            dire("manque de mémoire graphique (%s) — %s Mo libres après libération, nouvel essai" % (
+                texte[:120], "?" if bilan.get("apres_mo") is None else round(bilan["apres_mo"])))
+        return appel()
+
+
 def main() -> int:
     import argparse
     a = argparse.ArgumentParser(description="Rendre la mémoire graphique tenue par ComfyUI et Ollama")

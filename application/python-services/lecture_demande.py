@@ -168,11 +168,15 @@ def _interroger_ollama_brut(demande: str, modele: str, timeout_s: float = DELAI_
 def _interroger_ollama(demande: str, modele: str, timeout_s: float = DELAI_S) -> str:
     import urllib.error
     try:
-        return _interroger_ollama_brut(demande, modele, timeout_s=timeout_s)
+        # Carte occupée par un autre programme (ComfyUI résident) : on rend la mémoire et on recharge LE MÊME
+        # modèle. La qualité de la lecture en dépend : le repli sur un modèle plus petit ne vient qu'après.
+        import memoire_gpu
+        return memoire_gpu.avec_reprise(lambda: _interroger_ollama_brut(demande, modele, timeout_s=timeout_s),
+                                        dire=lambda m: print("PROGRESS:memoire:%s" % m, flush=True))
     except urllib.error.HTTPError as exc:
         if exc.code < 500:
             raise
-        # Pression mémoire GPU sur le modèle 27B (ex. ComfyUI résident) : repli sur un modèle 8B instruct installé.
+        # Toujours en panne après libération : repli sur un modèle 8B instruct installé.
         candidats_legers = ("qwen3-vl:8b-instruct", "qwen3-vl:8b", "qwen3:8b", "qwen3:14b")
         try:
             with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=5.0) as tags_rep:

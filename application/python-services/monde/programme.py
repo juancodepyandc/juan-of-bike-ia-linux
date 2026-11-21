@@ -635,7 +635,11 @@ def lire_programme(demande: str, *, interroger: Callable[[str], str] | None = No
         modele_choisi = modele
 
         def interroger(texte: str) -> str:
-            return _interroger_ollama(texte, modele_choisi)
+            # Banc du 21/11/2026 : deux scènes n'ont rien construit parce que le modèle s'est chargé pendant
+            # qu'un autre programme tenait la carte (« HTTP Error 500 »). On rend la mémoire et on recommence.
+            import memoire_gpu
+            return memoire_gpu.avec_reprise(lambda: _interroger_ollama(texte, modele_choisi),
+                                            dire=lambda m: print("PROGRESS:memoire:%s" % m, flush=True))
     tours: list[dict[str, Any]] = []
     demande_modele = demande
     if type_attendu:
@@ -647,7 +651,12 @@ def lire_programme(demande: str, *, interroger: Callable[[str], str] | None = No
             reponse = str(interroger(message))
         except Exception as exc:  # noqa: BLE001 — modèle injoignable ou trop lent : pas de programme inventé
             tours.append({"tour": tour, "duree_s": round(time.monotonic() - debut, 2), "erreur": f"{type(exc).__name__}"})
-            return programme_indisponible(demande, f"modèle indisponible : {type(exc).__name__}: {exc}", erreurs,
+            try:
+                import memoire_gpu
+                cause = memoire_gpu.texte_d_une_erreur(exc)       # le corps de l'erreur dit la vraie cause
+            except Exception:  # noqa: BLE001
+                cause = f"{type(exc).__name__}: {exc}"
+            return programme_indisponible(demande, f"modèle indisponible : {cause}", erreurs,
                                           tours=tours, modele=modele)
         programme, erreurs = valider_programme(_extraire_json(reponse), demande)
         if programme is not None and type_attendu and programme["type_scene"] != type_attendu:

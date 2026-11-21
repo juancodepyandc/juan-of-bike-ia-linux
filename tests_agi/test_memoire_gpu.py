@@ -121,3 +121,64 @@ def test_le_manque_de_memoire_se_reconnait_dans_les_messages_reels():
     assert memoire_gpu.est_un_manque_de_memoire("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB")
     assert not memoire_gpu.est_un_manque_de_memoire('Ollama HTTP 404 : {"error":"model not found"}')
     assert not memoire_gpu.est_un_manque_de_memoire(None)
+
+
+class _Erreur500(Exception):
+    code = 500
+
+    def __init__(self, corps):
+        super().__init__("HTTP Error 500: Internal Server Error")
+        self._restant = corps
+
+    def read(self):
+        corps, self._restant = self._restant, b""
+        return corps
+
+
+def test_une_panne_de_memoire_est_reprise_une_fois_apres_liberation():
+    m = Machine(libre=1000.0)
+    appels = []
+
+    def appel():
+        appels.append(1)
+        if len(appels) == 1:
+            raise _Erreur500(b'{"error":"an error was encountered while running the model: CUDA error: out of memory"}')
+        return "réponse"
+
+    dits = []
+    assert memoire_gpu.avec_reprise(appel, dire=dits.append, sondes=m.sondes()) == "réponse"
+    assert len(appels) == 2 and m.comfy_libere == 1 and set(m.decharges) == {"vision", "langage"}
+    assert any("nouvel essai" in d for d in dits)
+
+
+def test_une_seconde_panne_remonte_avec_le_corps_de_l_erreur():
+    m = Machine(libre=1000.0)
+
+    def appel():
+        raise _Erreur500(b'{"error":"CUDA error: out of memory"}')
+
+    try:
+        memoire_gpu.avec_reprise(appel, sondes=m.sondes())
+    except _Erreur500 as erreur:
+        assert "out of memory" in memoire_gpu.texte_d_une_erreur(erreur)      # le corps reste lisible après coup
+    else:
+        raise AssertionError("la seconde panne doit remonter")
+    assert m.comfy_libere == 1                                                  # une seule libération, jamais une boucle
+
+
+def test_une_erreur_qui_n_est_pas_de_memoire_n_est_pas_reprise():
+    m = Machine(libre=1000.0)
+    appels = []
+
+    class Refus(Exception):
+        code = 404
+
+    def appel():
+        appels.append(1)
+        raise Refus("model not found")
+
+    try:
+        memoire_gpu.avec_reprise(appel, sondes=m.sondes())
+    except Refus:
+        pass
+    assert len(appels) == 1 and m.comfy_libere == 0
