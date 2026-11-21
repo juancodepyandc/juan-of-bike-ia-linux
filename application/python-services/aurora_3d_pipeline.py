@@ -355,6 +355,7 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
          objects in the frame.
     """
     out = _strip_internal_ui_diagnostics(prompt).strip()
+    _demande_nue = out          # les mots de la demande, avant tout enrichissement
     appended = []
     for pattern, cues in BRAND_VISUAL_CUES:
         if pattern.search(out):
@@ -468,15 +469,20 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
         if _excluded:
             out = out.rstrip(",.") + ", strictly exclude: " + ", ".join(_excluded)
 
-    try:
-        from universal_style_engine import classify_style as _classify_flux_style
-        _s_prof = _classify_flux_style(out)
-        if _s_prof and _s_prof.get("style_id") != "photorealistic_pbr":
-            _pos_g = (_s_prof.get("2d_positive_guardrails") or "").strip()
-            if _pos_g and _pos_g[:32].lower() not in out.lower():
-                out = out.rstrip(",.") + ", " + _pos_g
-    except Exception:  # noqa: BLE001
-        pass
+    # Les garde-fous de style du moteur de styles sont écrits pour des personnages (« character », « full body
+    # standing », yeux, bouche). Ils ne sont ajoutés qu'à un sujet qui a un corps : accolés à un objet, ils lui
+    # donnaient une silhouette de personnage (banc du 21/11/2026). Pour un objet, le style reste porté par les
+    # mots de la demande et par la description dirigée, qui parlent du sujet demandé.
+    if _est_corps:
+        try:
+            from universal_style_engine import classify_style as _classify_flux_style
+            _s_prof = _classify_flux_style(out)
+            if _s_prof and _s_prof.get("style_id") != "photorealistic_pbr":
+                _pos_g = (_s_prof.get("2d_positive_guardrails") or "").strip()
+                if _pos_g and _pos_g[:32].lower() not in out.lower():
+                    out = out.rstrip(",.") + ", " + _pos_g
+        except Exception:  # noqa: BLE001
+            pass
 
     # Layer 2 — faithful-scene contract (compound prompts only; no-op otherwise).
     # JAMAIS pour un objet SEUL d'une scene. L'orchestrateur genere une entite
@@ -488,13 +494,17 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
     # demande". Mesure du 27/08: bureau, souris, mug et personnage refuses de
     # cette facon, scene reduite a deux objets. Une sous-generation doit
     # produire UN sujet isole — l'ambiance l'eclaire, elle ne s'y ajoute pas.
+    # Le contrat de fidélité se calcule sur LA DEMANDE, jamais sur le texte enrichi : lu sur l'enrichissement, il
+    # rendait obligatoire ce que les couches précédentes venaient d'inventer (« water tank » d'une description
+    # devenait « l'eau doit être rendue », « standing » d'un gabarit devenait un sujet secondaire à dessiner).
     if compose_faithful_prompt is not None and not objet_isole:
         try:
             composed = compose_faithful_prompt(
-                out, subject_kind=subject_kind, motion_prompt=motion_prompt,
+                _demande_nue, subject_kind=subject_kind, motion_prompt=motion_prompt,
             )
-            if composed.get("applied") and composed.get("prompt"):
-                out = composed["prompt"]
+            _texte_contrat = str(composed.get("prompt") or "")
+            if composed.get("applied") and _texte_contrat.startswith(_demande_nue):
+                out = out + _texte_contrat[len(_demande_nue):]
         except Exception as exc:  # noqa: BLE001 — never break synth on composer error
             sys.stderr.write(f"[faithful-scene] composer failed: {exc}\n")
 

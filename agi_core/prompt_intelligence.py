@@ -2202,26 +2202,26 @@ def analyze_and_direct_prompt(
     elif target_module == "3d":
         if effective_render_mode in {"native_anime_stylized", "hybrid_real_to_stylized"}:
             if stylized_submode in {"figurine_toy", "cartoon_figurine"}:
+                # Un style dit comment le sujet est fabriqué, jamais ce qu'il est : ni tête disproportionnée, ni
+                # yeux, ni socle imposés à un sujet qui n'en a pas (voir le mode hybride plus haut).
                 english_expanded = (
-                    f"Full-body 3D collectible cartoon vinyl/chibi figurine reference of {english_core}, rendered in authentic stylized "
-                    f"collectible figurine 3D aesthetic with an oversized stylized cartoon head (1:2.5 chibi head-to-body ratio), large "
-                    f"expressive glossy 3D cartoon eyes, compact sculpted vinyl toy body holding their signature accessory, smooth satin "
-                    f"PVC/resin surface finish, crisp color separation, and standing head-to-toe on a circular collector display pedestal base. "
-                    f"Centered full-body three-quarter view on a clean studio background, zero photorealistic skin pores or live-action photography."
+                    f"3D collectible toy figurine reference of {english_core}, made as a manufactured figurine: simplified rounded "
+                    f"forms, smooth satin PVC/resin surface finish and crisp color separation. Whole subject centered in a "
+                    f"three-quarter view on a clean studio background, with no live-action photography."
                 )
                 negative_prompt = (
                     "photorealistic human skin pores, raw live-action photograph, half-body portrait crop, uncanny valley human face, "
                     "flat 2D paper cutout, melted geometry, cropped feet, fused fingers, cluttered background, text, watermark"
                 )
                 reasoning_fr = (
-                    "Style figurine / cartoon 3D détecté : génération 3D directe en figurine stylisée corps entier sur socle "
-                    "sans forcer un réalisme photographique."
+                    "Style figurine / cartoon 3D détecté : génération 3D directe en figurine stylisée, sans forcer un "
+                    "réalisme photographique."
                 )
             elif stylized_submode == "clay_or_plush":
                 english_expanded = (
                     f"Full-body 3D reference of {english_core}, rendered in authentic tactile claymation / plush toy 3D "
                     f"aesthetic. Expressive handcrafted stylized proportions, volumetric 3D form with soft studio lighting, "
-                    f"clear limb separation on a clean studio background, zero realistic human skin pores."
+                    f"clearly separated parts on a clean studio background, with no photographic realism."
                 )
                 negative_prompt = (
                     "photorealistic human skin pores, live-action photo, flat 2D drawing, cropped body, cluttered background, watermark"
@@ -2466,12 +2466,14 @@ def analyze_and_direct_prompt(
             )
         elif effective_render_mode == "hybrid_real_to_stylized":
             custom_style_label = str(syntactic_style.get("style_phrase_raw") or (stylized_submode or "stylized").replace("_", " "))
+            # UN STYLE DIT COMMENT LE SUJET EST FABRIQUÉ, JAMAIS CE QU'IL EST (21/11/2026). Ces gabarits collaient à
+            # tout sujet une tête, des cheveux, des membres et un socle : « un camion de pompiers en low-poly » est
+            # sorti en personnage à corps de camion, debout sur un socle. Ils ne décrivent plus que la matière et la
+            # construction ; l'anatomie d'un être vient de la demande, pas du style.
             if stylized_submode in {"figurine_toy", "cartoon_figurine"}:
                 english_expanded = (
-                    f"Complete full-body head-to-toe 3D collectible cartoon vinyl/chibi figurine of {english_core}, sculpted with an "
-                    f"oversized stylized cartoon head (1:2.5 chibi head-to-body ratio), large expressive glossy 3D cartoon eyes, smooth "
-                    f"moulded satin PVC/vinyl toy surfaces, and compact sculpted cartoon body holding their signature accessory, standing "
-                    f"on a circular collector figurine display pedestal base while preserving all iconic character traits and colors."
+                    f"Complete collectible toy figurine of {english_core}, made as a manufactured figurine with smooth moulded "
+                    f"satin PVC/vinyl toy surfaces and simplified rounded forms, preserving the subject's own traits and colors."
                 )
                 negative_prompt = (
                     "raw unstylized photograph, realistic human skin pores, half-body portrait crop, live-action photo, "
@@ -2479,9 +2481,9 @@ def analyze_and_direct_prompt(
                 )
             elif stylized_submode == "lowpoly_voxel":
                 english_expanded = (
-                    f"Complete full-body 3D cubic voxel block-art sculpture of {english_core}, constructed 100% from sharp geometric "
-                    f"3D cubes, stepped 90-degree voxel blocks, blocky cubic head, voxel hair blocks, and rectangular blocky limbs "
-                    f"standing on a cubic voxel pedestal base while preserving all iconic character colors and accessories."
+                    f"Complete 3D model of {english_core}, built entirely in the requested {custom_style_label} construction: every "
+                    f"surface of the subject made of that style's flat geometric facets or stepped blocks, with no smooth organic "
+                    f"rounding, preserving the subject's own shapes, colors and accessories."
                 )
                 negative_prompt = (
                     "smooth organic curves, flat 2D anime drawing, realistic human skin pores, live-action photo, "
@@ -2662,22 +2664,23 @@ def analyze_and_direct_prompt(
 
             if has_style_transformation_clause and not explicit_real_textures_override:
                 if raw_stylized_submode == "lowpoly_voxel":
-                    if "voxel" not in english_expanded.lower() or "3d cube" not in english_expanded.lower():
+                    # Le style est repris avec les mots de la demande : « low-poly » n'est pas « voxel », et aucun
+                    # des deux ne donne une tête ou un socle à un sujet qui n'en a pas.
+                    _style_dit = str(syntactic_style.get("style_phrase_raw") or "").strip()
+                    if _style_dit and _style_dit.lower() not in english_expanded.lower():
                         english_expanded = (
-                            f"Complete full-body 3D cubic voxel block-art character sculpture: {english_expanded} "
-                            f"Built 100% from sharp geometric 3D cubes, stepped 90-degree voxel blocks, blocky cubic head, "
-                            f"cubic hair blocks, and rectangular voxel limbs standing on a cubic voxel pedestal base."
+                            f"{english_expanded} The whole subject is built in the requested style ({_style_dit}), with that "
+                            f"style's flat facets or stepped blocks on every surface."
                         )
                     negative_prompt = (
                         "smooth organic curves, flat 2D anime drawing, realistic human skin pores, live-action photo, "
                         "blurry, watermark"
                     )
                 elif raw_stylized_submode in {"figurine_toy", "cartoon_figurine"}:
-                    if "pedestal" not in english_expanded.lower() or "vinyl" not in english_expanded.lower():
+                    if "vinyl" not in english_expanded.lower():
                         english_expanded = (
-                            f"Complete full-body head-to-toe 3D collectible cartoon vinyl/chibi figurine on circular display pedestal base: "
-                            f"{english_expanded} Oversized stylized 3D cartoon head (1:2.5 chibi ratio), glossy 3D toy eyes, smooth moulded "
-                            f"satin PVC/vinyl figurine surfaces, standing on a circular collector display pedestal base."
+                            f"Complete collectible toy figurine: {english_expanded} Made as a manufactured figurine with smooth "
+                            f"moulded satin PVC/vinyl toy surfaces and simplified rounded forms."
                         )
                     negative_prompt = (
                         "flat 2D anime drawing, raw unstylized photograph, realistic human skin pores, half-body portrait crop, "
