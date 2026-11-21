@@ -1335,6 +1335,20 @@ def transfer_pbr_from_source_glb(
         dst_imgs = dst_j.setdefault("images", [])
         dst_texs = dst_j.setdefault("textures", [])
         copied_tex_cache: dict[int, int] = {}
+        # Images déjà portées par la cible, par leurs octets. Mesuré le 21/11/2026 (`juge_3d.fichier`) : chaque
+        # transfert AJOUTAIT une copie des images de la source au tampon de la cible, même quand la cible les
+        # portait déjà (elle dérive de la source) — 9 copies, 75 Mo, dans un personnage animé de 156 Mo. Une
+        # image de mêmes octets est désormais réutilisée ; seules les images nouvelles sont ajoutées.
+        import hashlib as _hashlib
+        images_de_la_cible: dict[tuple, int] = {}
+        for _i_img, _img in enumerate(dst_imgs):
+            if isinstance(_img, dict) and "bufferView" in _img:
+                try:
+                    _octets = bytes(glb_io.image_bytes(dst_j, dst_blob_ba, _i_img))
+                except Exception:  # noqa: BLE001 - image illisible : elle ne sera simplement pas réutilisée
+                    continue
+                images_de_la_cible.setdefault(
+                    (_img.get("mimeType", "image/png"), len(_octets), _hashlib.sha256(_octets).hexdigest()), _i_img)
 
         def _clone_tex(src_tex_info: dict[str, Any] | None) -> dict[str, Any] | None:
             if not isinstance(src_tex_info, dict) or "index" not in src_tex_info:
@@ -1351,31 +1365,38 @@ def transfer_pbr_from_source_glb(
             s_iidx = src_tex_list[s_tidx].get("source")
             if s_iidx is None or s_iidx < 0 or s_iidx >= len(src_img_list):
                 return None
-            raw_bytes = glb_io.image_bytes(src_j, src_blob, int(s_iidx))
+            raw_bytes = bytes(glb_io.image_bytes(src_j, src_blob, int(s_iidx)))
             mime = src_img_list[int(s_iidx)].get("mimeType", "image/png")
+            empreinte = (mime, len(raw_bytes), _hashlib.sha256(raw_bytes).hexdigest())
 
-            pad_len = (4 - (len(dst_blob_ba) % 4)) % 4
-            if pad_len:
-                dst_blob_ba.extend(b"\x00" * pad_len)
-            offset = len(dst_blob_ba)
-            dst_blob_ba.extend(raw_bytes)
+            img_idx = images_de_la_cible.get(empreinte)
+            if img_idx is None:
+                pad_len = (4 - (len(dst_blob_ba) % 4)) % 4
+                if pad_len:
+                    dst_blob_ba.extend(b"\x00" * pad_len)
+                offset = len(dst_blob_ba)
+                dst_blob_ba.extend(raw_bytes)
 
-            bv_idx = len(dst_bvs)
-            dst_bvs.append({
-                "buffer": 0,
-                "byteOffset": offset,
-                "byteLength": len(raw_bytes),
-            })
-            img_idx = len(dst_imgs)
-            dst_imgs.append({
-                "bufferView": bv_idx,
-                "mimeType": mime,
-            })
+                bv_idx = len(dst_bvs)
+                dst_bvs.append({
+                    "buffer": 0,
+                    "byteOffset": offset,
+                    "byteLength": len(raw_bytes),
+                })
+                img_idx = len(dst_imgs)
+                dst_imgs.append({
+                    "bufferView": bv_idx,
+                    "mimeType": mime,
+                })
+                images_de_la_cible[empreinte] = img_idx
             tex_entry: dict[str, Any] = {"source": img_idx}
             if dst_j.get("samplers"):
                 tex_entry["sampler"] = 0
-            tex_idx = len(dst_texs)
-            dst_texs.append(tex_entry)
+            # une texture de la cible qui désigne déjà cette image, sans autre réglage, est réutilisée
+            tex_idx = next((_i for _i, _t in enumerate(dst_texs) if _t == tex_entry), None)
+            if tex_idx is None:
+                tex_idx = len(dst_texs)
+                dst_texs.append(tex_entry)
             copied_tex_cache[s_tidx] = tex_idx
 
             out_info = dict(src_tex_info)
