@@ -25,9 +25,11 @@ from typing import Any, Callable
 SCHEMA = "aurora.juge-livraison.v1"
 
 # Familles de contrôles (le préfixe de leur clé) dont la mesure change d'un tirage à l'autre de la génération :
-# forme, texture, matières, fidélité. Les autres mesurent ce que le système fabrique de façon déterministe à
-# partir du même maillage (rig, mouvement, échelle, validité du fichier).
-DEPEND_DU_TIRAGE = frozenset({"solidite", "texture", "matiere", "transparence", "fidelite", "verite"})
+# forme, texture, fidélité. Les autres mesurent ce que le système fabrique de la même façon à chaque fois (rig,
+# mouvement, échelle, validité du fichier, répartition des matières et de la transparence : observé le 21/11, un
+# verre et son contenu sortent en UNE matière transmissive quel que soit le tirage). Se tromper dans ce sens
+# coûte un refus dit ; se tromper dans l'autre coûte trois générations d'une demi-heure pour le même refus.
+DEPEND_DU_TIRAGE = frozenset({"solidite", "texture", "fidelite", "verite"})
 
 
 def exigences_de_la_demande(*, sujet_unique: bool, forme_attendue: str | None, texture: bool,

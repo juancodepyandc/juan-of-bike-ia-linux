@@ -76,7 +76,7 @@ def _faux_verdict(instruments):
 
 
 @pytest.mark.parametrize("instruments,attendu", [
-    (["fidelite"], True), (["solidite", "texture"], True), (["matiere", "transparence"], True),
+    (["fidelite"], True), (["solidite", "texture"], True), (["matiere"], False), (["transparence"], False),
     (["echelle"], False),                   # une échelle fausse ne se tire pas au sort
     (["rig"], False),                       # un rig qui déchire déchirera au tirage suivant
     (["fidelite", "rig"], False),           # regénérer ne lèverait pas le défaut du système
