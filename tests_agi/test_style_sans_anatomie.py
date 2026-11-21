@@ -91,3 +91,34 @@ def test_un_garde_fou_de_style_garde_le_medium_et_perd_la_figure():
 def test_un_objet_stylise_garde_les_indications_de_medium_de_son_style():
     consigne = pipeline.enhance_flux_prompt("une theiere en style voxel", subject_kind="product", corps_articule=False)
     assert "block" in consigne.lower() and ANATOMIE.search(consigne) is None
+
+
+def test_sans_mot_de_style_dans_la_demande_le_rendu_est_realiste_quoi_que_disent_les_detecteurs(monkeypatch):
+    """Banc du 21/11/2026 : la consigne d'un personnage réaliste portait « authentic anime cel-shaded styling »."""
+    import agi_core.prompt_intelligence as intelligence
+
+    monkeypatch.setattr(intelligence, "analyze_and_direct_prompt", lambda texte, target_module="3d": {
+        "effective_render_mode": "native_anime_stylized", "stylized_submode": None,
+        "directed_prompt_en": "Full-body photorealistic 3D reconstruction of an explorer",
+        "excluded_items_en": ["cartoon style", "anime style"]})
+    demande = "une exploratrice polaire en parka fourree, mains nues ouvertes"
+    consigne = pipeline.enhance_flux_prompt(demande, subject_kind="character", corps_articule=True,
+                                            style_demande={"texte": "", "cible": None})
+    positif = consigne.split("strictly exclude:")[0]
+    assert "anime" not in positif.lower() and "cel-shaded" not in positif.lower()
+    assert "detailed realistic skin" in positif
+    # la liste des exclusions ne fait pas naître un garde-fou de style
+    assert "official anime character key visual" not in consigne
+    # sans lecture de la demande (ancien appelant), l'ancien comportement demeure
+    ancien = pipeline.enhance_flux_prompt(demande, subject_kind="character", corps_articule=True)
+    assert "anime cel-shaded" in ancien
+
+
+def test_un_style_demande_reste_applique_a_un_personnage(monkeypatch):
+    import agi_core.prompt_intelligence as intelligence
+
+    monkeypatch.setattr(intelligence, "analyze_and_direct_prompt", lambda texte, target_module="3d": {
+        "effective_render_mode": "native_anime_stylized", "stylized_submode": "anime_cel"})
+    consigne = pipeline.enhance_flux_prompt("une escrimeuse en style anime", subject_kind="character", corps_articule=True,
+                                            style_demande={"texte": "en style anime", "cible": "cel_2d"})
+    assert "anime" in consigne.lower().replace("une escrimeuse en style anime", "")

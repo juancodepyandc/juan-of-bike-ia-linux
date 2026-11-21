@@ -38,7 +38,8 @@ _CONSIGNE = (
     '"contenu_liquide": null, "cadrage": null, "cadrage_justification": "", "modifications": null}], '
     '"style": {"texte": "...", "cible": null, '
     '"justification": "..."}, "lieu": {"type": null, "justification": "..."}, '
-    '"cote": {"valeur": null, "unite": null, "axe": null, "justification": ""}}\n'
+    '"cote": {"valeur": null, "unite": null, "axe": null, "justification": ""}, '
+    '"usages": [{"usage": "impression", "justification": "..."}]}\n'
     "- sujet : ce qu'une photo de référence doit montrer — l'objet, l'être ou la scène, nommés avec les "
     "mots de la demande, avec SEULEMENT les matières, couleurs et détails que la demande donne, dans "
     "l'état où le sujet se trouve AVANT que le mouvement commence. N'ajoute aucune apparence que la "
@@ -107,7 +108,12 @@ _CONSIGNE = (
     "une modification absente de la demande.\n"
     "- style : le rendu demandé, séparé des sujets. texte : les mots EXACTS de la demande qui le "
     "décrivent (« en version réaliste »), chaîne vide sinon ; cible ∈ photo|cel_2d|cgi_3d|figurine|autre|"
-    "null ; justification : ces mêmes mots. Le style n'apparaît jamais dans un nom ni dans une nature.\n"
+    "null ; justification : ces mêmes mots. Le style n'apparaît jamais dans un nom ni dans une nature. Une "
+    "destination ou un usage (« à imprimer en 3D », « pour un jeu », « pour un film ») n'est PAS un style : il va "
+    "dans usages, et style reste vide.\n"
+    "- usages : à quoi le modèle doit servir, SI la demande le dit. Liste d'éléments {usage, justification} avec "
+    "usage ∈ impression|jeu|film|web et justification : les mots EXACTS de la demande (« à imprimer en 3D »). "
+    "Liste vide si la demande ne dit rien de l'usage : n'en devine aucun.\n"
     "- lieu : quel est le périmètre spatial du sujet principal demandé ? type ∈ architecture|interieur|ville|"
     "nature|null. architecture : un bâtiment, monument ou ensemble architectural qui forme un seul sujet "
     "visuel, précis ou générique. Une construction demandée entière, avec ses ailes et dépendances, reste "
@@ -384,6 +390,8 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
         "lieu": lieu,
         # cote réelle donnée par la demande (21/11/2026), en mètres ; None si elle n'en donne pas
         "cote_m": cote_m,
+        # usages de livraison dits par la demande (21/11/2026) : impression, jeu, film, web
+        "usages": _valider_usages(brut.get("usages"), demande),
     }, ""
 
 
@@ -403,6 +411,24 @@ def _valider_lieu(brut: Any, demande: str) -> tuple[dict[str, Any] | None, str]:
     if type_ is not None and not (justification and _dans(justification, demande)):
         return None, "lieu.justification doit être un morceau exact de la demande qui désigne le lieu"
     return {"type": type_, "justification": justification if type_ else ""}, ""
+
+
+USAGES = ("impression", "jeu", "film", "web")
+
+
+def _valider_usages(brut: Any, demande: str) -> list[dict[str, str]]:
+    """Usages que la demande dit explicitement. Un usage sans mots de la demande pour l'appuyer est écarté : il
+    n'invalide pas la lecture (un usage deviné ne doit pas faire perdre le sujet), mais il ne compte pas."""
+    usages, vus = [], set()
+    for element in brut if isinstance(brut, list) else []:
+        if not isinstance(element, dict):
+            continue
+        usage = str(element.get("usage") or "").strip().lower()
+        justification = " ".join(str(element.get("justification") or "").split())
+        if usage in USAGES and usage not in vus and _dans(justification, demande):
+            vus.add(usage)
+            usages.append({"usage": usage, "justification": justification})
+    return usages
 
 
 UNITES_M = {"mm": 0.001, "cm": 0.01, "m": 1.0}

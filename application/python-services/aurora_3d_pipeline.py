@@ -342,7 +342,8 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                         subject_kind: str | None = None,
                         objet_isole: bool = False,
                         corps_articule: bool | None = None,
-                        framing_type: str | None = None) -> str:
+                        framing_type: str | None = None,
+                        style_demande: dict | None = None) -> str:
     """Build the faithful FLUX prompt for the CLI/tunnel/extension path.
 
     Three layers, keeping the user's verbatim intent at the front:
@@ -356,6 +357,15 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
     """
     out = _strip_internal_ui_diagnostics(prompt).strip()
     _demande_nue = out          # les mots de la demande, avant tout enrichissement
+    # LE STYLE VIENT DE LA DEMANDE, D'UNE SEULE SOURCE (21/11/2026). `style_demande` est le style lu par
+    # `lecture_demande` (ses mots exacts, ou rien). Sans lui, plusieurs détecteurs se contredisaient : pour
+    # « une exploratrice polaire en parka » la consigne disait à la fois « photorealistic » et « authentic anime
+    # cel-shaded styling », et le classeur de styles, lancé sur le texte enrichi, lisait le mot « anime » dans la
+    # liste des exclusions. Règle : aucun mot de style dans la demande = rendu réaliste ; le style ne se déduit
+    # jamais du sujet.
+    _style_lu = isinstance(style_demande, dict)
+    _style_dit = " ".join(str((style_demande or {}).get("texte") or "").split()) if _style_lu else ""
+    _aucun_style_demande = _style_lu and not _style_dit and not (style_demande or {}).get("cible")
     appended = []
     for pattern, cues in BRAND_VISUAL_CUES:
         if pattern.search(out):
@@ -430,6 +440,8 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
         _surface_class = (_ontology_decision or {}).get("creature_surface_class", "humanoid_or_generic")
         _render_mode = (_ontology_decision or {}).get("effective_render_mode", "native_photorealistic")
         _stylized_submode = (_ontology_decision or {}).get("stylized_submode")
+        if _aucun_style_demande:
+            _render_mode, _stylized_submode = "native_photorealistic", None
         if _render_mode in {"native_anime_stylized", "hybrid_real_to_stylized", "native_game_stylized"}:
             if _stylized_submode in {"cartoon_figurine", "figurine_toy"}:
                 _pose_cues = _base_cues + ", complete full-body head-to-toe 3D collectible cartoon vinyl/chibi figurine with oversized cartoon head (1:2.5 head-to-body ratio), big expressive glossy 3D cartoon eyes, smooth moulded PVC and painted resin toy surfaces without realistic human skin pores, compact sculpted cartoon body holding signature accessory, standing on a circular collector display pedestal base"
@@ -475,7 +487,8 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
     # sujet sans corps ne reçoit que les clauses du médium.
     try:
         from universal_style_engine import classify_style as _classify_flux_style, garde_fous_sans_figure
-        _s_prof = _classify_flux_style(out)
+        # Le classeur lit les mots de la demande, jamais le texte enrichi (dont la liste des exclusions).
+        _s_prof = None if _aucun_style_demande else _classify_flux_style(_demande_nue)
         if _s_prof and _s_prof.get("style_id") != "photorealistic_pbr":
             _pos_g = (_s_prof.get("2d_positive_guardrails") or "").strip()
             if not _est_corps:
@@ -5647,6 +5660,8 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             subject_kind=subject_kind_hint or kind,
             corps_articule=_corps_articule,
             framing_type=_framing_type,
+            style_demande=(_lecture.get("style") if isinstance(_lecture, dict) and _lecture.get("source") == "llm"
+                           else None),
         )
         if flux_prompt != prompt:
             faithful_analysis = None

@@ -27,7 +27,10 @@ def _lecture(**champs):
 
 
 def _lire(demande, **champs):
-    return lire_demande(demande, interroger=lambda _texte: json.dumps(_lecture(**champs), ensure_ascii=False))
+    lecture = _lecture(**champs)
+    if "sujet" in champs:                       # une autre demande : la clause du sujet suit
+        lecture["sujets"][0]["clause"] = champs["sujet"]
+    return lire_demande(demande, interroger=lambda _texte: json.dumps(lecture, ensure_ascii=False))
 
 
 @pytest.mark.parametrize("cote,attendu", [
@@ -55,3 +58,15 @@ def test_sans_dimension_dans_la_demande_la_cote_est_absente(cote):
 def test_une_cote_qui_ne_se_prouve_pas_par_les_mots_de_la_demande_est_refusee(cote):
     lecture = _lire(DEMANDE, cote=cote)
     assert lecture["source"] != "llm"          # lecture hors contrat : jamais une cote inventée
+
+
+def test_les_usages_dits_par_la_demande_sont_lus_et_un_usage_devine_est_ecarte():
+    demande = "un porte-cles en forme de hibou, a imprimer en 3D"
+    lecture = _lire(demande, sujet="un porte-cles en forme de hibou", usages=[
+        {"usage": "impression", "justification": "a imprimer en 3D"},
+        {"usage": "jeu", "justification": "pour un jeu video"},          # mots absents de la demande
+        {"usage": "sculpture", "justification": "a imprimer en 3D"},     # usage hors de la liste
+        {"usage": "impression", "justification": "imprimer"}])           # doublon
+    assert lecture["source"] == "llm"
+    assert lecture["usages"] == [{"usage": "impression", "justification": "a imprimer en 3D"}]
+    assert _lire("une statuette de heron en laiton")["usages"] == []
