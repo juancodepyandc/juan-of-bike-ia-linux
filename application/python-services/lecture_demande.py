@@ -40,7 +40,8 @@ _CONSIGNE = (
     '"justification": "..."}, "lieu": {"type": null, "justification": "..."}, '
     '"cote": {"valeur": null, "unite": null, "axe": null, "justification": ""}, '
     '"usages": [{"usage": "impression", "justification": "..."}], '
-    '"taille_usuelle": {"min": null, "max": null, "unite": null, "axe": null}}\n'
+    '"taille_usuelle": {"min": null, "max": null, "unite": null, "axe": null}, '
+    '"voit_au_travers": {"present": false, "justification": ""}}\n'
     "- sujet : ce qu'une photo de référence doit montrer — l'objet, l'être ou la scène, nommés avec les "
     "mots de la demande, avec SEULEMENT les matières, couleurs et détails que la demande donne, dans "
     "l'état où le sujet se trouve AVANT que le mouvement commence. N'ajoute aucune apparence que la "
@@ -122,6 +123,10 @@ _CONSIGNE = (
     "de ta part, à ne pas confondre avec cote : donne une fourchette min et max, unite ∈ mm|cm|m, axe ∈ "
     "hauteur|largeur|profondeur. Tout à null si le sujet n'a pas de taille réelle connue (être ou objet imaginaire "
     "sans indication de taille).\n"
+    "- voit_au_travers : le sujet est-il fait, en tout ou en partie, d'une matière à travers laquelle on VOIT ce "
+    "qu'il y a derrière ou dedans (verre, cristal, eau, glace, résine ou plastique transparent, voile, grillage) ? "
+    "present : true ou false ; justification : les mots EXACTS de la demande qui l'impliquent (« en verre », « rempli "
+    "de limonade », « aquarium ») ; false et chaîne vide si rien dans la demande ne l'implique.\n"
     "- lieu : quel est le périmètre spatial du sujet principal demandé ? type ∈ architecture|interieur|ville|"
     "nature|null. architecture : un bâtiment, monument ou ensemble architectural qui forme un seul sujet "
     "visuel, précis ou générique. Une construction demandée entière, avec ses ailes et dépendances, reste "
@@ -407,7 +412,26 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
         "usages": _valider_usages(brut.get("usages"), demande),
         # taille réelle habituelle, ESTIMÉE par le modèle (pas un fait de la demande) : sert d'échelle par défaut
         "taille_usuelle_m": _valider_taille_usuelle(brut.get("taille_usuelle")),
+        # matière à travers laquelle on voit (21/11/2026) : ce qu'elle laisse voir ne doit pas être retiré comme caché
+        "voit_au_travers": _valider_voit_au_travers(brut.get("voit_au_travers"), demande),
     }, ""
+
+
+def _valider_voit_au_travers(brut: Any, demande: str) -> dict[str, Any]:
+    """Le sujet a-t-il une matière à travers laquelle on voit ? {"present": bool | None, "justification", "justifie"}.
+
+    Ce fait protège ce qu'une paroi transparente laisse voir (le contenu d'un verre) d'être retiré comme caché.
+    Se tromper vers « oui » ne coûte que de la matière gardée pour rien ; se tromper vers « non » efface un
+    contenu visible. Un « oui » du modèle est donc gardé même si sa justification n'est pas un morceau exact de la
+    demande (`justifie` le dit) ; seul un « non » explicite vaut non ; un champ absent ou illisible vaut inconnu.
+    """
+    if not isinstance(brut, dict) or not isinstance(brut.get("present"), bool):
+        return {"present": None, "justification": "", "justifie": False}
+    justification = " ".join(str(brut.get("justification") or "").split())
+    if not brut["present"]:
+        return {"present": False, "justification": "", "justifie": False}
+    return {"present": True, "justification": justification,
+            "justifie": bool(justification) and _dans(justification, demande)}
 
 
 def _valider_lieu(brut: Any, demande: str) -> tuple[dict[str, Any] | None, str]:
@@ -514,7 +538,8 @@ def lecture_indisponible(demande: str, raison: str) -> dict[str, Any]:
             "sujet": demande, "sujet_en": "", "mouvement": "", "exemplaires": None, "corps_articule": None,
             "conception": None, "sujets": [],
             "style": {"texte": "", "cible": None, "construction": None, "justification": ""},
-            "lieu": {"type": None, "justification": ""}}
+            "lieu": {"type": None, "justification": ""},
+            "voit_au_travers": {"present": None, "justification": "", "justifie": False}}
 
 
 def lire_demande(demande: str, *, interroger: Callable[[str], str] | None = None,

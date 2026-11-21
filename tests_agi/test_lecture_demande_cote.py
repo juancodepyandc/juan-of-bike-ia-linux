@@ -98,3 +98,33 @@ def test_la_taille_usuelle_est_une_estimation_qui_n_invalide_jamais_la_lecture(b
 def test_la_construction_d_un_style_n_existe_qu_avec_des_mots_de_style(style, attendu):
     lecture = _lire("un phare en low-poly", sujet="un phare", style={**style, "justification": style.get("texte", "")})
     assert lecture["source"] == "llm" and lecture["style"]["construction"] == attendu
+
+
+# ------------------------------------------------------------------ matière à travers laquelle on voit (21/11/2026)
+
+def test_un_sujet_en_verre_est_lu_comme_laissant_voir_au_travers():
+    demande = "un verre a pied rempli de limonade avec des glacons"
+    lecture = _lire(demande, sujet=demande, voit_au_travers={"present": True, "justification": "rempli de limonade"})
+    assert lecture["voit_au_travers"] == {"present": True, "justification": "rempli de limonade", "justifie": True}
+
+
+def test_un_oui_mal_justifie_reste_un_oui_et_le_dit():
+    # Se tromper vers « oui » ne coûte que de la matière gardée ; vers « non », un contenu visible effacé.
+    demande = "une lanterne de marine en laiton"
+    lecture = _lire(demande, sujet=demande, voit_au_travers={"present": True, "justification": "vitres en verre"})
+    assert lecture["voit_au_travers"]["present"] is True and lecture["voit_au_travers"]["justifie"] is False
+
+
+@pytest.mark.parametrize("champ,attendu", [
+    ({"present": False, "justification": ""}, False),
+    (None, None), ({}, None), ({"present": "oui"}, None),        # absent ou illisible : inconnu, jamais « non »
+])
+def test_seul_un_non_explicite_vaut_non(champ, attendu):
+    lecture = _lire("une statuette de heron en laiton", voit_au_travers=champ)
+    assert lecture["source"] == "llm" and lecture["voit_au_travers"]["present"] is attendu
+
+
+def test_une_lecture_indisponible_ne_dit_rien_de_la_transparence():
+    from lecture_demande import lecture_indisponible
+
+    assert lecture_indisponible("un bocal", "modèle en panne")["voit_au_travers"]["present"] is None
