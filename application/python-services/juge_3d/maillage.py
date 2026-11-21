@@ -14,12 +14,16 @@ import numpy as np
 
 @dataclass
 class Maillage:
-    """Triangles en repère monde. `piece` rend à chaque face l'indice de sa primitive d'origine."""
+    """Triangles en repère monde. `piece` rend à chaque face l'indice de sa primitive d'origine. Après une
+    soudure : `origine` est le rang de chaque face restante dans le maillage lu, et `soudure` le sommet soudé de
+    chaque sommet lu."""
 
     sommets: np.ndarray
     faces: np.ndarray
     piece: np.ndarray
     limites: list[str] = field(default_factory=list)
+    origine: np.ndarray | None = None
+    soudure: np.ndarray | None = None
 
     @property
     def triangles(self) -> np.ndarray:
@@ -84,7 +88,10 @@ def souder(maillage: Maillage, tolerance_relative: float = 1e-6) -> Maillage:
     _, premier, inverse = np.unique(cle, axis=0, return_index=True, return_inverse=True)
     faces = inverse.reshape(-1)[maillage.faces]
     garde = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])
-    return Maillage(maillage.sommets[premier], faces[garde], maillage.piece[garde], list(maillage.limites))
+    avant = np.arange(len(faces)) if maillage.origine is None else maillage.origine
+    vers_soude = inverse.reshape(-1) if maillage.soudure is None else inverse.reshape(-1)[maillage.soudure]
+    return Maillage(maillage.sommets[premier], faces[garde], maillage.piece[garde], list(maillage.limites),
+                    avant[garde], vers_soude)
 
 
 def aires(maillage: Maillage) -> np.ndarray:

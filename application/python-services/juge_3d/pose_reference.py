@@ -57,7 +57,13 @@ def camera(position: np.ndarray, verticale: np.ndarray) -> tuple[np.ndarray, np.
     regard = -np.asarray(position, dtype=np.float64)
     regard /= np.linalg.norm(regard)
     droite = np.cross(regard, verticale)
-    droite /= np.linalg.norm(droite)
+    longueur = np.linalg.norm(droite)
+    if longueur < 1e-9:
+        # Caméra exactement au-dessus ou au-dessous : la verticale ne fixe plus le roulis. On prend l'axe du
+        # monde le moins aligné avec le regard, choix stable d'un appel à l'autre.
+        droite = np.cross(regard, np.eye(3)[int(np.argmin(np.abs(regard)))])
+        longueur = np.linalg.norm(droite)
+    droite /= longueur
     return regard, droite, np.cross(droite, regard)
 
 

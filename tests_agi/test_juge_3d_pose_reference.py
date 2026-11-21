@@ -102,3 +102,14 @@ def test_une_reference_vide_n_est_pas_un_succes():
     m = _objet_asymetrique()
     r = pose_reference.retrouver(m, np.zeros((64, 64), dtype=bool))
     assert r["mesurable"] is False
+
+
+def test_une_camera_a_la_verticale_exacte_garde_un_repere_valide():
+    import warnings
+
+    for position in ((0.0, 1.0, 0.0), (0.0, -3.0, 0.0)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            regard, droite, haut = pose_reference.camera(np.array(position), np.array([0.0, 1.0, 0.0]))
+        base = np.stack([regard, droite, haut])
+        assert np.isfinite(base).all() and np.allclose(base @ base.T, np.eye(3), atol=1e-12)
