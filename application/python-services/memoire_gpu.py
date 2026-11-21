@@ -63,6 +63,21 @@ def _lire_vram() -> dict[str, float] | None:
         return None
 
 
+def _occupants() -> list[dict[str, Any]]:
+    """Programmes qui tiennent de la mémoire graphique, du plus gros au plus petit (nvidia-smi). Sert à dire QUI
+    occupe la carte quand la place manque ; une sonde en panne rend une liste vide."""
+    try:
+        sortie = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory,process_name",
+                                 "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10)
+        lignes = []
+        for ligne in sortie.stdout.strip().splitlines():
+            pid, memoire, nom = (x.strip() for x in ligne.split(",", 2))
+            lignes.append({"pid": int(pid), "mo": float(memoire), "programme": nom.rsplit("/", 1)[-1]})
+        return sorted(lignes, key=lambda o: -o["mo"])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
 def _ollama_charges() -> list[str]:
     with urllib.request.urlopen(_url_ollama() + "/api/ps", timeout=8) as reponse:
         return [str(m.get("name")) for m in json.loads(reponse.read().decode("utf-8")).get("models", []) if m.get("name")]
@@ -89,6 +104,7 @@ class Sondes:
     ollama_charges: Callable[[], list[str]] = _ollama_charges
     ollama_decharger: Callable[[str], None] = _ollama_decharger
     comfyui_liberer: Callable[[], None] = _comfyui_liberer
+    occupants: Callable[[], list[dict[str, Any]]] = _occupants
     horloge: Callable[[], float] = time.monotonic
     dormir: Callable[[float], None] = time.sleep
 
@@ -105,6 +121,9 @@ class Bilan:
     attente_s: float = 0.0
     suffisant: bool | None = None
     action: str = "aucune"
+    # Qui tient la carte quand la place manque encore après libération (programme, Mo) : sans cela une panne de
+    # mémoire ne dit pas à cause de qui.
+    occupants: list[dict[str, Any]] = field(default_factory=list)
 
     def dict(self) -> dict[str, Any]:
         return {"schema": SCHEMA, **self.__dict__}
@@ -178,16 +197,37 @@ def faire_place(besoin_mo: float | None = None, *, garder: Iterable[str] = (), a
     except Exception as erreur:  # noqa: BLE001 - ComfyUI arrêté ne tient pas de mémoire : dit, pas bloquant
         bilan.pannes.append("libération de ComfyUI : %s" % erreur)
     bilan.action = "liberation"
+    # Une décharge demandée n'est pas une décharge faite : le serveur de modèles la fait après avoir répondu.
+    # Mesuré le 21/11/2026 : un modèle rappelé trois secondes après sa propre décharge tombe en panne de mémoire,
+    # et « la mémoire libre ne bouge plus » se lit aussi quand la décharge n'a pas commencé. On attend donc
+    # d'abord que le serveur ne liste plus les modèles qu'on lui a fait décharger.
+    demandes = {l.partition(":")[2] for l in bilan.liberes if l.startswith("ollama:")}
+    debut_decharge = sondes.horloge()
+    while demandes and sondes.horloge() - debut_decharge < attente_max_s:
+        try:
+            encore = demandes & set(sondes.ollama_charges())
+        except Exception:  # noqa: BLE001 - serveur injoignable : il ne tient plus rien à attendre
+            break
+        if not encore:
+            break
+        sondes.dormir(PAS_S)
     if etat is not None:
         bilan.apres_mo, bilan.attente_s = _attendre(sondes, cible, attente_max_s)
-        bilan.attente_s = round(bilan.attente_s, 1)
+        bilan.attente_s = round(sondes.horloge() - debut_decharge, 1)     # décharge du serveur comprise
         if bilan.apres_mo is not None:
             bilan.suffisant = True if cible is None else bilan.apres_mo >= cible
+    if bilan.suffisant is not True:
+        try:
+            bilan.occupants = list(sondes.occupants())[:6]
+        except Exception:  # noqa: BLE001 - le diagnostic ne bloque jamais la libération
+            bilan.occupants = []
     if dire:
-        dire("mémoire graphique : %s Mo libres avant, %s après (%s)" % (
+        dire("mémoire graphique : %s Mo libres avant, %s après (%s)%s" % (
             "?" if bilan.avant_mo is None else round(bilan.avant_mo),
             "?" if bilan.apres_mo is None else round(bilan.apres_mo),
-            ", ".join(bilan.liberes) or "rien à libérer"))
+            ", ".join(bilan.liberes) or "rien à libérer",
+            "" if not bilan.occupants else " ; la carte est encore tenue par " + ", ".join(
+                "%s (%d Mo)" % (o.get("programme"), o.get("mo") or 0) for o in bilan.occupants)))
     return bilan.dict()
 
 

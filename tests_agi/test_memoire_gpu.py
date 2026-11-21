@@ -14,8 +14,12 @@ class Machine:
     """Une carte de 16 Go dont la mémoire libre remonte quand les autres programmes rendent la leur."""
 
     def __init__(self, libre=1000.0, total=16000.0, ollama=("vision", "langage"), ollama_mo=6000.0, comfy_mo=8000.0,
-                 delai_s=3.0, illisible=False, ollama_en_panne=False, comfy_en_panne=False, rend=True):
+                 delai_s=3.0, illisible=False, ollama_en_panne=False, comfy_en_panne=False, rend=True,
+                 decharge_s=0.0, occupants=()):
         self.t = 0.0
+        self.decharge_s = decharge_s                      # temps que met le serveur à ne plus lister un modèle déchargé
+        self.encore_listes: list[tuple[float, str]] = []  # (instant où il quitte la liste, nom)
+        self.tenants = list(occupants)
         self.libre, self.total = libre, total
         self.ollama, self.ollama_mo, self.comfy_mo = list(ollama), ollama_mo, comfy_mo
         self.delai_s, self.illisible, self.rend = delai_s, illisible, rend
@@ -26,7 +30,8 @@ class Machine:
 
     def sondes(self) -> memoire_gpu.Sondes:
         return memoire_gpu.Sondes(vram=self.vram, ollama_charges=self.charges, ollama_decharger=self.decharger,
-                                  comfyui_liberer=self.liberer, horloge=lambda: self.t, dormir=self.dormir)
+                                  comfyui_liberer=self.liberer, occupants=lambda: list(self.tenants),
+                                  horloge=lambda: self.t, dormir=self.dormir)
 
     def vram(self):
         if self.illisible:
@@ -37,11 +42,13 @@ class Machine:
     def charges(self):
         if self.ollama_en_panne:
             raise OSError("connexion refusée")
-        return list(self.ollama)
+        return list(self.ollama) + [nom for instant, nom in self.encore_listes if instant > self.t]
 
     def decharger(self, nom):
         self.decharges.append(nom)
         self.ollama.remove(nom)
+        if self.decharge_s:
+            self.encore_listes.append((self.t + self.decharge_s, nom))
         if self.rend:
             self.a_rendre.append((self.t + self.delai_s, self.ollama_mo))
 
@@ -182,3 +189,24 @@ def test_une_erreur_qui_n_est_pas_de_memoire_n_est_pas_reprise():
     except Refus:
         pass
     assert len(appels) == 1 and m.comfy_libere == 0
+
+
+def test_une_decharge_demandee_est_attendue_jusqu_a_ce_que_le_serveur_ne_liste_plus_le_modele():
+    # Le serveur met 12 s à ne plus lister le modèle, et la mémoire ne revient qu'ensuite : « la mémoire ne bouge
+    # plus depuis 4 s » ne doit pas faire croire que la décharge est finie.
+    m = Machine(libre=1000.0, ollama=("langage",), decharge_s=12.0, delai_s=13.0)
+    bilan = memoire_gpu.faire_place(6000.0, sondes=m.sondes())
+    assert bilan["suffisant"] is True and bilan["attente_s"] >= 12.0
+    assert bilan["apres_mo"] >= 6000.0 and bilan["occupants"] == []
+
+
+def test_quand_la_place_manque_le_bilan_dit_qui_tient_la_carte():
+    tenants = [{"pid": 37773, "mo": 9000.0, "programme": "python"}, {"pid": 1544683, "mo": 260.0, "programme": "rustdesk"}]
+    m = Machine(libre=1000.0, rend=False, occupants=tenants)
+    dits = []
+    bilan = memoire_gpu.faire_place(12000.0, sondes=m.sondes(), dire=dits.append)
+    assert bilan["suffisant"] is False and bilan["occupants"] == tenants
+    assert any("python (9000 Mo)" in d for d in dits)
+    # quand la place est obtenue, personne n'est désigné
+    m = Machine(libre=1000.0, occupants=tenants)
+    assert memoire_gpu.faire_place(6000.0, sondes=m.sondes())["occupants"] == []
