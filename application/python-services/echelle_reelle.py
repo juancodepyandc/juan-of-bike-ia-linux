@@ -98,14 +98,101 @@ def appliquer(fichier: str | Path, cote_m: dict[str, float], sortie: str | Path 
     return rapport
 
 
+def _emprise(fichier: str | Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """Coins bas et haut de la boîte du fichier tel qu'il s'affiche. None si rien n'est mesurable."""
+    from juge_3d import maillage
+
+    lu = maillage.lire(fichier)
+    if len(lu.sommets) == 0 or len(lu.faces) == 0:
+        return None
+    points = lu.sommets[np.unique(lu.faces)]
+    return points.min(axis=0), points.max(axis=0)
+
+
+def poser_au_sol(fichier: str | Path, sortie: str | Path | None = None) -> dict[str, Any]:
+    """Pose le modèle sur le sol, à l'origine : son point le plus bas à y = 0, le centre de son emprise à x = z = 0.
+
+    Un modèle reconstruit sort centré sur l'origine (mesuré le 21/11/2026 par `juge_3d.fichier` : point le plus bas
+    à −0,5 fois la hauteur sur toutes les livraisons). Posé dans une scène ou un moteur de jeu, il s'enfonce à
+    mi-hauteur dans le sol ; les personnages professionnels de référence sont posés sur y = 0 (CesiumMan,
+    RiggedFigure : 0 ; Fox : −0,0015). Comme pour l'échelle, seul le nœud racine change : la géométrie, la peau et
+    les animations restent octet pour octet, et l'opération se rejoue sans s'accumuler.
+    """
+    from monde import animation_gltf, glb_lecture
+
+    fichier = Path(fichier)
+    cible = Path(sortie) if sortie else fichier
+    rapport: dict[str, Any] = {"schema": SCHEMA, "fichier": str(fichier), "sortie": None, "modifie": False}
+    if fichier.suffix.lower() != ".glb" or not fichier.is_file():
+        rapport["motif"] = "seul un fichier GLB existant est posé au sol"
+        return rapport
+    boite = _emprise(fichier)
+    if boite is None:
+        rapport["motif"] = "étendue du fichier non mesurable"
+        return rapport
+    bas, haut = boite
+    taille = float((haut - bas).max())
+    if not taille > 0:
+        rapport["motif"] = "fichier sans étendue"
+        return rapport
+    deplacement = np.array([-0.5 * (bas[0] + haut[0]), -bas[1], -0.5 * (bas[2] + haut[2])], dtype=np.float64)
+    rapport.update({"plus_bas_avant": round(float(bas[1]), 6), "centre_avant": [round(float(-deplacement[0]), 6),
+                                                                              round(float(-deplacement[2]), 6)]})
+    if float(np.abs(deplacement).max()) <= TOLERANCE * taille:
+        rapport["motif"] = "le modèle est déjà posé au sol, à l'origine"
+        return rapport
+    gltf, binaire = glb_lecture.lire(fichier)
+    scene = gltf["scenes"][int(gltf.get("scene", 0))]
+    racines = list(scene.get("nodes", []))
+    noeuds = gltf.setdefault("nodes", [])
+    seul = noeuds[racines[0]] if len(racines) == 1 else None
+    if seul is not None and seul.get("name") == NOEUD and "mesh" not in seul and "matrix" not in seul:
+        ancien = seul.get("translation", [0.0, 0.0, 0.0])
+        seul["translation"] = [float(a) + float(d) for a, d in zip(ancien, deplacement)]
+    else:
+        noeuds.append({"name": NOEUD, "translation": [float(d) for d in deplacement], "children": racines})
+        scene["nodes"] = [len(noeuds) - 1]
+    descripteur, provisoire = tempfile.mkstemp(dir=str(cible.parent), prefix=cible.stem + ".", suffix=".provisoire.glb")
+    os.close(descripteur)
+    try:
+        animation_gltf._ecrire(Path(provisoire), gltf, binaire)
+        apres = _emprise(provisoire)
+        if apres is None:
+            rapport["motif"] = "fichier posé non mesurable : original gardé"
+            return rapport
+        bas2, haut2 = apres
+        ecart = max(abs(float(bas2[1])), abs(0.5 * float(bas2[0] + haut2[0])), abs(0.5 * float(bas2[2] + haut2[2])))
+        rapport["plus_bas_apres"] = round(float(bas2[1]), 6)
+        if ecart > TOLERANCE * taille or abs(float((haut2 - bas2).max()) / taille - 1.0) > TOLERANCE:
+            rapport["motif"] = "le modèle posé n'est pas à l'origine ou a changé de taille : original gardé"
+            return rapport
+        os.replace(provisoire, cible)
+    finally:
+        if os.path.exists(provisoire):
+            os.unlink(provisoire)
+    rapport.update({"modifie": True, "sortie": str(cible), "deplacement_m": [round(float(d), 6) for d in deplacement]})
+    return rapport
+
+
 def main(arguments: list[str] | None = None) -> int:
-    a = argparse.ArgumentParser(description="Mettre un GLB à l'échelle réelle demandée")
+    a = argparse.ArgumentParser(description="Mettre un GLB à l'échelle réelle demandée, ou le poser au sol")
     a.add_argument("fichier")
-    a.add_argument("--cote", required=True, help="axe=mètres, par exemple hauteur=0.15 (axes : %s, plus_grande)" % ", ".join(AXES))
+    a.add_argument("--cote", help="axe=mètres, par exemple hauteur=0.15 (axes : %s, plus_grande)" % ", ".join(AXES))
+    a.add_argument("--poser-au-sol", action="store_true", help="point le plus bas à y = 0, emprise centrée")
     a.add_argument("--sortie")
     args = a.parse_args(arguments)
-    axe, _, valeur = args.cote.partition("=")
-    rapport = appliquer(args.fichier, {axe.strip(): float(valeur)}, args.sortie)
+    if not args.cote and not args.poser_au_sol:
+        a.error("--cote ou --poser-au-sol")
+    rapport: dict[str, Any] = {}
+    if args.cote:
+        axe, _, valeur = args.cote.partition("=")
+        rapport = appliquer(args.fichier, {axe.strip(): float(valeur)}, args.sortie)
+    if args.poser_au_sol:
+        pose = poser_au_sol(args.sortie if args.cote and args.sortie and rapport.get("modifie") else args.fichier,
+                            args.sortie)
+        rapport = {"echelle": rapport, "sol": pose} if args.cote else pose
+        print(json.dumps(rapport, ensure_ascii=False, indent=1))
+        return 0 if pose.get("modifie") or "déjà" in str(pose.get("motif")) else 2
     print(json.dumps(rapport, ensure_ascii=False, indent=1))
     return 0 if rapport.get("modifie") or "déjà" in str(rapport.get("motif")) else 2
 

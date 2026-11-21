@@ -126,8 +126,10 @@ def consigner_si_accepte(verdict: dict[str, Any], chemin: Path | None = None) ->
 # une pose du mouvement. Le rig et le mouvement ne se lisent que dans le fichier animé. Tout le reste (solidité,
 # texture, validité) doit tenir dans LES DEUX : le fichier animé est celui que l'utilisateur emploie, et le
 # rig ne doit ni rouvrir la surface ni abîmer le dépliage.
+# Une pièce s'imprime dans sa pose de modèle, pas dans une pose du mouvement : l'aptitude à l'impression se
+# juge elle aussi sur le modèle statique.
 DANS_LA_POSE_DE_REFERENCE = frozenset({"fidelite_reference", "fidelite_geometrique", "fidelite_identite",
-                                       "aucun_voisin"})
+                                       "aucun_voisin", "imprimable"})
 DANS_LE_FICHIER_ANIME = frozenset({"rig_complet", "mouvement_juste", "mecanisme_juste", "physique_secondaire",
                                    "matiere_animee"})
 

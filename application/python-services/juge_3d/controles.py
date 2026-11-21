@@ -307,3 +307,167 @@ exiger(
              "min", 1.0, "définition : un visage qui ne peut ni ouvrir la bouche ni bouger les yeux n'est pas articulé",
              "rig", applicable=_attend("visage_attendu"), resserrable=False),
 )
+
+# ------------------------------------------------------------------------------------------------ mouvement
+#
+# Étalonnage du 21/11/2026 (`audit/3d_2026-11-21/I_etalonnage_usages.json`, instrument `mouvement`) : dix clips de
+# cinq références professionnelles (Fox : Survey, Walk, Run ; CesiumMan ; RiggedFigure ; RiggedSimple ;
+# AnimatedMorphCube ; MorphStressTest) et les quatre livraisons animées du banc de référence. Un fichier peut
+# porter plusieurs clips : chaque contrôle lit le PIRE clip, tous les clips livrés doivent être justes.
+
+_CLIPS = ETALON + ", dix clips professionnels : "
+
+
+def _clips(rapports: Rapports) -> list[dict[str, Any]] | None:
+    """Les clips mesurés du fichier ; None si l'instrument n'a rien mesuré ou si un clip n'est pas mesurable."""
+    clips = mesures.lire(rapports, "mouvement.animations")
+    if not isinstance(clips, list) or not clips:
+        return None
+    if any(not isinstance(c, dict) or c.get("mesurable") is False for c in clips):
+        return None
+    return clips
+
+
+def _pire_clip(chemin: str, plus_grand: bool = True):
+    """La valeur la plus défavorable d'une mesure sur les clips du fichier (None si un clip ne la donne pas)."""
+    def lire(rapports: Rapports, contexte: Contexte) -> float | None:
+        clips = _clips(rapports)
+        if clips is None:
+            return None
+        valeurs = []
+        for clip in clips:
+            v = mesures.lire({"instruments": {"clip": clip}}, "clip." + chemin)
+            if isinstance(v, bool):
+                v = 1.0 if v else 0.0
+            if not isinstance(v, (int, float)):
+                return None
+            valeurs.append(float(v))
+        return max(valeurs) if plus_grand else min(valeurs)
+    return lire
+
+
+exiger(
+    "mouvement_juste",
+    Controle("mouvement.pilote_une_surface", "chaque clip atteint une surface affichée",
+             _pire_clip("description.pilotage.pilote_une_surface", plus_grand=False), "min", 1.0,
+             "définition : une animation dont aucune piste n'atteint une surface (os sans poids, maillage hors de "
+             "la hiérarchie animée) ne montre rien", "mouvement", resserrable=False),
+    Controle("mouvement.fige", "clips qui ne déplacent aucun point", _pire_clip("fige"), "max", 0.0,
+             "définition : un mouvement demandé déplace au moins un point de plus que le quantum d'une coordonnée ; "
+             "mesuré : un clip livré de 849 canaux ne bougeait rien", "mouvement", resserrable=False),
+    Controle("mouvement.saut", "plus grand saut d'une image à l'autre, rapporté au pas médian",
+             _pire_clip("continuite.saut.saut_sur_median"), "max", 3.0,
+             _CLIPS + "1,0 à 2,95 ; 10,5 à 13,5 sur les livraisons animées (téléportation)", "mouvement"),
+    Controle("mouvement.retournes", "part de l'aire en triangles retournés au pire instant du clip",
+             _pire_clip("deformation.part_triangles_retournes.valeur"), "max", 0.025,
+             _CLIPS + "0 à 0,0232 ; 0,043 à 0,38 sur les livraisons animées", "mouvement"),
+    Controle("mouvement.etirement", "étirement des triangles depuis le repos, 99e centile, au pire instant",
+             _pire_clip("deformation.etirement_p99.valeur"), "max", 2.9,
+             _CLIPS + "0,26 à 2,89 ; 1,6 à 3,5 sur les livraisons animées", "mouvement"),
+    Controle("mouvement.fissure", "fissure aux coutures pendant le clip (rapportée à la taille)",
+             _pire_clip("deformation.fissure_coutures.valeur"), "max", 1e-5,
+             "définition : des sommets confondus restent confondus ; " + _CLIPS + "0 ; jusqu'à 0,0006 sur les "
+             "livraisons animées", "mouvement", resserrable=False),
+    Controle("mouvement.penetration", "enfoncement sous le sol de la pose de repos (rapporté à la taille)",
+             _pire_clip("sol.penetration.max"), "max", 0.023,
+             _CLIPS + "0 à 0,0226 ; jusqu'à 0,10 sur les livraisons animées", "mouvement"),
+    Controle("mouvement.sans_contact", "part du temps sans aucun appui au sol",
+             _pire_clip("sol.vol.part_du_temps_sans_contact"), "max", 0.48,
+             _CLIPS + "0 à 0,475 ; 0,69 à 0,997 sur les livraisons animées (le sujet flotte)", "mouvement",
+             resserrable=False,
+             avis="un sujet qui vole ou qui nage n'a pas d'appui : sans savoir si la demande est terrestre, cette "
+                  "mesure informe sans refuser"),
+)
+
+# ------------------------------------------------------------------------------------------------ impression
+#
+# Étalonnage du 21/11/2026, instrument `impression` : six références professionnelles qui sont de vrais solides
+# (AnimatedMorphCube, CesiumMan, Fox, MorphStressTest, RiggedFigure, RiggedSimple) et les livraisons du banc, dont
+# aucune n'est un solide (coques doubles d'un voxel d'épaisseur, surfaces ouvertes).
+
+_SOLIDES = ETALON + ", six solides professionnels : "
+
+exiger(
+    "imprimable",
+    Controle("impression.solide", "le fichier est un solide fermé, orienté, sans face en double",
+             "impression.etancheite.solide_ferme_oriente", "min", 1.0,
+             "définition : une trancheuse découpe un solide ; une surface ouverte ou incohérente n'a pas "
+             "d'intérieur. " + _SOLIDES + "vrai ; faux sur toutes les livraisons du banc", "impression",
+             resserrable=False),
+    Controle("impression.auto_intersections", "longueur de la courbe où la surface se coupe elle-même (sur la taille)",
+             "impression.auto_intersections.longueur_de_coupe_relative", "max", 0.0,
+             "définition : une surface qui se traverse n'enferme pas un volume défini. " + _SOLIDES + "0 sur cinq, "
+             "2,2 sur une pièce d'essai aux parties superposées ; 11 à 412 sur les livraisons", "impression",
+             resserrable=False),
+    Controle("impression.paroi_fine", "épaisseur de paroi au 1er centile (rapportée à la taille)",
+             "impression.epaisseur_de_paroi.centile_1", "min", 0.014,
+             _SOLIDES + "0,014 à 1 ; 0,00001 à 0,0005 sur les livraisons", "impression", resserrable=False,
+             avis="l'épaisseur imprimable dépend du procédé et de l'échelle réelle, que le contrôle ne connaît pas "
+                  "encore en millimètres : la mesure informe sans refuser"),
+    Controle("impression.cavites", "vides fermés à l'intérieur de la matière", "impression.cavites.nombre", "max", 0.0,
+             "définition : la résine ou la poudre ne sort pas d'un vide fermé. " + _SOLIDES + "0", "impression",
+             resserrable=False,
+             avis="un vide fermé ne gêne que les procédés à résine ou à poudre : sans connaître le procédé, la "
+                  "mesure informe sans refuser"),
+    Controle("impression.equilibre", "le centre de masse se projette dans l'appui",
+             "impression.equilibre.centre_de_masse.dans_l_appui", "min", 1.0,
+             "définition : équilibre statique d'un solide homogène posé. " + _SOLIDES + "vrai", "impression",
+             resserrable=False,
+             avis="une pièce peut être tournée ou soutenue sur le plateau : la mesure informe sans refuser"),
+)
+
+# ------------------------------------------------------------------------------------------------ jeu et film
+#
+# Étalonnage du 21/11/2026, instrument `fichier` : douze références Khronos et les livraisons du banc.
+
+_KHRONOS = ETALON + ", douze références Khronos : "
+
+
+def _ecart_au_sol(rapports: Rapports, contexte: Contexte) -> float | None:
+    ecart = mesures.lire(rapports, "fichier.repere.ecart_au_sol_sur_hauteur")
+    return None if not isinstance(ecart, (int, float)) or isinstance(ecart, bool) else abs(float(ecart))
+
+
+def _part_nommee(*familles: str):
+    """La plus petite part d'objets nommés parmi ces familles (celles que le fichier ne porte pas sont sans objet)."""
+    def lire(rapports: Rapports, contexte: Contexte) -> float | None:
+        parts = [mesures.lire(rapports, "fichier.noms.%s.part_nommes" % f) for f in familles]
+        if mesures.lire(rapports, "fichier.noms") is None:
+            return None
+        connues = [float(p) for p in parts if isinstance(p, (int, float)) and not isinstance(p, bool)]
+        return min(connues) if connues else 1.0
+    return lire
+
+
+exiger(
+    "pret_jeu",
+    Controle("jeu.triangles", "triangles dessinés", "fichier.contenu.triangles_dessines", "max", 135000.0,
+             _KHRONOS + "12 à 134 995 ; 519 878 à 650 000 sur les livraisons du banc", "fichier"),
+    Controle("jeu.sans_decodeur", "une extension requise exige un décodeur de géométrie",
+             "fichier.conteneur.decodeur_geometrie_exige", "max", 0.0,
+             "définition : un moteur qui n'a pas le décodeur n'affiche rien ; " + _KHRONOS + "aucune", "fichier",
+             resserrable=False),
+    Controle("jeu.textures_puissance_de_deux", "textures dont un côté n'est pas une puissance de deux",
+             "fichier.memoire.nombre_textures_non_puissance_de_deux", "max", 0.0,
+             "définition : plusieurs moteurs agrandissent ces textures ou refusent leurs mipmaps ; " + _KHRONOS + "0",
+             "fichier", resserrable=False),
+    Controle("jeu.pose_au_sol", "écart du point le plus bas à y = 0, rapporté à la hauteur", _ecart_au_sol, "max",
+             0.002,
+             "définition : un objet placé dans une scène repose sur son origine. " + _KHRONOS + "0 à 0,0015 sur les "
+             "trois personnages ; 0,5 (centré, enfoncé à mi-hauteur) sur les livraisons du banc", "fichier",
+             resserrable=False),
+    Controle("jeu.origine_centree", "décalage horizontal de l'origine au centre de l'emprise, sur sa diagonale",
+             "fichier.repere.decalage_origine_sur_emprise", "max", 0.07,
+             _KHRONOS + "0 à 0,069 sur les objets seuls (0,17 sur deux scènes de plusieurs objets)", "fichier",
+             resserrable=False),
+)
+
+exiger(
+    "pret_film",
+    Controle("film.objets_nommes", "part des nœuds, maillages, matériaux et animations qui portent un nom",
+             _part_nommee("nodes", "meshes", "materials", "animations"), "min", 1.0,
+             "définition : dans un logiciel de film chaque objet se choisit par son nom ; mesuré le 21/11/2026 : les "
+             "matériaux des livraisons n'en portaient aucun", "fichier", resserrable=False),
+    Controle("film.noms_en_double", "matériaux portant le même nom", "fichier.noms.materials.noms_en_double", "max",
+             0.0, "définition : deux matériaux de même nom se confondent à l'import", "fichier", resserrable=False),
+)

@@ -301,3 +301,135 @@ def test_un_controle_dont_l_instrument_a_un_biais_connu_informe_sans_refuser():
                       rapports=_rapports(fidelite=_fidelite(recouvrement=0.81, couleur=24.8, structure=0.04)))
     assert v["verdict"] == "refuse" and {m["cle"] for m in v["manques"]} == {"fidelite.couleur", "fidelite.structure"}
     assert {a["cle"] for a in v["avis"]} == {"fidelite.recouvrement"}
+
+
+# ------------------------------------------------------------------------------------------ usages (21/11/2026)
+
+def _clip(**plus):
+    """Un clip tel que le rend `juge_3d.mouvement`, sain par défaut (valeurs du Fox « Walk » de l'étalonnage)."""
+    clip = {"mesurable": True, "fige": False,
+            "description": {"nom": "Walk", "pilotage": {"pilote_une_surface": True}},
+            "continuite": {"mesurable": True, "saut": {"saut_sur_median": 1.61}},
+            "deformation": {"mesurable": True, "etirement_p99": {"valeur": 1.55},
+                            "part_triangles_retournes": {"valeur": 0.0096},
+                            "fissure_coutures": {"mesurable": True, "valeur": 0.0}},
+            "sol": {"mesurable": True, "penetration": {"max": 0.0107}, "vol": {"part_du_temps_sans_contact": 0.095}}}
+    for chemin, valeur in plus.items():
+        noeud = clip
+        cles = chemin.split("__")
+        for cle in cles[:-1]:
+            noeud = noeud[cle]
+        noeud[cles[-1]] = valeur
+    return clip
+
+
+def _mouvement(*clips):
+    return {"mesurable": True, "animations": list(clips)}
+
+
+def test_un_mouvement_sain_est_tenu_et_le_pire_clip_decide():
+    v = verdict.juger(None, ["mouvement_juste"], rapports=_rapports(mouvement=_mouvement(_clip(), _clip())),
+                      etat_seuils=VIDE)
+    assert v["verdict"] == "accepte", verdict.resume(v)
+    # un seul clip défectueux parmi deux suffit : la téléportation du second est lue
+    v = verdict.juger(None, ["mouvement_juste"], etat_seuils=VIDE, rapports=_rapports(mouvement=_mouvement(
+        _clip(), _clip(continuite__saut__saut_sur_median=13.5))))
+    assert v["verdict"] == "refuse" and [m["cle"] for m in v["manques"]] == ["mouvement.saut"]
+    assert v["manques"][0]["mesure"] == 13.5 and v["manques"][0]["seuil"] == 3.0
+
+
+@pytest.mark.parametrize("defaut,cle", [
+    ({"fige": True}, "mouvement.fige"),
+    ({"description__pilotage__pilote_une_surface": False}, "mouvement.pilote_une_surface"),
+    ({"deformation__part_triangles_retournes__valeur": 0.157}, "mouvement.retournes"),
+    ({"deformation__etirement_p99__valeur": 3.51}, "mouvement.etirement"),
+    ({"deformation__fissure_coutures__valeur": 0.0006}, "mouvement.fissure"),
+    ({"sol__penetration__max": 0.10}, "mouvement.penetration"),
+])
+def test_chaque_defaut_de_mouvement_mesure_sur_les_livraisons_fait_refuser(defaut, cle):
+    v = verdict.juger(None, ["mouvement_juste"], rapports=_rapports(mouvement=_mouvement(_clip(**defaut))),
+                      etat_seuils=VIDE)
+    assert v["verdict"] == "refuse" and cle in [m["cle"] for m in v["manques"]]
+
+
+def test_un_sujet_qui_flotte_est_signale_sans_etre_refuse_et_un_clip_non_mesure_n_est_pas_tenu():
+    v = verdict.juger(None, ["mouvement_juste"], etat_seuils=VIDE, rapports=_rapports(mouvement=_mouvement(
+        _clip(sol__vol__part_du_temps_sans_contact=0.997))))
+    assert v["verdict"] == "accepte" and [a["cle"] for a in v["avis"]] == ["mouvement.sans_contact"]
+    v = verdict.juger(None, ["mouvement_juste"], etat_seuils=VIDE, rapports=_rapports(mouvement=_mouvement(
+        _clip(), {"mesurable": False, "motif": "géométrie compressée non lue"})))
+    assert v["verdict"] == "refuse" and all(m["statut"] == "non_mesure" for m in v["manques"])
+    v = verdict.juger(None, ["mouvement_juste"], etat_seuils=VIDE, rapports=_rapports(mouvement={
+        "mesurable": False, "motif": "aucune animation dans le fichier"}))
+    assert v["verdict"] == "refuse"
+
+
+def _impression(**plus):
+    base = {"mesurable": True, "etancheite": {"solide_ferme_oriente": True},
+            "auto_intersections": {"mesurable": True, "longueur_de_coupe_relative": 0.0},
+            "epaisseur_de_paroi": {"mesurable": True, "centile_1": 0.0234},
+            "cavites": {"mesurable": True, "nombre": 0},
+            "equilibre": {"mesurable": True, "centre_de_masse": {"mesurable": True, "dans_l_appui": True}}}
+    base.update(plus)
+    return base
+
+
+def test_un_solide_est_imprimable_et_une_coque_double_ne_l_est_pas():
+    v = verdict.juger(None, ["imprimable"], rapports=_rapports(impression=_impression()), etat_seuils=VIDE)
+    assert v["verdict"] == "accepte", verdict.resume(v)
+    # la sculpture « à imprimer » du banc : surface ouverte, paroi de 0,07 % de la taille, coupes
+    coque = _impression(etancheite={"solide_ferme_oriente": False},
+                        auto_intersections={"mesurable": True, "longueur_de_coupe_relative": 0.0049},
+                        epaisseur_de_paroi={"mesurable": True, "centile_1": 0.00066},
+                        cavites={"mesurable": False, "motif": "surface ouverte"},
+                        equilibre={"mesurable": True, "centre_de_masse": {"mesurable": False, "motif": "surface ouverte"}})
+    v = verdict.juger(None, ["imprimable"], rapports=_rapports(impression=coque), etat_seuils=VIDE)
+    assert v["verdict"] == "refuse"
+    assert {m["cle"] for m in v["manques"]} == {"impression.solide", "impression.auto_intersections"}
+    # paroi, cavités et équilibre informent : ils dépendent du procédé, de l'échelle ou de la pose sur le plateau
+    assert {a["cle"] for a in v["avis"]} == {"impression.paroi_fine", "impression.cavites", "impression.equilibre"}
+
+
+def _fichier_de_jeu(**plus):
+    base = _fichier_sain(conteneur={"decodeur_geometrie_exige": False}, contenu={"triangles_dessines": 4672},
+                         memoire={"nombre_textures_non_puissance_de_deux": 0},
+                         repere={"mesurable": True, "ecart_au_sol_sur_hauteur": 0.0,
+                                 "decalage_origine_sur_emprise": 0.0212},
+                         noms={"nodes": {"part_nommes": 1.0}, "meshes": {"part_nommes": 1.0},
+                               "materials": {"part_nommes": 1.0, "noms_en_double": 0},
+                               "animations": {"part_nommes": None}})
+    base.update(plus)
+    return base
+
+
+def test_les_budgets_du_jeu_et_du_film_se_lisent_dans_le_fichier():
+    v = verdict.juger(None, ["pret_jeu", "pret_film"], rapports=_rapports(fichier=_fichier_de_jeu()), etat_seuils=VIDE)
+    assert v["verdict"] == "accepte", verdict.resume(v)
+    # une livraison du banc : 612 865 triangles, centrée sur l'origine (enfoncée à mi-hauteur), matériau sans nom
+    livraison = _fichier_de_jeu(contenu={"triangles_dessines": 612865},
+                                repere={"mesurable": True, "ecart_au_sol_sur_hauteur": -0.503,
+                                        "decalage_origine_sur_emprise": 0.0141},
+                                noms={"nodes": {"part_nommes": 1.0}, "meshes": {"part_nommes": 1.0},
+                                      "materials": {"part_nommes": 0.0, "noms_en_double": 0},
+                                      "animations": {"part_nommes": None}})
+    v = verdict.juger(None, ["pret_jeu", "pret_film"], rapports=_rapports(fichier=livraison), etat_seuils=VIDE)
+    assert {m["cle"] for m in v["manques"]} == {"jeu.triangles", "jeu.pose_au_sol", "film.objets_nommes"}
+    sol = next(m for m in v["manques"] if m["cle"] == "jeu.pose_au_sol")
+    assert sol["mesure"] == 0.503                                   # l'écart se lit sans signe
+    # une compression qui exige un décodeur, une texture de 1000 pixels de côté
+    v = verdict.juger(None, ["pret_jeu"], etat_seuils=VIDE, rapports=_rapports(fichier=_fichier_de_jeu(
+        conteneur={"decodeur_geometrie_exige": True}, memoire={"nombre_textures_non_puissance_de_deux": 1})))
+    assert {m["cle"] for m in v["manques"]} == {"jeu.sans_decodeur", "jeu.textures_puissance_de_deux"}
+
+
+def test_l_impression_se_juge_sur_le_modele_statique_pas_sur_le_fichier_anime(monkeypatch):
+    vus = []
+
+    def faux(livrable, exigences, **k):
+        vus.append((Path(str(livrable)).name, list(exigences)))
+        return {"verdict": "accepte", "manques": [], "avis": [], "non_jugees": [], "exigences": {}}
+
+    monkeypatch.setattr(verdict, "juger", faux)
+    verdict.juger_une_livraison("statique.glb", "anime.glb", ["fichier_valide", "imprimable", "pret_jeu", "mouvement_juste"])
+    assert vus == [("statique.glb", ["fichier_valide", "imprimable", "pret_jeu"]),
+                   ("anime.glb", ["fichier_valide", "pret_jeu", "mouvement_juste"])]
