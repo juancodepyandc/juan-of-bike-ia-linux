@@ -1,0 +1,447 @@
+{
+  "date": "2026-11-21",
+  "materiel": [
+    {
+      "famille": "creature",
+      "nom": "Three D Scans (Oliver Laric) - statues, bustes, animaux, chimères",
+      "adresse": "https://threedscans.com/  (exemples vérifiés dans la liste : /uncategorized/centaur/ , /uncategorized/siren/ , /uncategorized/lion/ , /depot-des-sculptures-de-la-ville-de-paris/panther/ , /depot-des-sculptures-de-la-ville-de-paris/rhino/ , /nouveau-musee-national-de-monaco/napoleon-ler/ , /uncategorized/portrait-of-a-man/ , /uncategorized/jenner-vaccinating-his-own-son-against-smallpox/)",
+      "format": "stl (zip) ; la page Centaur propose Centaur.stl.zip ; autres formats non lus",
+      "licence": "CC0 (lue sur la page Centaur ; à relire page par page avant usage, la licence est affichée par objet)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Scans de sculptures à très haute résolution géométrique : drapés, mains et doigts, cheveux/barbes sculptés, plis profonds, auto-occlusions (Jenner et l'enfant = deux corps en contact, comme les ponts de contact mains/cuisses). Géométrie seule : pas de texture PBR exploitable, ce sont des scans bruts de marbre ou de bronze.",
+      "ce_que_cela_permet_de_mesurer": "Chamfer / F-score / normales contre une vérité géométrique CC0 pour buste, corps entier et créatures ; détection de soupe de triangles et de fusion aux contacts. Ne mesure pas la texture ni la couleur (rendre en matériau uniforme ou texturer à part)."
+    },
+    {
+      "famille": "personne_scannee",
+      "nom": "RenderPeople - Free 3D People (Posed, Rigged, Animated, 4D)",
+      "adresse": "https://renderpeople.com/free-3d-people/",
+      "format": "fbx, obj, glb (Posed People), usd, blend, alembic (4D)",
+      "licence": "La page affiche « Free Download / Free Commercial Use ». Texte de licence (EULA) NON lu : redistribution et usage comme jeu d'essai public non confirmés.",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Vrais scans de personnes entières, vêtements réels à motifs et plis, mains et doigts, cheveux ; versions posée, riggée et animée du même sujet.",
+      "ce_que_cela_permet_de_mesurer": "Reconstruction image vers 3D sur personne entière contre vraie géométrie ; qualité de rig et d'animation d'un scan propre (référence pour poids de peau, doigts) ; comparaison posée vs riggée."
+    },
+    {
+      "famille": "personne_scannee",
+      "nom": "Smithsonian 3D Digitization (CC0), miroir Hugging Face codepawl/smithsonian-3d-glb",
+      "adresse": "https://huggingface.co/datasets/codepawl/smithsonian-3d-glb  (source officielle : https://3d.si.edu/cc0 , page refusée à mon scraper : « Request Rejected »)",
+      "format": "glb (variantes objects/, objects_ktx2/, lods/, mobile/, engine/, collision/)",
+      "licence": "CC0-1.0 déclarée par le dépôt miroir (tiers) ; la page officielle Smithsonian n'a pas pu être lue, donc la licence d'origine n'est pas vérifiée à la source",
+      "taille": "dépôt entier : 3451 objets ; dossier objects/ 4,97 Go ; objects_ktx2/ 6,44 Go ; lods/ 4,70 Go ; mobile/ 1,51 Go ; engine/ 17,02 Go. Taille par objet non lue.",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Scans de musée texturés : crânes, coquillages, fossiles, portraits, module Apollo 11, Wright Flyer. Fossiles et coquillages = géométrie organique fine, cavités, matières multiples ; portraits = bustes.",
+      "ce_que_cela_permet_de_mesurer": "Densité de texels et fidélité de texture d'un scan réel ; reconstruction d'objets organiques complexes ; GLB déjà normalisés donc faciles à rendre en multi-vues. Attention : miroir tiers, vérifier chaque objet sur 3d.si.edu."
+    },
+    {
+      "famille": "personne_scannee",
+      "nom": "Sketchfab - collections de scans (Smithsonian et autres)",
+      "adresse": "https://sketchfab.com/Smithsonian",
+      "format": "glb/gltf via l'API Download",
+      "licence": "Variable par modèle (CC0 annoncé par Smithsonian sur son profil ; CC-BY chez d'autres auteurs)",
+      "taille": "non lue",
+      "compte_requis": true,
+      "pourquoi_exigeant": "Seule source de grande quantité de scans de personnes en CC0/CC-BY, mais NON VÉRIFIÉE : mes requêtes filtrées (CC0 + downloadable, « full body scan person photogrammetry » et « scanned animal creature rigged ») ont renvoyé 0 résultat via l'API, et le téléchargement exige un compte Sketchfab connecté (OAuth).",
+      "ce_que_cela_permet_de_mesurer": "Aucun modèle précis n'est recommandé : je n'ai vérifié ni adresse de modèle ni licence individuelle. À prospecter à la main avec le filtre licence + « downloadable »."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "Google Scanned Objects (GSO), 1030 objets",
+      "adresse": "https://research.google/blog/scanned-objects-by-google-research-a-dataset-of-3d-scanned-common-household-items/  ; miroir HF : https://huggingface.co/datasets/hugging-3d/google-scanned-objects",
+      "format": "sdf/obj + texture (Fuel) ; miroir HF : glb autonome + texture.png + vignettes",
+      "licence": "CC-BY 4.0 (Google Research blog et miroir HF)",
+      "taille": "13 Go l'ensemble (Google) ; miroir HF webdataset 21,9 Go ; taille par objet non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Vrais scans haute qualité de 1030 objets ménagers (17 classes) avec texture photographique : étiquettes, logos, matières mixtes. Banc standard de la recherche image vers 3D.",
+      "ce_que_cela_permet_de_mesurer": "Chamfer, F-score, LPIPS, PSNR sur objets réels contre la vérité ; comparaison directe avec les scores publiés (voir bancs_publics)."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "OmniObject3D (6000 objets scannés, 190 classes)",
+      "adresse": "https://omniobject3d.github.io/  ; téléchargement : https://openxlab.org.cn/datasets/OpenXDLab/OmniObject3D-New/explore/main",
+      "format": "mesh texturé + photos multi-vues + nuages de points (détail des formats non lu)",
+      "licence": "NON lue (absente de la page du projet)",
+      "taille": "non lue",
+      "compte_requis": true,
+      "pourquoi_exigeant": "Scans réels à grand vocabulaire (190 classes) avec photos réelles associées : permet de partir de VRAIES photos et pas seulement de rendus.",
+      "ce_que_cela_permet_de_mesurer": "Reconstruction depuis photos réelles, avec vérité géométrique ; pistes d'évaluation : perception robuste, synthèse de vues, reconstruction de surface, génération 3D. Le téléchargement passe par OpenXLab (compte probable, non confirmé)."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "Khronos glTF-Sample-Assets - DamagedHelmet",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb",
+      "format": "glb",
+      "licence": "CC-BY 4.0 (© 2018 ctxwing, reconstruction) ; l'ancienne version de theblueturtle_ est CC-BY-NC 4.0 : citer ctxwing",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "PBR complet (albédo, métal-rugosité, normales, occlusion, émissif) sur un objet usé : référence matière avec détails fins dans les textures.",
+      "ce_que_cela_permet_de_mesurer": "Seuils de rugosité/métal, densité de texels de référence, comparaison de cartes PBR."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "Khronos - MosquitoInAmber",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/MosquitoInAmber/glTF-Binary/MosquitoInAmber.glb",
+      "format": "glb",
+      "licence": "CC-BY 4.0 (Loic Norgeot / Sketchfab)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Transparence + réfraction + volume (transmission, IOR, volume) autour d'un insecte aux pattes fines : cas extrême de matière transparente avec contenu opaque.",
+      "ce_que_cela_permet_de_mesurer": "Chaîne transparence/volume, géométrie fine (pattes, ailes) sous Nyquist."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "Khronos - FlightHelmet",
+      "adresse": "https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/FlightHelmet/README.md  (fichier glTF séparé : .../Models/FlightHelmet/glTF/FlightHelmet.gltf ; pas de GLB listé)",
+      "format": "gltf (+ bin + textures)",
+      "licence": "CC0 1.0",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Multi-matières nettes (cuir, métal, verre de lunettes, caoutchouc, tissu) sur un seul objet, sangles et fins détails.",
+      "ce_que_cela_permet_de_mesurer": "Séparation des matières, cartes de rugosité par zone, fidélité de topologie sur pièces fines."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "Khronos - A Beautiful Game (échiquier)",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/ABeautifulGame/glTF-Binary/ABeautifulGame.glb",
+      "format": "glb",
+      "licence": "CC-BY 4.0 (ASWF / MaterialX ; conversion Ed Mackey)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Transmission et volume (verre), 32 pièces répétées, bois, marbre : multi-matières et répétition.",
+      "ce_que_cela_permet_de_mesurer": "Comptage d'exemplaires, matières verre/pierre/bois, cohérence entre pièces."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "Khronos - DiffuseTransmissionTeacup (Poly Haven) et ToyCar",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/DiffuseTransmissionTeacup/glTF-Binary/DiffuseTransmissionTeacup.glb ; https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/ToyCar/glTF-Binary/ToyCar.glb",
+      "format": "glb",
+      "licence": "CC0 1.0 (les deux)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Porcelaine translucide (diffuse transmission) ; voiture jouet avec transmission, clearcoat et sheen cumulés.",
+      "ce_que_cela_permet_de_mesurer": "Réponse du juge matière sur extensions glTF avancées ; objets CC0 redistribuables sans condition."
+    },
+    {
+      "famille": "objet_scanne",
+      "nom": "Poly Haven - modèles (CC0, 8K)",
+      "adresse": "https://polyhaven.com/models  ; API : https://api.polyhaven.com/assets?type=models  (exemple : https://polyhaven.com/a/scandinavian_masonry_heater)",
+      "format": "gltf, fbx, usd, blend",
+      "licence": "CC0 1.0 (vérifiée sur l'API pour scandinavian_masonry_heater ; terms https://polyhaven.com/license)",
+      "taille": "non lue (exemple : 9350 polygones, textures jusqu'à 8192x8192)",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Modèles photoscannés/modélisés avec textures 8K : référence de densité de texels.",
+      "ce_que_cela_permet_de_mesurer": "Seuils de texels par mètre, PBR 8K ; pas de personnes ni créatures vérifiées dans le catalogue (non vu)."
+    },
+    {
+      "famille": "creature",
+      "nom": "Khronos - ScatterAnemone (animé)",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/ScatterAnemone/glTF-Binary/ScatterAnemone.glb",
+      "format": "glb",
+      "licence": "CC-BY 4.0 (© 2026 Eric Chadwick)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Anémone animée avec KHR_materials_scatter, poissons lumineux : organique, tentacules fins, diffusion volumique.",
+      "ce_que_cela_permet_de_mesurer": "Géométrie filaire fine et mouvement ondulant ; instruments d'animation de créature non humanoïde."
+    },
+    {
+      "famille": "rig_quadrupede",
+      "nom": "Khronos - Fox (renard, 3 cycles : Survey, Walk, Run)",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Fox/glTF-Binary/Fox.glb",
+      "format": "glb",
+      "licence": "CC0 (modèle, PixelMannen) + CC-BY 4.0 (rig et animation, tomkranis ; conversion @AsoboStudio/@scurest). Attribution requise pour le rig.",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Seul quadrupède riggé et animé du dépôt Khronos : 3 allures, queue, oreilles, peu de polygones : référence de rig propre.",
+      "ce_que_cela_permet_de_mesurer": "Étalonner instruments de rig (hiérarchie, poids), constance des os, amplitude de marche/course d'un quadrupède ; vérité du mouvement."
+    },
+    {
+      "famille": "rig_humanoide",
+      "nom": "Khronos - CesiumMan, RiggedFigure, RiggedSimple, MorphStressTest, AnimatedMorphCube",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb ; .../Models/RiggedFigure/glTF-Binary/RiggedFigure.glb ; .../Models/RiggedSimple/glTF-Binary/RiggedSimple.glb ; .../Models/MorphStressTest/glTF-Binary/MorphStressTest.glb ; .../Models/AnimatedMorphCube/glTF-Binary/AnimatedMorphCube.glb",
+      "format": "glb",
+      "licence": "CesiumMan, RiggedFigure, RiggedSimple : CC-BY 4.0 (Cesium) ; MorphStressTest : CC-BY 4.0 (Ed Mackey) ; AnimatedMorphCube : CC0",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Rigs minimaux et propres, sans doigts ni visage : servent de témoins zéro (si l'instrument ne les valide pas, l'instrument est faux). MorphStressTest teste jusqu'à 8 cibles de morph.",
+      "ce_que_cela_permet_de_mesurer": "Instrument de mesure du skinning et des blendshapes sur du travail propre. Pas de doigts, pas d'ARKit."
+    },
+    {
+      "famille": "rig_humanoide",
+      "nom": "Khronos - BrainStem (ATTENTION licence non ouverte)",
+      "adresse": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/BrainStem/glTF-Binary/BrainStem.glb",
+      "format": "glb",
+      "licence": "Poser EULA (© 2017 Smith Micro) : PAS CC. À ne pas redistribuer ni publier ; usage local de mesure seulement, à confirmer.",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Robot articulé complexe avec nombreuses animations et peaux : le plus dense des rigs Khronos.",
+      "ce_que_cela_permet_de_mesurer": "Rig mécanique articulé ; à réserver à un usage interne vu la licence."
+    },
+    {
+      "famille": "rig_humanoide",
+      "nom": "Quaternius - Universal Base Characters (6 personnages, rig humanoïde)",
+      "adresse": "https://quaternius.com/packs/universalbasecharacters.html",
+      "format": "fbx, obj, blend, gltf",
+      "licence": "CC0",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Topologie conçue pour l'animation, rig humanoïde retargetable, 20 coiffures : référence de topologie propre pour la déformation. Blendshapes et doigts : NON confirmés sur la page.",
+      "ce_que_cela_permet_de_mesurer": "Seuils de topologie pour le skinning (boucles autour des articulations), retargeting de mouvement."
+    },
+    {
+      "famille": "animation",
+      "nom": "Quaternius - Universal Animation Library (120+ animations)",
+      "adresse": "https://quaternius.itch.io/universal-animation-library",
+      "format": "fbx/gltf ; version source avec .blend",
+      "licence": "CC0 (page itch.io)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Animations propres sur un rig humanoïde unique : locomotion, escalade, combat.",
+      "ce_que_cela_permet_de_mesurer": "Vérité du mouvement nommé (marche, course, saut) avec amplitudes réelles pour étalonner l'instrument de mouvement."
+    },
+    {
+      "famille": "rig_humanoide",
+      "nom": "Quaternius - Ultimate Animated Character Pack (exemple mesuré par un tiers : Casual_Female.glb)",
+      "adresse": "https://cdn.cinevva.com/assets/packs/quaternius/ultimate-animated-characters/Casual_Female.glb?download=1  (miroir tiers) ; origine : https://quaternius.com/",
+      "format": "glb",
+      "licence": "CC0 (déclaré par le miroir Cinevva ; à confirmer sur quaternius.com)",
+      "taille": "1718,7 Kio (valeur annoncée par le miroir, non revérifiée), 6624 triangles, 23 os, 17 animations",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Personnage low-poly complet avec 17 clips : petit, rapide, bon témoin de rig « jeu vidéo ».",
+      "ce_que_cela_permet_de_mesurer": "Étalon de rig à 23 os avec animations multiples."
+    },
+    {
+      "famille": "rig_humanoide",
+      "nom": "Mixamo (Adobe) - personnages et animations",
+      "adresse": "https://www.mixamo.com/  ; conditions : https://helpx.adobe.com/creative-cloud/faq/mixamo-faq.html",
+      "format": "fbx (glb non proposé nativement)",
+      "licence": "Gratuit et libre de redevances pour projets personnels, commerciaux et à but non lucratif ; redistribution des fichiers bruts de personnages/animations interdite ; ENTRAÎNEMENT de modèles d'apprentissage automatique interdit (Adobe community FAQ). Les conditions additionnelles PDF n'ont pas été lues.",
+      "taille": "non lue",
+      "compte_requis": true,
+      "pourquoi_exigeant": "Rig humanoïde standard de facto (squelette Mixamo, doigts) et milliers d'animations : cible de retarget ; l'auto-rigger de Mixamo est aussi un concurrent à comparer (il refuse queues, ailes, grande chevelure).",
+      "ce_que_cela_permet_de_mesurer": "Mesure de rig et de mouvement contre un travail standard ; usage comme banc interne uniquement, sans publier les fichiers ni les utiliser pour entraîner."
+    },
+    {
+      "famille": "rig_humanoide",
+      "nom": "Blender Studio - Character library (Spring, Sprite, Elder Sprite, Phil, Jay, Victoria, Rex, Ellie, etc.)",
+      "adresse": "https://studio.blender.org/characters/  (exemples : https://studio.blender.org/characters/spring/v1/ , https://studio.blender.org/characters/sprite/v1/)",
+      "format": "blend (rigs CloudRig/BlenRig ; Blender 3.3-3.6 requis pour Sprite)",
+      "licence": "CC-BY 4.0 ; crédit exigé : « Spring Rig (CC-BY) Blender Foundation | studio.blender.org »",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Rigs de production avec visage expressif, cheveux, vêtements ; Sprite inclut poses faciales et boucles d'animation. Pas de GLB : il faut exporter via Blender.",
+      "ce_que_cela_permet_de_mesurer": "Référence de rig facial et de contrôle ; vérité de poids de peau d'un artiste. Le compte exigé pour Spring/Sprite n'est pas indiqué (« Free »), à confirmer au téléchargement."
+    },
+    {
+      "famille": "rig_humanoide",
+      "nom": "Ready Player Me (avatars ARKit)",
+      "adresse": "https://sketchfab.com/readyplayerme",
+      "format": "glb",
+      "licence": "NON vérifiée",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Seule source connue d'avatars GLB avec blendshapes ARKit, mais une source tierce (avatarsdk.com) parle du service au passé (« while it ran ») : je n'ai pas pu confirmer que le service est arrêté ni lire sa licence.",
+      "ce_que_cela_permet_de_mesurer": "Aucune recommandation : à vérifier avant tout usage. Aucun avatar ARKit sous licence ouverte vérifié dans cette mission."
+    },
+    {
+      "famille": "animation",
+      "nom": "CMU Graphics Lab Motion Capture Database",
+      "adresse": "https://mocap.cs.cmu.edu/",
+      "format": "bvh/asf-amc (conversions tierces en bvh)",
+      "licence": "« Free for all uses » (page d'accueil) ; une page de Kaggle cite une mention différente (attribution/no-derivatives) : à trancher ; 2605 séquences selon un site tiers",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Référence historique : marche, course, danse, sport, avec animateurs variés ; mouvements réels bruités mais vrais.",
+      "ce_que_cela_permet_de_mesurer": "Vérité du mouvement : amplitude, cadence, contacts pieds ; étalonnage du parseur vidéo vers pose vers BVH."
+    },
+    {
+      "famille": "animation",
+      "nom": "100STYLE (locomotion en 100 styles, 4 millions d'images)",
+      "adresse": "https://zenodo.org/record/8127870  ; page : https://www.ianxmason.com/100style/",
+      "format": "bvh",
+      "licence": "CC-BY 4.0",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "100 styles de marche (boiteux, ivre, héroïque, etc.) : teste que le mouvement nommé est bien distingué et exécuté.",
+      "ce_que_cela_permet_de_mesurer": "Style de mouvement vs vérité capturée ; robustesse du retarget sur des allures atypiques."
+    },
+    {
+      "famille": "animation",
+      "nom": "AMASS (archive de mocap en SMPL)",
+      "adresse": "https://amass.is.tue.mpg.de/license.html",
+      "format": "npz (paramètres SMPL)",
+      "licence": "NON COMMERCIAL : recherche scientifique, enseignement ou projets artistiques ; licence personnelle, non transférable. À ne pas intégrer dans un produit.",
+      "taille": "non lue (selon un site tiers : plus de 40 heures, plus de 300 sujets, plus de 11 000 mouvements)",
+      "compte_requis": true,
+      "pourquoi_exigeant": "Plus grand corpus unifié de mocap.",
+      "ce_que_cela_permet_de_mesurer": "Mesure interne seulement, sous réserve que votre usage entre dans la licence ; redondant avec CMU pour la plupart des besoins."
+    },
+    {
+      "famille": "banc_public",
+      "nom": "Toys4K (4000 objets, 105 catégories)",
+      "adresse": "https://github.com/rehg-lab/lowshot-shapebias  ; page : https://rehg.org/publication/dataset2/",
+      "format": "mesh (dossier Toys4K du dépôt)",
+      "licence": "NON lue",
+      "taille": "non lue (le dépôt cite 7,4 Go pour ModelNet et 11 Go pour un autre jeu ; la taille de Toys4K n'est pas lue)",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Objets de jouets : formes courantes et variées (animaux, véhicules, figurines) ; utilisé par TRELLIS.2 et d'autres pour l'évaluation.",
+      "ce_que_cela_permet_de_mesurer": "Chamfer, CLIP, FD ; sert aussi d'étalon pour comparer directement aux articles."
+    },
+    {
+      "famille": "banc_public",
+      "nom": "Objaverse / Objaverse-XL - récupération par identifiant",
+      "adresse": "https://objaverse.allenai.org/docs/objaverse-1.0/  ; https://huggingface.co/datasets/allenai/objaverse  ; https://github.com/allenai/objaverse-xl",
+      "format": "glb",
+      "licence": "Jeu entier sous ODC-By 1.0 ; chaque objet a sa propre licence dans les métadonnées (à filtrer CC0/CC-BY avant usage)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Millions d'objets de qualité inégale. Les scans de personnes détectés ont été RETIRÉS de Objaverse 1.0 par l'éditeur : ne pas compter dessus pour les personnes.",
+      "ce_que_cela_permet_de_mesurer": "Récupération : uids = objaverse.load_uids() ; objects = objaverse.load_objects(uids=[...]) (renvoie des chemins locaux) ; annotations LVIS par load_lvis_annotations(). Filtrer par licence."
+    },
+    {
+      "famille": "sortie_service_ferme",
+      "nom": "Meshy - plan gratuit",
+      "adresse": "https://www.meshy.ai/pricing ; règles : https://help.meshy.ai/en/articles/15696428-what-is-included-on-the-free-plan",
+      "format": "glb, fbx, obj, usdz, stl, blend, 3mf (selon la doc d'export)",
+      "licence": "CC BY 4.0 sur les sorties du plan gratuit (page de tarifs) ; attribution requise",
+      "taille": "non lue",
+      "compte_requis": true,
+      "pourquoi_exigeant": "Le plan gratuit ne donne que 10 téléchargements par mois de modèles Meshy 6 Lite SANS texture (selon image3d.io et la page d'aide citée) : il ne permet donc PAS de mesurer la densité de texels de Meshy. Pas de galerie publique téléchargeable vérifiée.",
+      "ce_que_cela_permet_de_mesurer": "Topologie et géométrie d'un Lite sans texture ; pour les textures et le rig il faut un plan payant (Pro 20 USD/mois selon une source tierce)."
+    },
+    {
+      "famille": "sortie_service_ferme",
+      "nom": "Tripo - plan gratuit",
+      "adresse": "https://www.tripo3d.ai/pricing ; formats : https://www.tripo3d.ai/help/getting-started/what-3d-file-formats-do-you-support",
+      "format": "glb, usd, fbx, obj, stl, 3mf",
+      "licence": "Plan gratuit : modèles PUBLICS et usage NON COMMERCIAL (selon image3d.io, source tierce ; page officielle non lue)",
+      "taille": "non lue",
+      "compte_requis": true,
+      "pourquoi_exigeant": "200 crédits par mois et jusqu'à 15 exports H2.5 par mois sur le plan gratuit (source tierce) : permet de mesurer des fichiers texturés du plus gros concurrent, mais usage non commercial et public.",
+      "ce_que_cela_permet_de_mesurer": "Densité de texels, topologie et rig d'un service de pointe, pour fixer les seuils. Mesure interne ; ne pas republier les fichiers."
+    },
+    {
+      "famille": "sortie_service_ferme",
+      "nom": "Rodin / Hyper3D (Deemos), Gen-2.5",
+      "adresse": "https://hyper3d.ai/pricing ; https://hyper3d.ai/rodin",
+      "format": "stl, fbx, obj, glb, gltf, usdz",
+      "licence": "NON lue",
+      "taille": "non lue",
+      "compte_requis": true,
+      "pourquoi_exigeant": "La génération est gratuite en aperçu mais le téléchargement se paie (plan Créateur 30 USD/mois selon source tierce) ; les aperçus ne donnent pas droit à l'export.",
+      "ce_que_cela_permet_de_mesurer": "Meilleure géométrie quad annoncée : à mesurer si un export payant est accepté. Rien de téléchargeable sans payer n'a été vérifié."
+    },
+    {
+      "famille": "sortie_service_ferme",
+      "nom": "Hunyuan3D en ligne (Tencent)",
+      "adresse": "https://printpal.io/guides/best-ai-3d-model-generators (source tierce, page officielle non lue)",
+      "format": "obj, glb",
+      "licence": "Licence communautaire Tencent : non applicable dans l'UE, au Royaume-Uni et en Corée du Sud (selon printpal et image3d.io). Vous êtes en France : même l'usage du service en ligne est à vérifier avant toute mesure.",
+      "taille": "non lue",
+      "compte_requis": true,
+      "pourquoi_exigeant": "20 générations gratuites par jour selon une source tierce.",
+      "ce_que_cela_permet_de_mesurer": "Ne pas utiliser sans avoir lu la licence officielle (déjà écartée en UE dans vos notes)."
+    },
+    {
+      "famille": "volume",
+      "nom": "OpenVDB - modèles d'exemple : explosion, fire, smoke, smoke2, bunny_cloud",
+      "adresse": "https://www.openvdb.org/download/  ; fichiers : https://media.githubusercontent.com/media/AcademySoftwareFoundation/openvdb-website/master/download/models/explosion.vdb (idem fire.vdb, smoke.vdb, smoke2.vdb, bunny_cloud.vdb)",
+      "format": "vdb",
+      "licence": "NON affichée sur la page de téléchargement ; à lire dans le dépôt AcademySoftwareFoundation/openvdb-website avant redistribution",
+      "taille": "explosion 72 Mo ; fire 23 Mo ; smoke 2 Mo ; smoke2 28 Mo ; bunny_cloud 74 Mo ; space 242 Mo (taille lue sur la page)",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Vraies grilles volumétriques creuses (feu, explosion, fumée) : densité et température réelles.",
+      "ce_que_cela_permet_de_mesurer": "Rendu volumétrique et fidélité d'un gaz Navier-Stokes contre un volume de référence ; pas de vérité de mouvement (frame unique)."
+    },
+    {
+      "famille": "volume",
+      "nom": "VDB animées gratuites (ActionVFX, EmberGen)",
+      "adresse": "https://www.actionvfx.com/3d/free-vdb-shader-3d-assets  ; https://jangafx.com/software/embergen/download/free-vdb-animations",
+      "format": "vdb (séquences animées)",
+      "licence": "ActionVFX : « licensed for commercial use » (cgchannel.com, source tierce) ; EmberGen : licence NON lue (hébergement mediafire)",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Séquences animées de fumée, feu et explosion : donnent la dynamique temporelle absente d'OpenVDB.",
+      "ce_que_cela_permet_de_mesurer": "Évolution temporelle d'un panache ; les conditions exactes doivent être lues sur les pages."
+    },
+    {
+      "famille": "scene",
+      "nom": "Scènes de référence ouvertes (intérieurs/extérieurs)",
+      "adresse": "aucune adresse vérifiée",
+      "format": "-",
+      "licence": "-",
+      "taille": "non lue",
+      "compte_requis": false,
+      "pourquoi_exigeant": "Je n'ai vérifié AUCUNE scène complète sous licence ouverte dans cette mission (ni Sponza, ni Bistro, ni scènes Blender Studio). Seuls des objets individuels et la scène USDShaderBallForGltf (Khronos, CC-BY 4.0) ont été vus.",
+      "ce_que_cela_permet_de_mesurer": "À compléter par une seconde mission ciblée (scènes Khronos, Blender demo files, Poly Haven)."
+    }
+  ],
+  "bancs_publics": [
+    {
+      "nom": "Toys4K (image vers 3D)",
+      "metriques": ["CLIP similarity (DINOv2)", "FD Inception", "Chamfer Distance", "LPIPS", "CLIP score", "IQR de pose (degrés)", "PSNR (vue)"],
+      "meilleurs_scores_publies": "Agrégateur SOTA2 (secondaire, non primaire) au 2026 : CLIP similarity 89,34 pour TRELLIS.2 (19 mai 2026) ; FD Inception 6,216 pour LiTo (29 mai 2026) ; PSNR 18,24 pour GlobalNVS (Toys4k 55, 7 juillet 2026). Article CanoVerse (arXiv 2603.07144) : Chamfer 0,227 (TRELLIS) et 0,258 (Hunyuan3D 2.1) sans canonicalisation ; 0,095 et 0,085 avec ; IQR de pose 48,5 degrés (TRELLIS) et 75,59 (Hunyuan 2.1) sans canonicalisation, 7,7 et 8,1 avec. L'unité d'échelle du Chamfer n'est pas lue.",
+      "source": "https://www.sota2.com/research/task/image-to-3d ; https://arxiv.org/html/2603.07144v1"
+    },
+    {
+      "nom": "Google Scanned Objects (GSO)",
+      "metriques": ["F-score", "Chamfer Distance", "PSNR", "LPIPS", "CLIP score", "KID"],
+      "meilleurs_scores_publies": "SOTA2 : F-score 93,6 pour One-2-3-45++ sur « GSO 13 (entire set) » (26 février 2026) ; PSNR 17,25 pour GlobalNVS sur GSO 12 (7 juillet 2026) ; KID 0,91 pour InstantMesh sur 300 échantillons. CanoVerse : Chamfer 0,272 (TRELLIS) et 0,244 (Hunyuan 2.1) sans canonicalisation ; 0,072 et 0,090 avec. Les protocoles (nombre d'objets, alignement) diffèrent d'un article à l'autre : comparer seulement à protocole identique.",
+      "source": "https://www.sota2.com/research/task/image-to-3d ; https://arxiv.org/html/2603.07144v1"
+    },
+    {
+      "nom": "OmniObject3D",
+      "metriques": ["4 pistes : perception robuste, synthèse de vues, reconstruction de surface, génération 3D (scores précis non lus)"],
+      "meilleurs_scores_publies": "non lus",
+      "source": "https://omniobject3d.github.io/"
+    },
+    {
+      "nom": "SA-3DAO (SAM 3D)",
+      "metriques": ["F1@0,01"],
+      "meilleurs_scores_publies": "SAM 3D : 23,44 (SOTA2, 4 juin 2026) ; définition du jeu non lue",
+      "source": "https://www.sota2.com/research/sota/image-to-3d-on-sa-3dao"
+    },
+    {
+      "nom": "ISO3D Eval Set",
+      "metriques": ["ULIP"],
+      "meilleurs_scores_publies": "TripoSG : 0,153 (SOTA2, 4 juin 2026)",
+      "source": "https://www.sota2.com/research/sota/image-to-3d-on-iso3d-eval-set"
+    },
+    {
+      "nom": "Classement par préférence humaine (benchmark.ai)",
+      "metriques": ["taux de préférence humaine"],
+      "meilleurs_scores_publies": "affichage de 72,2 % et 37,3 % sans noms de modèles lus ; interprétation non vérifiée",
+      "source": "https://www.benchmark.ai/image-to-3d"
+    }
+  ],
+  "selection_recommandee": [
+    "1. Three D Scans : Centaur, Lion, Panther, Napoléon Ier, Jenner vaccinant son fils (CC0, STL zip ; taille non lue) - seule vérité géométrique CC0 vérifiée pour créatures et personnages",
+    "2. GSO : 15 objets choisis par identifiant (CC-BY 4.0 ; 13 Go l'ensemble, taille par objet non lue) - banc de référence de la recherche",
+    "3. Khronos Fox.glb (CC0 + CC-BY ; taille non lue) - rig quadrupède propre",
+    "4. Khronos CesiumMan.glb et RiggedFigure.glb (CC-BY 4.0 ; non lue) - témoins zéro du rig",
+    "5. Khronos DamagedHelmet.glb (CC-BY 4.0 ; non lue) - PBR complet",
+    "6. Khronos MosquitoInAmber.glb (CC-BY 4.0 ; non lue) - transparence + fins détails",
+    "7. Khronos FlightHelmet (CC0, gltf séparé ; non lue) - multi-matières",
+    "8. Quaternius Universal Base Characters (CC0 ; non lue) - topologie de personnage animable",
+    "9. Quaternius Universal Animation Library (CC0 ; non lue) - mouvements propres sur rig unique",
+    "10. CMU mocap : 10 séquences de marche/course/saut (libre d'usage ; non lue) - vérité du mouvement",
+    "11. 100STYLE (CC-BY 4.0, Zenodo 8127870 ; non lue) - styles de locomotion",
+    "12. RenderPeople : 1 Posed + 1 Rigged + 1 Animated (gratuit, usage commercial annoncé, EULA à lire ; non lue) - personne scannée entière",
+    "13. Smithsonian (miroir HF) : crâne, coquillage, un portrait (CC0 déclarée ; objets/ 4,97 Go l'ensemble) - scans organiques texturés",
+    "14. OpenVDB explosion.vdb (72 Mo), fire.vdb (23 Mo), smoke2.vdb (28 Mo) = 123 Mo - volumes de référence, licence à lire",
+    "15. Blender Studio Sprite et Spring (CC-BY 4.0, .blend ; non lue) - rig facial de production",
+    "TOTAL : 123 Mo certains (volumes OpenVDB) ; le reste n'a pas de taille lue, donc pas de total fiable. Ordre de grandeur non mesuré."
+  ],
+  "incertitudes": [
+    "Aucune taille de fichier individuel n'a été lue pour les modèles Khronos, Three D Scans, Quaternius, RenderPeople, Mixamo, Blender Studio : un total en Mo ne peut pas être donné sans inventer.",
+    "Scans de personnes avec cheveux longs, vêtements à motifs et mains en CC0/CC-BY : non trouvés de façon vérifiée. Sketchfab n'a renvoyé aucun résultat à mes requêtes filtrées et exige un compte pour télécharger ; Objaverse a retiré les scans de personnes ; Three D Scans ne contient que des statues (géométrie sans texture). Le meilleur candidat reste RenderPeople dont l'EULA n'a pas été lu.",
+    "Ready Player Me : ni licence ni état du service vérifiés. Aucun avatar avec blendshapes ARKit sous licence ouverte n'a été vérifié.",
+    "Site officiel Smithsonian (3d.si.edu/cc0) illisible (« Request Rejected ») : la licence CC0 repose sur le miroir Hugging Face codepawl et sur l'extrait du profil Sketchfab.",
+    "OmniObject3D et Toys4K : licences et tailles non lues ; OmniObject3D est téléchargeable par OpenXLab (compte probable, non confirmé).",
+    "Services fermés : les conditions de Tripo, Rodin et Hunyuan viennent surtout de sources tierces (image3d.io, printpal.io) et non des pages officielles ; seule la page tarifs Meshy a été lue (licence CC BY 4.0, 10 téléchargements par mois). Aucune galerie officielle de modèles téléchargeables sans compte n'a été trouvée. Hunyuan : licence non applicable en UE d'après les sources tierces, à vérifier à la source.",
+    "Meilleurs scores : ils viennent de SOTA2 (agrégateur secondaire) et d'un seul article (CanoVerse) ; les protocoles diffèrent selon les articles, et aucun article primaire sur TRELLIS.2, Hunyuan3D 2.5 ou SAM 3D n'a été lu pour confirmer les chiffres. Ne pas fixer de seuil sur ces valeurs sans relire les articles.",
+    "Licence des modèles OpenVDB et des VDB EmberGen non lue ; BrainStem est sous Poser EULA et AMASS est non commercial : ne pas les faire entrer dans un jeu public.",
+    "Scènes complètes (intérieurs/extérieurs) : aucune vérifiée.",
+    "Je n'ai téléchargé aucun fichier de modèle ; les pages ont été lues par scraping (GitHub raw, HTML)."
+  ]
+}
