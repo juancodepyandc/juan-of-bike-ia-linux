@@ -190,6 +190,33 @@ def test_uv_etirees_quatre_fois_sur_un_axe(tmp_path):
     assert r["etirement"]["anisotropie_p95"] == pytest.approx(4.0, rel=1e-4)
     assert r["densite_texels"]["mediane"] == pytest.approx(128.0, rel=1e-4)    # √(256 × 64)
     assert r["etirement"]["part_aire_uv_degenerees"] == 0.0
+    # L'étirement vient d'un axe entier écrasé : v porte quatre fois moins de texels par unité que u, et une
+    # fois ce rapport retiré il ne reste aucun étirement local.
+    assert r["etirement"]["rapport_des_axes"] == pytest.approx(0.25, rel=1e-4)
+    assert r["etirement"]["anisotropie_mediane_hors_axes"] == pytest.approx(1.0, abs=1e-4)
+    assert r["etirement"]["anisotropie_p95_hors_axes"] == pytest.approx(1.0, abs=1e-4)
+
+
+def test_un_etirement_local_ne_se_lit_pas_comme_un_axe_ecrase(tmp_path):
+    # Deux moitiés d'un même plan, l'une étirée quatre fois le long de u, l'autre quatre fois le long de v :
+    # aucun axe n'est écrasé d'un seul tenant (rapport médian entre les deux), l'étirement est local et reste.
+    p1, uv1, f1 = _plan(largeur=1.0, hauteur=1.0, u=(0.0, 0.25), v=(0.0, 1.0))
+    p2, uv2, f2 = _plan(largeur=1.0, hauteur=1.0, u=(0.5, 1.0), v=(0.0, 0.125))
+    p2 = p2 + np.array([2.0, 0.0, 0.0])
+    r = texture.mesurer(_glb(tmp_path / "local.glb", [_primitive(p1, uv1, f1), _primitive(p2, uv2, f2)],
+                             [_couleur()], [_bruit(256)]))
+    e = r["etirement"]
+    assert e["anisotropie_mediane"] == pytest.approx(4.0, rel=1e-3)
+    assert 0.25 - 1e-3 <= e["rapport_des_axes"] <= 4.0 + 1e-3
+    assert e["anisotropie_p95_hors_axes"] >= 3.9                    # retirer un rapport global n'efface rien
+
+
+def test_un_plan_sans_etirement_a_des_axes_egaux(tmp_path):
+    p, uv, f = _plan(largeur=2.0, hauteur=1.0)
+    atlas = np.random.default_rng(1).integers(0, 256, size=(256, 512, 3), dtype=np.uint8)
+    r = texture.mesurer(_glb(tmp_path / "plan.glb", [_primitive(p, uv, f)], [_couleur()], [atlas]))
+    assert r["etirement"]["rapport_des_axes"] == pytest.approx(1.0, abs=1e-4)
+    assert r["etirement"]["anisotropie_mediane_hors_axes"] == pytest.approx(1.0, abs=1e-4)
 
 
 def test_atlas_a_moitie_non_peint(tmp_path):

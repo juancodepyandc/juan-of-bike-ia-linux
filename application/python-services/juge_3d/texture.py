@@ -598,6 +598,8 @@ def mesurer(source: str | Path, rotation: np.ndarray | None = None,
         "directions": "axe dominant de la normale géométrique ; +Z face, -Z dos, ±X côtés, ±Y dessus/dessous",
         "densite": "√(aire de la face en texels / aire de la face), texels par unité de longueur du fichier",
         "anisotropie": "σ1/σ2 du jacobien surface → texels ; dégénérée au-delà de %g" % UV_ANISOTROPIE_DEGENEREE,
+        "rapport_des_axes": "médiane (par l'aire) de |∇v| / |∇u| en texels : 1 pour des texels carrés sur la "
+                            "surface ; « hors axes » = l'anisotropie une fois ce rapport ramené à 1",
         "non_peint": "texel de la couleur exacte la plus fréquente parmi les texels qu'aucune face n'utilise, "
                      "définie seulement si elle couvre plus de %.0f %% des texels libres ET plus de %.0f %% de "
                      "ceux dont le texel d'îlot le plus proche porte une autre couleur (sinon : fond dilaté)"
@@ -700,11 +702,40 @@ def _jacobien(tri: np.ndarray, uv: np.ndarray, taille: np.ndarray, texturee: np.
         q, r = np.hypot(e, h), np.hypot(f, g)
         s1, s2 = q + r, np.abs(q - r)
         anisotropie = s1 / s2
+        # Gradients de u et de v (en texels par unité de longueur) : |∇u|², |∇v|² et leur produit scalaire.
+        gu, gv, guv = j00 * j00 + j01 * j01, j10 * j10 + j11 * j11, j00 * j10 + j01 * j11
     valide = texturee & (l1 > 0) & (y2 > 0) & np.isfinite(s1)
     degeneree = valide & ~(anisotropie < UV_ANISOTROPIE_DEGENEREE)
+    mesurable = valide & ~degeneree
     return {"densite": np.where(valide, np.sqrt(s1 * s2), np.nan),
-            "anisotropie": np.where(valide & ~degeneree, anisotropie, np.nan),
-            "degeneree": degeneree, "valide": valide}
+            "anisotropie": np.where(mesurable, anisotropie, np.nan),
+            "degeneree": degeneree, "valide": valide,
+            "gu": np.where(mesurable, gu, np.nan), "gv": np.where(mesurable, gv, np.nan),
+            "guv": np.where(mesurable, guv, np.nan)}
+
+
+def _axes(jac: dict[str, np.ndarray], aire: np.ndarray) -> dict[str, float | None]:
+    """Rapport des axes de la texture, et l'étirement qui reste une fois ce rapport retiré.
+
+    Sur un dépliage sans étirement dont l'atlas a été écrasé le long d'un axe (atlas non carré cuit dans une
+    texture carrée), |∇v| / |∇u| vaut le même nombre sur chaque face : la médiane pondérée par l'aire le donne.
+    L'étirement « hors axes » est celui qu'on mesurerait après avoir ramené ce rapport à 1 : il sépare un atlas
+    écrasé d'un seul tenant (rapport loin de 1, hors axes proche de 1) d'un dépliage étiré localement.
+    """
+    gu, gv, guv = jac["gu"], jac["gv"], jac["guv"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        logs = 0.5 * np.log(gv / gu)
+    mediane = _quantiles(logs, aire, (0.5,))[0]
+    if mediane is None:
+        return {"rapport_des_axes": None, "anisotropie_mediane_hors_axes": None, "anisotropie_p95_hors_axes": None}
+    k = float(np.exp(mediane))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        m, d = 0.5 * (gu + gv / (k * k)), 0.5 * (gu - gv / (k * k))
+        ecart = np.sqrt(d * d + (guv / k) ** 2)
+        hors = np.sqrt((m + ecart) / (m - ecart))
+    hors = np.where(np.isfinite(hors) & (hors < UV_ANISOTROPIE_DEGENEREE), hors, np.nan)
+    am, a95 = _quantiles(hors, aire, (0.5, 0.95))
+    return {"rapport_des_axes": k, "anisotropie_mediane_hors_axes": am, "anisotropie_p95_hors_axes": a95}
 
 
 def _stats_direction(valeurs: np.ndarray, poids: np.ndarray, direction: np.ndarray,
@@ -748,7 +779,12 @@ def _densite_et_etirement(jac: dict[str, np.ndarray], aire: np.ndarray, directio
     aire_t = float(aire[texturee].sum())
     uv = base["uv"]
     hors = texturee & ((uv < -UV_TOLERANCE) | (uv > 1 + UV_TOLERANCE)).any(axis=(1, 2))
+    axes = _axes(jac, aire)
     etirement = {"mesurable": True, "anisotropie_mediane": _arrondi(am), "anisotropie_p95": _arrondi(a95),
+                 # un atlas écrasé d'un seul tenant le long d'un axe se lit ici, pas dans l'étirement local
+                 "rapport_des_axes": _arrondi(axes["rapport_des_axes"]),
+                 "anisotropie_mediane_hors_axes": _arrondi(axes["anisotropie_mediane_hors_axes"]),
+                 "anisotropie_p95_hors_axes": _arrondi(axes["anisotropie_p95_hors_axes"]),
                  "anisotropie_mediane_dos": _arrondi(_groupe(a, aire, direction, DOS)),
                  "anisotropie_mediane_face": _arrondi(_groupe(a, aire, direction, FACE)),
                  "part_aire_uv_degenerees": _arrondi(float(aire[jac["degeneree"]].sum()) / aire_t),
