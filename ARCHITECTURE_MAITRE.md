@@ -1,6 +1,6 @@
 # Aurora — document maître d’architecture, d’exploitation et d’amélioration
 
-**Référence documentaire unique. Mise à jour ciblée : 20 novembre 2026. Inventaire initial : 24 septembre 2026. Langue : français.**
+**Référence documentaire unique. Mise à jour ciblée : 21 novembre 2026. Inventaire initial : 24 septembre 2026. Langue : français.**
 
 Ce fichier réunit AuroraIA, Aurora Remote CLI et le dépôt de découverte `aurora-live`. Le mode « standard » désigne ici l’application native Tauri et son interface web habituelle ; il ne faut pas le confondre avec le niveau de permissions CLI `STANDARD`.
 
@@ -1230,6 +1230,81 @@ Constats qui corrigent les sections précédentes de ce document :
 **Non établi et limites.** L'audit lui-même vient de la lecture du code, des journaux et de l'unique livrable resté sur disque (les dossiers de preuve cités aux § 1.41 à 1.44 ont été vidés le 20 novembre). Le juge général ne mesure encore que la solidité et la pose ; texture, rig, mouvement, scène, impression et export moteur restent à écrire, ainsi que le verdict complet et le cliquet lié à des mesures. Le lanceur du banc n'existe pas encore et aucun créneau n'a été rejoué. Sur les 81 failles, seules celles nommées ci-dessus sont traitées ; la porte de perfection reste le juge par modèle de vision décrit plus haut. Les candidats de la veille (UltraShape, SkinTokens, MHR, PartCrafter, Qwen-Image-Edit multi-angles) n'ont pas été mesurés sur ce poste ; Pixal3D est fermé aux utilisateurs de l'Union européenne par son dépôt.
 
 <a id="ensemble"></a>
+### 1.49 Juge mesuré branché sur chaque génération, banc de référence et pannes corrigées à la source — 21 novembre 2026
+
+Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses tests, sauf mention « observé » (mesure sur des fichiers réels) ou « non prouvé de bout en bout » (logique testée, chaîne complète pas encore rejouée sur la carte graphique).
+
+**Banc de référence du 21/11 (observé, avant les corrections de cette section).** `python -m banc_3d.lanceur --sortie application/output/3d/banc/20261121_base --tour 0 --essais 1`. Sur les douze premiers créneaux, six annonçaient un succès et six un refus ; aucun ne tient toutes ses exigences une fois mesuré :
+
+| Créneau | Annonce du pipeline | Ce que la mesure dit |
+|---|---|---|
+| photo en buste | succès | un fragment flottant (0,009 % de la surface) ; le reste tenu |
+| portrait sombre | refus (vision) | fidélité manquée : ΔE 24,8, contours internes 0,04 |
+| plusieurs photos, vérité connue | refus (vision) | volume, fragments et texture tenus ; échelle non livrée |
+| objet à plusieurs matières, mécanisme imprimable | échec en 3 min | « CUDA error: out of memory » d'Ollama |
+| récipient et liquide | succès | une seule matière transmissive pour tout l'objet |
+| personnage connu | échec en 3 min | identité « non établie » alors que huit images concordaient |
+| personnage inventé | échec en 34 min | une description prise pour un nom, quinze personnes différentes « établies » |
+| personnage animé, quadrupède, machine | succès | rig : étirement 83 à 169 sous pose d'épreuve (au plus 4,7 sur un rig professionnel), squelette humanoïde posé sur le quadrupède et la machine |
+| créature inédite | succès | fichier animé compressé en Draco, illisible sans décodeur |
+
+**Instruments du juge (`application/python-services/juge_3d/`).** Chacun mesure et ne juge pas ; `mesurer(source) -> dict` porte `schema`, `mesurable`, `limites` ; processeur seulement.
+
+- `solidite.py` : s'y ajoute la distinction entre un fragment qui flotte à côté du sujet et une **inclusion** enfermée dans le corps (un fragment pris entre deux surfaces du corps sous toutes les directions examinées). Observé : `MosquitoInAmber` (Khronos) passe de 1 105 fragments « flottants » à 1 105 inclusions.
+- `rendu.py` et `fidelite.py` : rendu de mesure orthographique sans éclairage (albédo glTF en lumière linéaire), puis fidélité à la référence détourée — caméra retrouvée par la silhouette puis affinée par les contours internes, recouvrement des silhouettes, ΔE2000 à deux échelles avant et après retrait d'un gain global de lumière, accord des contours internes, rapport de détail.
+- `texture.py` : matériaux et part de surface de chacun (dont transmissive et opaque), densité de texels, étirement du dépliage, part non peinte, netteté par direction, coutures, variation de matière.
+- `rig.py` : le rig est mesuré en le **posant** — étirement pondéré par l'aire, triangles retournés, fissures, variation de volume, déplacement parasite loin de l'articulation éprouvée, captation au repos, symétrie par la géométrie, continuité des poids, squelette décrit contre le standard humanoïde et les 52 formes ARKit.
+- `mesures.py` lance les instruments utiles une fois chacun (une panne est un rapport non mesurable avec sa trace) ; `etalonnage.py` mesure un lot de fichiers connus.
+- Écrits par un sous-agent, attaqués par un second, réparés : 33 défauts trouvés sur ces trois instruments, les bloquants corrigés. Tests : `tests_agi/test_juge_3d_*.py` et leurs `*_contre.py`.
+
+**Verdict (`exigences.py`, `controles.py`, `verdict.py`, `seuils.py`).** Une exigence est un nom porté par la demande ; elle rassemble des contrôles, chacun une mesure, un sens et un seuil inscrit au registre avec son **origine**.
+
+| Exigence | Ce qui est contrôlé |
+|---|---|
+| `fichier_valide` | le fichier se lit et contient des triangles |
+| `volume_ferme` | forme mesurée « volume » ; part des rayons qui voient l'intérieur d'une paroi ≤ 0,01 |
+| `sans_fragment` | aucun fragment flottant |
+| `echelle_reelle` | écart à la cote demandée (sur son axe) ou à la plage plausible ≤ 2 % |
+| `texture_360` | étirement ≤ 4, dépliage écrasé ≤ 0,1 %, netteté du dos et des côtés ≥ 0,33 de la face, densité du dos ≥ 0,7 |
+| `matieres_par_zone` | écart-type de rugosité ou de métallicité ≥ 0,05 |
+| `transparence_reelle` | une matière transmissive ≥ 1 % de la surface et une matière opaque ≥ 1 % |
+| `fidelite_reference` | recouvrement ≥ 0,90, référence non couverte ≤ 0,10, modèle hors référence ≤ 0,05, ΔE ≤ 12, contours ≥ 0,10 |
+| `rig_complet` | tous les sommets pondérés, aucune fissure, étirement et triangles retournés au repos et sous épreuve, déplacement parasite, captation ; squelette humanoïde, doigts et visage quand la demande les attend |
+
+- Origine des seuils : une définition, ou l'**étalonnage du 21/11** (`audit/3d_2026-11-21/I_etalonnage_instruments.json`, 27 fichiers : douze références professionnelles ouvertes Khronos, les livraisons du banc, les coques connues). Les seuils de départ sont posés au niveau du pire fichier professionnel mesuré.
+- Les seuils de définition et les rapports qui dépendent du contenu du sujet sont **hors du cliquet** (`resserrable=False`). Les autres ne se resserrent que sur des livraisons acceptées (§ 1.48).
+- Une mesure absente manque son contrôle. Une exigence sans contrôle écrit rend le verdict « incomplet », jamais « accepté ». Restent sans contrôle à cette date : `style_respecte`, `scene_coherente`, `matiere_animee`, `physique_secondaire`, `aucun_voisin`, `fidelite_identite`, et, tant que leurs instruments ne sont pas intégrés, `mouvement_juste`, `mecanisme_juste`, `imprimable`, `pret_jeu`, `pret_film`, `fidelite_geometrique`.
+- `juger_une_livraison(statique, anime, exigences)` juge la fidélité sur le modèle statique (pose de la référence), le rig et le mouvement sur le fichier animé, et tout le reste sur les deux.
+
+**Le juge décide de la livraison (`juge_livraison.py`, fin de `run_pipeline`).**
+
+- Les exigences viennent de faits de la demande : sujet unique, forme attendue (un être vivant est un volume ; sinon la lecture faite à l'étape du volume ; sans raison de croire le sujet mince, un volume), texture présente, référence détourée, fichier animé livré.
+- Réparation exacte avant le jugement : `fragments_flottants.py` ôte les triangles des débris de la liste d'indices, sans toucher aux sommets, aux coordonnées de texture ni aux textures ; au-delà de 2 % de la surface ce n'est plus un débris et rien n'est retiré. Observé sur le buste du banc : une lamelle entre une mèche et la veste retirée, rendus f3d avant et après dans `application/output/3d/juge/reparations/20261121_fragments/`.
+- La porte de vision (`perfection_gate`) répare toujours et donne son avis ; elle ne décide plus.
+- Un refus ne déclenche un autre tirage que si tout ce qui manque dépend du tirage (solidité, texture, fidélité). Un défaut du système reviendrait à l'identique.
+- Modèle statique tenu et fichier animé refusé : le modèle est livré, le mouvement est retiré de la livraison et la raison est écrite (`mouvement_refuse`, `rigging_message`).
+- `AURORA_JUGE_MESURE` : `decide` (défaut), `avis` (mesuré et consigné, la porte de vision décide), `0` (coupé). Le verdict est écrit dans `journal/verdict_mesure.json`.
+- Non prouvé de bout en bout à cette date : aucune génération complète n'a encore été rejouée avec ce branchement.
+
+**Pannes du banc corrigées à la source.**
+
+- **Mémoire graphique** (`memoire_gpu.py`) : un seul endroit pour rendre la mémoire que ComfyUI et Ollama gardent, attendre qu'elle soit réellement libre et dire ce qui a été obtenu. La lecture des exigences d'assemblage fait de la place avant de choisir son modèle et recommence une fois après un manque de mémoire.
+- **Aiguillage vers l'ingénierie** (`lecture_demande.py`) : `conception` exige `conception_justification`, des mots exacts de la demande qui parlent de fabrication, de fixation, de cotes ou de mécanisme. Deux réponses sans appui écartent la conception sans perdre le reste de la lecture.
+- **Nom propre** : la consigne de lecture dit qu'un métier, un rôle, une espèce ou une description ne sont pas des noms.
+- **Vote d'identité** (`identite_visuelle.py`) : la référence de hasard n'est plus le reste de la même recherche mais des **témoins de même nature**, cherchés sans le nom ; puis l'**épreuve des ancres** demande si deux sources indépendantes montrent le même individu. Une catégorie n'est déclarée que sur un « individus différents » du juge ; le pipeline traite alors le sujet comme générique et continue (`AURORA_IDENTITE_EPREUVE=0` coupe l'épreuve).
+- **Livraison sans perte** (`blender_bridge.py`) : la compression Draco du fichier animé est coupée par défaut (`AURORA_GLB_DRACO=1` la rend).
+- Non prouvé de bout en bout : ces cinq corrections sont testées sur des entrées simulées ; le rejeu des créneaux concernés reste à faire.
+
+**Banc.** `mesurer_la_livraison` appelle le verdict sur le modèle statique et le fichier animé, avec la référence détourée, la vérité terrain et sa cote quand elles existent ; le corpus porte les attentes de chaque créneau et, par sujet, la cote demandée ou la taille plausible. `--rejuger` remesure un banc déjà joué sans rien générer.
+
+**Limites connues.**
+
+- Le rig lui-même n'est pas corrigé : toute demande animée voit son mouvement refusé tant que les poids et le choix du squelette ne sont pas refaits.
+- L'ancien juge `representative_judge_oracle.py` n'est pas archivé : `auto_rl/dual_vm_orchestrator.py` l'importe encore pour son audit des treize modules.
+- Un fichier compressé en Draco n'est pas relu par les instruments.
+- La cote demandée n'est pas encore lue dans la demande ni appliquée au fichier livré.
+- La fidélité à une référence sans canal alpha passe par un détourage refait au moment du jugement.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.
