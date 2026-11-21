@@ -142,6 +142,19 @@ def _reparer(fichiers: dict[str, str | None], exigences: list[str], dire: Callab
             dire("%s allégé : %d image(s) inutilisée(s) retirée(s), %.1f Mo → %.1f Mo" % (
                 role, len(rapport.get("images_retirees") or []), rapport["octets"]["avant"] / 1e6,
                 rapport["octets"]["apres"] / 1e6))
+    # Tout fichier livré : chaque nœud, maillage, matériau et animation porte un nom (mesuré le 21/11/2026 : le
+    # matériau des livraisons n'en portait aucun). Seul le texte du fichier change.
+    import fichier_nomme
+
+    for role, chemin in fichiers.items():
+        if not chemin or not Path(chemin).is_file():
+            continue
+        try:
+            rapport = fichier_nomme.nommer(chemin)
+        except Exception as erreur:  # noqa: BLE001 - une réparation en panne laisse le fichier intact
+            rapport = {"modifie": False, "motif": "panne de la réparation : %s: %s" % (type(erreur).__name__, erreur)}
+        rapports.append({"reparation": "fichier_nomme", "fichier": role, **{
+            k: rapport.get(k) for k in ("modifie", "nommes", "departages", "motif")}})
     if "sans_fragment" in exigences:
         import fragments_flottants
 

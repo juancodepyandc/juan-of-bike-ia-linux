@@ -218,6 +218,115 @@ def garder_le_visible(sommets: Any, faces: Any, *, occultantes: Any = None, dire
     return {"sommets": sommets2, "faces": faces2, "gardees": gardees, "correspondance": utilises, "rapport": rapport}
 
 
+# ------------------------------------------------------------------------------------------- dans l'export natif
+
+def trier_le_decode(sommets: Any, faces: Any, journal: list | None = None) -> tuple[Any, Any]:
+    """Le maillage décodé sans ses faces invisibles (branche de l'export sans remaillage). Mesuré le 21/11/2026 :
+    le maillage décodé lui-même n'est vu qu'à 42 à 61 % de son aire. Une panne laisse le maillage tel quel et
+    l'écrit au journal."""
+    trace: dict[str, Any] = {"etape": "maillage décodé"}
+    if journal is not None:
+        journal.append(trace)
+    try:
+        tri = garder_le_visible(sommets, faces)
+        trace.update(tri["rapport"])
+        return tri["sommets"], tri["faces"]
+    except Exception as erreur:  # noqa: BLE001 - l'export continue sur le maillage d'origine
+        trace["panne"] = "%s: %s" % (type(erreur).__name__, erreur)
+        return sommets, faces
+
+
+def _plus_proches_par_bvh(bvh: Any, sommets: Any, faces: Any) -> Callable[[Any], Any]:
+    """Projection d'un point sur la surface d'origine, comme le fait le remailleur pour son recollage."""
+    def projeter(points: Any) -> Any:
+        _, face, uvw = bvh.unsigned_distance(points, return_uvw=True)
+        return (sommets[faces[face.long()].long()] * uvw.unsqueeze(-1)).sum(dim=1)
+    return projeter
+
+
+def remailler_puis_trier(remaillage: Callable[..., Any], sommets: Any, faces: Any, *args: Any,
+                         journal: list | None = None, plus_proches: Callable[[Any], Any] | None = None,
+                         **kwargs: Any) -> tuple[Any, Any]:
+    """Appelle le remaillage par bande SANS recollage, retire les faces invisibles, puis recolle comme lui.
+
+    Le tri se fait avant le recollage : les deux feuillets sont alors à une bande de part et d'autre de la surface
+    d'origine, et le tampon de profondeur les départage sans ambiguïté ; une fois recollés à 94 %, ils sont à un
+    dixième de voxel l'un de l'autre. Le recollage est celui du remailleur (même projection, même part). Une panne
+    du tri laisse les deux feuillets, comme avant, et l'écrit au journal.
+    """
+    import inspect
+
+    lies = inspect.signature(remaillage).bind(sommets, faces, *args, **kwargs)
+    recollage = float(lies.arguments.get("project_back", 0) or 0)
+    lies.arguments["project_back"] = 0
+    points, triangles = remaillage(*lies.args, **lies.kwargs)
+    trace: dict[str, Any] = {"etape": "remaillage par bande", "recollage": recollage}
+    if journal is not None:
+        journal.append(trace)
+    try:
+        tri = garder_le_visible(points, triangles)
+        trace.update(tri["rapport"])
+        points, triangles = tri["sommets"], tri["faces"]
+    except Exception as erreur:  # noqa: BLE001 - l'export continue sur les deux feuillets
+        trace["panne"] = "%s: %s" % (type(erreur).__name__, erreur)
+    if recollage > 0:
+        if plus_proches is None:
+            bvh = lies.arguments.get("bvh")
+            if bvh is None:
+                import cumesh
+
+                bvh = cumesh.cuBVH(sommets, faces)
+            plus_proches = _plus_proches_par_bvh(bvh, sommets, faces)
+        points = points - recollage * (points - plus_proches(points))
+    return points, triangles
+
+
+class _Remaillage:
+    """État de l'encadrement du remaillage : le journal de ce qui est mesuré et retiré."""
+
+    def __init__(self, journal: list | None):
+        self.journal = journal if journal is not None else []
+
+
+def remaillage_sans_l_invisible(journal: list | None = None, module: Any = None):
+    """Encadre `cumesh.remeshing.remesh_narrow_band_dc` (ou celui de `module`, pour les tests) le temps du bloc :
+    chaque remaillage par bande rend sa surface sans les faces invisibles. La fonction d'origine est rétablie à la
+    sortie. Un autre encadrement posé pendant le bloc (résolution plus fine) se compose avec celui-ci."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def bloc():
+        cible = module
+        if cible is None:
+            import cumesh
+
+            cible = cumesh.remeshing
+        origine = cible.remesh_narrow_band_dc
+        etat = _Remaillage(journal)
+
+        def remailler(sommets: Any, faces: Any, *args: Any, **kwargs: Any) -> tuple[Any, Any]:
+            return remailler_puis_trier(origine, sommets, faces, *args, journal=etat.journal, **kwargs)
+
+        cible.remesh_narrow_band_dc = remailler
+        try:
+            yield etat
+        finally:
+            cible.remesh_narrow_band_dc = origine
+
+    return bloc()
+
+
+def resume(journal: list) -> dict[str, Any] | None:
+    """Ce que le dernier tri du journal a mesuré, en peu de champs, pour l'audit du pipeline."""
+    traces = [t for t in journal or [] if isinstance(t, dict)]
+    if not traces:
+        return None
+    t = traces[-1]
+    return {"tris": len(traces), "etape": t.get("etape"), "faces": t.get("faces"),
+            "part_des_faces_vues": t.get("part_des_faces_vues"), "faces_gardees": t.get("faces_gardees"),
+            "retire": t.get("retire"), "motif": t.get("motif"), "panne": t.get("panne"), "duree_s": t.get("duree_s")}
+
+
 # ----------------------------------------------------------------------------------------- comparaison rejouable
 
 def comparer_sur_un_maillage_decode(decode: str, sortie: str, *, resolution_remaillage: int = 768,

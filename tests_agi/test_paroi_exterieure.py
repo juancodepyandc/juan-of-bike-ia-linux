@@ -110,3 +110,84 @@ def test_le_dessinateur_respecte_la_profondeur():
     devant = pe.dessiner_en_numpy(sommets, faces, np.array([0.0, 0.0, 1.0]), centre, rayon, 64)
     derriere = pe.dessiner_en_numpy(sommets, faces, np.array([0.0, 0.0, -1.0]), centre, rayon, 64)
     assert set(devant.tolist()) == {0, 1} and set(derriere.tolist()) == {2, 3}
+
+
+# ------------------------------------------------------------------------------------------- dans l'export natif
+
+class _Module:
+    """Un faux module de remaillage : il rend deux sphères emboîtées (les deux feuillets) et note ses arguments."""
+
+    def __init__(self):
+        self.appels = []
+
+        def remesh_narrow_band_dc(vertices, faces, center, scale, resolution, band=1, project_back=0, verbose=False,
+                                  bvh=None):
+            self.appels.append({"project_back": project_back, "resolution": resolution})
+            return _reunir(_sphere(1.0), _sphere(0.9))
+
+        self.remesh_narrow_band_dc = remesh_narrow_band_dc
+
+
+def test_le_remaillage_encadre_rend_la_seule_paroi_visible_et_recolle_ensuite(monkeypatch):
+    monkeypatch.setattr(pe, "DIRECTIONS", VUES)
+    monkeypatch.setattr(pe, "RESOLUTION", COTE)
+    module = _Module()
+    origine = module.remesh_narrow_band_dc
+    journal: list = []
+    surface = _sphere(0.95)                                   # la surface d'origine, entre les deux feuillets
+
+    def plus_proches(points):
+        return points / np.linalg.norm(points, axis=1, keepdims=True) * 0.95
+
+    with pe.remaillage_sans_l_invisible(journal, module=module):
+        # l'export appelle le remailleur avec un recollage ; le tri doit se faire AVANT, sur les feuillets écartés
+        sommets, faces = pe.remailler_puis_trier(origine, surface[0], surface[1], np.zeros(3), 1.0, 64,
+                                                 project_back=0.94, journal=journal, plus_proches=plus_proches)
+    assert module.appels == [{"project_back": 0, "resolution": 64}]
+    assert len(faces) == len(_sphere(1.0)[1])                 # le feuillet intérieur est parti
+    # recollé à 94 % vers la surface d'origine : rayon 1 − 0,94 × (1 − 0,95)
+    assert np.allclose(np.linalg.norm(sommets, axis=1), 1.0 - 0.94 * 0.05, atol=1e-9)
+    assert journal[0]["retire"] is True and journal[0]["recollage"] == 0.94
+    assert pe.resume(journal)["part_des_faces_vues"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_l_encadrement_remplace_puis_retablit_la_fonction_du_module(monkeypatch):
+    monkeypatch.setattr(pe, "DIRECTIONS", VUES)
+    monkeypatch.setattr(pe, "RESOLUTION", COTE)
+    module = _Module()
+    origine = module.remesh_narrow_band_dc
+    journal: list = []
+    with pe.remaillage_sans_l_invisible(journal, module=module):
+        assert module.remesh_narrow_band_dc is not origine
+        sommets, faces = module.remesh_narrow_band_dc(None, None, np.zeros(3), 1.0, 64)      # sans recollage
+        assert len(faces) == len(_sphere(1.0)[1]) and np.allclose(np.linalg.norm(sommets, axis=1), 1.0)
+    assert module.remesh_narrow_band_dc is origine
+    with pytest.raises(RuntimeError):
+        with pe.remaillage_sans_l_invisible(module=module):
+            raise RuntimeError("export interrompu")
+    assert module.remesh_narrow_band_dc is origine
+
+
+def test_une_panne_du_tri_laisse_les_deux_feuillets_et_le_dit(monkeypatch):
+    module = _Module()
+
+    def casse(*a, **k):
+        raise RuntimeError("carte indisponible")
+
+    monkeypatch.setattr(pe, "garder_le_visible", casse)
+    journal: list = []
+    sommets, faces = pe.remailler_puis_trier(module.remesh_narrow_band_dc, None, None, np.zeros(3), 1.0, 64,
+                                             journal=journal)
+    assert len(faces) == len(_sphere(1.0)[1]) + len(_sphere(0.9)[1])
+    assert "carte indisponible" in journal[0]["panne"]
+    intact = pe.trier_le_decode(sommets, faces, journal)
+    assert intact[1] is faces and "carte indisponible" in journal[1]["panne"]
+
+
+def test_le_maillage_decode_est_trie_avant_la_branche_sans_remaillage(monkeypatch):
+    monkeypatch.setattr(pe, "DIRECTIONS", VUES)
+    monkeypatch.setattr(pe, "RESOLUTION", COTE)
+    sommets, faces = _reunir(_sphere(1.0), _sphere(0.9))
+    journal: list = []
+    s2, f2 = pe.trier_le_decode(sommets, faces, journal)
+    assert len(f2) == len(_sphere(1.0)[1]) and journal[0]["etape"] == "maillage décodé" and journal[0]["retire"]

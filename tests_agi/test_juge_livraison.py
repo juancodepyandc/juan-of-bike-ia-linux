@@ -79,7 +79,10 @@ def test_un_fichier_livre_est_allege_de_ses_images_inutilisees_avant_le_jugement
     r = juge_livraison.juger_la_livraison(modele, None, ["fichier_valide"], dire=dits.append)
     allege = next(x for x in r["reparations"] if x["reparation"] == "fichier_allege")
     assert allege["modifie"] is True and allege["fichier"] == "statique"
-    assert allege["octets"] == {"avant": avant, "apres": modele.stat().st_size} and modele.stat().st_size < avant
+    assert allege["octets"]["avant"] == avant and allege["octets"]["apres"] < avant and modele.stat().st_size < avant
+    # la même passe nomme ce qui n'avait pas de nom (le texte du fichier grandit de quelques octets)
+    nomme = next(x for x in r["reparations"] if x["reparation"] == "fichier_nomme")
+    assert nomme["modifie"] is True and nomme["nommes"]["materials"] == ["matiere_0"]
     assert any("allégé" in d for d in dits)
     # sans réparation, le fichier n'est pas touché
     intact = _glb(tmp_path / "intact.glb", [couleur, _image(2, 30000)], [{"source": 0}, {"source": 1}],

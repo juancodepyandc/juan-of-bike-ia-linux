@@ -449,6 +449,10 @@ def _decouper_materiau(g, idx, zones, alpha_fallback):
         rapports_zones.append(entree)
     if tri[0] > 0:
         transmission_retiree = _sans_transparence(g.materials[idx])
+        if not g.materials[idx].name:
+            # Le matériau de ce qui n'appartient à aucune zone porte un nom, comme ceux des zones : dans un
+            # logiciel de film un matériau se choisit par son nom.
+            g.materials[idx].name = "%s__reste" % nom_origine
         g.materials[idx].extras = {**_extras(g.materials[idx]),
                                    "aurora_zone": {"zone_id": None, "residuel": True, "materiau_origine": idx}}
         crees.insert(0, idx)
