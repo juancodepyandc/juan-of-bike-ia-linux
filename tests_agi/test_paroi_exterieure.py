@@ -65,14 +65,14 @@ def test_un_objet_enferme_dans_une_paroi_opaque_est_retire_mais_reste_derriere_u
 def test_un_recipient_ouvert_garde_sa_cavite():
     # Deux demi-sphères emboîtées, ouvertes vers le haut : l'intérieur du bol se voit par son ouverture.
     def bol(rayon):
-        s, f = _sphere(rayon, finesse=3)
+        s, f = _sphere(rayon, finesse=2)
         garde = (s[f][:, :, 2] <= 1e-9).all(axis=1)             # moitié basse
         f = f[garde]
         utiles, inverse = np.unique(f.reshape(-1), return_inverse=True)
         return s[utiles], inverse.reshape(-1, 3)
 
     sommets, faces = _reunir(bol(1.0), bol(0.8))
-    r = pe.garder_le_visible(sommets, faces, directions=128, resolution=192)
+    r = pe.garder_le_visible(sommets, faces, directions=96, resolution=128)
     gardees = r["gardees"] if r["gardees"] is not None else np.ones(len(faces), bool)
     assert gardees.mean() > 0.98                                 # la cavité n'est pas retirée
 

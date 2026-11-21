@@ -120,14 +120,16 @@ def _dessinateur_carte():
     return dessiner
 
 
-def faces_vues(sommets: Any, faces: Any, *, occultantes: Any = None, directions: int = DIRECTIONS,
-               resolution: int = RESOLUTION, dessiner: Callable[..., Any] | None = None) -> dict[str, Any]:
+def faces_vues(sommets: Any, faces: Any, *, occultantes: Any = None, directions: int | None = None,
+               resolution: int | None = None, dessiner: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Masque des faces qu'au moins une direction de vue montre.
 
     `occultantes` : masque des faces qui cachent ce qui est derrière elles (toutes par défaut). Une face non
     occultante est toujours vue et n'est pas dessinée. `dessiner` : dessinateur injecté ; par défaut la carte
     graphique si les tableaux y sont (tenseurs torch), sinon le dessinateur numpy.
     """
+    directions = DIRECTIONS if directions is None else directions
+    resolution = RESOLUTION if resolution is None else resolution
     sur_carte = hasattr(sommets, "is_cuda")
     if sur_carte:
         import torch
@@ -176,12 +178,14 @@ def _anneau(faces: Any, vues: Any) -> Any:
     return touche[faces].any(axis=1)
 
 
-def garder_le_visible(sommets: Any, faces: Any, *, occultantes: Any = None, directions: int = DIRECTIONS,
-                      resolution: int = RESOLUTION, dessiner: Callable[..., Any] | None = None) -> dict[str, Any]:
+def garder_le_visible(sommets: Any, faces: Any, *, occultantes: Any = None, directions: int | None = None,
+                      resolution: int | None = None, dessiner: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Retire les faces qu'aucune direction ne montre. Rend {"sommets", "faces", "gardees", "rapport"} dans le type
     reçu (numpy, ou tenseurs torch sur la carte). `rapport["retire"]` dit si quelque chose a été retiré ; sinon
     `rapport["motif"]` dit pourquoi et la surface est rendue telle quelle."""
     debut = time.monotonic()
+    directions = DIRECTIONS if directions is None else directions
+    resolution = RESOLUTION if resolution is None else resolution
     sur_carte = hasattr(sommets, "is_cuda")
     mesure = faces_vues(sommets, faces, occultantes=occultantes, directions=directions, resolution=resolution,
                         dessiner=dessiner)
