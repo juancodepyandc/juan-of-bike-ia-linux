@@ -36,7 +36,7 @@ _CONSIGNE = (
     '"clause": "...", "mouvement": "...", "mouvement_en": "...", "milieu": {"matiere": "solide", '
     '"relation": "sur", "justification": "..."}, "emission": {"type": null, "point": null, "justification": ""}, '
     '"contenu_liquide": null, "cadrage": null, "cadrage_justification": "", "modifications": null}], '
-    '"style": {"texte": "...", "cible": null, '
+    '"style": {"texte": "...", "cible": null, "construction": null, '
     '"justification": "..."}, "lieu": {"type": null, "justification": "..."}, '
     '"cote": {"valeur": null, "unite": null, "axe": null, "justification": ""}, '
     '"usages": [{"usage": "impression", "justification": "..."}], '
@@ -109,7 +109,9 @@ _CONSIGNE = (
     "une modification absente de la demande.\n"
     "- style : le rendu demandé, séparé des sujets. texte : les mots EXACTS de la demande qui le "
     "décrivent (« en version réaliste »), chaîne vide sinon ; cible ∈ photo|cel_2d|cgi_3d|figurine|autre|"
-    "null ; justification : ces mêmes mots. Le style n'apparaît jamais dans un nom ni dans une nature. Une "
+    "null ; justification : ces mêmes mots. construction ∈ facettes|blocs|null : facettes si le style demandé "
+    "est fait de polygones plats visibles (low-poly) ; blocs s'il est fait de cubes empilés (voxel) ; null pour "
+    "tout autre style ou sans style. Le style n'apparaît jamais dans un nom ni dans une nature. Une "
     "destination ou un usage (« à imprimer en 3D », « pour un jeu », « pour un film ») n'est PAS un style : il va "
     "dans usages, et style reste vide.\n"
     "- usages : à quoi le modèle doit servir, SI la demande le dit. Liste d'éléments {usage, justification} avec "
@@ -139,6 +141,7 @@ _CONSIGNE = (
 MATIERES = {"solide", "liquide", "gaz"}
 RELATIONS = {"sur", "immerge", "a_la_surface", "dans_l_air"}
 CIBLES_STYLE = {"photo", "cel_2d", "cgi_3d", "figurine", "autre"}
+CONSTRUCTIONS_STYLE = {"facettes", "blocs"}
 # Un lieu entier à construire (15/11/2026) : la demande part vers le moteur de scènes « monde » au lieu
 # d'être découpée en objets isolés (un « intérieur complet » donnait trois pièces-objets posées en ligne).
 LIEUX_MONDE = {"interieur", "ville", "nature"}
@@ -326,7 +329,11 @@ def _valider_sujets(brut: dict[str, Any], demande: str) -> tuple[list[dict[str, 
             **({"cadrage_justification": cadrage_justification} if cadrage_justification else {}),
             "modifications": modifications,
         })
-    style = {"texte": style_texte, "cible": cible,
+    # La construction (facettes, blocs) est une propriété GÉOMÉTRIQUE du style : elle n'existe que si la demande
+    # porte des mots de style, et elle commande un traitement de la forme, pas seulement de l'image.
+    construction = style_brut.get("construction")
+    construction = construction if construction in CONSTRUCTIONS_STYLE and style_texte else None
+    style = {"texte": style_texte, "cible": cible, "construction": construction,
              "justification": " ".join(str(style_brut.get("justification") or "").split())}
     return sujets, style, ""
 
@@ -505,7 +512,8 @@ def lecture_indisponible(demande: str, raison: str) -> dict[str, Any]:
     """La demande telle quelle, marquée comme non lue : l'appelant ne doit rien en déduire."""
     return {"schema": SCHEMA, "source": "indisponible", "raison": raison[:200], "demande": demande,
             "sujet": demande, "sujet_en": "", "mouvement": "", "exemplaires": None, "corps_articule": None,
-            "conception": None, "sujets": [], "style": {"texte": "", "cible": None, "justification": ""},
+            "conception": None, "sujets": [],
+            "style": {"texte": "", "cible": None, "construction": None, "justification": ""},
             "lieu": {"type": None, "justification": ""}}
 
 

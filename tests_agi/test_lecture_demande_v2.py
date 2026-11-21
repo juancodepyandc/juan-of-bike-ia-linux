@@ -50,7 +50,7 @@ class ContractV2(unittest.TestCase):
         self.assertEqual([s["nom"] for s in reading["sujets"]], ["Plim", "Glouk"])
         self.assertEqual(reading["sujets"][1]["milieu"]["matiere"], "liquide")
         self.assertEqual(reading["sujets"][1]["mouvement_en"], "a person swims")
-        self.assertEqual(reading["style"], {"texte": "en version réaliste", "cible": "photo",
+        self.assertEqual(reading["style"], {"texte": "en version réaliste", "cible": "photo", "construction": None,
                                             "justification": "en version réaliste"})
 
     def test_accents_and_case_do_not_break_the_exact_copy_rule(self):

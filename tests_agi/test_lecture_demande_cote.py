@@ -86,3 +86,15 @@ def test_la_taille_usuelle_est_une_estimation_qui_n_invalide_jamais_la_lecture(b
     assert lecture["source"] == "llm"
     assert lecture["taille_usuelle_m"] == (pytest.approx(attendu) if attendu else None)
     assert lecture["cote_m"] is None                       # une estimation n'est jamais une cote de la demande
+
+
+@pytest.mark.parametrize("style,attendu", [
+    ({"texte": "en low-poly", "cible": "cgi_3d", "construction": "facettes"}, "facettes"),
+    ({"texte": "en low-poly", "cible": "cgi_3d", "construction": "blocs"}, "blocs"),
+    ({"texte": "en low-poly", "cible": "cgi_3d", "construction": "spirales"}, None),      # hors de la liste
+    ({"texte": "", "cible": None, "construction": "facettes"}, None),                     # sans mots de style, pas de construction
+    ({"texte": "en low-poly", "cible": "cgi_3d"}, None),
+])
+def test_la_construction_d_un_style_n_existe_qu_avec_des_mots_de_style(style, attendu):
+    lecture = _lire("un phare en low-poly", sujet="un phare", style={**style, "justification": style.get("texte", "")})
+    assert lecture["source"] == "llm" and lecture["style"]["construction"] == attendu
