@@ -31,6 +31,11 @@ Chaîne, pour chaque sujet `nomme=true` du contrat `aurora.lecture-demande.v2` :
      différentes (le même dessin officiel recollé sur plusieurs affiches) fusionnent aussi.
   5. Qui est qui : CLIP texte-image sur les `nature_en` du contrat ; une découpe va à la nature
      la plus probable seulement si elle est au moins deux fois plus probable que la suivante.
+  5 bis. Une image de plusieurs sujets n'est pas une découpe du sujet : une découpe plus probablement
+     « a group of several {nature_en} » que « a single {nature_en} » (rapport ≥ RAPPORT_CLIP_MIN, même
+     scoreur) sort du vote, reste au journal et sur la planche avec son motif (rejeu du 21/11/2026 :
+     des affiches de foule d'« Asterix » sur cinq domaines battaient au soutien le sujet seul sur trois).
+     La même loi écarte les témoins qui sont des foules.
   6. Accord : graphe des k plus proches voisins MUTUELS des empreintes DINOv2 parmi les découpes du
      sujet ; on garde la composante soutenue par le plus de domaines (≥ 3 découpes, ≥ 2 domaines),
      strictement plus soutenue que la suivante.
@@ -118,6 +123,21 @@ PART_MIN_COMPOSANTE = 0.04
 # Qui est qui : la nature retenue doit être au moins DEUX FOIS plus probable que la suivante (écart de
 # logits CLIP ≥ ln 2). Un rapport de vraisemblance, indépendant de l'échelle des scores.
 RAPPORT_CLIP_MIN = 2.0
+# Une image de PLUSIEURS sujets n'est pas une découpe du sujet (rejeu du 21/11/2026, « Asterix ») : cinq
+# affiches de foule (tout le village, des dizaines de personnages en une seule composante) formaient la
+# composante soutenue par le plus de domaines ; la tête et les deux ancres étaient des foules, la référence
+# dessinée un figurant. Loi : la découpe doit être plus probablement « un {nature} » que « plusieurs » ;
+# celle dont la forme plurielle est au moins RAPPORT_CLIP_MIN fois plus probable (écart de logits CLIP
+# ≥ ln 2, la même règle de vraisemblance que « qui est qui ») n'entre pas dans le vote. Textes faits du
+# seul `nature_en` du contrat. Mesuré sur les 13 découpes réelles du rejeu (CLIP-L/14, CPU), écart
+# « a group of several character » − « a single character » : les 5 foules +4,0 à +6,7, le duo de deux
+# personnages côte à côte +3,5, les 7 dessins du sujet seul −3,0 à −3,9 — chaque camp à plus de 3 du
+# seuil 0,69. Quatre autres formulations mesurées séparent aussi les deux camps, avec des marges plus
+# étroites (« several », « many », « a crowd of many » : jusqu'à 0,3 du seuil). La piste géométrique
+# (part de l'image couverte) n'a pas d'écart défendable : foules à 0,50 et 0,54, duo à 0,46, sujet
+# seul jusqu'à 0,39 ; seules 2 foules sur 5 touchent les quatre bords. Elle n'est pas retenue.
+TEXTE_UN_SUJET = "a single {nature}"
+TEXTE_PLUSIEURS_SUJETS = "a group of several {nature}"
 # Un accord : au moins 3 découpes venues d'au moins 2 domaines (deux images d'un même site ne sont pas
 # deux témoins).
 MIN_DECOUPES_GROUPE = 3
@@ -831,6 +851,40 @@ def scorer_texte_par_defaut(images: list, textes: list) -> np.ndarray:
 
 _STYLES_ORIGINE = {"cel_2d", "cgi_3d", "photo", "figurine"}
 
+# Délais de la vision locale. Rejeu du 21/11/2026 : les trois votes de l'épreuve des ancres ont expiré à
+# 90 s (« read timeout=90 ») — le modèle de vision met plus de 90 s à se charger à froid quand un autre
+# modèle tient la carte, et chaque vote repayait l'attente : 4 min 30 perdues pour « non évaluée ».
+# Le PREMIER appel paie le chargement : DELAI_VISION_FROID_S = le temps qu'Ollama met à rendre la carte
+# (`memoire_gpu.ATTENTE_MAX_S`, 90 s mesurées pour décharger un modèle de 13 Go) plus le double des 90 s
+# mesurées insuffisantes pour le chargement lui-même. Une fois qu'une réponse est revenue, le modèle est
+# chaud : DELAI_VISION_CHAUD_S garde les 90 s d'avant (une réponse à deux images prend quelques
+# secondes). Si l'appel à froid expire, les votes suivants ne sont pas lancés : le modèle n'est pas venu
+# dans le délai de chargement, attendre davantage ne ferait que bloquer la génération. Une expiration
+# est un vote nul, jamais un « oui ». NB : `vlm_judge.ask_vlm` reprend lui-même UNE fois une expiration ;
+# le pire cas d'un appel est donc deux fois son délai.
+DELAI_VISION_FROID_S = 270.0
+DELAI_VISION_CHAUD_S = 90.0
+
+
+def _est_une_expiration(exc: BaseException) -> bool:
+    texte = f"{type(exc).__name__} {exc}".casefold()
+    return isinstance(exc, TimeoutError) or "timeout" in texte or "timed out" in texte
+
+
+def _demander_vision(images: list[str], question: str, delai: float) -> Any:
+    """`vlm_judge.ask_vlm` par `memoire_gpu.avec_reprise` : une panne de mémoire graphique (ou une erreur
+    5xx du serveur) fait rendre la mémoire des autres programmes, puis recommence UNE fois. Le reste remonte."""
+    vlm_judge = _importer_voisin("vlm_judge")
+
+    def appel() -> Any:
+        return vlm_judge.ask_vlm(images, question, timeout=delai)
+
+    try:
+        memoire_gpu = _importer_voisin("memoire_gpu")
+    except Exception:  # noqa: BLE001 — sans le module, l'appel direct (aucune reprise)
+        return appel()
+    return memoire_gpu.avec_reprise(appel, dire=_dire)
+
 
 def decrire_par_defaut(ancres: list[str], nature_en: str, *, cache_dir: Path | None = None) -> dict:
     """Description factuelle des ancres par VLM local (`vlm_judge.ask_vlm`), avec cache JSON sous `_attributs`."""
@@ -871,7 +925,6 @@ def decrire_par_defaut(ancres: list[str], nature_en: str, *, cache_dir: Path | N
         except Exception:  # noqa: BLE001
             images_vlm.append(p)
 
-    vlm_judge = _importer_voisin("vlm_judge")
     question = (
         f"Observe carefully these reference anchor image(s) of a subject ({nature_en or 'subject'}). "
         "Reply STRICTLY in JSON with factual visual properties ONLY (never invent unseen details):\n"
@@ -883,7 +936,8 @@ def decrire_par_defaut(ancres: list[str], nature_en: str, *, cache_dir: Path | N
         "- style_origine: rendering medium of these anchor images: cel_2d (2D cartoon/drawn), cgi_3d (3D CGI render), "
         "photo (real photograph), figurine (physical toy/figurine), or null if unclear."
     )
-    brut = vlm_judge.ask_vlm(images_vlm, question, timeout=90)
+    # appel unique : il paie le chargement du modèle s'il est froid
+    brut = _demander_vision(images_vlm, question, DELAI_VISION_FROID_S)
     if not isinstance(brut, dict):
         raise RuntimeError("réponse VLM invalide pour les attributs")
     style_val = brut.get("style_origine")
@@ -984,20 +1038,30 @@ def meme_individu_par_defaut(chemin_a: str, chemin_b: str, nature_en: str, *, ca
                 if not cible.is_file():
                     sur_blanc(im).save(cible, format="PNG")
             images.append(str(cible))
-        vlm_judge = _importer_voisin("vlm_judge")
     except Exception as exc:  # noqa: BLE001 — préparation impossible : non évalué
         noter([{"vote": None, "erreur": f"{type(exc).__name__}: {exc}"[:300]}])
         return None
     bruts: list[dict] = []
+    chaud = False        # une réponse est revenue : le modèle est chargé, le délai court suffit
+    abandon = None
     for k in range(VOTES_MEME_INDIVIDU):
         ordre = "AB" if k % 2 == 0 else "BA"
         paire = images if ordre == "AB" else images[::-1]
+        delai = DELAI_VISION_CHAUD_S if chaud else DELAI_VISION_FROID_S
+        if abandon:
+            bruts.append({"ordre": ordre, "vote": None, "delai_s": None, "erreur": abandon})
+            continue
         try:
-            reponse = vlm_judge.ask_vlm(list(paire), question, timeout=90)
-            bruts.append({"ordre": ordre, "vote": _lire_vote_meme_individu(reponse),
+            reponse = _demander_vision(list(paire), question, delai)
+            chaud = True
+            bruts.append({"ordre": ordre, "vote": _lire_vote_meme_individu(reponse), "delai_s": delai,
                           "reponse": _json_propre(reponse) if isinstance(reponse, dict) else str(reponse)[:300]})
-        except Exception as exc:  # noqa: BLE001 — un vote en panne est une abstention
-            bruts.append({"ordre": ordre, "vote": None, "erreur": f"{type(exc).__name__}: {exc}"[:300]})
+        except Exception as exc:  # noqa: BLE001 — un vote en panne (expiration comprise) est une abstention
+            bruts.append({"ordre": ordre, "vote": None, "delai_s": delai,
+                          "erreur": f"{type(exc).__name__}: {exc}"[:300]})
+            if not chaud and _est_une_expiration(exc):
+                abandon = (f"non lancé : le modèle de vision n'a pas répondu dans le délai de chargement "
+                           f"({delai:g} s)")
     decision = majorite_stricte([v["vote"] for v in bruts])
     noter(bruts)
     if decision is not None:
@@ -1081,6 +1145,9 @@ class Noeud:
     guillotine_haut: bool = False
     banniere_ou_logo: bool = False
     score_completude: float = 1.0
+    pluriel: bool = False
+    ecart_pluriel: float | None = None
+    sujet_pressenti: int | None = None
 
 
 def _attributs_non_evalues() -> dict:
@@ -1457,6 +1524,54 @@ def _attribuer(noeuds: list[Noeud], carres: list[Image.Image], contrat: dict, no
         decider(noeud, _normaliser(natures[int(ordre[0])]))
 
 
+def _ecarter_pluriels(noeuds: list[Noeud], carres: list[Image.Image], contrat: dict,
+                      scorer_texte: ScorerTexte | None, journal: dict) -> None:
+    """Une découpe plus probablement « plusieurs {nature} » qu'« un {nature} » sort du vote (voir TEXTE_UN_SUJET).
+
+    Concerne les découpes attribuées à un sujet nommé ou partagées entre plusieurs : elles perdent leur
+    sujet (et leurs candidats), gardent `sujet_pressenti` et le motif, et restent au journal et sur la
+    planche. Le scoreur est celui de l'attribution (CLIP injecté ou local). Panne : notée, aucune découpe
+    écartée — le vote se fait alors comme avant.
+    """
+    sujets = contrat.get("sujets") or []
+    trace: dict[str, Any] = journal.setdefault("pluralite", {"textes": {}, "ecartees": [], "seuil_logits":
+                                                                round(math.log(RAPPORT_CLIP_MIN), 4)})
+    par_nature: dict[str, list[int]] = {}
+    for idx, noeud in enumerate(noeuds):
+        cible = noeud.sujet if noeud.sujet is not None else (
+            noeud.candidats_partages[0] if noeud.candidats_partages else None)
+        nature = _texte(sujets[cible].get("nature_en")) if cible is not None else ""
+        if nature:
+            par_nature.setdefault(nature, []).append(idx)
+    if not par_nature:
+        return
+    scorer = scorer_texte or scorer_texte_par_defaut
+    seuil = math.log(RAPPORT_CLIP_MIN)
+    for nature, indices in par_nature.items():
+        un, plusieurs = TEXTE_UN_SUJET.format(nature=nature), TEXTE_PLUSIEURS_SUJETS.format(nature=nature)
+        trace["textes"][nature] = [un, plusieurs]
+        try:
+            scores = np.asarray(scorer([carres[i] for i in indices], [un, plusieurs]), dtype=np.float64)
+            if scores.shape != (len(indices), 2):
+                raise RuntimeError(f"scores de forme {scores.shape}, attendu {(len(indices), 2)}")
+        except Exception as exc:  # noqa: BLE001 — scoreur absent : pas de filtre, dit au journal
+            journal["pannes"].append({"phase": "pluralité des découpes", "nature": nature,
+                                      "erreur": f"{type(exc).__name__}: {exc}"[:300]})
+            continue
+        for i, (s_un, s_plusieurs) in zip(indices, scores):
+            noeud = noeuds[i]
+            ecart = float(s_plusieurs - s_un)
+            noeud.ecart_pluriel = round(ecart, 3)
+            if ecart < seuil:
+                continue
+            noeud.sujet_pressenti = noeud.sujet if noeud.sujet is not None else noeud.candidats_partages[0]
+            noeud.sujet, noeud.candidats_partages, noeud.pluriel = None, [], True
+            noeud.decision = (f"image de plusieurs sujets : « {plusieurs} » {math.exp(min(ecart, 50.0)):.1f} fois "
+                              f"plus probable que « {un} »")
+            trace["ecartees"].append({"decoupe": noeud.id, "domaine": noeud.domaine, "ecart_logits": round(ecart, 3),
+                                      "sujet_pressenti": _texte(sujets[noeud.sujet_pressenti].get("nom"))})
+
+
 def _decrire_composante(membres: list[int], noeuds: list[Noeud], similarites: np.ndarray) -> dict:
     sous = similarites[np.ix_(membres, membres)]
     paires = sous[np.triu_indices(len(membres), 1)]
@@ -1563,6 +1678,17 @@ def choisir_tete(membres_sujet: list[int], noeuds: list[Noeud], similarites: np.
         return vote
     vote["tete"] = list(meilleur["membres"])
     vote["cohesion"] = _arrondi(meilleur["densite"])
+    # Trace seulement : les groupes valides plus SERRÉS que la tête retenue au soutien. Ils ne la remplacent
+    # pas. Un départage « au plus serré » (ou « au mieux séparé des témoins ») a été essayé le 21/11/2026 et
+    # refusé par la mesure : un groupe de personnages DIFFÉRENTS d'un même univers peut être plus serré que
+    # les dessins du sujet (0,84 contre 0,79), et quand les témoins sont le sujet lui-même, le vrai sujet a
+    # la PLUS BASSE silhouette — le départage donnait le nom au mauvais groupe dans les deux cas. Ce qui
+    # sépare « le sujet » d'« un ensemble de figurants » est la pluralité (`_ecarter_pluriels`) et la
+    # question « même individu ? » (épreuve des ancres), pas la densité.
+    vote["tete_decoupes"] = [noeuds[m].id for m in meilleur["membres"]]
+    vote["rivales"] = [{"membres": list(g["membres"]), "decoupes": [noeuds[m].id for m in g["membres"]],
+                        "domaines": g["domaines"], "densite": _arrondi(g["densite"])}
+                       for g in valides if g is not meilleur and (g["densite"] or 0.0) > (meilleur["densite"] or 0.0)]
     return vote
 
 
@@ -1752,15 +1878,18 @@ def _journal_vide() -> dict[str, list]:
 def _preparer_temoins(requetes_temoins: dict[int, list[str]], noms: dict[int, str], noeuds: list[Noeud],
                       empreintes_candidats: np.ndarray, urls_candidats: set[str], *, chercher: Chercher,
                       telecharger: Telecharger, decouper: Decouper, embarquer: Embarquer, cache_dir: Path,
-                      nombre: int, journal: dict) -> dict[int, dict[str, Any]]:
+                      nombre: int, journal: dict, scorer_texte: ScorerTexte | None = None,
+                      natures: dict[int, str] | None = None) -> dict[int, dict[str, Any]]:
     """Témoins de même nature : recherche SANS le nom, puis les mêmes fonctions que les candidats.
 
     Rend, par sujet, {"similarites": (découpes du run × témoins retenus) ou None, "motif": pourquoi None}.
     Un témoin n'est jamais candidat ni ancre. Écartés : l'adresse d'une image candidate (c'est le même
     fichier), une découpe identique à une découpe candidate (mêmes empreintes de doublon : elle peut être
-    le sujet lui-même), une bannière ou un logo (pas une image de la nature). Toute panne est écrite dans
+    le sujet lui-même), une bannière ou un logo (pas une image de la nature), un collage ou une foule
+    (plusieurs individus : même loi que `_ecarter_pluriels`, par `scorer_texte`). Toute panne est écrite dans
     `journal["temoins"]` et `journal["pannes"]` ; elle ne fait que renvoyer au repli, jamais établir.
     """
+    natures = natures or {}
     tj: dict[str, Any] = journal.setdefault("temoins", {})
     tj.update({"nombre_max": nombre, "minimum": MIN_TEMOINS, **_journal_vide(), "par_sujet": {}})
     sortie: dict[int, dict[str, Any]] = {}
@@ -1831,8 +1960,7 @@ def _preparer_temoins(requetes_temoins: dict[int, list[str]], noms: dict[int, st
         return sortie
     par_id = {s.id: s for s in sources_t}
     signatures_c = [signature_visuelle(n.rgba, recadrer=False) for n in noeuds]
-    retenus_globaux: list[int] = []
-    retenus_par_sujet: dict[int, list[int]] = {i: [] for i in candidats}
+    examen: list[tuple[set[int], dict, str | None]] = []
     for t, noeud in enumerate(noeuds_t):
         trouveurs = {i for image_id in noeud.images for copie in par_id[image_id].copies for i in copie.sujets}
         chemin = cache_dir / "_decoupes" / f"{noeud.id}.png"
@@ -1851,14 +1979,45 @@ def _preparer_temoins(requetes_temoins: dict[int, list[str]], noms: dict[int, st
             jumeau = next((noeuds[c].id for c, s in enumerate(signatures_c) if sont_doublons(signature, s)), None)
             if jumeau is not None:
                 motif = f"identique à la découpe candidate {jumeau} : peut être le sujet lui-même"
-        for i in trouveurs & set(candidats):
+        examen.append((trouveurs & set(candidats), trace, motif))
+    # Même loi que pour les candidats : un témoin est UN individu quelconque de la nature ; un collage ou
+    # une foule (« plusieurs {nature} » au moins RAPPORT_CLIP_MIN fois plus probable) n'en est pas un.
+    pluriels: dict[tuple[int, str], float] = {}
+    if scorer_texte is not None:
+        for nature in sorted({n for n in natures.values() if n}):
+            indices = [t for t, (trouveurs, _, motif) in enumerate(examen)
+                       if motif is None and any(natures.get(i) == nature for i in trouveurs)]
+            if not indices:
+                continue
+            un, plusieurs = TEXTE_UN_SUJET.format(nature=nature), TEXTE_PLUSIEURS_SUJETS.format(nature=nature)
+            try:
+                scores = np.asarray(scorer_texte([carre_blanc(noeuds_t[t].rgba) for t in indices], [un, plusieurs]),
+                                    dtype=np.float64)
+                if scores.shape != (len(indices), 2):
+                    raise RuntimeError(f"scores de forme {scores.shape}, attendu {(len(indices), 2)}")
+            except Exception as exc:  # noqa: BLE001 — scoreur absent : témoins gardés, dit
+                panne("pluralité", f"{type(exc).__name__}: {exc}")
+                continue
+            for t, (s_un, s_plusieurs) in zip(indices, scores):
+                pluriels[(t, nature)] = float(s_plusieurs - s_un)
+    seuil = math.log(RAPPORT_CLIP_MIN)
+    position: dict[int, int] = {}
+    retenus_globaux: list[int] = []
+    retenus_par_sujet: dict[int, list[int]] = {i: [] for i in candidats}
+    for t, (trouveurs, trace, motif_commun) in enumerate(examen):
+        for i in sorted(trouveurs):
+            motif = motif_commun
+            ecart = pluriels.get((t, natures.get(i, "")))
+            if motif is None and ecart is not None and ecart >= seuil:
+                motif = f"plusieurs sujets : « plusieurs » {math.exp(min(ecart, 50.0)):.1f} fois plus probable qu'« un »"
             if motif:
                 par_sujet[i]["ecartes"].append(dict(trace, motif=motif))
-            else:
-                par_sujet[i]["retenus"].append(trace)
-                retenus_par_sujet[i].append(len(retenus_globaux))
-        if not motif and trouveurs & set(candidats):
-            retenus_globaux.append(t)
+                continue
+            par_sujet[i]["retenus"].append(dict(trace, ecart_pluriel=None if ecart is None else round(ecart, 3)))
+            if t not in position:
+                position[t] = len(retenus_globaux)
+                retenus_globaux.append(t)
+            retenus_par_sujet[i].append(position[t])
     for i, liste in retenus_par_sujet.items():
         if len(liste) < MIN_TEMOINS:
             conclure(i, f"{len(liste)} témoin(s) retenu(s), il en faut au moins {MIN_TEMOINS}")
@@ -2045,6 +2204,8 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
                 noeuds_attribues = False
             else:
                 noeuds_attribues = True
+                # une image de plusieurs sujets (foule, affiche de groupe) n'est pas une découpe du sujet
+                _ecarter_pluriels(noeuds, carres, contrat, scorer_texte, journal)
             temps["attribution_s"] = round(time.monotonic() - t, 2)
             if noeuds_attribues:
                 t = time.monotonic()
@@ -2070,7 +2231,7 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             paires_haut = similarites[np.triu_indices(len(noeuds), 1)] if len(noeuds) >= 2 else np.array([0.0])
             mediane_globale = float(np.median(paires_haut)) if paires_haut.size else 0.0
             for m, nd in enumerate(noeuds):
-                if nd.sujet is not None or len(nd.candidats_partages) < 2:
+                if nd.sujet is not None or nd.pluriel or len(nd.candidats_partages) < 2:
                     continue
                 cands_av_graines = [i for i in nd.candidats_partages if graines_exclusives.get(i)]
                 if len(cands_av_graines) < 2:
@@ -2110,7 +2271,8 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
                         empreintes_candidats, urls_candidats, chercher=chercher or chercher_par_defaut,
                         telecharger=telecharger or telecharger_par_defaut,
                         decouper=decoupeur_t, embarquer=embarquer or embarquer_par_defaut, cache_dir=cache_dir,
-                        nombre=max_temoins, journal=journal)
+                        nombre=max_temoins, journal=journal, scorer_texte=scorer_texte or scorer_texte_par_defaut,
+                        natures={i: _texte(sujets_contrat[i].get("nature_en")) for i in avec_tete})
                 except Exception as exc:  # noqa: BLE001 — défense : les témoins ne cassent jamais le vote
                     journal["pannes"].append({"phase": "témoins", "erreur": f"{type(exc).__name__}: {exc}"[:400]})
                     temoins = {i: {"similarites": None, "motif": f"témoins impossibles : {type(exc).__name__}: "
@@ -2266,7 +2428,10 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             "bbox": n.bbox, "part_image": round(n.part, 4), "corps_entier": bool(n.corps_entier),
             "guillotine_bas": bool(n.guillotine_bas), "banniere_ou_logo": bool(n.banniere_ou_logo),
             "sujet": _texte(sujets_contrat[n.sujet].get("nom")) if n.sujet is not None else None,
-            "decision": n.decision, "scores_texte": n.scores_texte})
+            "decision": n.decision, "scores_texte": n.scores_texte,
+            "pluriel": bool(n.pluriel), "ecart_pluriel": n.ecart_pluriel,
+            "sujet_pressenti": (_texte(sujets_contrat[n.sujet_pressenti].get("nom"))
+                                if n.sujet_pressenti is not None else None)})
 
     for i in nommes:
         if not etats[i]["etabli"] and not etats[i]["raison"]:
@@ -2414,7 +2579,7 @@ def ecrire_planche(dossier: dict, chemin: Path, journal: dict | None = None, vig
     sujet non établi), avec leur proximité moyenne au groupe de tête. Sur damier : l'alpha est visible."""
     police, police_titre = _police(12), _police(16)
     couleurs = {"ancre": (0, 150, 60), "retenue": (170, 170, 170), "tete": (230, 140, 0), "ecartee": (200, 40, 40),
-                "temoin": (40, 90, 200), "contredite": (150, 40, 170)}
+                "temoin": (40, 90, 200), "contredite": (150, 40, 170), "plurielle": (110, 70, 30)}
     largeur = 12 + par_ligne * (vignette + 8)
     mesure = ImageDraw.Draw(Image.new("RGB", (8, 8)))
     blocs: list[tuple[str, list[str], list[tuple[str, list[tuple[str, str, str]]]]]] = []
@@ -2472,6 +2637,12 @@ def ecrire_planche(dossier: dict, chemin: Path, journal: dict | None = None, vig
                 for k, (c, d) in enumerate(zip(rapport.get("ancres") or [], rapport.get("domaines") or []), 1)]))
         if journal:
             rangees.append(("attribuées, écartées par le vote", _vues_ecartees(sujet, journal)))
+            plurielles = [(d["chemin"], f"plusieurs · {d.get('domaine')} · {d.get('ecart_pluriel')}", "plurielle")
+                          for d in journal.get("decoupes") or []
+                          if d.get("pluriel") and d.get("sujet_pressenti") == nom and d.get("chemin")]
+            if plurielles:
+                rangees.append(("écartées avant le vote : image de plusieurs sujets (écart de logits « plusieurs » − "
+                                "« un » ≥ ln 2)", plurielles))
             temoins_s = ((journal.get("temoins") or {}).get("par_sujet") or {}).get(nom)
             if temoins_s is not None:
                 vues_t = [(t["chemin"], f"témoin · {t.get('domaine')}", "temoin")

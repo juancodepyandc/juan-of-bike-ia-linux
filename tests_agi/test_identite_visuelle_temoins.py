@@ -18,6 +18,7 @@ differently. Invented names only: nothing in the module may depend on who the su
 from __future__ import annotations
 
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -46,7 +47,9 @@ INCONNUS = [Identite(f"inconnu-{k}", next(_couleurs), "character", 0.0, 0.3) for
 # people of one kind (same outfit): name pictures and witnesses drawn from the SAME distribution
 PASSANTS = [Identite(f"passant-{k}", next(_couleurs), "person", 1.2, 0.3) for k in range(14)]
 DECOR = [Identite(f"decor-{k}", next(_couleurs), "person", 0.0, 0.3) for k in range(2)]
-REGISTRE = [HEROS, *COMPAGNONS, *INCONNUS, *PASSANTS, *DECOR]
+# the crowd posters of the same universe: many figures merged into ONE cut-out, all alike
+FOULE = Identite("foule", next(_couleurs), "character", 2.5, 0.5)
+REGISTRE = [HEROS, *COMPAGNONS, *INCONNUS, *PASSANTS, *DECOR, FOULE]
 
 
 def identite_de(image: Image.Image) -> Identite | None:
@@ -569,6 +572,216 @@ class TestDefaultSameIndividualJudge(unittest.TestCase):
             with mock.patch.object(vlm_judge, "ask_vlm", mixte):
                 self.assertIsNone(iv.meme_individu_par_defaut(a, b, "person"))
             self.assertIsNone(iv.meme_individu_par_defaut(a, str(Path(tmp) / "absente.png"), "person"))
+
+
+def affiche_de_foule(graine: int) -> Image.Image:
+    """Several figures drawn so close that the background removal keeps them as ONE component."""
+    import random
+    from PIL import ImageDraw
+
+    rng = random.Random(graine)
+    image = Image.new("RGB", (420, 260), (255, 255, 255))
+    dessin = ImageDraw.Draw(image)
+    for k in range(6):  # two overlapping rows: a crowd, not a banner-shaped strip
+        monde_base.dessiner(dessin, FOULE, 140 + 60 * (k % 3) + rng.uniform(-6, 6),
+                            100 + 55 * (k // 3) + rng.uniform(-8, 8), rng.uniform(0.9, 1.05), rng)
+    return image
+
+
+def clip_qui_compte(images: list, textes: list) -> np.ndarray:
+    """Fake CLIP that reads plurality: a crowd cut-out matches « a group of several … », a lone figure « a single … »."""
+    scores = np.zeros((len(images), len(textes)))
+    for i, image in enumerate(images):
+        foule = identite_de(image) == FOULE
+        for j, texte in enumerate(textes):
+            if texte.startswith("a group of several"):
+                scores[i, j] = 25.0 if foule else 20.0
+            elif texte.startswith("a single"):
+                scores[i, j] = 20.0 if foule else 25.0
+    return scores
+
+
+def monde_des_foules() -> tuple[Monde, list[str], list[str]]:
+    """Crowd posters on FIVE sites, the subject alone (five drawings) on THREE: the rejeu of 21/11/2026."""
+    monde = Monde(NOM_HEROS)
+    foules = [monde.publier(affiche_de_foule(800 + k), d)
+              for k, d in enumerate(["p-affiche.com", "q-shop.fr", "r-wall.net", "s-ecole.es", "t-blog.org"])]
+    seuls = [monde.publier(monde_base.photo([HEROS], 10 + k), d)
+             for k, d in enumerate(["a-bd.fr", "b-wiki.org", "c-fan.com", "a-bd.fr", "b-wiki.org"])]
+    for k, d in enumerate(["t1.com", "t2.org", "t3.net", "t4.fr", "t5.io", "t6.de"]):
+        monde.publier(monde_base.photo([INCONNUS[k]], 70 + k), d, temoin=True)
+    return monde, foules, seuls
+
+
+def lancer_avec(monde: Monde, scorer, tmp: Path, **options) -> tuple[dict, dict]:
+    journal = tmp / "journal"
+    dossier = iv.etablir(CONTRAT_HEROS, tmp / "cache", journal, chercher=monde.chercher,
+                         telecharger=monde.telecharger, decouper=monde_base.faux_decouper,
+                         embarquer=faux_embarquer, scorer_texte=scorer, **options)
+    return dossier["sujets"][0], lire_journal(journal)["journal"]
+
+
+class TestImagesOfSeveralSubjects(unittest.TestCase):
+    def test_the_fake_world_reproduces_the_fault_without_the_plural_law(self):
+        # a scorer blind to plurality: the crowds win on support (5 sites against 3), as on 21/11/2026
+        monde, foules, _ = monde_des_foules()
+        with tempfile.TemporaryDirectory() as tmp:
+            s, journal = lancer_avec(monde, faux_scorer, Path(tmp))
+        self.assertTrue(s["etabli"], s["raison"])
+        self.assertTrue({r["source_url"] for r in s["retenues"]} <= set(foules))
+        self.assertEqual(len(journal["votes"][NOM_HEROS]["composantes"][0]["domaines"]), 5)
+
+    def test_crowds_are_set_aside_and_the_subject_alone_is_retained(self):
+        monde, foules, seuls = monde_des_foules()
+        with tempfile.TemporaryDirectory() as tmp:
+            s, journal = lancer_avec(monde, clip_qui_compte, Path(tmp))
+            self.assertTrue(s["etabli"], s["raison"])
+            self.assertEqual({r["source_url"] for r in s["retenues"]}, set(seuls))
+            for chemin in s["ancres"]:
+                with Image.open(chemin) as ancre:
+                    self.assertEqual(identite_de(ancre), HEROS)
+            # the crowds stay visible, with their reason
+            ecartees = [d for d in journal["decoupes"] if d["source_url"] in foules]
+            self.assertEqual(len(ecartees), 5)
+            for d in ecartees:
+                self.assertTrue(d["pluriel"])
+                self.assertIsNone(d["sujet"])
+                self.assertEqual(d["sujet_pressenti"], NOM_HEROS)
+                self.assertIn("image de plusieurs sujets", d["decision"])
+                self.assertGreaterEqual(d["ecart_pluriel"], math.log(iv.RAPPORT_CLIP_MIN))
+            self.assertEqual(len(journal["pluralite"]["ecartees"]), 5)
+            self.assertEqual(journal["pluralite"]["textes"]["character"],
+                             ["a single character", "a group of several character"])
+            self.assertTrue(Path(tmp, "journal", "planche_identite.png").is_file())
+
+    def test_without_crowds_nothing_changes(self):
+        for monde_fn in (lambda: monde_concordant()[0], monde_categorie):
+            with self.subTest(monde=monde_fn), tempfile.TemporaryDirectory() as tmp1, \
+                    tempfile.TemporaryDirectory() as tmp2:
+                contrat = CONTRAT_HEROS if monde_fn is not monde_categorie else CONTRAT_CATEGORIE
+                avant = etablir(monde_fn(), contrat, Path(tmp1))["sujets"][0]
+                apres = iv.etablir(contrat, Path(tmp2) / "cache", None, chercher=(m := monde_fn()).chercher,
+                                   telecharger=m.telecharger, decouper=monde_base.faux_decouper,
+                                   embarquer=faux_embarquer, scorer_texte=clip_qui_compte)["sujets"][0]
+                self.assertEqual(apres["etabli"], avant["etabli"])
+                self.assertEqual({r["source_url"] for r in apres["retenues"]},
+                                 {r["source_url"] for r in avant["retenues"]})
+
+    def test_a_crowd_returned_as_witness_is_not_a_witness(self):
+        monde, _, _ = monde_concordant()
+        foule = monde.publier(affiche_de_foule(900), "collage.com", temoin=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            s, journal = lancer_avec(monde, clip_qui_compte, Path(tmp))
+        self.assertTrue(s["etabli"], s["raison"])
+        par_sujet = journal["temoins"]["par_sujet"][NOM_HEROS]
+        self.assertNotIn(foule, {t["source_url"] for t in par_sujet["retenus"]})
+        self.assertTrue(any(e.get("source_url") == foule and "plusieurs" in e["motif"] for e in par_sujet["ecartes"]))
+
+    def test_a_broken_scorer_filters_nothing_and_says_so(self):
+        def casse(images, textes):
+            if any(t.startswith("a group of several") for t in textes):
+                raise RuntimeError("CLIP absent")
+            return np.zeros((len(images), len(textes)))
+
+        monde, foules, _ = monde_des_foules()
+        with tempfile.TemporaryDirectory() as tmp:
+            s, journal = lancer_avec(monde, casse, Path(tmp))
+        self.assertTrue(any(p["phase"] == "pluralité des découpes" for p in journal["pannes"]))
+        self.assertFalse(any(d["pluriel"] for d in journal["decoupes"]))
+
+
+class ReadTimeout(Exception):
+    """Stand-in for requests' ReadTimeout."""
+
+
+class TestVisionDelays(unittest.TestCase):
+    def ancres(self, racine: Path) -> tuple[str, str]:
+        return TestDefaultSameIndividualJudge.ancres(self, racine)
+
+    def test_the_first_vote_pays_the_cold_load_the_next_ones_are_short(self):
+        import vlm_judge
+        delais = []
+
+        def faux_vlm(images, question, timeout=None):
+            delais.append(timeout)
+            return {"meme_individu": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = self.ancres(Path(tmp))
+            votes: list = []
+            with mock.patch.object(vlm_judge, "ask_vlm", faux_vlm):
+                self.assertIs(iv.meme_individu_par_defaut(a, b, "person", votes=votes), True)
+        self.assertEqual(delais, [iv.DELAI_VISION_FROID_S, iv.DELAI_VISION_CHAUD_S, iv.DELAI_VISION_CHAUD_S])
+        self.assertGreater(iv.DELAI_VISION_FROID_S, iv.DELAI_VISION_CHAUD_S)
+        self.assertEqual([v["delai_s"] for v in votes], delais)
+
+    def test_a_cold_expiry_is_a_null_vote_and_stops_the_waiting(self):
+        import vlm_judge
+        appels = []
+
+        def expire(images, question, timeout=None):
+            appels.append(timeout)
+            raise ReadTimeout("HTTPConnectionPool(host='127.0.0.1', port=11434): Read timed out.")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = self.ancres(Path(tmp))
+            votes: list = []
+            with mock.patch.object(vlm_judge, "ask_vlm", expire):
+                self.assertIsNone(iv.meme_individu_par_defaut(a, b, "person", votes=votes))
+        self.assertEqual(appels, [iv.DELAI_VISION_FROID_S], "the remaining votes are not launched")
+        self.assertEqual([v["vote"] for v in votes], [None, None, None])
+        self.assertIn("non lancé", votes[1]["erreur"])
+
+    def test_a_warm_expiry_is_a_null_vote_never_a_yes(self):
+        import vlm_judge
+        reponses = iter([{"meme_individu": True}, ReadTimeout("read timed out"), {"meme_individu": False}])
+
+        def mixte(images, question, timeout=None):
+            r = next(reponses)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = self.ancres(Path(tmp))
+            votes: list = []
+            with mock.patch.object(vlm_judge, "ask_vlm", mixte):
+                self.assertIsNone(iv.meme_individu_par_defaut(a, b, "person", votes=votes))
+        self.assertEqual([v["vote"] for v in votes], [True, None, False])
+
+    def test_an_out_of_memory_failure_frees_the_card_and_retries_once(self):
+        import memoire_gpu
+        import vlm_judge
+        reponses = iter([RuntimeError("CUDA error: out of memory"), {"meme_individu": False},
+                         {"meme_individu": False}, {"meme_individu": False}])
+        liberations = []
+
+        def faux_vlm(images, question, timeout=None):
+            r = next(reponses)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = self.ancres(Path(tmp))
+            with mock.patch.object(vlm_judge, "ask_vlm", faux_vlm), \
+                    mock.patch.object(memoire_gpu, "faire_place", lambda **kw: liberations.append(kw) or {}):
+                self.assertIs(iv.meme_individu_par_defaut(a, b, "person"), False)
+        self.assertEqual(len(liberations), 1)
+
+    def test_describing_the_anchors_gets_the_cold_delay(self):
+        import vlm_judge
+        delais = []
+
+        def faux_vlm(images, question, timeout=None):
+            delais.append(timeout)
+            return {"plan_du_corps": "biped", "vetements": "none", "couleurs": ["red"], "style_origine": "cel_2d"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, _ = self.ancres(Path(tmp))
+            with mock.patch.object(vlm_judge, "ask_vlm", faux_vlm):
+                iv.decrire_par_defaut([a], "person")
+        self.assertEqual(delais, [iv.DELAI_VISION_FROID_S])
 
 
 if __name__ == "__main__":
