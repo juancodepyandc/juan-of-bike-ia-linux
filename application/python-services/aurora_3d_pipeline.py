@@ -338,6 +338,15 @@ def resolve_photo_framing_and_identity(
     return framing_norm, is_real_human
 
 
+def _identite_du_contrat(lecture) -> dict:
+    """Ce que la lecture de la demande sait déjà de l'identité, pour le contrat de fidélité : `{"identite": nom}`
+    (ou None quand aucun sujet n'est nommé). Sans lecture valide : rien, le contrat cherche lui-même."""
+    if not (isinstance(lecture, dict) and lecture.get("source") == "llm"):
+        return {}
+    noms = [str(s.get("nom")) for s in (lecture.get("sujets") or []) if s.get("nomme") and s.get("nom")]
+    return {"identite": noms[0] if noms else None}
+
+
 def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                         subject_kind: str | None = None,
                         objet_isole: bool = False,
@@ -5675,7 +5684,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 try:
                     faithful_analysis = compose_faithful_prompt(
                         prompt, subject_kind=subject_kind_hint or kind,
-                        motion_prompt=motion_prompt,
+                        motion_prompt=motion_prompt, **_identite_du_contrat(_lecture),
                     )["analysis"]
                 except Exception:  # noqa: BLE001
                     faithful_analysis = None
@@ -5779,7 +5788,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             try:
                 _nm_lock = None
                 if compose_faithful_prompt is not None:
-                    _idl = compose_faithful_prompt(prompt)["analysis"].get("identity") or {}
+                    _idl = compose_faithful_prompt(prompt, **_identite_du_contrat(_lecture))["analysis"].get("identity") or {}
                     _nm_lock = _idl.get("name")
                 _desc_lock, _ = _character_visual_desc(_nm_lock or prompt)
                 for _try in range(2):
