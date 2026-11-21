@@ -29,9 +29,16 @@ def _solide(**plus):
     return base
 
 
+def _fichier_sain(**plus):
+    base = {"mesurable": True, "validite": {"mesurable": True, "nombre_erreurs": 0},
+            "poids_mort": {"inutilises": {"images": 0}, "images_en_double": {"copies_en_trop": 0}}}
+    base.update(plus)
+    return base
+
+
 def test_tout_tenu_donne_un_verdict_accepte_et_les_mesures_a_consigner(tmp_path):
-    v = verdict.juger(None, ["fichier_valide", "volume_ferme", "sans_fragment"], rapports=_rapports(solidite=_solide()),
-                      etat_seuils=VIDE)
+    v = verdict.juger(None, ["fichier_valide", "volume_ferme", "sans_fragment"],
+                      rapports=_rapports(solidite=_solide(), fichier=_fichier_sain()), etat_seuils=VIDE)
     assert v["verdict"] == "accepte" and v["manques"] == [] and v["non_jugees"] == []
     assert {e: b["statut"] for e, b in v["exigences"].items()} == {
         "fichier_valide": "tenue", "volume_ferme": "tenue", "sans_fragment": "tenue"}
@@ -55,8 +62,10 @@ def test_une_coque_est_refusee_et_le_manque_dit_la_mesure_et_le_seuil(tmp_path):
 
 def test_une_mesure_impossible_est_un_echec_jamais_un_succes():
     panne = {"mesurable": False, "motif": "panne de l'instrument solidite : ValueError: fichier tronqué", "panne": True}
-    v = verdict.juger(None, ["fichier_valide", "sans_fragment"], rapports=_rapports(solidite=panne), etat_seuils=VIDE)
+    v = verdict.juger(None, ["fichier_valide", "sans_fragment"],
+                      rapports=_rapports(solidite=panne, fichier=_fichier_sain()), etat_seuils=VIDE)
     assert v["verdict"] == "refuse"
+    assert {m["cle"] for m in v["manques"]} == {"fichier.lisible", "solidite.fragments_flottants"}
     assert all(m["statut"] == "non_mesure" and "tronqué" in m["motif"] for m in v["manques"])
     # un instrument absent du rapport ne vaut pas mieux
     v = verdict.juger(None, ["sans_fragment"], rapports=_rapports(), etat_seuils=VIDE)
@@ -67,6 +76,22 @@ def test_une_mesure_impossible_est_un_echec_jamais_un_succes():
         "nettete": {"rapport_dos_sur_face": 1.0, "rapport_cotes_sur_face": 1.0},
         "densite_texels": {"rapport_dos_sur_face": 1.0}}))
     assert {m["cle"] for m in v["manques"]} == {"texture.etirement_p95", "texture.uv_degenerees"}
+
+
+def test_un_fichier_hors_norme_ou_charge_d_images_mortes_est_refuse():
+    # La norme : un seul manquement suffit ; le poids mort : une copie ou une image que rien n'utilise.
+    cas = {"fichier.erreurs_de_norme": _fichier_sain(validite={"mesurable": True, "nombre_erreurs": 3}),
+           "fichier.images_en_double": _fichier_sain(poids_mort={"inutilises": {"images": 0},
+                                                                 "images_en_double": {"copies_en_trop": 2}}),
+           "fichier.images_inutilisees": _fichier_sain(poids_mort={"inutilises": {"images": 5},
+                                                                   "images_en_double": {"copies_en_trop": 0}})}
+    for cle, rapport in cas.items():
+        v = verdict.juger(None, ["fichier_valide"], rapports=_rapports(solidite=_solide(), fichier=rapport),
+                          etat_seuils=VIDE)
+        assert v["verdict"] == "refuse" and [m["cle"] for m in v["manques"]] == [cle]
+    # l'instrument absent : la validité n'est pas mesurée, donc pas tenue
+    v = verdict.juger(None, ["fichier_valide"], rapports=_rapports(solidite=_solide()), etat_seuils=VIDE)
+    assert v["verdict"] == "refuse" and all(m["statut"] == "non_mesure" for m in v["manques"])
 
 
 def test_une_exigence_sans_controle_rend_le_verdict_incomplet():

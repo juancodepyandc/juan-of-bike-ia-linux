@@ -38,6 +38,21 @@ exiger(
     "fichier_valide",
     Controle("fichier.lisible", "le fichier se lit et contient des triangles", "solidite.mesurable", "min", 1.0,
              "définition : un fichier illisible ou vide n'est pas un livrable", "solidite", resserrable=False),
+    Controle("fichier.erreurs_de_norme", "nombre de manquements à la norme glTF 2.0 relevés dans le fichier",
+             "fichier.validite.nombre_erreurs", "max", 0.0,
+             "définition : la spécification glTF 2.0, contrôlée famille par famille par `juge_3d.fichier` ; mesuré "
+             "le 21/11/2026 : 0 sur huit références Khronos et sur les livraisons du banc", "fichier",
+             resserrable=False),
+    Controle("fichier.images_en_double", "copies exactes d'une image portées en trop par le fichier",
+             "fichier.poids_mort.images_en_double.copies_en_trop", "max", 0.0,
+             "définition : deux images de mêmes octets n'en font qu'une ; `fichier_allege` les retire sans rien "
+             "changer à l'affichage (mesuré le 21/11/2026 : jusqu'à 10 copies, 129 Mo, dans une livraison)",
+             "fichier", resserrable=False),
+    Controle("fichier.images_inutilisees", "images du fichier qu'aucune texture n'utilise",
+             "fichier.poids_mort.inutilises.images", "max", 0.0,
+             "définition : une image qu'aucune texture ne désigne ne s'affiche jamais ; `fichier_allege` la retire "
+             "(mesuré le 21/11/2026 : 11 images sur 14, 61 à 66 % du poids de deux livraisons)", "fichier",
+             resserrable=False),
 )
 
 # ------------------------------------------------------------------------------------------------ solidité
