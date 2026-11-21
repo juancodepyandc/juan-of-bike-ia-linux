@@ -185,7 +185,9 @@ def _reference_detouree(livres: dict[str, list[str]]) -> str | None:
     """
     from PIL import Image
 
-    candidats = [c for c in livres["reference"] if c.endswith("/face.png")]
+    # d'abord le détourage que le juge du pipeline a écrit, puis la référence si elle est déjà détourée
+    candidats = [c for c in livres["reference"] if c.endswith("/face_detouree.png")]
+    candidats += [c for c in livres["reference"] if c.endswith("/face.png")]
     candidats += [c for c in livres["reference"] if c.endswith("_vue_face.png")]
     for chemin in candidats:
         try:
