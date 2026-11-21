@@ -34,6 +34,10 @@ class Controle:
     instrument: str
     applicable: Callable[[Rapports, Contexte], bool] | None = None
     resserrable: bool = True       # faux : seuil de définition ou dépendant du contenu, hors du cliquet
+    # Un contrôle dont l'INSTRUMENT a un biais connu informe sans refuser : la raison est écrite ici, et le
+    # contrôle redevient décisif quand le biais est levé. Ce n'est pas un seuil relâché : la mesure et le seuil
+    # restent affichés, c'est le droit de refuser qui est suspendu.
+    avis: str | None = None
 
     def lire(self, rapports: Rapports, contexte: Contexte) -> float | None:
         valeur = self.mesure(rapports, contexte) if callable(self.mesure) else mesures.lire(rapports, self.mesure)

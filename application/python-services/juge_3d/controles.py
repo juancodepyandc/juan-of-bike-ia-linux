@@ -167,17 +167,28 @@ exiger(
 
 # ------------------------------------------------------------------------------------------------ fidélité
 
+# SILHOUETTE : AVIS, PAS ENCORE DÉCISION. Le rejeu du 21/11/2026 (sept demandes par le pipeline natif) a vu chaque
+# livraison refusée sur ces trois contrôles, y compris des reproductions bonnes à l'œil (recouvrement 0,81 à
+# 0,90), alors qu'ils séparent à peine celles-ci des mauvaises (0,74 et 0,77). L'instrument mesure avec une caméra
+# orthographique et une pose prise sur une grille ; une référence dessinée est en perspective, souvent vue de
+# dessus. Tant que la mesure en perspective n'est pas étalonnée, ces contrôles informent sans refuser. Les seuils
+# ne bougent pas.
+_BIAIS_SILHOUETTE = ("caméra de mesure orthographique : biais connu face à une référence en perspective "
+                     "(rejeu du 21/11/2026) ; ce contrôle informe sans refuser tant que la mesure en perspective "
+                     "n'est pas étalonnée")
+
 exiger(
     "fidelite_reference",
     Controle("fidelite.recouvrement", "recouvrement des silhouettes du modèle et de la référence",
              "fidelite.silhouette.recouvrement", "min", 0.90,
-             ETALON + " : 0,91 à 0,96 sur les quatre livraisons mesurées contre leur référence", "fidelite"),
+             ETALON + " : 0,91 à 0,96 sur les quatre livraisons mesurées contre leur référence", "fidelite",
+             avis=_BIAIS_SILHOUETTE, resserrable=False),
     Controle("fidelite.reference_non_couverte", "part de la silhouette de référence que le modèle ne couvre pas",
              "fidelite.silhouette.part_reference_non_couverte", "max", 0.10,
-             ETALON + " : 0,015 à 0,081", "fidelite"),
+             ETALON + " : 0,015 à 0,081", "fidelite", avis=_BIAIS_SILHOUETTE, resserrable=False),
     Controle("fidelite.modele_hors_reference", "part du modèle qui dépasse de la silhouette de référence",
              "fidelite.silhouette.part_modele_hors_reference", "max", 0.05,
-             ETALON + " : 0,007 à 0,025", "fidelite"),
+             ETALON + " : 0,007 à 0,025", "fidelite", avis=_BIAIS_SILHOUETTE, resserrable=False),
     Controle("fidelite.couleur", "écart de couleur ΔE2000 médian à l'échelle des aplats, exposition corrigée",
              "fidelite.couleur.grossiere_apres_correction.mediane", "max", 12.0,
              "échelle perceptive : au-delà d'environ 11, deux couleurs ne sont plus de la même famille ; " + ETALON

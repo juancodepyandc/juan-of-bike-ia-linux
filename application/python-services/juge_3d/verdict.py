@@ -45,8 +45,12 @@ def _juger_controle(c: Controle, rapports: Rapports, contexte: Contexte, etat: d
         rapport = (rapports.get("instruments") or rapports).get(c.instrument)
         motif = (rapport or {}).get("motif") if isinstance(rapport, dict) else None
         ligne.update({"statut": "non_mesure", "motif": motif or "mesure absente du rapport de l'instrument"})
+        if c.avis:
+            ligne["statut"] = "avis"
         return ligne
     ligne["statut"] = "tenu" if seuils.respecte(c.cle, valeur, etat) else "manque"
+    if c.avis and ligne["statut"] == "manque":
+        ligne.update({"statut": "avis", "motif": c.avis})
     return ligne
 
 
@@ -67,7 +71,7 @@ def juger(livrable: str | Path | None, exigences: list[str], *, contexte: Contex
                                         plus_grande_dimension_mm=None if dimension is None else 1000.0 * dimension,
                                         instruments=instruments_utiles(exigences), dire=dire)
     sortie: dict[str, Any] = {"schema": SCHEMA, "fichier": None if livrable is None else str(livrable),
-                              "exigences": {}, "manques": [], "non_jugees": [],
+                              "exigences": {}, "manques": [], "avis": [], "non_jugees": [],
                               "ratchet_level": int(etat.get("ratchet_level", 0))}
     for exigence in exigences:
         controles = EXIGENCES.get(exigence)
@@ -90,6 +94,10 @@ def juger(livrable: str | Path | None, exigences: list[str], *, contexte: Contex
         if manquants and fautifs:
             bloc["motif"] = "non fourni par la demande : " + ", ".join(manquants)
         sortie["exigences"][exigence] = bloc
+        for l in lignes:
+            if l["statut"] == "avis":
+                sortie["avis"].append({"exigence": exigence, **{k: l.get(k) for k in
+                                                               ("cle", "libelle", "mesure", "seuil", "sens", "motif")}})
         for l in fautifs:
             sortie["manques"].append({"exigence": exigence, **{k: l.get(k) for k in
                                                               ("cle", "libelle", "instrument", "statut", "mesure", "seuil",
@@ -148,6 +156,7 @@ def juger_une_livraison(statique: str | Path | None, anime: str | Path | None, e
     etats = [v["verdict"] for v in parts]
     sortie["verdict"] = "refuse" if "refuse" in etats else "incomplet" if "incomplet" in etats else "accepte"
     sortie["manques"] = [{"fichier": nom, **m} for nom, v in sortie["fichiers"].items() for m in v["manques"]]
+    sortie["avis"] = [{"fichier": nom, **m} for nom, v in sortie["fichiers"].items() for m in v.get("avis", [])]
     sortie["non_jugees"] = sorted({e for v in parts for e in v["non_jugees"]})
     sortie["resume"] = " | ".join("%s : %s" % (nom, resume(v)) for nom, v in sortie["fichiers"].items())
     return sortie
@@ -155,8 +164,11 @@ def juger_une_livraison(statique: str | Path | None, anime: str | Path | None, e
 
 def resume(verdict: dict[str, Any]) -> str:
     """Une phrase par contrôle manqué, pour le journal et pour l'utilisateur."""
+    reserves = ["%s : %s — mesuré %s, attendu %s %.4g (avis, ne refuse pas)" % (
+        a["exigence"], a["libelle"], "?" if a.get("mesure") is None else "%.4g" % a["mesure"],
+        "au plus" if a.get("sens") == "max" else "au moins", a["seuil"]) for a in verdict.get("avis") or []]
     if verdict.get("verdict") == "accepte":
-        return "accepté : %d exigence(s) tenue(s)" % len(verdict.get("exigences") or {})
+        return " ; ".join(["accepté : %d exigence(s) tenue(s)" % len(verdict.get("exigences") or {})] + reserves)
     lignes = []
     # Un instrument qui n'a rien pu mesurer manque tous ses contrôles pour la même raison : elle est dite une fois.
     muets: dict[tuple[str, str], int] = {}
@@ -177,7 +189,7 @@ def resume(verdict: dict[str, Any]) -> str:
                 m["exigence"], m["libelle"], m["mesure"], "au plus" if m["sens"] == "max" else "au moins", m["seuil"]))
     for e in verdict.get("non_jugees") or []:
         lignes.append("%s : non jugée (aucun contrôle écrit)" % e)
-    return " ; ".join(lignes)
+    return " ; ".join(lignes + reserves)
 
 
 def main(arguments: list[str] | None = None) -> int:

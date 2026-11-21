@@ -8551,7 +8551,7 @@ def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, referen
     # Une exigence « non jugée » (instrument pas encore écrit) rend le verdict incomplet : il ne refuse pas.
     rapport["decide"] = mode == "decide" and not rapport.get("panne")
     audit.append({"stage": "juge_mesure", "ok": rapport["verdict"] != "refuse", **{
-        k: rapport.get(k) for k in ("verdict", "resume", "exigences", "etats", "reparations", "regenerable",
+        k: rapport.get(k) for k in ("verdict", "resume", "exigences", "etats", "avis", "reparations", "regenerable",
                                     "controles_manques", "mode", "journal")}})
     print("PROGRESS:juge:%s — %s" % (rapport["verdict"].upper(), str(rapport.get("resume"))[:300]), flush=True)
     return rapport

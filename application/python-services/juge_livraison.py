@@ -128,6 +128,8 @@ def juger_la_livraison(statique: str | Path | None, anime: str | Path | None, ex
                                           dire=dire)
     sortie: dict[str, Any] = {"schema": SCHEMA, "verdict": complet["verdict"], "resume": complet["resume"],
                               "exigences": exigences, "manques": complet["manques"],
+                              # contrôles qui informent sans refuser (instrument au biais connu)
+                              "avis": complet.get("avis", []),
                               "non_jugees": complet["non_jugees"], "reparations": reparations,
                               "etats": {nom: {e: b["statut"] for e, b in v["exigences"].items()}
                                         for nom, v in complet["fichiers"].items()}}

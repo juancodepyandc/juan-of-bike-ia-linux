@@ -248,3 +248,31 @@ def test_l_echelle_se_lit_sur_l_axe_de_la_cote_ou_dans_une_plage_plausible():
     assert etat == "refuse" and mesure == pytest.approx(1.0)                # deux fois trop petit
     etat, mesure = ecart({"taille_plausible_m": [0.1, 0.5]})
     assert etat == "refuse" and mesure == pytest.approx(1.0)                # deux fois trop grand
+
+
+def _fidelite(recouvrement=0.95, non_couverte=0.02, hors=0.02, couleur=5.0, structure=0.5):
+    return {"mesurable": True,
+            "silhouette": {"recouvrement": recouvrement, "part_reference_non_couverte": non_couverte,
+                           "part_modele_hors_reference": hors},
+            "couleur": {"grossiere_apres_correction": {"mediane": couleur}},
+            "structure": {"correlation_gradients": structure}}
+
+
+def test_un_controle_dont_l_instrument_a_un_biais_connu_informe_sans_refuser():
+    ctx = {"reference": "ref.png"}
+    v = verdict.juger(None, ["fidelite_reference"], contexte=ctx, etat_seuils=VIDE,
+                      rapports=_rapports(fidelite=_fidelite(recouvrement=0.81, hors=0.11)))
+    assert v["verdict"] == "accepte" and v["manques"] == []
+    assert {a["cle"] for a in v["avis"]} == {"fidelite.recouvrement", "fidelite.modele_hors_reference"}
+    assert all("perspective" in a["motif"] for a in v["avis"])
+    statuts = {c["cle"]: c["statut"] for c in v["exigences"]["fidelite_reference"]["controles"]}
+    assert statuts["fidelite.recouvrement"] == "avis" and statuts["fidelite.couleur"] == "tenu"
+    assert "ne refuse pas" in verdict.resume(v) and "0.81" in verdict.resume(v)
+    # une mesure donnée pour avis ne nourrit pas le cliquet, et son seuil ne bouge pas
+    assert "fidelite.recouvrement" not in v["mesures_retenues"]
+    assert "fidelite.recouvrement" in seuils.FIXES and seuils.valeur("fidelite.recouvrement", VIDE) == 0.90
+    # la couleur et les contours internes, eux, décident toujours
+    v = verdict.juger(None, ["fidelite_reference"], contexte=ctx, etat_seuils=VIDE,
+                      rapports=_rapports(fidelite=_fidelite(recouvrement=0.81, couleur=24.8, structure=0.04)))
+    assert v["verdict"] == "refuse" and {m["cle"] for m in v["manques"]} == {"fidelite.couleur", "fidelite.structure"}
+    assert {a["cle"] for a in v["avis"]} == {"fidelite.recouvrement"}
