@@ -17,6 +17,7 @@ from juge_3d import seuils  # noqa: E402
 def registre(monkeypatch, tmp_path):
     """Un registre propre au test : deux seuils, un plafond et un plancher."""
     monkeypatch.setattr(seuils, "BASE", {})
+    monkeypatch.setattr(seuils, "FIXES", set())
     seuils.declarer("defaut_max", "max", 0.10, "plafond d'essai")
     seuils.declarer("qualite_min", "min", 0.50, "plancher d'essai")
     return tmp_path / "cliquet.json"
@@ -95,3 +96,16 @@ def test_declarer_deux_fois_un_seuil_avec_une_autre_valeur_est_refuse(registre):
         seuils.declarer("defaut_max", "max", 0.20, "tentative d'assouplissement")
     with pytest.raises(ValueError):
         seuils.declarer("autre", "plus_ou_moins", 1.0, "sens inconnu")
+
+
+def test_un_seuil_de_definition_ne_bouge_jamais(registre):
+    seuils.declarer("fragments_max", "max", 0.0, "définition : aucun fragment", resserrable=False)
+    seuils.declarer("contenu_min", "min", 0.33, "dépend du contenu du sujet", resserrable=False)
+    for _ in range(30):
+        seuils.consigner({"fragments_max": 0.0, "contenu_min": 0.95, "defaut_max": 0.01}, registre)
+    mouvements = seuils.resserrer(registre)
+    assert [m["cle"] for m in mouvements] == ["defaut_max"]
+    etat = seuils.lire(registre)
+    assert seuils.valeur("contenu_min", etat) == 0.33 and seuils.valeur("fragments_max", etat) == 0.0
+    assert seuils.tableau(etat)["seuils"]["contenu_min"]["resserrable"] is False
+    assert seuils.tableau(etat)["seuils"]["defaut_max"]["resserrable"] is True

@@ -640,6 +640,13 @@ def _materiaux(gltf: dict, images: _Images, scene: _Scene) -> dict[str, Any]:
                                "type": gltf["images"][src].get("mimeType")})
         textures.append(entree)
     utilises = sorted(int(m) for m in np.unique(scene.materiau) if m >= 0) if len(scene.materiau) else []
+    # Part de la surface portée par chaque matériau : une propriété de matière (transmission, métal) n'existe
+    # sur l'objet qu'à hauteur de l'aire qui la porte.
+    tri = scene.sommets[scene.faces] if len(scene.faces) else np.zeros((0, 3, 3))
+    aire_faces = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    aire_totale = float(aire_faces.sum())
+    part = {m: (float(aire_faces[scene.materiau == m].sum()) / aire_totale if aire_totale > 0 else 0.0)
+            for m in utilises}
     detail = []
     for m in utilises:
         mat = gltf["materials"][m]
@@ -650,7 +657,7 @@ def _materiaux(gltf: dict, images: _Images, scene: _Scene) -> dict[str, Any]:
             cartes[carte] = None if not info else {"texture": int(info["index"]),
                                                    "jeu_uv": int(info.get("texCoord", 0))}
         exts = sorted(mat.get("extensions", {}))
-        detail.append({"materiau": m, "cartes": cartes,
+        detail.append({"materiau": m, "part_aire": round(part[m], 6), "cartes": cartes,
                        "extensions": exts,
                        **{nom: cle in exts for nom, cle in EXTENSIONS_SUIVIES.items()},
                        "facteur_couleur": [round(float(v), 4) for v in pbr.get("baseColorFactor", [1, 1, 1, 1])],
@@ -658,8 +665,14 @@ def _materiaux(gltf: dict, images: _Images, scene: _Scene) -> dict[str, Any]:
                        "facteur_metal": float(pbr.get("metallicFactor", 1.0)),
                        "facteur_emission": [float(v) for v in mat.get("emissiveFactor", [0, 0, 0])],
                        "alpha": mat.get("alphaMode", "OPAQUE"), "double_face": bool(mat.get("doubleSided", False))})
+    transmissive = sum(d["part_aire"] for d in detail if d["transmission"])
     return {"primitives": int(scene.primitives), "materiaux_declares": len(gltf.get("materials", [])),
             "materiaux_utilises": len(utilises),
+            "part_aire_transmissive": round(transmissive, 6),
+            "part_aire_transmissive_avec_volume": round(sum(d["part_aire"] for d in detail
+                                                            if d["transmission"] and d["volume"]), 6),
+            "part_aire_opaque": round(sum(d["part_aire"] for d in detail
+                                          if not d["transmission"] and d["alpha"] != "BLEND"), 6),
             "faces_sans_materiau": int((scene.materiau < 0).sum()),
             "extensions_du_fichier": sorted(gltf.get("extensionsUsed", [])),
             "textures": textures, "detail": detail}

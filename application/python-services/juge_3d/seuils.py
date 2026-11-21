@@ -33,15 +33,23 @@ ECHANTILLONS_GARDES = 200     # mémoire glissante par seuil
 
 # cle -> (sens, valeur de base, origine). « max » : la mesure doit rester sous le seuil ; « min » : au-dessus.
 BASE: dict[str, tuple[str, float, str]] = {}
+# Seuils posés par une DÉFINITION (« aucun fragment », « tous les sommets pondérés ») ou qui dépendent du contenu
+# du sujet (un dos uni est légitimement moins détaillé qu'une face ouvragée) : les livraisons passées ne
+# prouvent rien sur la suivante, le cliquet ne les touche pas.
+FIXES: set[str] = set()
 
 
-def declarer(cle: str, sens: str, valeur: float, origine: str) -> None:
+def declarer(cle: str, sens: str, valeur: float, origine: str, resserrable: bool = True) -> None:
     """Inscrit un seuil de base. Chaque instrument déclare les siens à côté des contrôles qui les emploient."""
     if sens not in ("max", "min"):
         raise ValueError("sens inconnu pour %s : %s" % (cle, sens))
     if cle in BASE and BASE[cle][:2] != (sens, float(valeur)):
         raise ValueError("le seuil %s est déjà déclaré avec une autre valeur" % cle)
     BASE[cle] = (sens, float(valeur), origine)
+    if resserrable:
+        FIXES.discard(cle)
+    else:
+        FIXES.add(cle)
 
 
 def _plus_strict(sens: str, a: float, b: float) -> float:
@@ -120,7 +128,7 @@ def resserrer(chemin: Path | None = None, maintenant: float | None = None) -> li
     mouvements = []
     for cle, (sens, _, _) in BASE.items():
         serie = etat["echantillons"].get(cle) or []
-        if len(serie) < LIVRAISONS_MINIMALES:
+        if cle in FIXES or len(serie) < LIVRAISONS_MINIMALES:
             continue
         actuel = valeur(cle, etat)
         # Niveau tenu par neuf livraisons sur dix : le 90e centile pour un plafond, le 10e pour un plancher.
@@ -145,5 +153,6 @@ def tableau(etat: dict[str, Any] | None = None) -> dict[str, Any]:
     etat = etat if etat is not None else lire()
     return {"ratchet_level": int(etat.get("ratchet_level", 0)),
             "seuils": {cle: {"sens": sens, "base": base, "valeur": valeur(cle, etat), "origine": origine,
+                             "resserrable": cle not in FIXES,
                              "livraisons": len(etat["echantillons"].get(cle) or [])}
                        for cle, (sens, base, origine) in sorted(BASE.items())}}

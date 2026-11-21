@@ -1,0 +1,260 @@
+"""Les contrôles du juge général : ce que chaque exigence fait vérifier, et d'où vient chaque seuil.
+
+Chaque seuil a une ORIGINE écrite ici, de deux sortes seulement :
+
+- une **définition** : la grandeur a une valeur exacte quand il n'y a pas de défaut (aucun fragment, tous les
+  sommets pondérés, aucune fissure). Ces seuils sont hors du cliquet : il n'y a rien à resserrer ;
+- un **étalonnage** : la grandeur a été mesurée sur des fichiers dont on connaît la qualité, et le seuil est
+  posé entre les bons et les défectueux. L'étalonnage du 21/11/2026 (`audit/3d_2026-11-21/
+  I_etalonnage_instruments.json`, rejouable par `python -m juge_3d.etalonnage`) porte sur 27 fichiers : douze
+  références professionnelles ouvertes (Khronos glTF Sample Assets), les livraisons du banc du 21/11/2026 et
+  les coques à défaut connu. Ces seuils de départ sont volontairement posés au niveau du PIRE fichier
+  professionnel mesuré : le cliquet les resserre ensuite sur les livraisons acceptées, jamais l'inverse.
+
+Un rapport de contenu (netteté du dos rapportée à la face, diversité des matières) dépend du sujet : un dos uni
+est légitimement moins détaillé qu'une face ouvragée. Ces seuils-là sont des garde-fous fixes, hors du cliquet.
+
+Aucun contrôle ne lit autre chose qu'une mesure et, pour quelques-uns, une attente portée par le contexte de la
+demande (squelette humanoïde attendu, cote réelle demandée).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from juge_3d import mesures
+from juge_3d.exigences import Contexte, Controle, Rapports, exiger
+
+ETALON = "étalonnage du 21/11/2026"
+
+
+def _attend(cle: str, valeur: Any = True):
+    """Le contrôle ne s'applique que si le contexte de la demande porte cette attente."""
+    return lambda rapports, contexte: contexte.get(cle) == valeur
+
+
+# ------------------------------------------------------------------------------------------------ fichier
+
+exiger(
+    "fichier_valide",
+    Controle("fichier.lisible", "le fichier se lit et contient des triangles", "solidite.mesurable", "min", 1.0,
+             "définition : un fichier illisible ou vide n'est pas un livrable", "solidite", resserrable=False),
+)
+
+# ------------------------------------------------------------------------------------------------ solidité
+
+
+def _est_un_volume(rapports: Rapports, contexte: Contexte) -> float | None:
+    forme = mesures.lire(rapports, "solidite.forme")
+    return None if forme is None else (1.0 if forme == "volume" else 0.0)
+
+
+exiger(
+    "volume_ferme",
+    Controle("solidite.est_un_volume", "la forme mesurée est un volume (ni plaque ni coque emboutie)", _est_un_volume,
+             "min", 1.0, "définition géométrique de `solidite` : épaisseur traversante d'un volume, relief du dos "
+             "qui ne recopie pas celui de la face", "solidite", resserrable=False),
+    Controle("solidite.interieur_visible", "part des rayons qui voient l'intérieur d'une paroi",
+             "solidite.interieur_visible.part", "max", 0.01,
+             ETALON + " : 0 à 0,003 sur les volumes professionnels, jusqu'à 0,009 sur les livraisons saines, "
+             "0,036 à 0,52 sur les surfaces ouvertes", "solidite"),
+)
+
+exiger(
+    "sans_fragment",
+    Controle("solidite.fragments_flottants", "nombre de fragments séparés du sujet par du vide",
+             "solidite.morceaux.flottants", "max", 0.0,
+             "définition : un sujet d'un seul tenant n'a aucune pièce flottante (les inclusions enfermées dans "
+             "le corps sont comptées à part)", "solidite", resserrable=False),
+)
+
+
+def _ecart_d_echelle(rapports: Rapports, contexte: Contexte) -> float | None:
+    attendue = contexte.get("plus_grande_dimension_m")
+    etendue = mesures.lire(rapports, "solidite.etendue")
+    if not isinstance(attendue, (int, float)) or attendue <= 0 or not etendue:
+        return None
+    return abs(max(float(v) for v in etendue) / float(attendue) - 1.0)
+
+
+exiger(
+    "echelle_reelle",
+    Controle("echelle.ecart_relatif", "écart entre la plus grande dimension du fichier (en mètres) et la cote attendue",
+             _ecart_d_echelle, "max", 0.02,
+             "définition : tolérance générale d'une cote non tolérancée, classe grossière (ISO 2768-c, de l'ordre "
+             "de 2 % entre 30 et 120 mm)", "solidite", resserrable=False),
+    besoins=("plus_grande_dimension_m",),
+)
+
+# ------------------------------------------------------------------------------------------------ texture
+
+exiger(
+    "texture_360",
+    Controle("texture.etirement_p95", "étirement de la texture (rapport des deux échelles du dépliage), 95e centile",
+             "texture.etirement.anisotropie_p95", "max", 4.0,
+             "définition : au-delà de 4, un texel couvre quatre fois plus de surface dans un sens que dans "
+             "l'autre ; " + ETALON + " : 1,2 à 2,5 sur les fichiers professionnels, 1,1 à 2,7 sur les livraisons",
+             "texture"),
+    Controle("texture.uv_degenerees", "part de la surface dont le dépliage est écrasé (aire nulle dans la texture)",
+             "texture.etirement.part_aire_uv_degenerees", "max", 0.001,
+             ETALON + " : au plus 0,00006 sur les objets professionnels et 0,0004 sur les modèles statiques "
+             "livrés ; 0,0016 à 0,016 sur les fichiers animés abîmés par le rig", "texture"),
+    Controle("texture.nettete_dos_sur_face", "netteté de la texture du dos rapportée à celle de la face",
+             "texture.nettete.rapport_dos_sur_face", "min", 0.33,
+             ETALON + " : 0,39 au plus bas sur un objet professionnel réel (face ouvragée, dos uni) ; dépend du "
+             "contenu du sujet", "texture", resserrable=False),
+    Controle("texture.nettete_cotes_sur_face", "netteté de la texture des côtés rapportée à celle de la face",
+             "texture.nettete.rapport_cotes_sur_face", "min", 0.33,
+             ETALON + " : 0,42 au plus bas sur les fichiers professionnels ; dépend du contenu du sujet",
+             "texture", resserrable=False),
+    Controle("texture.densite_dos_sur_face", "densité de texels du dos rapportée à celle de la face",
+             "texture.densite_texels.rapport_dos_sur_face", "min", 0.7,
+             ETALON + " : 0,76 au plus bas sur les fichiers professionnels, 0,99 à 1,0 sur les livraisons",
+             "texture", resserrable=False),
+)
+
+
+def _diversite_de_matiere(rapports: Rapports, contexte: Contexte) -> float | None:
+    rugosite = mesures.lire(rapports, "texture.variation_matiere.rugosite_ecart_type")
+    metal = mesures.lire(rapports, "texture.variation_matiere.metal_ecart_type")
+    valeurs = [float(v) for v in (rugosite, metal) if isinstance(v, (int, float))]
+    return max(valeurs) if valeurs else None
+
+
+exiger(
+    "matieres_par_zone",
+    Controle("matiere.diversite", "écart-type de la rugosité ou de la métallicité sur la surface", _diversite_de_matiere,
+             "min", 0.05,
+             "définition : deux zones d'aires égales dont la rugosité ou la métallicité diffère de 0,1 donnent "
+             "0,05 ; " + ETALON + " : 0,002 à 0,003 sur les livraisons à réglage unique, 0,18 à 0,46 sur les objets "
+             "professionnels à plusieurs matières", "texture", resserrable=False),
+)
+
+exiger(
+    "transparence_reelle",
+    Controle("transparence.part_transmissive", "part de la surface portée par une matière qui transmet la lumière",
+             "texture.materiaux.part_aire_transmissive", "min", 0.01,
+             "définition : une zone transparente existe (transmission glTF, pas un simple mélange alpha)",
+             "texture", resserrable=False),
+    Controle("transparence.part_opaque", "part de la surface restée opaque (ce qu'on voit à travers)",
+             "texture.materiaux.part_aire_opaque", "min", 0.01,
+             "définition : la transmission ne se masque pas par zone dans un matériau glTF ; un contenu visible à "
+             "travers une paroi transparente est une matière opaque distincte", "texture", resserrable=False,
+             applicable=lambda rapports, contexte: not contexte.get("tout_transparent")),
+)
+
+# ------------------------------------------------------------------------------------------------ fidélité
+
+exiger(
+    "fidelite_reference",
+    Controle("fidelite.recouvrement", "recouvrement des silhouettes du modèle et de la référence",
+             "fidelite.silhouette.recouvrement", "min", 0.90,
+             ETALON + " : 0,91 à 0,96 sur les quatre livraisons mesurées contre leur référence", "fidelite"),
+    Controle("fidelite.reference_non_couverte", "part de la silhouette de référence que le modèle ne couvre pas",
+             "fidelite.silhouette.part_reference_non_couverte", "max", 0.10,
+             ETALON + " : 0,015 à 0,081", "fidelite"),
+    Controle("fidelite.modele_hors_reference", "part du modèle qui dépasse de la silhouette de référence",
+             "fidelite.silhouette.part_modele_hors_reference", "max", 0.05,
+             ETALON + " : 0,007 à 0,025", "fidelite"),
+    Controle("fidelite.couleur", "écart de couleur ΔE2000 médian à l'échelle des aplats, exposition corrigée",
+             "fidelite.couleur.grossiere_apres_correction.mediane", "max", 12.0,
+             "échelle perceptive : au-delà d'environ 11, deux couleurs ne sont plus de la même famille ; " + ETALON
+             + " : 1,1 à 9,3 sur les livraisons fidèles, 24,8 sur un portrait refusé", "fidelite"),
+    Controle("fidelite.structure", "accord des contours internes du modèle et de la référence",
+             "fidelite.structure.correlation_gradients", "min", 0.10,
+             ETALON + " : 0,23 à 0,48 sur les livraisons fidèles (0,23 pour un objet uni), 0,04 sur un portrait "
+             "refusé, moins de 0,05 pour une référence sans rapport", "fidelite"),
+    besoins=("reference",),
+)
+
+# ------------------------------------------------------------------------------------------------ rig
+
+_A = "rig.epreuve_de_pose.agregat."
+_PRO = ETALON + ", quatre rigs professionnels (Fox, CesiumMan, RiggedFigure, RiggedSimple) : "
+
+
+def _groupe(nom: str):
+    return lambda rapports, contexte: mesures.lire(rapports, "rig.squelette.humanoide.groupes.%s.couverture" % nom)
+
+
+def _corps_humanoide(rapports: Rapports, contexte: Contexte) -> float | None:
+    """Plus faible couverture parmi les groupes d'os du corps d'un squelette humanoïde standard."""
+    groupes = ("hanches", "colonne", "cou", "tete", "clavicules", "bras", "avant_bras", "mains", "cuisses", "tibias",
+               "pieds")
+    valeurs = [_groupe(g)(rapports, contexte) for g in groupes]
+    return None if any(v is None for v in valeurs) else float(min(valeurs))
+
+
+def _doigts_par_main(rapports: Rapports, contexte: Contexte) -> float | None:
+    doigts = mesures.lire(rapports, "rig.squelette.humanoide.doigts_par_main")
+    if not isinstance(doigts, dict):
+        return None
+    return float(min(doigts.get("gauche", 0), doigts.get("droite", 0)))
+
+
+def _visage_articule(rapports: Rapports, contexte: Contexte) -> float | None:
+    """Mâchoire et yeux par des os, ou des cibles de morphing d'expression : 1 si le visage peut bouger."""
+    machoire, yeux = _groupe("machoire")(rapports, contexte), _groupe("yeux")(rapports, contexte)
+    cibles = mesures.lire(rapports, "rig.squelette.cibles_de_morphing.nombre")
+    if machoire is None or yeux is None or cibles is None:
+        return None
+    return 1.0 if (machoire >= 1.0 and yeux >= 1.0) or cibles > 0 else 0.0
+
+
+exiger(
+    "rig_complet",
+    Controle("rig.sommets_ponderes", "part des sommets qui portent un poids", "rig.structure.part_sommets_ponderes",
+             "min", 1.0, "définition : un sommet sans poids reste à l'origine quand le squelette bouge", "rig",
+             resserrable=False),
+    Controle("rig.somme_des_poids", "écart maximal de la somme des poids d'un sommet à 1",
+             "rig.structure.ecart_somme_poids_max", "max", 1e-3,
+             "définition glTF 2.0 : les poids d'un sommet somment à 1 ; un millième est sous le pas d'un poids "
+             "codé sur 8 bits", "rig", resserrable=False),
+    Controle("rig.fissure_au_repos", "écartement, au repos, de sommets confondus (rapporté à la taille)",
+             "rig.structure.liaison.fissure_au_repos_relative", "max", 1e-5,
+             "définition : des sommets confondus restent confondus ; " + _PRO + "0", "rig", resserrable=False),
+    Controle("rig.saut_aux_coutures", "différence de poids entre sommets confondus",
+             "rig.continuite.saut_entre_sommets_confondus_max", "max", 1e-6,
+             "définition : deux sommets au même endroit suivent les mêmes os, sinon la surface se déchire à la "
+             "première pose ; " + _PRO + "0", "rig", resserrable=False),
+    Controle("rig.pose_livree_etirement", "étirement des arêtes dans la pose livrée, 99e centile",
+             "rig.pose_des_noeuds.etirement_des_aretes.p99", "max", 5.0,
+             _PRO + "0 au repos et au plus 4,7 sous une pose d'épreuve de 60° ; 12 à 420 sur les livraisons animées "
+             "du banc", "rig"),
+    Controle("rig.pose_livree_retournes", "part de triangles retournés dans la pose livrée",
+             "rig.pose_des_noeuds.part_triangles_retournes", "max", 0.10,
+             _PRO + "0 au repos et au plus 0,095 sous une pose d'épreuve ; 0,05 à 0,25 sur les livraisons animées",
+             "rig"),
+    Controle("rig.epreuve_etirement", "étirement des arêtes sous poses d'épreuve, pire articulation, 99e centile",
+             _A + "etirement_p99.valeur", "max", 5.0, _PRO + "0,10 à 4,7 ; 83 à 169 sur les livraisons animées", "rig"),
+    Controle("rig.epreuve_etirement_median", "étirement sous poses d'épreuve, articulation médiane",
+             _A + "etirement_p99_median", "max", 0.75, _PRO + "0,05 à 0,68 ; 1,7 à 45 sur les livraisons animées", "rig"),
+    Controle("rig.epreuve_retournes", "part de triangles retournés sous poses d'épreuve, pire articulation",
+             _A + "part_triangles_retournes.valeur", "max", 0.10,
+             _PRO + "0 à 0,095 ; 0,07 à 0,55 sur les livraisons animées", "rig"),
+    Controle("rig.epreuve_effondres", "part de triangles effondrés sous poses d'épreuve, pire articulation",
+             _A + "part_triangles_effondres.valeur", "max", 0.02, _PRO + "0 à 0,015", "rig"),
+    Controle("rig.epreuve_fissure", "fissure aux coutures sous poses d'épreuve (rapportée à la taille)",
+             _A + "fissure_relative.valeur", "max", 1e-5,
+             "définition : aucune fissure ; " + _PRO + "0 ; jusqu'à 0,0005 sur les livraisons animées", "rig",
+             resserrable=False),
+    Controle("rig.epreuve_parasite", "part de la surface qui bouge loin de l'articulation éprouvée",
+             _A + "part_aire_parasite.valeur", "max", 0.03, _PRO + "0 à 0,024 ; 0,02 à 0,22 sur les livraisons animées",
+             "rig"),
+    Controle("rig.epreuve_deplacement_parasite", "plus grand déplacement d'une surface loin de l'articulation éprouvée",
+             _A + "deplacement_parasite_max.valeur", "max", 0.03,
+             _PRO + "0 à 0,021 ; 0,36 à 0,54 sur les livraisons animées", "rig"),
+    Controle("rig.captation", "part de la surface dominée par un os qui n'est pas contigu au plus proche",
+             "rig.captation_au_repos.geodesique.part_aire_dominee_par_un_os_non_contigu_au_plus_proche", "max", 0.02,
+             _PRO + "0 à 0,011 ; 0,024 à 0,64 sur les livraisons animées", "rig"),
+    Controle("rig.squelette_humanoide", "couverture des groupes d'os du corps d'un squelette humanoïde standard",
+             _corps_humanoide, "min", 1.0,
+             "définition : un squelette réutilisable dans un moteur porte tous les os du corps du standard "
+             "humanoïde (hanches, colonne, cou, tête, clavicules, bras, avant-bras, mains, cuisses, tibias, pieds)",
+             "rig", applicable=_attend("squelette_attendu", "humanoide"), resserrable=False),
+    Controle("rig.doigts", "os de doigts par main", _doigts_par_main, "min", 15.0,
+             "définition : cinq doigts de trois phalanges par main", "rig", applicable=_attend("doigts_attendus"),
+             resserrable=False),
+    Controle("rig.visage", "visage articulé : mâchoire et yeux, ou cibles de morphing d'expression", _visage_articule,
+             "min", 1.0, "définition : un visage qui ne peut ni ouvrir la bouche ni bouger les yeux n'est pas articulé",
+             "rig", applicable=_attend("visage_attendu"), resserrable=False),
+)
