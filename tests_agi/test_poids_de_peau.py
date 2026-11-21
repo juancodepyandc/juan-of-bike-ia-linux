@@ -293,6 +293,136 @@ def test_seuls_joints_0_et_weights_0_changent(tmp_path):
     assert rapport["calcul"]["primitives"][0] == {"noeud": 1, "JOINTS_0": "sur place", "WEIGHTS_0": "sur place"}
 
 
+# --------------------------------------------------------------------------- loi conforme et localisation
+
+# Bras du test : tube de rayon 0,2 le long de x, épaule en 0, coude en 1, os du coude terminal prolongé jusqu'au
+# bouchon en x = 2. Anneaux tous les 0,05.
+RAYON = 0.2
+
+
+def _parts_du_coude(chemin):
+    """Poids du coude en fonction de x, lus sur les sommets des anneaux (bouchons exclus)."""
+    gltf, binaire = glb_lecture.lire(chemin)
+    attributs = gltf["meshes"][0]["primitives"][0]["attributes"]
+    s = glb_lecture.accesseur(gltf, binaire, attributs["POSITION"])
+    j, w = _poids_lus(chemin)
+    coude = (w * (j == 1)).sum(axis=1)
+    anneau = np.abs(np.linalg.norm(s[:, 1:], axis=1) - RAYON) < 1e-6
+    return s[anneau, 0], coude[anneau]
+
+
+def test_la_loi_conforme_suit_l_angle_vu_depuis_le_centre(tmp_path):
+    """Réponse connue : sur le tube, la surface laissée libre autour du coude est la cellule du centre du coude
+    (x entre 0,5 et 1,5) à moins de deux épaisseurs (2 × 0,2) de lui : |x − 1| ≤ 0,346 ; les anneaux contraints les
+    plus proches sont en x = 0,65 (épaule, poids 0) et x = 1,35 (coude, poids 1). Le long d'une génératrice, la
+    distance conforme ds/r, r = √((x − 1)² + 0,2²), vaut asinh((x − 1)/0,2) à une constante près : le poids du coude
+    est donc σ(x) = (asinh((x − 1)/0,2) + asinh(1,75)) / (2 asinh(1,75)), et la pente |dσ/dx|·r est constante,
+    égale à 1/(2 asinh(1,75)) = 0,377, la plus faible que ce chemin permette."""
+    s, f = _bras()
+    j, w = _deux_os(s, lambda x: np.floor(np.clip((x - 0.7) / 0.6, 0, 0.999) * 4) / 3)
+    source = _ecrire_glb(tmp_path / "escalier.glb", s, f, j, w, BRAS)
+    rapport = poids_de_peau.recalculer(source, tmp_path / "conforme.glb", candidats=(("conforme", None),))
+    assert rapport["modifie"] is True, rapport.get("motif")
+    x, coude = _parts_du_coude(tmp_path / "conforme.glb")
+    attendu = np.clip((np.arcsinh((x - 1.0) / RAYON) + np.arcsinh(1.75)) / (2 * np.arcsinh(1.75)), 0.0, 1.0)
+    assert np.abs(coude - attendu).max() < 0.02
+    assert (coude[x <= 0.65 + 1e-9] == 0.0).all() and (coude[x >= 1.35 - 1e-9] == 1.0).all()
+    # Pente minimale atteinte : au plus quelques pour cent au-dessus de 1/Φ (discrétisation des anneaux).
+    ordre = np.argsort(x, kind="stable")
+    xs, cs = x[ordre], coude[ordre]
+    milieux = 0.5 * (xs[1:] + xs[:-1])
+    pente = np.abs(np.diff(cs)) / np.maximum(np.diff(xs), 1e-12) * np.sqrt((milieux - 1.0) ** 2 + RAYON ** 2)
+    assert pente[np.diff(xs) > 1e-9].max() < 1.05 / (2 * np.arcsinh(1.75))
+
+
+def test_la_loi_conforme_etire_moins_que_la_largeur_relative(tmp_path):
+    """Même escalier, deux lois : la transition angulaire étire moins le coude, sous les mêmes épreuves du juge,
+    que la transition de largeur κ·d (κ = 1), dont la pente au centre vaut 1,5·r/d ≈ 1,5."""
+    s, f = _bras()
+    j, w = _deux_os(s, lambda x: np.floor(np.clip((x - 0.7) / 0.6, 0, 0.999) * 4) / 3)
+    source = _ecrire_glb(tmp_path / "escalier.glb", s, f, j, w, BRAS)
+    for loi in ("relative", "conforme"):
+        r = poids_de_peau.recalculer(source, tmp_path / ("%s.glb" % loi), candidats=((loi, None),))
+        assert r["modifie"] is True, r.get("motif")
+    p_rel = _coude(rig.mesurer(tmp_path / "relative.glb"))["etirement"]["p99"]
+    p_conf = _coude(rig.mesurer(tmp_path / "conforme.glb"))["etirement"]["p99"]
+    assert p_conf < 0.75 * p_rel, (p_conf, p_rel)
+
+
+def test_les_lois_candidates_sont_departagees_par_la_mesure(tmp_path):
+    s, f = _bras()
+    j, w = _deux_os(s, lambda x: np.floor(np.clip((x - 0.7) / 0.6, 0, 0.999) * 4) / 3)
+    source = _ecrire_glb(tmp_path / "escalier.glb", s, f, j, w, BRAS)
+    rapport = poids_de_peau.recalculer(source, tmp_path / "sortie.glb", dossier_candidats=tmp_path / "candidats")
+    candidats = rapport["candidats"]
+    assert [c["loi"] for c in candidats] == [loi for loi, _ in poids_de_peau.CANDIDATS]
+    assert all(c["echecs"] is not None for c in candidats)
+    # Le gagnant est le premier dans l'ordre (échecs, dépassement total, somme des rapports au seuil) parmi les
+    # candidats qui peuvent remplacer l'origine ; il ne la remplace que s'il le peut.
+    cle = lambda c: (c["echecs"], c["depassement_total"], c["somme_des_rapports"])
+    gagnant = next(c for c in candidats if c["loi"] == rapport["loi_retenue"]["loi"])
+    bilan = rapport["controles"]
+    assert rapport["modifie"] == poids_de_peau._meilleur(bilan["avant"], bilan["apres"])
+    if rapport["modifie"]:
+        assert cle(gagnant) == min(cle(c) for c in candidats if c["echecs"] <= gagnant["echecs"])
+    else:
+        assert cle(gagnant) == min(map(cle, candidats))
+    assert sorted(p.name for p in (tmp_path / "candidats").glob("*.glb")) == sorted(
+        "escalier.%s.glb" % loi for loi, _ in poids_de_peau.CANDIDATS)
+    assert not list(tmp_path.glob("*.provisoire.glb"))
+    r = poids_de_peau.recalculer(source, tmp_path / "x.glb", candidats=(("inconnue", None),))
+    assert r["modifie"] is False and "inconnue" in r["motif"]
+
+
+def test_la_localisation_dit_la_borne_et_la_cause(tmp_path):
+    """Réponse connue : les appuis de l'épaule et du coude sont les anneaux x = 0,75 et x = 1,25 ; la longueur
+    conforme du chemin qui les joint vaut Φ = 2 asinh(0,25/0,2) = 2,095, d'où une pente minimale 1/Φ = 0,477 que
+    nulle pondération ne peut abaisser. L'escalier, lui, est bien plus raide : la cause est dans les poids."""
+    s, f = _bras()
+    j, w = _deux_os(s, lambda x: (x >= 1.0).astype(float))
+    source = _ecrire_glb(tmp_path / "marche.glb", s, f, j, w, BRAS)
+    loc = poids_de_peau.localiser(source)
+    coude = next(l for l in loc["epreuve"] if l["articulation"] == "coude")
+    assert coude["borne"]["phi_min"] == pytest.approx(2 * np.arcsinh(0.25 / RAYON), rel=0.03)
+    assert coude["causes"]["poids"] > 0.9 and coude["causes"]["geometrie"] == 0.0
+    assert coude["p99"] == pytest.approx(_coude(rig.mesurer(source))["etirement"]["p99"], rel=1e-6)
+
+
+def test_la_localisation_lit_la_pose_livree(tmp_path):
+    """Un coude rangé tourné de 90° dans les nœuds : la pose livrée le dit (angle au parent), sans luxation."""
+    from monde import animation_gltf
+
+    s, f = _bras()
+    j, w = _deux_os(s, TRANSITION)
+    source = _ecrire_glb(tmp_path / "pose.glb", s, f, j, w, BRAS)
+    gltf, binaire = glb_lecture.lire(source)
+    gltf["nodes"][3]["rotation"] = [0.0, 0.0, float(np.sin(np.pi / 4)), float(np.cos(np.pi / 4))]
+    animation_gltf._ecrire(source, gltf, binaire)
+    loc = poids_de_peau.localiser(source)
+    coude = next(l for l in loc["pose_livree"]["luxations"] if l["articulation"] == "coude")
+    assert coude["angle_par_rapport_au_parent_deg"] == pytest.approx(90.0, abs=1e-3)
+    assert coude["luxation_relative"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_un_rig_qui_tient_ses_controles_n_est_remplace_que_si_aucun_ne_recule():
+    """Réponse connue, sur des bilans écrits à la main : la marge gagnée sur un contrôle ne paie pas celle perdue
+    sur un autre quand l'origine tient tout ; quand elle échoue, l'ordre lexicographique décide."""
+    def bilan(rapports):
+        lignes = [{"controle": c, "rapport_au_seuil": r, "respecte": r <= 1.0} for c, r in rapports.items()]
+        return {"echecs": sum(not l["respecte"] for l in lignes),
+                "depassement_total": sum(max(0.0, l["rapport_au_seuil"] - 1.0) for l in lignes),
+                "somme_des_rapports": sum(l["rapport_au_seuil"] for l in lignes), "controles": lignes}
+
+    bon = bilan({"a": 0.5, "b": 0.5})
+    assert not poids_de_peau._meilleur(bon, bilan({"a": 0.1, "b": 0.6}))       # somme plus basse, mais b recule
+    assert poids_de_peau._meilleur(bon, bilan({"a": 0.4, "b": 0.5}))           # rien ne recule, a progresse
+    assert not poids_de_peau._meilleur(bon, bilan({"a": 0.5, "b": 0.5}))       # égalité : on garde l'origine
+    mauvais = bilan({"a": 2.0, "b": 0.5})
+    assert poids_de_peau._meilleur(mauvais, bilan({"a": 0.9, "b": 0.95}))      # un échec de moins, b recule
+    # Entre candidats : celui qui peut remplacer l'origine passe devant un autre à la somme plus basse.
+    assert poids_de_peau._prefere(bon, bilan({"a": 0.1, "b": 0.6}), bilan({"a": 0.45, "b": 0.5}))
+
+
 # --------------------------------------------------------------------------- refus motivés
 
 def test_un_fichier_sans_peau_absent_ou_compresse_rend_un_motif(tmp_path):

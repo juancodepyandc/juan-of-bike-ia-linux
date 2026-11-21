@@ -28,6 +28,20 @@ La loi, sans aucune connaissance d'un sujet ni d'un nom d'os :
    qui borne |∇w|·r, l'étirement d'une arête sous la rotation d'un os dont elle est à la distance r). Poids brut
    φ(t) = (1 − t)²(1 + 2t) pour t = (d_os − d_min)/W < 1, nul au-delà : support compact, aucune queue de poids
    infimes qui emporterait au loin un sommet.
+4 bis. **Loi conforme (candidate).** La largeur κ·d_min rend la pente |∇ws|·r ≈ 1,5·r/d_min (ws : poids du
+   sous-arbre d'une articulation, r : distance à son centre) : c'est elle que mesure l'étirement sous une
+   rotation d'épreuve, et elle dépasse 2 là où r ≈ 2·d_min (localisé le 21/11/2026 sur le personnage animé du
+   banc et la machine de la chaîne : 100 % de la queue du 99e centile de chaque grande articulation, pente
+   médiane 2 à 3,4 contre une pente minimale 0,2 à 0,5 imposée par la géométrie). La loi conforme pose, pour
+   chaque articulation j, σ_j = D₀/(D₀+D₁), rapport des distances le long de la surface aux contraintes (ws = 0
+   / ws = 1) dans la métrique ds/r_j : la pente vaut 1/Φ (Φ, longueur conforme du chemin) tout le long de chaque
+   plus court chemin, la borne inférieure de toute pondération. Contraintes : les attaches visibles du sous-arbre
+   (1) et des autres os (0), levées dans la cellule de Voronoï du centre de j (parmi les centres du squelette
+   et les bouts des os terminaux) à moins de deux épaisseurs du membre, et à moins d'une épaisseur d'une
+   contrainte opposée (contact). Poids emboîtés ws_j = ws_parent·σ_j, w_b = ws_b − Σ ws_enfants. Variante
+   « conforme_territoires » : contraintes sur toute la surface atteinte (l'os le plus proche le long de la
+   surface), pour qu'un pan (mèche, cape) suive l'os qui le porte. Les lois candidates (`CANDIDATS`) sont
+   toutes écrites et mesurées par le juge ; la meilleure mesure l'emporte.
 5. **Quatre influences, sans marche.** Les quatre plus forts φ sont gardés, diminués du cinquième : un os qui
    passe du quatrième au cinquième rang y vaut zéro, la troncature ne crée aucun saut. Puis normalisation à 1.
    L'influence de chaque os est ensuite gardée d'un seul tenant avec la région qu'il domine : un îlot de poids
@@ -56,9 +70,14 @@ transition fixée par l'épaisseur de chaque articulation, ou proportionnelle à
 l'articulation, sur des sous-arbres emboîtés (étirement p99 de 12 à 28 : transitions raides au loin, ou poids
 étalés qui emportent des îlots) ; relais obligatoire par l'ancêtre commun entre deux os sans lien (cinq os
 presque à égalité, et la troncature à quatre se met à basculer : p99 de 137) ; lissage laplacien des poids
-(médiane inchangée, poids infimes étalés en déplacement parasite).
+(médiane inchangée, poids infimes étalés en déplacement parasite). Pour la loi conforme (21/11/2026, personnage
+animé du banc) : contraintes sur les cœurs des os (quart à trois quarts du segment) sans levée aux contacts
+(cœurs du bras et du flanc collés : marche, étirement p99 24) ; zone libre « dernier quart du parent » non bornée
+(la cape et les mèches proches de l'épaule passent au bras : captation 0,15 à 0,17) ; levée des contacts bornée
+par l'étendue de la transition (bras et cape soudés : marche, p99 54).
 
-    python poids_de_peau.py ENTREE.glb [--sortie SORTIE.glb] [--controle-complet]
+    python poids_de_peau.py ENTREE.glb [--sortie SORTIE.glb] [--candidats loi[:p],...] [--controle-complet]
+    python poids_de_peau.py ENTREE.glb --localiser      (où et pourquoi les contrôles du rig manquent)
 """
 from __future__ import annotations
 
@@ -76,6 +95,10 @@ import numpy as np
 SCHEMA = "aurora.poids-de-peau.v1"
 INFLUENCES = 4                    # un jeu JOINTS_0 / WEIGHTS_0 porte quatre influences
 LARGEUR_RELATIVE = 1.0            # κ : largeur d'une transition rapportée à la distance au squelette (définition)
+CANDIDATS = (("relative", LARGEUR_RELATIVE), ("conforme", None), ("conforme_territoires", None))  # lois
+                                  # essayées sur chaque fichier, départagées par la mesure du juge
+ETENDUE_DE_LA_TRANSITION = 2.0    # loi conforme : surface laissée libre autour d'une articulation, en épaisseurs du
+                                  # membre à son centre (définition : une épaisseur de part et d'autre de l'anneau)
 COMPRESSIONS = ("KHR_draco_mesh_compression", "EXT_meshopt_compression")
 TOLERANCE_COMPARAISON = 1e-9      # deux mesures plus proches que cela sont égales
 
@@ -291,9 +314,19 @@ def _ancetre_commun(os_: np.ndarray, parent: np.ndarray) -> int:
 
 # --------------------------------------------------------------------------- loi des poids
 
-def _poids_geodesiques(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarray, parent: np.ndarray,
-                       deformants: np.ndarray, rang: np.ndarray) -> dict[str, Any]:
-    """Poids de chaque sommet soudé : (nw, 4) os, (nw, 4) poids, et ce qui a été décidé."""
+def _profondeurs(parent: np.ndarray) -> np.ndarray:
+    profondeur = np.zeros(len(parent), dtype=np.int64)
+    for i in range(len(parent)):
+        a = i
+        while a >= 0:
+            profondeur[i] += 1
+            a = parent[a]
+    return profondeur
+
+
+def _preparer(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarray, parent: np.ndarray,
+              deformants: np.ndarray, rang: np.ndarray) -> dict[str, Any]:
+    """Étapes 1 à 3 : os déformants, segments, attaches visibles, cœurs, distance le long de la surface."""
     from juge_3d import rig
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components, dijkstra
@@ -311,12 +344,7 @@ def _poids_geodesiques(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarr
 
     # Os rangés par profondeur puis rang canonique : une égalité exacte va à l'os le moins profond, jamais au
     # numéro de nœud.
-    profondeur = np.zeros(nj, dtype=np.int64)
-    for i in range(nj):
-        a = i
-        while a >= 0:
-            profondeur[i] += 1
-            a = parent[a]
+    profondeur = _profondeurs(parent)
     os_ = np.array(sorted(np.flatnonzero(deformants), key=lambda b: (profondeur[b], rang[b])), dtype=np.int64)
     nb = len(os_)
     segments = _segments(centres, parent, deformants, sommets, faces)
@@ -335,16 +363,20 @@ def _poids_geodesiques(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarr
     arbre = cKDTree(sommets)
     attache_morceau = np.zeros(int(morceau.max()) + 1, dtype=bool)
     appuis_valides = np.zeros(nb, dtype=np.int64)
+    appuis: list[np.ndarray] = []
     for k, b in enumerate(os_):
         points = []
         for a, c in segments[int(b)]:
             n = int(np.clip(np.ceil(np.linalg.norm(c - a) / pas), 1, 256))
             points.append(a + ((np.arange(n) + 0.5) / n)[:, None] * (c - a))
         _, proches = arbre.query(np.concatenate(points))
-        bons = proches[etiquette[proches] == k]
+        bons = np.unique(proches[etiquette[proches] == k])
+        appuis.append(bons)
         appuis_valides[k] = len(bons)
         attache_morceau[morceau[bons]] = True
     graine = attache_morceau[morceau]
+
+    a_l_os = euclide[etiquette, np.arange(nw)].astype(np.float64)
 
     # 3. Distance le long de la surface depuis les attaches de chaque os (une source virtuelle par os, arêtes
     # virtuelles à sens unique : un chemin ne passe jamais d'un os à un autre par sa source).
@@ -354,32 +386,41 @@ def _poids_geodesiques(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarr
     colonnes = np.concatenate([aretes[:, 1], aretes[:, 0], cibles])
     valeurs = np.concatenate([np.maximum(longueur, plancher), np.maximum(longueur, plancher),
                               np.maximum(euclide[etiquette[graine], cibles].astype(np.float64), plancher)])
+    del euclide
     graphe = coo_matrix((valeurs, (lignes, colonnes)), shape=(nw + nb, nw + nb)).tocsr()
     avec_attache = np.flatnonzero(appuis_valides > 0)
     distance = np.full((nb, nw), np.inf, dtype=np.float32)
     if len(avec_attache):
         distance[avec_attache] = dijkstra(graphe, directed=True, indices=nw + avec_attache)[:, :nw]
     d_min = distance.min(axis=0)
-    atteint = np.isfinite(d_min)
+    # 3 bis. Territoire de chaque sommet : l'os le plus proche le long de la surface (d_os minimal). Et
+    # l'articulation la plus proche dans l'espace : les centres de toutes les articulations du squelette, et le
+    # bout de chaque os terminal (où son segment sort de la surface). La surface la plus proche du centre d'une
+    # articulation est celle où sa transition doit se faire : elle y est laissée libre.
+    territoire = np.where(np.isfinite(d_min), np.argmin(distance, axis=0), -1)
+    sites = [centres]
+    for b in os_:
+        if not any(np.linalg.norm(centres[i] - centres[b]) > 1e-9 * diag for i in np.flatnonzero(parent == b)):
+            sites.append(np.array([segments[int(b)][0][1]]))
+    articulation_proche = cKDTree(np.concatenate(sites)).query(sommets)[1]
+    articulation_proche = np.where(articulation_proche < nj, articulation_proche, -1)
+    return {"sommets": sommets, "faces": faces, "aretes": aretes, "longueur": longueur, "aire": aire, "pas": pas,
+            "diag": diag, "centres": centres, "parent": parent, "os": os_, "etiquette": etiquette,
+            "distance": distance, "d_min": d_min, "atteint": np.isfinite(d_min), "appuis_valides": appuis_valides,
+            "territoire": territoire, "graine": graine, "articulation_proche": articulation_proche, "a_l_os": a_l_os}
 
-    # 4. Transition de largeur κ·d_min : poids brut φ((d_os − d_min) / W), nul au-delà de W.
-    largeur = LARGEUR_RELATIVE * np.maximum(np.where(atteint, d_min, 0.0), pas)
-    with np.errstate(invalid="ignore"):
-        t = (distance - np.where(atteint, d_min, 0.0)[None, :]) / largeur[None, :]
-    del distance
-    t = np.where(np.isfinite(t), t, np.inf)
-    phi = np.ascontiguousarray(np.where(t < 1.0, (1.0 - np.minimum(t, 1.0)) ** 2 * (1.0 + 2.0 * np.minimum(t, 1.0)),
-                                        0.0).T)
-    del t
+
+def _quatre_influences(phi: np.ndarray, os_: np.ndarray, atteint: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Étape 5 : quatre plus forts poids bruts (nw, nb), diminués du cinquième ; normalisés à 1."""
+    nw, nb = phi.shape
     garder = min(INFLUENCES + 1, nb)
     rangs = np.argsort(-phi, axis=1, kind="stable")[:, :garder]
-    forts = np.take_along_axis(phi, rangs, axis=1)
-    del phi
+    forts = np.take_along_axis(phi, rangs, axis=1).astype(np.float64)
     if garder > INFLUENCES:
         poids = np.maximum(forts[:, :INFLUENCES] - forts[:, INFLUENCES:INFLUENCES + 1], 0.0)
         rangs = rangs[:, :INFLUENCES]
     else:
-        poids = forts
+        poids = forts.copy()
     somme = poids.sum(axis=1)
     egalite = atteint & (somme <= 0)          # cinq os ou plus à égalité exacte : parts égales entre les quatre
     poids[egalite] = (forts[egalite, :poids.shape[1]] > 0).astype(float)
@@ -390,7 +431,184 @@ def _poids_geodesiques(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarr
         manque = INFLUENCES - os_sommet.shape[1]
         os_sommet = np.concatenate([os_sommet, np.full((nw, manque), os_[0])], axis=1)
         poids = np.concatenate([poids, np.zeros((nw, manque))], axis=1)
-    os_sommet = np.where(poids > 0, os_sommet, os_sommet[:, :1])
+    return np.where(poids > 0, os_sommet, os_sommet[:, :1]), poids
+
+
+def _transition_relative(prep: dict[str, Any], largeur_relative: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Étape 4, loi « relative » : transition de largeur κ·d_min entre les os, poids φ((d_os − d_min) / W)."""
+    kappa = LARGEUR_RELATIVE if largeur_relative is None else float(largeur_relative)
+    distance, d_min, atteint = prep["distance"], prep["d_min"], prep["atteint"]
+    largeur = kappa * np.maximum(np.where(atteint, d_min, 0.0), prep["pas"])
+    with np.errstate(invalid="ignore"):
+        t = (distance - np.where(atteint, d_min, 0.0)[None, :]) / largeur[None, :]
+    t = np.where(np.isfinite(t), t, np.inf)
+    tm = np.minimum(t, 1.0)
+    phi = np.ascontiguousarray(np.where(t < 1.0, (1.0 - tm) ** 2 * (1.0 + 2.0 * tm), 0.0).T)
+    del t, tm
+    return _quatre_influences(phi, prep["os"], atteint)
+
+
+def _arbre_deformant(os_: np.ndarray, parent: np.ndarray) -> np.ndarray:
+    """Parent de chaque os déformant (rang dans `os_`) dans l'arbre induit : son plus proche ancêtre déformant."""
+    position = {int(b): k for k, b in enumerate(os_)}
+    pere = np.full(len(os_), -1, dtype=np.int64)
+    for k, b in enumerate(os_):
+        a = int(parent[b])
+        while a >= 0 and a not in position:
+            a = int(parent[a])
+        pere[k] = position.get(a, -1)
+    return pere
+
+
+def _parts_conformes(prep: dict[str, Any], contraintes: str = "attaches") -> tuple[np.ndarray, np.ndarray]:
+    """Part σ_j (nb, nw) de chaque os déformant dans le mouvement de son parent, et l'arbre déformant.
+
+    σ_j = D₀ / (D₀ + D₁) : D₁ (resp. D₀) est la distance le long de la surface à ce qui doit suivre j (resp. rester
+    avec le reste), dans la métrique conforme ds/r_j, r_j la distance au centre de j autour duquel j tourne ; un
+    chemin compté pour D₁ ne traverse aucune contrainte extérieure, et inversement. Pourquoi : sous une rotation
+    d'angle θ de j, une arête de longueur |e| à la distance r du centre s'étire d'environ |Δws|·r/|e| × 2 sin(θ/2)
+    (ws, poids du sous-arbre) ; le long d'un chemin d'une contrainte ws = 0 à une contrainte ws = 1, Σ|Δws| ≥ 1,
+    donc la plus forte pente |Δws|·r/|e| est au moins 1/Φ, Φ la longueur conforme du chemin. Le rapport des
+    distances conformes rend la pente égale à 1/Φ tout le long de chaque plus court chemin : la transition la
+    moins raide que la géométrie permet (la borne est atteinte en 1D). Sa largeur suit l'angle vu depuis le
+    centre, et non l'épaisseur du membre.
+
+    Contraintes, lues sur les territoires (étape 3 bis : l'os le plus proche le long de la surface depuis les
+    attaches visibles), jamais sur un nom : suivent j (ws = 1) les territoires des os de son sous-arbre ; restent
+    (ws = 0) les territoires des autres os ; est laissée libre la surface des territoires de j, de son parent et de
+    ses enfants dont l'articulation la plus proche dans l'espace est j (cellule de Voronoï de son centre parmi les
+    centres du squelette et les bouts des os terminaux) : c'est là que la transition se fait, aussi large que
+    l'espacement des articulations le permet. Là où une contrainte ws = 1 touche une contrainte ws = 0 loin de l'articulation
+    (un bras collé au flanc, une main contre la cuisse, des cheveux sur l'épaule), aucune pondération ne lisse
+    la marche : chaque contrainte y est levée sur une distance (le long de la surface) égale à la distance du
+    sommet à son os, l'épaisseur du membre, et la surface décide.
+    """
+    from juge_3d import rig
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    sommets, aretes, os_ = prep["sommets"], prep["aretes"], prep["os"]
+    nb, nw = len(os_), len(sommets)
+    parent = prep["parent"]
+    pere = _arbre_deformant(os_, parent)
+    dans_sous_arbre = np.zeros((nb, nb), dtype=bool)          # [k, i] : i dans le sous-arbre déformant de k
+    for i in range(nb):
+        a = i
+        while a >= 0:
+            dans_sous_arbre[a, i] = True
+            a = pere[a]
+    proche = prep["articulation_proche"]
+    if contraintes == "territoires":
+        atteint = prep["territoire"] >= 0
+        etiquette = np.maximum(prep["territoire"], 0)
+    else:
+        atteint = prep["graine"]
+        etiquette = prep["etiquette"]
+    plancher = 1e-12 * prep["diag"]
+    surface = rig._graphe_longueurs(nw, aretes, prep["longueur"], plancher)
+    lignes = np.concatenate([aretes[:, 0], aretes[:, 1]])
+    colonnes = np.concatenate([aretes[:, 1], aretes[:, 0]])
+    milieu = 0.5 * (sommets[aretes[:, 0]] + sommets[aretes[:, 1]])
+    racines = np.flatnonzero(pere < 0)
+    sigma = np.zeros((nb, nw), dtype=np.float32)
+    for k in range(nb):
+        if pere[k] < 0 and len(racines) == 1:
+            sigma[k] = 1.0
+            continue
+        b = int(os_[k])
+        voisins = np.zeros(nb, dtype=bool)
+        voisins[[k] + ([pere[k]] if pere[k] >= 0 else []) + list(np.flatnonzero(pere == k))] = True
+        # La transition ne s'étend pas au-delà de deux épaisseurs du membre autour du centre : un pan voisin
+        # (cape, mèche) rangé dans la même cellule ne passe pas à l'enfant parce qu'il est près du centre.
+        ecart = np.linalg.norm(sommets - prep["centres"][b], axis=1)
+        proches_voisins = atteint & voisins[etiquette]
+        epaisseur = float(ecart[proches_voisins].min()) if proches_voisins.any() else prep["pas"]
+        etendue = ETENDUE_DE_LA_TRANSITION * epaisseur
+        libre = (proche == b) & voisins[etiquette] & (ecart <= etendue)
+        dedans = atteint & dans_sous_arbre[k][etiquette] & ~libre
+        dehors = atteint & ~dans_sous_arbre[k][etiquette] & ~libre
+        if not dedans.any():
+            continue                                           # rien à suivre : l'os ne porte rien
+        if not dehors.any():
+            sigma[k] = 1.0
+            continue
+        # Contacts : une contrainte à moins de l'épaisseur du membre (sa distance à son os) d'une contrainte opposée
+        # est levée.
+        bande = prep["a_l_os"]
+        vers_dehors = dijkstra(surface, directed=False, indices=np.flatnonzero(dehors), min_only=True,
+                               limit=float(bande.max()))
+        vers_dedans = dijkstra(surface, directed=False, indices=np.flatnonzero(dedans), min_only=True,
+                               limit=float(bande.max()))
+        dedans_libre = dedans & (vers_dehors >= bande)
+        dehors_libre = dehors & (vers_dedans >= bande)
+        if not dedans_libre.any() or not dehors_libre.any():
+            dedans_libre, dehors_libre = dedans, dehors
+        r = np.maximum(np.linalg.norm(milieu - prep["centres"][b], axis=1), prep["pas"])
+        cout = np.maximum(prep["longueur"] / r, plancher)
+        cout = np.concatenate([cout, cout])
+        garde = ~dehors_libre[lignes]
+        d1 = dijkstra(csr_matrix((cout[garde], (lignes[garde], colonnes[garde])), shape=(nw, nw)), directed=True,
+                      indices=np.flatnonzero(dedans_libre), min_only=True)
+        garde = ~dedans_libre[lignes]
+        d0 = dijkstra(csr_matrix((cout[garde], (lignes[garde], colonnes[garde])), shape=(nw, nw)), directed=True,
+                      indices=np.flatnonzero(dehors_libre), min_only=True)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            part = d0 / (d0 + d1)
+        sigma[k] = np.where(~np.isfinite(d1), 0.0, np.where(~np.isfinite(d0), 1.0, part))
+    enfants = [np.flatnonzero(pere == k) for k in range(nb)]
+    for groupe in [racines] + [e for e in enfants if len(e) > 1]:
+        somme = sigma[groupe].sum(axis=0)
+        trop = somme > 1.0
+        if trop.any():
+            sigma[np.ix_(groupe, np.flatnonzero(trop))] /= somme[trop]
+    if len(racines) > 1:
+        # Plusieurs racines : leurs parts se partagent toute la surface (somme ramenée à exactement 1).
+        somme = sigma[racines].sum(axis=0)
+        sigma[np.ix_(racines, np.flatnonzero(somme > 0))] /= somme[somme > 0]
+        sigma[np.ix_(racines[:1], np.flatnonzero(somme <= 0))] = 1.0
+    return sigma, pere
+
+
+def _transition_conforme(prep: dict[str, Any], _parametre: float | None = None,
+                         contraintes: str = "attaches") -> tuple[np.ndarray, np.ndarray]:
+    """Étape 4, loi « conforme » : poids de sous-arbre emboîtés ws_j = ws_(parent) · σ_j (σ de `_parts_conformes`),
+    poids de chaque os w_b = ws_b · (1 − Σ σ_(enfants de b)) : positifs et de somme 1 par construction."""
+    sigma, pere = _parts_conformes(prep, contraintes)
+    ws = sigma
+    for k in np.argsort(_profondeurs(pere), kind="stable"):
+        if pere[k] >= 0:
+            ws[k] *= ws[pere[k]]
+    phi = ws.copy()
+    for k in range(len(pere)):
+        if pere[k] >= 0:
+            phi[pere[k]] -= ws[k]
+    del ws, sigma
+    np.maximum(phi, 0.0, out=phi)
+    return _quatre_influences(np.ascontiguousarray(phi.T), prep["os"], prep["atteint"])
+
+
+def _transition_conforme_territoires(prep: dict[str, Any], _parametre: float | None = None
+                                     ) -> tuple[np.ndarray, np.ndarray]:
+    """Loi conforme dont les contraintes sont les territoires (toute surface atteinte suit l'os le plus proche le
+    long de la surface) et non les seules attaches visibles : un pan (mèche, cape) suit alors l'os auquel la
+    surface le rattache, au lieu d'un partage décidé par la seule métrique conforme."""
+    return _transition_conforme(prep, _parametre, contraintes="territoires")
+
+
+LOIS = {"relative": _transition_relative, "conforme": _transition_conforme,
+        "conforme_territoires": _transition_conforme_territoires}
+
+
+def _finir(prep: dict[str, Any], os_sommet: np.ndarray, poids: np.ndarray) -> dict[str, Any]:
+    """Étapes 5 bis et 6 : influence d'un seul tenant, pièces séparées."""
+    from juge_3d import rig
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    sommets, aretes, aire, parent = prep["sommets"], prep["aretes"], prep["aire"], prep["parent"]
+    os_, etiquette, atteint = prep["os"], prep["etiquette"], prep["atteint"]
+    nw, nj = len(sommets), len(prep["centres"])
+    os_sommet, poids = os_sommet.copy(), poids.copy()
 
     # 5 bis. L'influence d'un os est d'un seul tenant avec la région qu'il domine : un îlot de poids détaché
     # (la troncature à quatre ouvre des trous, une grande largeur atteint une surface voisine par-dessus une zone
@@ -456,8 +674,16 @@ def _poids_geodesiques(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarr
         if not change:
             break
     return {"os": os_sommet, "poids": poids, "atteint": atteint, "rigides": rigides,
-            "sans_attache": [int(b) for b in os_[appuis_valides == 0]], "os_deformants": os_,
-            "composantes": nc, "pas": pas}
+            "sans_attache": [int(b) for b in os_[prep["appuis_valides"] == 0]], "os_deformants": os_,
+            "composantes": nc, "pas": prep["pas"]}
+
+
+def _poids_geodesiques(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarray, parent: np.ndarray,
+                       deformants: np.ndarray, rang: np.ndarray, loi: str = "relative",
+                       parametre: float | None = None) -> dict[str, Any]:
+    """Poids de chaque sommet soudé : (nw, 4) os, (nw, 4) poids, et ce qui a été décidé, pour la loi nommée."""
+    prep = _preparer(sommets, faces, centres, parent, deformants, rang)
+    return _finir(prep, *LOIS[loi](prep, parametre))
 
 
 # --------------------------------------------------------------------------- écriture
@@ -609,11 +835,36 @@ def _bilan(rapport: dict[str, Any]) -> dict[str, Any]:
 
 
 def _meilleur(avant: dict[str, Any], apres: dict[str, Any]) -> bool:
-    """Ordre lexicographique : moins d'échecs, puis moins de dépassement total des seuils, puis une somme plus basse
-    des rapports au seuil (la marge d'ensemble : un fichier déjà dans les seuils n'est remplacé que si, tout
-    compté, il s'en éloigne)."""
+    """`apres` remplace-t-il `avant` ? Ordre lexicographique : moins d'échecs, puis moins de dépassement total des
+    seuils, puis une somme plus basse des rapports au seuil (la marge d'ensemble). Un fichier qui tient déjà tous
+    ses contrôles (un rig professionnel) n'est remplacé que si AUCUN contrôle ne recule : la marge gagnée sur l'un
+    ne paie jamais une marge perdue sur un autre."""
+    if int(avant["echecs"]) == 0:
+        if int(apres["echecs"]) != 0:
+            return False
+        rapports_avant = {l["controle"]: l["rapport_au_seuil"] for l in avant["controles"]}
+        for l in apres["controles"]:
+            a, b = rapports_avant.get(l["controle"]), l["rapport_au_seuil"]
+            if a is None or b is None:
+                if b is None and a is not None:
+                    return False
+                continue
+            if b > a + TOLERANCE_COMPARAISON * max(1.0, abs(a)):
+                return False
     for cle in ("echecs", "depassement_total", "somme_des_rapports"):
         a, b = float(avant[cle]), float(apres[cle])
+        if abs(a - b) > TOLERANCE_COMPARAISON * max(1.0, abs(a)):
+            return b < a
+    return False
+
+
+def _prefere(origine: dict[str, Any], tenant: dict[str, Any], candidat: dict[str, Any]) -> bool:
+    """Entre deux candidats : celui qui peut remplacer l'origine d'abord, puis le meilleur des deux."""
+    admis_t, admis_c = _meilleur(origine, tenant), _meilleur(origine, candidat)
+    if admis_t != admis_c:
+        return admis_c
+    for cle in ("echecs", "depassement_total", "somme_des_rapports"):
+        a, b = float(tenant[cle]), float(candidat[cle])
         if abs(a - b) > TOLERANCE_COMPARAISON * max(1.0, abs(a)):
             return b < a
     return False
@@ -644,20 +895,34 @@ def _memoire_max_mo() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
-def recalculer(source: str | Path, sortie: str | Path | None = None) -> dict[str, Any]:
+def recalculer(source: str | Path, sortie: str | Path | None = None,
+               candidats: tuple[tuple[str, float | None], ...] | None = None,
+               dossier_candidats: str | Path | None = None) -> dict[str, Any]:
     """Recalcule les poids de peau de `source` pour le même squelette ; écrit `sortie` (ou remplace `source`)
-    seulement si le rig mesuré est meilleur. Rend ce qui a été fait, les mesures avant et après, et le motif
-    quand rien ne l'a été. Ne lève jamais d'exception sur un fichier : le motif est rendu."""
+    seulement si le rig mesuré est meilleur. Plusieurs lois candidates (`CANDIDATS`) sont calculées sur la même
+    préparation (attaches, cœurs, distances le long de la surface) ; chacune est écrite et MESURÉE par le juge, la
+    meilleure mesure l'emporte, et elle ne remplace le fichier que si elle est meilleure que l'origine. Rend ce
+    qui a été fait, la mesure de chaque candidat, les mesures avant et après, et le motif quand rien ne l'a été.
+    Ne lève jamais d'exception sur un fichier : le motif est rendu. `dossier_candidats` (diagnostic) y garde une
+    copie du fichier de chaque candidat, `<nom>.<loi>.glb`, qu'il ait gagné ou non."""
+    import copy
+    import shutil
+
     from monde import animation_gltf
     from juge_3d import rig
 
     debut = time.monotonic()
     source = Path(source)
     cible = Path(sortie) if sortie else source
+    candidats = tuple(candidats or CANDIDATS)
     rapport: dict[str, Any] = {"schema": SCHEMA, "fichier": str(source), "sortie": None, "modifie": False,
                                "limites": []}
     if source.suffix.lower() != ".glb" or not source.is_file():
         rapport["motif"] = "seul un fichier GLB existant est réparé"
+        return rapport
+    inconnues = [loi for loi, _ in candidats if loi not in LOIS]
+    if inconnues:
+        rapport["motif"] = "loi(s) inconnue(s) : %s (connues : %s)" % (", ".join(inconnues), ", ".join(LOIS))
         return rapport
     try:
         lu = _lire(source)
@@ -670,6 +935,7 @@ def recalculer(source: str | Path, sortie: str | Path | None = None) -> dict[str
     if not avant.get("mesurable"):
         rapport["motif"] = "rig non mesurable avant réparation : %s" % avant.get("motif")
         return rapport
+    bilan_avant = _bilan(avant)
     try:
         statique = np.concatenate([p["statique"] for p in lu["prims"]])
         decalages = np.cumsum([0] + [len(p["statique"]) for p in lu["prims"]])[:-1]
@@ -695,58 +961,110 @@ def recalculer(source: str | Path, sortie: str | Path | None = None) -> dict[str
         compact = np.full(len(premier), -1, dtype=np.int64)
         compact[utilise] = np.arange(int(utilise.sum()))
         sommets = statique[premier[utilise]]
-        debut_calcul = time.monotonic()
-        rang_nom = np.empty(nj, dtype=np.int64)
-        rang_nom[sorted(range(nj), key=lambda i: (lu["noms"][i], i))] = np.arange(nj)
-        calcul = _poids_geodesiques(sommets, compact[faces], lu["centres"], lu["parent"], deformants, rang_nom)
         if not utilise.all():
             from scipy.spatial import cKDTree
 
             _, plus_proche = cKDTree(sommets).query(statique[premier[~utilise]])
             compact[~utilise] = plus_proche
-        os_brut, poids_brut = calcul["os"][compact[inverse]], calcul["poids"][compact[inverse]]
-        ecrit = _ecrire_poids(lu, os_brut, poids_brut)
-        duree_calcul = time.monotonic() - debut_calcul
+        debut_calcul = time.monotonic()
+        rang_nom = np.empty(nj, dtype=np.int64)
+        rang_nom[sorted(range(nj), key=lambda i: (lu["noms"][i], i))] = np.arange(nj)
+        prep = _preparer(sommets, compact[faces], lu["centres"], lu["parent"], deformants, rang_nom)
+        duree_preparation = time.monotonic() - debut_calcul
     except Exception as erreur:  # noqa: BLE001 - un calcul qui échoue laisse le fichier intact et le dit
         rapport["motif"] = "calcul interrompu, fichier laissé intact : %s: %s" % (type(erreur).__name__, erreur)
         return rapport
     noms = lu["noms"]
-    rapport["calcul"] = {
-        "sommets_fichier": int(len(statique)), "sommets_soudes": int(len(sommets)), "faces": int(len(faces)),
-        "composantes": calcul["composantes"], "os_deformants": int(len(calcul["os_deformants"])),
-        "os_sans_attache": [noms[b] for b in calcul["sans_attache"]],
-        "pieces_liees_d_un_seul_tenant": [{"os": noms[v["os"]], "part_aire": round(v["part_aire"], 6),
-                                           "motif": v["motif"]} for v in calcul["rigides"].values()],
-        "part_sommets_atteints_par_la_surface": round(float(calcul["atteint"].mean()), 6),
-        "largeur_relative": LARGEUR_RELATIVE, "influences": INFLUENCES, "duree_s": round(duree_calcul, 2), **ecrit}
-
+    essais: list[dict[str, Any]] = []
+    meilleur: dict[str, Any] | None = None
     cible.parent.mkdir(parents=True, exist_ok=True)
-    descripteur, provisoire = tempfile.mkstemp(dir=str(cible.parent), prefix=cible.stem + ".",
-                                               suffix=".provisoire.glb")
-    os.close(descripteur)
+    for loi, parametre in candidats:
+        essai: dict[str, Any] = {"loi": loi, "parametre": parametre}
+        essais.append(essai)
+        descripteur, provisoire = tempfile.mkstemp(dir=str(cible.parent), prefix=cible.stem + ".",
+                                                   suffix=".provisoire.glb")
+        os.close(descripteur)
+        garde = False
+        try:
+            t0 = time.monotonic()
+            calcul = _finir(prep, *LOIS[loi](prep, parametre))
+            os_brut, poids_brut = calcul["os"][compact[inverse]], calcul["poids"][compact[inverse]]
+            # Chaque candidat écrit dans sa propre copie du document : l'origine lue reste intacte pour le suivant.
+            copie = dict(lu, gltf=copy.deepcopy(lu["gltf"]), binaire=bytearray(lu["binaire"]),
+                         prims=[dict(p) for p in lu["prims"]])
+            for p_copie in copie["prims"]:
+                m = p_copie["prim"]
+                p_copie["brut"] = copie["gltf"]["meshes"][m["maillage"]]["primitives"][m["primitive"]]
+            ecrit = _ecrire_poids(copie, os_brut, poids_brut)
+            essai["calcul"] = {
+                "sommets_fichier": int(len(statique)), "sommets_soudes": int(len(sommets)), "faces": int(len(faces)),
+                "composantes": calcul["composantes"], "os_deformants": int(len(calcul["os_deformants"])),
+                "os_sans_attache": [noms[b] for b in calcul["sans_attache"]],
+                "pieces_liees_d_un_seul_tenant": [{"os": noms[v["os"]], "part_aire": round(v["part_aire"], 6),
+                                                   "motif": v["motif"]} for v in calcul["rigides"].values()],
+                "part_sommets_atteints_par_la_surface": round(float(calcul["atteint"].mean()), 6),
+                "largeur_relative": LARGEUR_RELATIVE, "influences": INFLUENCES,
+                "duree_s": round(time.monotonic() - t0 + duree_preparation, 2), **ecrit}
+            animation_gltf._ecrire(Path(provisoire), copie["gltf"], copie["binaire"])
+            del copie, calcul
+            if dossier_candidats:
+                Path(dossier_candidats).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(provisoire, Path(dossier_candidats) / ("%s.%s.glb" % (source.stem, loi)))
+            apres = rig.mesurer(provisoire)
+            essai["apres"] = resume(apres)
+            if not apres.get("mesurable"):
+                essai["motif"] = "rig non mesurable après réparation : %s" % apres.get("motif")
+            else:
+                essai["bilan"] = _bilan(apres)
+                if meilleur is None or _prefere(bilan_avant, meilleur["bilan"], essai["bilan"]):
+                    if meilleur is not None and os.path.exists(meilleur["provisoire"]):
+                        os.unlink(meilleur["provisoire"])
+                    meilleur = dict(essai, provisoire=provisoire)
+                    garde = True
+        except Exception as erreur:  # noqa: BLE001 - un candidat qui échoue est rapporté, les autres continuent
+            essai["motif"] = "candidat interrompu : %s: %s" % (type(erreur).__name__, erreur)
+        finally:
+            if not garde and os.path.exists(provisoire):
+                os.unlink(provisoire)
+    rapport["candidats"] = [{"loi": e["loi"], "parametre": e["parametre"], "motif": e.get("motif"),
+                             "echecs": e["bilan"]["echecs"] if "bilan" in e else None,
+                             "depassement_total": round(e["bilan"]["depassement_total"], 6) if "bilan" in e else None,
+                             "somme_des_rapports": round(e["bilan"]["somme_des_rapports"], 6) if "bilan" in e else None,
+                             "manques": [l["controle"] for l in e["bilan"]["controles"] if not l["respecte"]]
+                             if "bilan" in e else None,
+                             "apres": e.get("apres")} for e in essais]
     try:
-        animation_gltf._ecrire(Path(provisoire), lu["gltf"], lu["binaire"])
-        apres = rig.mesurer(provisoire)
-        rapport["apres"] = resume(apres)
-        bilan_avant, bilan_apres = _bilan(avant), _bilan(apres)
-        rapport["controles"] = {"avant": bilan_avant, "apres": bilan_apres}
-        if not apres.get("mesurable"):
-            rapport["motif"] = "rig non mesurable après réparation (%s) : fichier d'origine gardé" % apres.get("motif")
-        elif not _meilleur(bilan_avant, bilan_apres):
-            rapport["motif"] = ("mesure d'après non meilleure (échecs %d → %d, dépassement %.4g → %.4g, somme des "
-                                "rapports au seuil %.4g → %.4g) : fichier d'origine gardé"
-                                % (bilan_avant["echecs"], bilan_apres["echecs"], bilan_avant["depassement_total"],
-                                   bilan_apres["depassement_total"], bilan_avant["somme_des_rapports"],
-                                   bilan_apres["somme_des_rapports"]))
+        if meilleur is None:
+            rapport["motif"] = "aucun candidat mesurable : fichier d'origine gardé (%s)" % "; ".join(
+                str(e.get("motif")) for e in essais)
         else:
-            os.replace(provisoire, cible)
-            rapport.update({"modifie": True, "sortie": str(cible)})
-    except Exception as erreur:  # noqa: BLE001 - l'écriture ou la mesure d'après échoue : l'origine reste intacte
-        rapport["motif"] = "écriture ou mesure d'après interrompue, fichier d'origine gardé : %s: %s" % (
-            type(erreur).__name__, erreur)
+            rapport.update({"loi_retenue": {"loi": meilleur["loi"], "parametre": meilleur["parametre"]},
+                            "calcul": meilleur["calcul"], "apres": meilleur["apres"],
+                            "controles": {"avant": bilan_avant, "apres": meilleur["bilan"]}})
+            if not _meilleur(bilan_avant, meilleur["bilan"]):
+                b = meilleur["bilan"]
+                rapport["motif"] = ("mesure d'après non meilleure (échecs %d → %d, dépassement %.4g → %.4g, somme des "
+                                    "rapports au seuil %.4g → %.4g) : fichier d'origine gardé"
+                                    % (bilan_avant["echecs"], b["echecs"], bilan_avant["depassement_total"],
+                                       b["depassement_total"], bilan_avant["somme_des_rapports"],
+                                       b["somme_des_rapports"]))
+                if bilan_avant["echecs"] == 0:
+                    avant_par = {l["controle"]: l["rapport_au_seuil"] for l in bilan_avant["controles"]}
+                    reculs = ["%s %.4g → %.4g" % (l["controle"], avant_par[l["controle"]], l["rapport_au_seuil"])
+                              for l in b["controles"] if l["rapport_au_seuil"] is not None
+                              and avant_par.get(l["controle"]) is not None
+                              and l["rapport_au_seuil"] > avant_par[l["controle"]] + TOLERANCE_COMPARAISON]
+                    if reculs:
+                        rapport["motif"] += " ; l'origine tient tous ses contrôles et celui-ci recule (rapport au " \
+                                            "seuil) : " + ", ".join(reculs)
+            else:
+                os.replace(meilleur["provisoire"], cible)
+                rapport.update({"modifie": True, "sortie": str(cible)})
+    except Exception as erreur:  # noqa: BLE001 - le remplacement échoue : l'origine reste intacte
+        rapport["motif"] = "remplacement interrompu, fichier d'origine gardé : %s: %s" % (type(erreur).__name__, erreur)
     finally:
-        if os.path.exists(provisoire):
-            os.unlink(provisoire)
+        if meilleur is not None and os.path.exists(meilleur["provisoire"]):
+            os.unlink(meilleur["provisoire"])
     rapport["duree_s"] = round(time.monotonic() - debut, 2)
     rapport["memoire_max_mo"] = round(_memoire_max_mo(), 1)
     return rapport
@@ -785,6 +1103,372 @@ def _controle_complet(source: Path, sortie: Path) -> dict[str, Any]:
     return resultat
 
 
+# --------------------------------------------------------------------------- localisation (diagnostic)
+
+FACE_A_FACE = -0.5                # deux nappes se font face quand leurs normales font plus de 120° (définition)
+MARGE_SUR_LA_BORNE = 2.0          # définition : une transition est « plus raide que la géométrie ne l'impose » au-delà
+                                  # de deux fois la pente minimale du chemin qui la traverse (diagnostic seulement)
+SEUIL_DIAGNOSTIC = 0.75           # repli si le registre des seuils est illisible : seuil de base du contrôle
+                                  # rig.epreuve_etirement_median (`juge_3d.controles`) ; sinon le seuil en vigueur
+
+
+def _maillage_du_juge(source: Path) -> dict[str, Any]:
+    """Maillage soudé, poids et repères lus EXACTEMENT comme `juge_3d.rig` les lit (mêmes sommets, mêmes arêtes,
+    même pose de liaison), pour que chaque grandeur localisée ici soit celle que le juge agrège."""
+    from juge_3d import rig
+
+    lu = rig._lire(Path(source))
+    nj = len(lu["noms"])
+    statique, faces_brutes = lu["statique"], lu["faces"]
+    j, w, lie = lu["articulation"], lu["poids"], lu["lie_liaison"]
+    repos_fichier = np.einsum("nk,nkd->nd", w, lie)
+    affiche_fichier = np.einsum("nk,nkd->nd", w, lu["lie"])
+    premier, inverse = rig._souder(statique, float(np.linalg.norm(np.ptp(statique, axis=0))) * rig.SOUDURE_RELATIVE)
+    faces = inverse[faces_brutes]
+    faces = faces[(faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])]
+    faces = faces[(w[premier].sum(axis=1) > 0)[faces].all(axis=1)]
+    utilises = np.unique(faces)
+    compact = np.full(len(premier), -1, dtype=np.int64)
+    compact[utilises] = np.arange(len(utilises))
+    faces, premier = compact[faces], premier[utilises]
+    repos = repos_fichier[premier]
+    t = repos[faces]
+    aire_f = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    nw = len(premier)
+    aretes, _, face_aretes = rig._aretes_et_incidence(faces, nw)
+    longueur = np.linalg.norm(repos[aretes[:, 0]] - repos[aretes[:, 1]], axis=1)
+    j_s, w_s = j[premier], w[premier]
+    total = rig._total_par_articulation(j_s, w_s, nj)
+    centres = lu["reperes_liaison"][:, :3, 3]
+    profondeur = _profondeurs(lu["parent"])
+    rang = np.empty(nj + 1, dtype=np.int64)
+    rang[sorted(range(nj), key=lambda i: (lu["noms"][i], int(profondeur[i]), i))] = np.arange(nj)
+    rang[nj] = nj
+    centres_sentinelle = np.vstack([centres, np.zeros((1, 3))])
+    dominant = rig._dominant(total, j_s, repos, centres_sentinelle, rang)
+    return {"noms": lu["noms"], "rang": rang, "dominant": dominant, "pondere": w_s.sum(axis=1) > 0, "parent": lu["parent"], "reperes": lu["reperes"],
+            "reperes_liaison": lu["reperes_liaison"], "centres": lu["reperes_liaison"][:, :3, 3],
+            "repos": repos, "affiche": affiche_fichier[premier], "faces": faces, "aretes": aretes,
+            "face_aretes": face_aretes, "aire_face": aire_f,
+            "aire_sommet": np.bincount(faces.reshape(-1), weights=np.repeat(aire_f / 3.0, 3), minlength=nw),
+            "aire_arete": np.bincount(face_aretes.reshape(-1), weights=np.repeat(aire_f / 3.0, 3),
+                                      minlength=len(aretes)),
+            "longueur": longueur, "diagonale": float(np.linalg.norm(np.ptp(repos, axis=0))),
+            "pas": float(np.median(longueur)) if len(longueur) else 0.0, "j_s": j_s, "w_s": w_s, "lie_s": lie[premier],
+            "total": total, "sous_arbres": rig._sous_arbres(lu["parent"]),
+            "composante": rig._composantes(nw, aretes)}
+
+
+def _queue_de_l_epreuve(m: dict[str, Any], jt: int) -> dict[str, Any]:
+    """L'épreuve de l'articulation `jt` refaite comme le juge la fait (mêmes douze rotations, même masse d'arête) ;
+    rend la pire épreuve, son 99e centile et les arêtes de sa queue (étirement au moins égal au centile)."""
+    from juge_3d import rig
+
+    repos, aretes, faces = m["repos"], m["aretes"], m["faces"]
+    masque = m["sous_arbres"][jt][m["j_s"]]
+    ws = (m["w_s"] * masque).sum(axis=1)
+    c = m["centres"][jt]
+    qrel = np.einsum("nk,nkd->nd", m["w_s"] * masque, m["lie_s"]) - ws[:, None] * c
+    l0 = m["longueur"]
+    deforme_s = ~((ws <= rig.PRECISION_POIDS) | (np.abs(ws - 1.0) <= rig.PRECISION_POIDS))
+    bouge = ws > rig.PRECISION_POIDS
+    wa, wb = ws[aretes[:, 0]], ws[aretes[:, 1]]
+    arete_mobile = bouge[aretes[:, 0]] | bouge[aretes[:, 1]]
+    arete_deforme = (deforme_s[aretes[:, 0]] | deforme_s[aretes[:, 1]] | (np.abs(wa - wb) > rig.PRECISION_POIDS)) \
+        & (l0 > 0)
+    wf = ws[faces]
+    face_deforme = deforme_s[faces].any(axis=1) | ((wf.max(axis=1) - wf.min(axis=1)) > rig.PRECISION_POIDS)
+    idx_a, idx_f = np.flatnonzero(arete_deforme), np.flatnonzero(face_deforme)
+    masse_nulle = float(m["aire_arete"][arete_mobile & ~arete_deforme].sum())
+    rang_a = np.full(len(aretes), -1, dtype=np.int64)
+    rang_a[idx_a] = np.arange(len(idx_a))
+    des_faces = rang_a[m["face_aretes"][idx_f]].reshape(-1)
+    utile = des_faces >= 0
+    ea, eb = aretes[idx_a, 0], aretes[idx_a, 1]
+    d_repos, d_q = repos[ea] - repos[eb], qrel[ea] - qrel[eb]
+    tri = faces[idx_f]
+    coin_repos, coin_q = repos[tri] - c, qrel[tri]
+    axes = rig._orthonorme(m["reperes_liaison"][jt][:3, :3])
+    pire, retournes = None, None
+    for k in range(3):
+        for angle in rig.ANGLES_DEG:
+            for signe in (1.0, -1.0):
+                r = rig._rotation(axes[:, k], np.radians(signe * angle)) - np.eye(3)
+                coin = coin_repos + coin_q @ r.T
+                a1f = 0.5 * np.linalg.norm(np.cross(coin[:, 1] - coin[:, 0], coin[:, 2] - coin[:, 0]), axis=1)
+                d = d_repos + d_q @ r.T
+                etirement = np.abs(np.linalg.norm(d, axis=1) / l0[idx_a] - 1.0)
+                masse = np.bincount(des_faces[utile], weights=np.repeat(a1f / 3.0, 3)[utile], minlength=len(idx_a))
+                e99 = rig._queue_ponderee(etirement, masse, 0.01, masse_nulle) if len(idx_a) else 0.0
+                if pire is None or e99 > pire["p99"]:
+                    pire = {"p99": e99, "axe": k, "angle": signe * angle, "etirement": etirement, "masse": masse}
+                n1 = np.cross(coin[:, 1] - coin[:, 0], coin[:, 2] - coin[:, 0])
+                n0 = np.cross(coin_repos[:, 1] - coin_repos[:, 0], coin_repos[:, 2] - coin_repos[:, 0])
+                retourne = np.einsum("ij,ij->i", n0, n1) < 0
+                a0 = 0.5 * np.linalg.norm(n0, axis=1)
+                part = float(a0[retourne].sum())
+                if retournes is None or part > retournes["aire"]:
+                    retournes = {"aire": part, "axe": k, "angle": signe * angle, "faces": idx_f[retourne]}
+    queue = pire["etirement"] >= pire["p99"] if pire["p99"] > 0 else np.zeros(len(idx_a), dtype=bool)
+    aire_region = float(m["aire_face"][(ws[faces] > rig.PRECISION_POIDS).any(axis=1)].sum()) or 1.0
+    return {"p99": float(pire["p99"]), "axe": pire["axe"], "angle_deg": pire["angle"], "ws": ws,
+            "retournes": {"part": retournes["aire"] / aire_region, "axe": retournes["axe"],
+                          "angle_deg": retournes["angle"], "faces": retournes["faces"]},
+            "aretes_queue": idx_a[queue], "etirement_queue": pire["etirement"][queue],
+            "masse_queue": pire["masse"][queue]}
+
+
+def _appuis(m: dict[str, Any], deformants: np.ndarray, segments: dict[int, list[tuple[np.ndarray, np.ndarray]]],
+            etiquette: np.ndarray, os_: np.ndarray) -> dict[int, np.ndarray]:
+    """Sommets d'appui de chaque os : le plus proche de chaque point pris au quart, à la moitié et aux trois quarts
+    de chacun de ses segments (les points du juge, `rig.FRACTIONS_DU_SEGMENT`), gardé s'il voit cet os (l'os le plus
+    proche de lui dans l'espace est bien celui-là)."""
+    from juge_3d import rig
+    from scipy.spatial import cKDTree
+
+    arbre = cKDTree(m["repos"])
+    rang = {int(b): k for k, b in enumerate(os_)}
+    appuis = {}
+    for b in os_:
+        points = np.array([a + f * (c - a) for a, c in segments[int(b)] for f in rig.FRACTIONS_DU_SEGMENT])
+        _, proches = arbre.query(points)
+        appuis[int(b)] = np.unique(proches[etiquette[proches] == rang[int(b)]])
+    return appuis
+
+
+def localiser(source: str | Path) -> dict[str, Any]:
+    """OÙ et POURQUOI les contrôles du rig manquent, sur le fichier tel qu'il est (ses poids actuels).
+
+    Pour chaque articulation éprouvée par le juge : la pire des douze épreuves, la queue de son 99e centile
+    (arêtes, aire, os qui la dominent, distance au centre rapportée à la distance au squelette) et la part de
+    cette queue attribuée à chaque cause :
+
+    - **géométrie** : la pente minimale qu'impose le chemin le plus court entre ce qui doit rester immobile et
+      ce qui doit suivre l'articulation dépasse déjà le seuil. Borne linéarisée : sous une rotation d'angle θ,
+      une arête de longueur |e| à la distance r du centre s'étire d'environ |Δws|·r/|e| × 2 sin(θ/2) (= 1 à 60°),
+      où ws est le poids du sous-arbre. Le long de tout chemin d'un appui hors du sous-arbre (ws = 0) à un appui
+      du sous-arbre (ws = 1), Σ|Δws| ≥ 1, donc max |Δws|·r/|e| ≥ 1/Φ, Φ = Σ |e|/r : la longueur du chemin dans
+      la métrique conforme ds/r (un angle vu depuis le centre). Φ(v) = D₀(v) + D₁(v) est le plus court de ces
+      chemins passant par v ; si 1/Φ(v) dépasse le seuil, AUCUN poids ne fait mieux sur ce chemin (contacts,
+      doigts soudés, pont, double paroi, os dont les appuis sont trop proches). Sous-catégories : « face à face »
+      (une autre nappe, de normale opposée, à moins de la distance de contact du juge) et « sans parenté » (le
+      sommet porte deux os dont aucun n'est l'ancêtre de l'autre).
+    - **poids** : la pente réelle |Δws|·r/|e| dépasse MARGE_SUR_LA_BORNE fois la pente minimale 1/Φ(v) du
+      chemin : la transition est plus raide que la géométrie ne l'impose.
+    - **autre** : ni l'un ni l'autre (bascule du mélange linéaire, effondrement local).
+
+    Et pour la pose livrée (celle des nœuds) : ce que chaque articulation y fait subir, par sa transformation
+    T = G·B⁻¹ (repère affiché sur repère de liaison) : échelle (valeurs singulières), et luxation, l'écart au centre
+    d'un enfant entre la transformation de son parent et la sienne (rapporté à la diagonale). Une luxation non
+    nulle étire toute transition entre ces deux os quels que soient les poids ; une échelle non uniforme aussi.
+    """
+    from juge_3d import rig
+    from juge_3d.solidite import CONTACT_RELATIF
+    from scipy.sparse.csgraph import dijkstra
+    from scipy.spatial import cKDTree
+
+    debut = time.monotonic()
+    source = Path(source)
+    m = _maillage_du_juge(source)
+    nw, nj = len(m["repos"]), len(m["noms"])
+    noms, parent, diag = m["noms"], m["parent"], m["diagonale"]
+    repos, aretes = m["repos"], m["aretes"]
+    aire_totale = float(m["aire_sommet"].sum()) or 1.0
+    sous_arbres = m["sous_arbres"]
+
+    # Os déformants : ceux qui portent un poids (comme le recalcul).
+    deformants = np.zeros(nj, dtype=bool)
+    deformants[np.unique(m["j_s"][(m["w_s"] > 0) & (m["j_s"] < nj)])] = True
+    os_ = np.flatnonzero(deformants)
+    segments = _segments(m["centres"], parent, deformants, repos, m["faces"])
+    euclide = np.stack([np.min([_distance_segment(repos, a, c) for a, c in segments[int(b)]], axis=0) for b in os_])
+    etiquette = np.argmin(euclide, axis=0)
+    d_squelette = euclide.min(axis=0)
+    del euclide
+    appuis = _appuis(m, deformants, segments, etiquette, os_)
+
+    # Normales des sommets (pour « face à face ») et arbre des sommets.
+    t = repos[m["faces"]]
+    n_f = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    normale = np.zeros_like(repos)
+    for k in range(3):
+        np.add.at(normale, m["faces"][:, k], n_f)
+    normale /= np.maximum(np.linalg.norm(normale, axis=1, keepdims=True), 1e-30)
+    arbre = cKDTree(repos)
+    contact = max(CONTACT_RELATIF * diag, 2.0 * m["pas"])
+
+    # Pilotage, comme le juge.
+    pilotage = np.zeros(nj + 1)
+    np.add.at(pilotage, m["j_s"].reshape(-1), (m["w_s"] * m["aire_sommet"][:, None]).reshape(-1))
+    pilotage = pilotage[:nj] / aire_totale
+    eprouvees = [int(i) for i in np.flatnonzero(pilotage >= rig.PART_PILOTEE)]
+    milieu = 0.5 * (repos[aretes[:, 0]] + repos[aretes[:, 1]])
+    plancher = 1e-12 * diag
+    seuil_med = next((s for c, s in _controles() if c.cle == "rig.epreuve_etirement_median"), SEUIL_DIAGNOSTIC)
+    articulations = []
+    for jt in eprouvees:
+        e = _queue_de_l_epreuve(m, jt)
+        ligne: dict[str, Any] = {"articulation": noms[jt], "p99": round(e["p99"], 6),
+                                 "pire_epreuve": {"axe_local": e["axe"], "angle_deg": e["angle_deg"]},
+                                 "part_aire_emportee": round(float(m["aire_sommet"][e["ws"] >= rig.POIDS_MOBILE].sum())
+                                                             / aire_totale, 6)}
+        ret = e["retournes"]
+        if len(ret["faces"]):
+            fr = m["faces"][ret["faces"]]
+            a_fr = m["aire_face"][ret["faces"]]
+            dom_f = m["dominant"][fr[:, 0]]
+            par_os_f = np.bincount(dom_f, weights=a_fr, minlength=nj + 1)[:nj]
+            ws_f = e["ws"][fr].mean(axis=1)
+            ligne["retournes"] = {
+                "part": round(ret["part"], 6), "pire_epreuve": {"axe_local": ret["axe"], "angle_deg": ret["angle_deg"]},
+                "os_dominants": [{"os": noms[int(b)], "part": round(float(par_os_f[b]) / float(a_fr.sum()), 4)}
+                                 for b in np.argsort(-par_os_f)[:3] if par_os_f[b] > 0],
+                "part_rigide_ws_1": round(float(a_fr[ws_f >= 1.0 - rig.PRECISION_POIDS].sum()) / float(a_fr.sum()), 4),
+                "ws_median": round(float(np.median(ws_f)), 4),
+                "distance_au_centre_relative_mediane": round(float(np.median(
+                    np.linalg.norm(repos[fr].mean(axis=1) - m["centres"][jt], axis=1))) / diag, 4)}
+        dans = [int(b) for b in os_ if sous_arbres[jt, b]]
+        hors = [int(b) for b in os_ if not sous_arbres[jt, b]]
+        z1 = np.unique(np.concatenate([appuis[b] for b in dans])) if dans else np.zeros(0, np.int64)
+        z0 = np.unique(np.concatenate([appuis[b] for b in hors])) if hors else np.zeros(0, np.int64)
+        z0 = np.setdiff1d(z0, z1)
+        if not len(e["aretes_queue"]) or not len(z0) or not len(z1):
+            ligne["motif"] = ("aucune arête en queue" if not len(e["aretes_queue"]) else
+                              "aucun appui hors du sous-arbre ou dans le sous-arbre : borne non définie")
+            articulations.append(ligne)
+            continue
+        c = m["centres"][jt]
+        r_arete = np.maximum(np.linalg.norm(milieu - c, axis=1), m["pas"])
+        graphe = rig._graphe_longueurs(nw, aretes, m["longueur"] / r_arete, plancher)
+        d0 = dijkstra(graphe, directed=False, indices=z0, min_only=True)
+        d1 = dijkstra(graphe, directed=False, indices=z1, min_only=True)
+        phi_v = d0 + d1
+        phi_min = float(phi_v[np.isfinite(phi_v)].min()) if np.isfinite(phi_v).any() else float("inf")
+        qa = e["aretes_queue"]
+        a_, b_ = aretes[qa, 0], aretes[qa, 1]
+        masse = e["masse_queue"]
+        masse_tot = float(masse.sum()) or 1.0
+        pente = np.abs(e["ws"][a_] - e["ws"][b_]) * r_arete[qa] / np.maximum(m["longueur"][qa], plancher)
+        pente_min = 1.0 / np.maximum(np.minimum(phi_v[a_], phi_v[b_]), plancher)
+        geometrie = pente_min > seuil_med
+        poids = ~geometrie & (pente > MARGE_SUR_LA_BORNE * pente_min)
+        # Face à face : une autre nappe, de normale opposée, devant le sommet à moins de la distance de contact.
+        sommets_q = np.unique(np.concatenate([a_, b_]))
+        face = np.zeros(nw, dtype=bool)
+        for s, voisins in zip(sommets_q, arbre.query_ball_point(repos[sommets_q], contact)):
+            v = np.asarray(voisins, dtype=np.int64)
+            if len(v):
+                devant = (normale[v] @ normale[s] < FACE_A_FACE) & (((repos[v] - repos[s]) @ normale[s]) > 0)
+                face[s] = bool(devant.any())
+        face_a = face[a_] | face[b_]
+        significatif = (m["w_s"] >= rig.POIDS_MOBILE) & (m["j_s"] < nj)
+        sans_parente = np.zeros(nw, dtype=bool)
+        for s in sommets_q:
+            os_s = np.unique(m["j_s"][s][significatif[s]])
+            for i in range(len(os_s)):
+                for k in range(i + 1, len(os_s)):
+                    if not (sous_arbres[os_s[i], os_s[k]] or sous_arbres[os_s[k], os_s[i]]):
+                        sans_parente[s] = True
+        sans_a = sans_parente[a_] | sans_parente[b_]
+        dominant = np.argmax(m["total"], axis=1)
+        dom_q = m["j_s"][a_, dominant[a_]]
+        par_os = np.bincount(dom_q, weights=masse, minlength=nj + 1)[:nj]
+        haut = np.argsort(-par_os)[:3]
+        ligne.update({
+            "queue": {"aretes": int(len(qa)), "part_aire": round(masse_tot / aire_totale, 6),
+                      "os_dominants": [{"os": noms[int(b)], "part": round(float(par_os[b]) / masse_tot, 4)}
+                                       for b in haut if par_os[b] > 0],
+                      "distance_au_centre_sur_distance_au_squelette_mediane": round(float(np.median(
+                          r_arete[qa] / np.maximum(d_squelette[a_], m["pas"]))), 3),
+                      "pente_mediane": round(float(np.median(pente)), 4),
+                      "pente_minimale_mediane": round(float(np.median(pente_min)), 4)},
+            "borne": {"phi_min": round(phi_min, 4), "pente_minimale_max": round(1.0 / phi_min, 4)
+                      if phi_min > 0 else None,
+                      "part_aire_ou_la_geometrie_impose_plus_que_le_seuil": round(float(
+                          m["aire_sommet"][1.0 / np.maximum(phi_v, plancher) > seuil_med].sum()) / aire_totale, 6)},
+            "causes": {"geometrie": round(float(masse[geometrie].sum()) / masse_tot, 4),
+                       "geometrie_face_a_face": round(float(masse[geometrie & face_a].sum()) / masse_tot, 4),
+                       "geometrie_sans_parente": round(float(masse[geometrie & sans_a].sum()) / masse_tot, 4),
+                       "poids": round(float(masse[poids].sum()) / masse_tot, 4),
+                       "poids_face_a_face": round(float(masse[poids & face_a].sum()) / masse_tot, 4),
+                       "poids_sans_parente": round(float(masse[poids & sans_a].sum()) / masse_tot, 4),
+                       "autre": round(float(masse[~geometrie & ~poids].sum()) / masse_tot, 4)}})
+        articulations.append(ligne)
+
+    # Captation au repos : les morceaux dominés par un os qui ne rejoignent pas sa région dans la partition
+    # géodésique du juge (même calcul que `rig._captation_repos`), rangés par os dominant et par os le plus proche,
+    # avec la marge de la dominance (écart entre le plus fort poids et le second) qui dit si elle est franche.
+    ctx = dict(m, diagonale=diag)
+    partition = rig._partition_geodesique(ctx)
+    proche = partition["proche"]
+    pondere, dominant_j = m["pondere"], m["dominant"]
+    meme = pondere[aretes[:, 0]] & pondere[aretes[:, 1]] & (dominant_j[aretes[:, 0]] == dominant_j[aretes[:, 1]])
+    morceau = rig._composantes(nw, aretes[meme])
+    rejoint = np.zeros(int(morceau.max()) + 1, dtype=bool)
+    rejoint[morceau[pondere & (proche == dominant_j)]] = True
+    for a, b in ((0, 1), (1, 0)):
+        ok = pondere[aretes[:, a]] & (proche[aretes[:, b]] == dominant_j[aretes[:, a]])
+        rejoint[morceau[aretes[ok, a]]] = True
+    g, og = partition["graines"], partition["os_graine"]
+    rejoint[morceau[g[dominant_j[g] == og]]] = True
+    hors = pondere & ~rejoint[morceau]
+    aire_v = m["aire_sommet"]
+    tri = np.sort(m["total"], axis=1)
+    marge = tri[:, -1] - tri[:, -2] if tri.shape[1] > 1 else tri[:, -1]
+    captation: dict[str, Any] = {"part_aire": round(float(aire_v[hors].sum()) / aire_totale, 6)}
+    if hors.any():
+        par_dom = np.bincount(dominant_j[hors], weights=aire_v[hors], minlength=nj + 1)[:nj]
+        par_proche = np.bincount(np.maximum(proche[hors], 0), weights=aire_v[hors], minlength=nj)[:nj]
+        captation.update({
+            "par_os_dominant": [{"os": noms[int(b)], "part_aire": round(float(par_dom[b]) / aire_totale, 6)}
+                                for b in np.argsort(-par_dom)[:5] if par_dom[b] > 0],
+            "par_os_le_plus_proche": [{"os": noms[int(b)], "part_aire": round(float(par_proche[b]) / aire_totale, 6)}
+                                      for b in np.argsort(-par_proche)[:5] if par_proche[b] > 0],
+            "marge_de_dominance_mediane": round(float(np.median(marge[hors])), 4),
+            "part_ou_le_dominant_porte_moins_de_la_moitie": round(float(aire_v[hors & (tri[:, -1] < 0.5)].sum())
+                                                                  / max(float(aire_v[hors].sum()), 1e-30), 4),
+            "morceaux": int(len(np.unique(morceau[hors])))})
+
+    # Pose livrée : transformation de chaque articulation, luxations et échelles.
+    transfo = np.einsum("jab,jbc->jac", m["reperes"], np.linalg.inv(m["reperes_liaison"]))
+    luxations = []
+    for k in range(nj):
+        p = parent[k]
+        if p < 0:
+            continue
+        ck = np.append(m["centres"][k], 1.0)
+        ecart = float(np.linalg.norm((transfo[p] @ ck - transfo[k] @ ck)[:3])) / diag
+        sv_p = np.linalg.svd(transfo[p][:3, :3], compute_uv=False)
+        sv_k = np.linalg.svd(transfo[k][:3, :3], compute_uv=False)
+        relative = np.linalg.inv(transfo[p][:3, :3]) @ transfo[k][:3, :3]
+        angle = float(np.degrees(np.arccos(np.clip((np.trace(rig._orthonorme(relative)) - 1.0) / 2.0, -1.0, 1.0))))
+        luxations.append({"articulation": noms[k], "parent": noms[p], "luxation_relative": round(ecart, 6),
+                          "angle_par_rapport_au_parent_deg": round(angle, 2),
+                          "echelle_rapport": round(float(sv_k.max() / max(sv_p.min(), 1e-30)), 6),
+                          "anisotropie": round(float(sv_k.max() / max(sv_k.min(), 1e-30)), 6),
+                          "pilote": bool(pilotage[k] > 0)})
+    luxations.sort(key=lambda x: (-x["luxation_relative"], -x["angle_par_rapport_au_parent_deg"]))
+    # Triangles retournés de la pose livrée, rangés par os dominant.
+    f = m["faces"]
+    n0 = np.cross(repos[f[:, 1]] - repos[f[:, 0]], repos[f[:, 2]] - repos[f[:, 0]])
+    aff = m["affiche"]
+    n1 = np.cross(aff[f[:, 1]] - aff[f[:, 0]], aff[f[:, 2]] - aff[f[:, 0]])
+    retourne = np.einsum("ij,ij->i", n0, n1) < 0
+    dominant_v = m["j_s"][np.arange(nw), np.argmax(m["total"], axis=1)]
+    aire0 = 0.5 * np.linalg.norm(n0, axis=1)
+    par_os_ret = np.bincount(dominant_v[f[:, 0]][retourne], weights=aire0[retourne], minlength=nj + 1)[:nj]
+    haut = np.argsort(-par_os_ret)[:8]
+    return {"schema": SCHEMA + ".localisation", "fichier": str(source), "sommets_soudes": int(nw),
+            "aretes": int(len(aretes)), "os_deformants": int(len(os_)), "articulations_eprouvees": len(eprouvees),
+            "distance_de_contact_relative": round(contact / diag, 6),
+            "epreuve": sorted(articulations, key=lambda x: -x["p99"]), "captation": captation,
+            "pose_livree": {"luxations": luxations[:12],
+                            "part_triangles_retournes": round(float(aire0[retourne].sum()) / (float(aire0.sum()) or 1.0), 6),
+                            "retournes_par_os_dominant": [{"os": noms[int(b)], "part_aire": round(
+                                float(par_os_ret[b]) / (float(aire0.sum()) or 1.0), 6)} for b in haut if par_os_ret[b] > 0]},
+            "duree_s": round(time.monotonic() - debut, 2), "memoire_max_mo": round(_memoire_max_mo(), 1)}
+
+
 def main(arguments: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(description="Recalculer les poids de peau d'un GLB skinné par la distance le long "
                                             "de la surface")
@@ -792,8 +1476,20 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--sortie", help="fichier réparé (par défaut : remplace l'entrée)")
     a.add_argument("--controle-complet", action="store_true",
                    help="mesure aussi solidité et texture avant et après (elles doivent être identiques)")
+    a.add_argument("--candidats", help="lois candidates « loi[:paramètre] » séparées par des virgules (par défaut : "
+                                       "%s)" % ",".join(l if p is None else "%s:%g" % (l, p) for l, p in CANDIDATS))
+    a.add_argument("--dossier-candidats", help="diagnostic : garde le fichier de chaque candidat dans ce dossier")
+    a.add_argument("--localiser", action="store_true",
+                   help="ne répare rien : dit où et pourquoi les contrôles du rig manquent sur le fichier tel qu'il est")
     args = a.parse_args(arguments)
-    rapport = recalculer(args.fichier, args.sortie)
+    if args.localiser:
+        print(json.dumps(localiser(args.fichier), ensure_ascii=False, indent=1, default=str))
+        return 0
+    candidats = None
+    if args.candidats:
+        candidats = tuple((x.split(":")[0], float(x.split(":")[1]) if ":" in x else None)
+                          for x in args.candidats.split(","))
+    rapport = recalculer(args.fichier, args.sortie, candidats, args.dossier_candidats)
     if args.controle_complet and rapport.get("modifie"):
         rapport["controle_complet"] = _controle_complet(Path(args.fichier), Path(rapport["sortie"]))
     print(json.dumps(rapport, ensure_ascii=False, indent=1, default=str))
