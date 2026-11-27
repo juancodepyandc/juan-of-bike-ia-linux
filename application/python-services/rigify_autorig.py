@@ -1067,7 +1067,6 @@ if not rig_only_mode and mocap_bvh and os.path.isfile(mocap_bvh) and metarig_kin
             orig_mesh_names,
             ground_z=float(mn.z) if 'mn' in dir() else 0.0,
             mesh_fallback=_mesh_fallback,
-            arm_swing_boost=float(os.environ.get("AURORA_MOCAP_ARM_BOOST", "1.35")),
             per_frame_foot_lock=os.environ.get("AURORA_MOCAP_FOOT_LOCK", "1") != "0",
         )
         # Sync scene frame range to the retargeted action so the glTF exporter
@@ -1611,15 +1610,16 @@ def _motion_to_english(text: str) -> str:
         return text
 
 
-def _retarget_bvh_on_mia(mia_glb: str, bvh: str, out_glb: str):
-    """Retargete un BVH DEJA GENERE (HY-Motion, MoMask, ...) sur un rig
-    MIA/Mixamo via mia_mocap_retarget.py (spine clamp inclus). Returns (ok, log)."""
+def _retarget_bvh_on_mia(mia_glb: str, bvh: str, out_glb: str, nom_du_clip: str = ""):
+    """Retargete un BVH DEJA GENERE (HY-Motion, MoMask, ...) sur un rig MIA/Mixamo via mia_mocap_retarget.py,
+    sous la loi de correspondance de transfert_mouvement.py. `nom_du_clip` dit le mouvement (à défaut : le nom du
+    fichier BVH). Returns (ok, log)."""
     blender = find_blender()
     if not blender:
         return False, "Blender introuvable pour le retarget"
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mia_mocap_retarget.py")
     os.makedirs(os.path.dirname(os.path.abspath(out_glb)), exist_ok=True)
-    cmd = [blender, "-b", "-P", script, "--", mia_glb, bvh, out_glb]
+    cmd = [blender, "-b", "-P", script, "--", mia_glb, bvh, out_glb] + ([nom_du_clip] if nom_du_clip else [])
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=700, check=False)
     except Exception as e:  # noqa: BLE001
@@ -1649,7 +1649,8 @@ def _apply_mia_motion(mia_glb: str, out_glb: str, motion_text: str):
     bvh = cand.get("bvh_ik") or cand.get("bvh")
     if not bvh or not os.path.isfile(bvh):
         return False, "MoMask BVH missing"
-    ok, log = _retarget_bvh_on_mia(mia_glb, bvh, out_glb)
+    # Le clip porte le nom du mouvement demandé au générateur (la phrase qu'il a reçue).
+    ok, log = _retarget_bvh_on_mia(mia_glb, bvh, out_glb, nom_du_clip=motion_en or motion_text)
     return ok, f"motion_en='{motion_en}' | " + log
 
 

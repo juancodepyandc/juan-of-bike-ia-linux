@@ -14,8 +14,13 @@ Key guarantees:
      their anatomical parent bone without ever cutting fingers or bridging holes with
      spiky polygons.
 
-Usage: blender -b -P mia_mocap_retarget.py -- IN_RIGGED.glb BVH.bvh OUT.glb
-Emits: MIA_MOCAP_OK glb=<OUT> frames=<N>  or  MIA_MOCAP_FAIL: <reason>
+Usage: blender -b -P mia_mocap_retarget.py -- IN_RIGGED.glb BVH.bvh OUT.glb [NOM_DU_CLIP]
+Emits: MIA_MOCAP_OK glb=<OUT> frames=<N>  or  MIA_MOCAP_FAIL: <reason> ; MIA_MOCAP_RAPPORT <json> (voie BVH)
+
+Voie BVH (MoMask) : transfert par mocap_bake_bpy.run_mocap_bake, sous la loi de correspondance de
+transfert_mouvement.py (21/11/2026). Le fichier livré range la pose de LIAISON dans ses nœuds (et non plus la
+première image du clip) et son clip commence à 0 s, à la cadence du BVH, sous le nom NOM_DU_CLIP (à défaut le nom
+du fichier BVH).
 """
 from __future__ import annotations
 
@@ -35,6 +40,7 @@ if len(argv) < 3:
     print("MIA_MOCAP_FAIL: usage IN.glb BVH OUT.glb", flush=True)
     sys.exit(2)
 IN_GLB, BVH, OUT_GLB = argv[0], argv[1], argv[2]
+NOM_DU_CLIP = argv[3] if len(argv) > 3 else ""
 
 HY_ROOT = os.environ.get(
     "AURORA_HYMOTION_ROOT",
@@ -972,8 +978,14 @@ try:
         rep = mb.run_mocap_bake(
             rig, BVH, [m.name for m in meshes], ground_z,
             mesh_fallback=meshes[0] if meshes else None,
+            nom_du_clip=NOM_DU_CLIP,
         )
         print("MIA_MOCAP_STEPS", list(rep.get("steps", {}).keys()), flush=True)
+        import json as _json
+        print("MIA_MOCAP_RAPPORT " + _json.dumps(rep, ensure_ascii=False, default=str), flush=True)
+        # Le rapport du transfert accompagne le fichier (preuve de la loi appliquée et des retouches écartées).
+        with open(os.path.splitext(OUT_GLB)[0] + ".transfert.json", "w", encoding="utf-8") as _fr:
+            _json.dump(rep, _fr, ensure_ascii=False, indent=1, default=str)
 except Exception as e:  # noqa: BLE001
     import traceback
     traceback.print_exc()
@@ -986,7 +998,7 @@ if act is None:
     sys.exit(5)
 
 try:
-    nf = int(act.frame_range[1] - act.frame_range[0])
+    nf = int(round(act.frame_range[1] - act.frame_range[0])) + 1   # images du clip, bornes comprises
     if nf < 2:
         nf = int(bpy.context.scene.frame_end - bpy.context.scene.frame_start + 1)
 except Exception:
@@ -1008,28 +1020,22 @@ rig.select_set(True)
 for m in meshes:
     m.select_set(True)
 bpy.context.view_layer.objects.active = rig
-bpy.ops.export_scene.gltf(
-    filepath=OUT_GLB,
-    use_selection=True,
-    export_animations=True,
-    export_animation_mode="ACTIONS",
-)
+_export = dict(filepath=OUT_GLB, use_selection=True, export_animations=True, export_animation_mode="ACTIONS")
+try:
+    # Le clip commence à 0 s : sa première clé est la première image du BVH (importé à partir de l'image 1).
+    bpy.ops.export_scene.gltf(export_anim_slide_to_zero=True, **_export)
+except TypeError:
+    bpy.ops.export_scene.gltf(**_export)
 try:
     import glb_io
+    import transfert_mouvement as _tm
     _doc, _blob = glb_io.load(OUT_GLB)
     for _mat in _doc.get("materials", []):
         _mat["doubleSided"] = True
-    for _anim in _doc.get("animations", []):
-        for _ch in _anim.get("channels", []):
-            _tgt = _ch.get("target", {})
-            _ni = _tgt.get("node")
-            _path = _tgt.get("path")
-            if _ni is None or _path not in ("rotation", "translation", "scale"):
-                continue
-            _sm = _anim["samplers"][_ch["sampler"]]
-            _vals = glb_io.accessor(_doc, _blob, _sm["output"])
-            if len(_vals) > 0:
-                _doc["nodes"][_ni][_path] = [float(x) for x in _vals[0]]
+    # Pose des nœuds = pose de liaison (convention : voir transfert_mouvement.ranger_liaison_dans_les_noeuds).
+    # Ranger la première image du clip dans les nœuds y avait mis la pose en T de mise en correspondance.
+    _n_lies = _tm.ranger_liaison_dans_les_noeuds(_doc, _blob)
+    print("MIA_MOCAP_INFO: %d noeud(s) d'articulation ranges en pose de liaison" % _n_lies, flush=True)
     glb_io.save(OUT_GLB, _doc, _blob)
     try:
         from pbr_cartography import transfer_pbr_from_source_glb
@@ -1037,6 +1043,7 @@ try:
     except Exception:
         pass
 except Exception as _ge:
-    print("MIA_MOCAP_INFO: init pose frame 0 avertissement (%r)" % (_ge,), flush=True)
+    print("MIA_MOCAP_FAIL: pose des noeuds non rangee en liaison (%r)" % (_ge,), flush=True)
+    sys.exit(7)
 print("MIA_MOCAP_OK glb=%s frames=%d" % (OUT_GLB, nf), flush=True)
 

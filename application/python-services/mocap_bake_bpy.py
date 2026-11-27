@@ -1,27 +1,30 @@
-"""mocap_bake_bpy — Blender-side BVH retarget + gait polish.
+"""mocap_bake_bpy — transfert d'un BVH sur le squelette d'un personnage, dans Blender.
 
-Runs INSIDE a Blender instance. The caller (rigify_autorig.py's embedded
-script, or a standalone Blender invocation) is expected to:
-  1. Have already imported a rigged mesh + generated its Rigify rig
-  2. Provide the Rigify armature object, the mesh objects, and the ground z
-  3. Pass the ``.bvh`` filepath produced by MoMask
+Tourne DANS Blender. L'appelant (le script embarqué de rigify_autorig.py, ou mia_mocap_retarget.py pour un
+squelette Make-It-Animatable) a importé le maillage riggé et fournit l'armature, les maillages et le sol.
 
-We then:
-  * Register the external ``retarget_bvh`` addon (a.k.a. MakeWalk, Thomas
-    Larsson, https://bitbucket.org/Diffeomorphic/retarget_bvh) — it lives at
-    ``$AURORA_RETARGET_BVH_PATH`` or ``~/.local/share/auroraia/external/retarget_bvh``.
-  * Force ``BvhData.prefs`` to a SimpleNamespace so ``BS()`` returns sane
-    defaults in headless mode (registration outside Blender's addon prefs
-    system leaves ``prefs=None`` and every ``BS().foo`` access explodes).
-  * Set ``mcpRna(scn).SourceRig = 'Automatic'`` and ``TargetRig = 'Automatic'``
-    so the auto-detector handles both the SMPL-style source (MoMask/HumanML3D)
-    and the Rigify target — no known-rigs JSON edit needed.
-  * Invoke ``bpy.ops.mcp.load_and_retarget(filepath=BVH, useNLA=False)``.
-  * Apply the gait polish: neck limit rotation, foot ground clamp, finger curl,
-    optional arm-swing amplification.
+Le module externe ``retarget_bvh`` (Thomas Larsson, ``~/.local/share/auroraia/external/retarget_bvh``) lit le BVH,
+reconnaît les deux squelettes et apparie leurs os ; la LOI du transfert est posée depuis ce module, au moment de
+l'exécution, sans toucher au code externe (transfert_mouvement.py la décrit et la mesure) :
+  * pose de correspondance de la cible par la rotation minimale qui amène chaque os sur la direction de l'os
+    source au repos (aucune torsion ajoutée à la liaison) — elle remplace la « pose en T automatique » du module
+    externe, qui imposait un roulis canonique puis annulait une composante d'Euler : 150 à 170° de torsion
+    constante sur les bras d'un squelette lié en A (banc du 21/11/2026) ;
+  * aucune clé de mise en pose : le clip commence à la première image du BVH (le module externe gardait une
+    image de pose en T en tête du clip) ;
+  * le clip joue à la cadence du BVH (20 images/s pour le générateur texte→mouvement, posé avant image pour
+    image sur 30 : ×1,5 trop vite) et porte le nom que l'appelant donne, à défaut celui du fichier source.
 
-Public entrypoint: ``run_mocap_bake(rig, bvh_path, orig_mesh_names, ground_z,
-mesh_fallback, arm_swing_boost)``.
+Retouches : celles qui éloignaient le mouvement livré du mouvement source sans raison physique mesurée
+(amplification ×1,6 des bras du BVH, ×1,35 des bras FK, serrage de la colonne, limites du cou, borne locale du
+pied IK, doigts courbés) sont archivées dans archives/mouvement_transfert_20261121/. L'option « genoux et coudes
+positifs » du module externe est coupée : elle forçait la composante x du quaternion des avant-bras et des
+jambes à ne jamais passer sous sa valeur de la première image, une règle de repère, pas une limite articulaire ;
+ce qu'elle aurait fait est mesuré et rapporté (``retouches_ecartees``). Restent : la mise à zéro de la translation
+racine sur un rig Rigify (voie Rigify, non mesurée ici) et le relèvement d'un pied IK sous le sol (pénétration
+mesurée image par image).
+
+Entrée publique : ``run_mocap_bake(rig, bvh_path, orig_mesh_names, ground_z, mesh_fallback, ...)``.
 """
 from __future__ import annotations
 
@@ -145,144 +148,6 @@ def _to_pose_mode(rig):
             bpy.ops.object.mode_set(mode="POSE")
 
 
-def amplify_bvh_arm_swing(src: str, dst: str, factor: float = 1.6) -> dict:
-    """Amplify arm swing DIRECTLY at the BVH source (before retarget).
-
-    Why this matters: retarget_bvh transfers Euler rotations from BVH joints
-    to Rigify pose bones; Rigify FK controls then feed the DEF-arm bones that
-    deform the mesh. On the way, Rigify's IK auto-solver + FK->DEF chain
-    dampens the signal, and MoMask/HumanML3D-trained MoMask itself often
-    outputs walks with 5-6 cm wrist swing (below what reads as "swinging").
-    Amplifying at the pose fcurve level is fragile (rotation_mode differs
-    between rigs, quaternion component scaling is not a valid rotation
-    amplification). Amplifying at the BVH source is unambiguous: every
-    rotation is an explicit Euler angle in the joint's local frame; scaling
-    each rotation channel away from its median value stretches the pose
-    without changing its axes.
-
-    ``factor > 1.0`` broadens the swing; ``factor = 1.0`` is a no-op.
-
-    Returns a report dict with the delta amp per joint.
-    """
-    if factor <= 1.001:
-        # no-op: copy the file so the caller can pass ``dst`` uniformly
-        with open(src, "r", encoding="utf-8", errors="replace") as _in:
-            data = _in.read()
-        with open(dst, "w", encoding="utf-8") as _out:
-            _out.write(data)
-        return {"factor": factor, "amplified_joints": [], "noop": True}
-
-    import numpy as _np
-
-    # target joints — HumanML3D/MoMask BVH names. LeftShoulder is the
-    # collar bone (small motion). LeftArm is the upper arm bone (the main
-    # swing carrier — 90% of visible arm motion comes from here).
-    targets = {
-        "LeftArm": 1.0,
-        "RightArm": 1.0,
-        "LeftShoulder": 0.6,   # dampen collar since Shoulder+Arm compound
-        "RightShoulder": 0.6,
-        "LeftForeArm": 0.7,    # elbow follows shoulder swing partially
-        "RightForeArm": 0.7,
-    }
-
-    lines = open(src, "r", encoding="utf-8", errors="replace").read().splitlines()
-
-    # Parse hierarchy: build joint_name -> (start_col, n_channels).
-    # BVH order: root has 6 channels, each JOINT has 3 (or 6). We scan and
-    # accumulate channel counts in the order joints appear in the header.
-    joint_stack = []
-    joint_start = {}   # name -> starting column in the motion frame
-    joint_nch = {}     # name -> number of channels
-    joint_chan_order = {}  # name -> list of channel names (in order)
-    col = 0
-    header_end_idx = None
-    for i, ln in enumerate(lines):
-        s = ln.strip()
-        if s == "MOTION":
-            header_end_idx = i
-            break
-        if s.startswith("ROOT ") or s.startswith("JOINT "):
-            name = s.split(None, 1)[1].strip()
-            joint_stack.append(name)
-        elif s.startswith("CHANNELS "):
-            parts = s.split()
-            nch = int(parts[1])
-            chans = parts[2:2 + nch]
-            name = joint_stack[-1] if joint_stack else "ROOT"
-            joint_start[name] = col
-            joint_nch[name] = nch
-            joint_chan_order[name] = chans
-            col += nch
-        elif s == "}":
-            if joint_stack:
-                joint_stack.pop()
-
-    if header_end_idx is None:
-        raise RuntimeError("BVH: no MOTION section found")
-
-    # Read motion rows into a numpy matrix
-    motion_lines = []
-    header_lines = lines[:header_end_idx + 1]
-    for ln in lines[header_end_idx + 1:]:
-        if ln.strip().startswith("Frames:") or ln.strip().startswith("Frame Time:") or ln.strip() == "":
-            header_lines.append(ln)
-            continue
-        motion_lines.append(ln)
-    if not motion_lines:
-        raise RuntimeError("BVH: empty MOTION block")
-
-    # Build matrix, tolerate ragged rows by truncating to shortest length
-    rows = []
-    ncols_all = col
-    for ln in motion_lines:
-        toks = ln.split()
-        if len(toks) < ncols_all:
-            # bad line — skip; we'll pad-drop the trailing rows later
-            continue
-        rows.append([float(t) for t in toks[:ncols_all]])
-    if not rows:
-        raise RuntimeError("BVH: no parseable motion rows")
-    M = _np.array(rows, dtype=_np.float64)  # (T, ncols_all)
-
-    report_amp = []
-    for jname, mult in targets.items():
-        if jname not in joint_start:
-            continue
-        start = joint_start[jname]
-        nch = joint_nch[jname]
-        chans = joint_chan_order[jname]
-        # only amplify rotation channels (not position)
-        for ci, chan in enumerate(chans):
-            if "rotation" not in chan.lower() and not chan.lower().endswith("rot"):
-                continue
-            column = start + ci
-            values = M[:, column]
-            # centre around median (robust) then scale
-            med = float(_np.median(values))
-            local_factor = 1.0 + (factor - 1.0) * mult
-            new_vals = med + (values - med) * local_factor
-            # clip to sane rotation range (BVH is degrees, walks stay within
-            # +/- 60 deg per axis; clamping avoids the amplified pose from
-            # gimbal-flipping the arm through the torso).
-            new_vals = _np.clip(new_vals, med - 55.0, med + 55.0)
-            M[:, column] = new_vals
-        report_amp.append((jname, local_factor))
-
-    # Write back
-    out_lines = list(header_lines)
-    for r in M:
-        out_lines.append("\t".join("%.6f" % v for v in r))
-    with open(dst, "w", encoding="utf-8") as _out:
-        _out.write("\n".join(out_lines))
-    return {
-        "factor": factor,
-        "amplified_joints": report_amp,
-        "T": int(M.shape[0]),
-        "cols": int(M.shape[1]),
-    }
-
-
 def sanitize_bvh_root(src: str, dst: str, lock_yaw: bool = True) -> None:
     """Zero out ROOT translation channels (and optionally yaw drift).
 
@@ -377,11 +242,98 @@ def sanitize_bvh_root(src: str, dst: str, lock_yaw: bool = True) -> None:
         f.write("\n".join(out))
 
 
+def _iter_action_fcurves(action):
+    """Blender 4.4 & 5.x action layered-slots compatibility."""
+    # Legacy (< 4.4): action.fcurves works.
+    fcs = getattr(action, "fcurves", None)
+    if fcs and len(fcs):
+        return list(fcs)
+    # Layered (5.x): traverse channelbags
+    out = []
+    for layer in getattr(action, "layers", []) or []:
+        for strip in getattr(layer, "strips", []) or []:
+            for cb in getattr(strip, "channelbags", []) or []:
+                for fc in getattr(cb, "fcurves", []) or []:
+                    out.append(fc)
+    return out
+
+
+def _np3(m) -> "np.ndarray":
+    """Partie rotation (orthonormée) d'une matrice mathutils, en numpy."""
+    import numpy as np
+    import transfert_mouvement as tm
+
+    return tm.orthonormer(np.array([[m[i][j] for j in range(3)] for i in range(3)], dtype=np.float64))
+
+
+def _installer_loi_de_correspondance(rapport: dict):
+    """Pose la loi du transfert dans le module externe, le temps d'un appel ; rend la fonction qui le rétablit.
+
+    - ``retarget.CAnimation.putInTPoses`` : la pose de correspondance (transfert_mouvement.correspondance) est
+      calculée sur les têtes d'os au repos de la source (le BVH à rotations nulles) et à la liaison de la cible,
+      dans le monde ; la matrice de passage de chaque paire d'os vaut repos_source⁻¹ · correspondance_cible, si
+      bien que l'addon écrit W_cible(t) = W_source(t) · W_source(repos)⁻¹ · S · W_cible(liaison).
+    - ``t_pose.setKeys`` : aucune mise en pose (source ou cible) ne devient une clé du clip.
+    """
+    import numpy as np
+    import mathutils as _mu
+    import transfert_mouvement as tm
+    from retarget_bvh import retarget as _rt  # type: ignore
+    from retarget_bvh import t_pose as _tp  # type: ignore
+
+    ancien_put = _rt.CAnimation.putInTPoses
+    ancien_cles = _tp.setKeys
+    rapport.setdefault("cles_de_mise_en_pose_evitees", 0)
+
+    def sans_cle(pb):  # noqa: ARG001 - signature du module externe
+        rapport["cles_de_mise_en_pose_evitees"] += 1
+
+    def put_in_t_poses(self, context):
+        bpy.context.view_layer.update()
+        anims = list(self.boneAnims.values())
+        rang = {id(b): k for k, b in enumerate(anims)}
+        parents = [rang.get(id(b.parent), -1) if b.parent is not None else -1 for b in anims]
+        ms, mt = _np3(self.srcRig.matrix_world), _np3(self.trgRig.matrix_world)
+        # La formule de l'addon (trg = src(t) · A) compose les deux espaces d'armature : elle n'est juste que si
+        # les deux armatures ont la même orientation dans le monde. Sinon l'étape le dit et s'arrête.
+        ecart = float(np.degrees(tm.angle_de_rotation(ms.T @ mt)))
+        rapport["ecart_des_reperes_d_armature_deg"] = round(ecart, 4)
+        if ecart > 1e-3:
+            raise RuntimeError("armatures source et cible d'orientations différentes (%.3f°) : transfert non "
+                               "défini par la formule du module externe" % ecart)
+
+        def tete(pb, m):
+            return m @ np.array(pb.bone.head_local, dtype=np.float64)
+
+        dirs_c = [[tete(c.trgBone, mt) - tete(b.trgBone, mt) for c in anims if c.parent is b] for b in anims]
+        dirs_s = [[tete(c.srcBone, ms) - tete(b.srcBone, ms) for c in anims if c.parent is b] for b in anims]
+        s, regles = tm.correspondance(parents, dirs_c, dirs_s)
+        for k, b in enumerate(anims):
+            sa = mt.T @ s[k] @ mt
+            r_t = _np3(b.trgBone.bone.matrix_local)
+            r_s = _np3(b.srcBone.bone.matrix_local)
+            b.aMatrix = _mu.Matrix((r_s.T @ (sa @ r_t)).tolist()).to_4x4()
+        rapport["loi"] = "correspondance_minimale_repere_rigide"
+        rapport["os"] = {b.trgBone.name: {"source": b.srcBone.name, "regle": regles[k],
+                                          "rotation_deg": round(float(np.degrees(tm.angle_de_rotation(s[k]))), 3)}
+                         for k, b in enumerate(anims)}
+
+    _rt.CAnimation.putInTPoses = put_in_t_poses
+    _tp.setKeys = sans_cle
+
+    def retablir():
+        _rt.CAnimation.putInTPoses = ancien_put
+        _tp.setKeys = ancien_cles
+
+    return retablir
+
+
 def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
-                       target_rig: str = "") -> None:
-    """Wrap mcp.load_and_retarget with the required scene/context setup."""
+                       target_rig: str = "", rapport: dict | None = None) -> None:
+    """mcp.load_and_retarget sous la loi de correspondance (voir _installer_loi_de_correspondance)."""
     from retarget_bvh.bsettings import mcpRna  # type: ignore
 
+    rapport = {} if rapport is None else rapport
     scn = bpy.context.scene
     mcpRna(scn).SourceRig = "Automatic"
     mcpRna(scn).TargetRig = "Automatic"
@@ -391,7 +343,8 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
     _to_object_mode()
     _select_rig(rig)
 
-    kwargs = {"filepath": bvh_path, "useNLA": use_nla}
+    # useBendPositive=False : voir la docstring du module (règle de repère, pas une limite articulaire).
+    kwargs = {"filepath": bvh_path, "useNLA": use_nla, "useBendPositive": False}
     if target_rig:
         # Squelette cible CONNU de l'addon (known_rigs/*.json): la devinette
         # automatique se perd sur les rigs Mixamo sans doigts (MIA) — «Top of
@@ -409,6 +362,7 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
                   % (target_rig, _te))
             mcpRna(scn).TargetRig = "Automatic"
 
+    retablir = _installer_loi_de_correspondance(rapport)
     try:
         # retarget_bvh raises MocapMessage("...retargeted") as a soft signal on
         # success in older builds; wrap so the caller doesn't crash on it.
@@ -421,12 +375,17 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
             pass
         else:
             raise
+    finally:
+        retablir()
+    if rapport.get("loi") is None:
+        # La loi n'a pas été appelée : l'addon a pris un autre chemin que CAnimation, le transfert n'est pas défini.
+        raise RuntimeError("loi de correspondance jamais appliquée par le module externe : transfert non défini")
     # Piege verifie: sur echec d'auto-detection l'addon imprime «*** BVH
     # Retargeter Error ***» et TERMINE sans lever — l'echec passait pour un
     # succes et on cuisait 1 frame de pose de repos (statue livree). Le
     # retarget doit avoir depose une action couvrant plusieurs frames.
     act = rig.animation_data.action if rig.animation_data else None
-    xs = [kp.co.x for fc in (act.fcurves if act else []) for kp in fc.keyframe_points]
+    xs = [kp.co.x for fc in (_iter_action_fcurves(act) if act else []) for kp in fc.keyframe_points]
     span = (max(xs) - min(xs)) if xs else 0.0
     if span < 2.0:
         raise RuntimeError(
@@ -434,146 +393,66 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
             "silencieux de l'addon" % (act.name if act else "aucune", span))
 
 
-def _amplify_arm_swing(rig, factor: float = 1.4) -> int:
-    """Multiply the DEF-upper_arm.L/R rotation deltas by ``factor``.
-
-    Retargeted BVHs from MoMask sometimes come out with a subtle arm swing
-    because the source SMPL rest arms hang slightly forward. We scan the
-    fcurves and scale keyframe values away from their frame-1 baseline.
-    """
-    if factor <= 1.001:
-        return 0
-    if not rig.animation_data or not rig.animation_data.action:
-        return 0
-    act = rig.animation_data.action
-    fcurves = _iter_action_fcurves(act)
-    targets = {"upper_arm_fk.L", "upper_arm_fk.R", "upper_arm.L", "upper_arm.R"}
-    modified = 0
-    for fc in fcurves:
-        dp = fc.data_path
-        if "rotation" not in dp:
-            continue
-        # find the bone name inside pose.bones["..."].rotation_...
-        bone = None
-        try:
-            l = dp.index('"')
-            r = dp.index('"', l + 1)
-            bone = dp[l + 1 : r]
-        except ValueError:
-            continue
-        if bone not in targets:
-            continue
-        if len(fc.keyframe_points) < 2:
-            continue
-        baseline = fc.keyframe_points[0].co.y
-        for kp in fc.keyframe_points:
-            kp.co.y = baseline + (kp.co.y - baseline) * factor
-            kp.handle_left.y = baseline + (kp.handle_left.y - baseline) * factor
-            kp.handle_right.y = baseline + (kp.handle_right.y - baseline) * factor
-        fc.update()
-        modified += 1
-    return modified
-
-
-def _iter_action_fcurves(action):
-    """Blender 4.4 & 5.x action layered-slots compatibility."""
-    # Legacy (< 4.4): action.fcurves works.
-    fcs = getattr(action, "fcurves", None)
-    if fcs and len(fcs):
-        return list(fcs)
-    # Layered (5.x): traverse channelbags
-    out = []
-    for layer in getattr(action, "layers", []) or []:
-        for strip in getattr(layer, "strips", []) or []:
-            for cb in getattr(strip, "channelbags", []) or []:
-                for fc in getattr(cb, "fcurves", []) or []:
-                    out.append(fc)
-    return out
-
-
-def _apply_neck_limit(rig) -> bool:
-    _to_pose_mode(rig)
-    neck = (
-        rig.pose.bones.get("neck")
-        or rig.pose.bones.get("neck_fk")
-        or rig.pose.bones.get("neck.001")
-    )
-    if neck is None:
-        return False
-    if any(c.type == "LIMIT_ROTATION" for c in neck.constraints):
-        return True
-    lr = neck.constraints.new(type="LIMIT_ROTATION")
-    lr.owner_space = "LOCAL"
-    lr.use_limit_x = True
-    lr.min_x = math.radians(-14.0)
-    lr.max_x = math.radians(22.0)
-    lr.use_limit_z = True
-    lr.min_z = math.radians(-20.0)
-    lr.max_z = math.radians(20.0)
-    return True
-
-
-def _apply_foot_ground_clamp(rig) -> int:
-    """Prevent foot_ik from dipping below the mesh ground by pinning min z.
-
-    Real ground is the ``ground_z`` argv (world Z of the mesh minimum), but
-    the foot_ik target is in the rig LOCAL frame. Setting min_y = 0 in LOCAL
-    keeps the foot from sliding backwards under the rest pose. For genuine
-    floor-lock we lean on the ROOT VERTICAL BOUNCE below plus foot_ik
-    LIMIT_LOCATION.
-    """
-    _to_pose_mode(rig)
-    added = 0
-    for side in ("L", "R"):
-        foot = rig.pose.bones.get(f"foot_ik.{side}") or rig.pose.bones.get(f"foot.{side}")
-        if foot is None:
-            continue
-        if any(c.type == "LIMIT_LOCATION" for c in foot.constraints):
-            continue
-        ll = foot.constraints.new(type="LIMIT_LOCATION")
-        ll.owner_space = "LOCAL"
-        ll.use_min_y = True
-        ll.min_y = 0.0
-        added += 1
-    return added
-
-
-def _bake_finger_curl(rig) -> int:
-    """Curl fingers so open-hand MoMask output doesn't read as starfish.
-
-    We keyframe DEF- finger bones at frame 1 with a mild curl. When the
-    retarget action doesn't touch these bones (it doesn't), the value holds
-    for the whole clip.
-    """
-    _to_pose_mode(rig)
-    stems = ("def-f_index", "def-f_middle", "def-f_ring", "def-f_pinky", "def-thumb")
-    curl_by_seg = {"01": 0.22, "02": 0.55, "03": 0.60}
-    thumb_by_seg = {"01": 0.08, "02": 0.30, "03": 0.35}
-    curled = 0
-    for pb in rig.pose.bones:
-        n = pb.name.lower()
-        if not any(n.startswith(s) for s in stems):
-            continue
-        seg = None
-        for s in (".01.", ".02.", ".03."):
-            if s in n:
-                seg = s[1:3]
+def _retirer_cles_hors_source(rig, premiere: int, derniere: int) -> int:
+    """Retire toute clé hors des images du BVH (le clip commence à la première image du mouvement source)."""
+    act = rig.animation_data.action if rig.animation_data else None
+    retirees = 0
+    for fc in (_iter_action_fcurves(act) if act else []):
+        # Une clé retirée réalloue la collection : chaque retrait relit les clés restantes.
+        while True:
+            hors = [kp for kp in fc.keyframe_points if kp.co.x < premiere - 0.5 or kp.co.x > derniere + 0.5]
+            if not hors:
                 break
-        if seg is None:
+            fc.keyframe_points.remove(hors[0])
+            retirees += 1
+        fc.update()
+    return retirees
+
+
+def _poser_la_cadence_de_la_source(pas_s: float) -> dict:
+    """Une image du BVH = une image de la scène (import sans mise à l'échelle) : la scène prend donc la cadence du
+    BVH, et l'export en secondes rend la durée de la source."""
+    scn = bpy.context.scene
+    fps = max(1, int(round(1.0 / pas_s)))
+    scn.render.fps = fps
+    scn.render.fps_base = fps * pas_s
+    return {"pas_s": pas_s, "fps": fps, "fps_base": scn.render.fps_base}
+
+
+def _mesurer_retouches_ecartees(rig) -> dict:
+    """Ce que les retouches retirées auraient fait sur CE clip, mesuré sur l'action transférée (rien n'est
+    modifié) : rotation locale maximale de chaque os de la colonne, du cou et de la tête (le serrage archivé la
+    bornait à 10–22°), et clés que « coudes et genoux positifs » aurait relevées (composante x du quaternion
+    sous sa valeur de la première image)."""
+    from retarget_bvh.bsettings import mcpRna  # type: ignore
+
+    act = rig.animation_data.action if rig.animation_data else None
+    if act is None:
+        return {"mesurable": False, "motif": "aucune action"}
+    par_chemin: dict[str, dict[int, object]] = {}
+    for fc in _iter_action_fcurves(act):
+        par_chemin.setdefault(fc.data_path, {})[fc.array_index] = fc
+    colonne, plies = {}, {}
+    for pb in rig.pose.bones:
+        canon = str(getattr(mcpRna(pb), "Bone", "") or "")
+        fcs = par_chemin.get(pb.path_from_id("rotation_quaternion"), {})
+        if len(fcs) < 4:
             continue
-        c = (thumb_by_seg if "thumb" in n else curl_by_seg).get(seg, 0.0)
-        if c == 0.0:
-            continue
-        for _c in pb.constraints:
-            _c.mute = True
-        pb.rotation_mode = "XYZ"
-        pb.rotation_euler.x = c
-        try:
-            pb.keyframe_insert(data_path="rotation_euler", index=0, frame=1)
-            curled += 1
-        except Exception:
-            pass
-    return curled
+        images = sorted({int(round(kp.co.x)) for kp in fcs[0].keyframe_points})
+        if canon in ("spine", "spine-1", "chest", "neck", "head"):
+            angles = []
+            for f in images:
+                q = mathutils.Quaternion([fcs[i].evaluate(f) for i in range(4)])
+                q.normalize()
+                angles.append(math.degrees(q.angle))
+            colonne[pb.name] = {"rotation_locale_max_deg": round(max(angles), 2) if angles else None}
+        if canon in ("forearm.L", "forearm.R", "shin.L", "shin.R"):
+            y0 = fcs[1].keyframe_points[0].co.y if len(fcs[1].keyframe_points) else 0.0
+            sous = [y0 - kp.co.y for kp in fcs[1].keyframe_points if kp.co.y < y0]
+            plies[pb.name] = {"cles_qui_auraient_ete_relevees": len(sous),
+                              "ecart_max_composante_x": round(max(sous), 4) if sous else 0.0,
+                              "cles": len(fcs[1].keyframe_points)}
+    return {"mesurable": True, "colonne": colonne, "coudes_genoux_positifs": plies}
 
 
 def _foot_lock_per_frame(rig, ground_z: float, frame_start: int, frame_end: int) -> int:
@@ -607,67 +486,6 @@ def _foot_lock_per_frame(rig, ground_z: float, frame_start: int, frame_end: int)
     return corrections
 
 
-def _root_bounce(rig, frame_count: int, fps: int) -> int:
-    """Add a subtle sinusoidal head bob if the retarget didn't already."""
-    torso = rig.pose.bones.get("torso") or rig.pose.bones.get("spine_fk")
-    if torso is None:
-        return 0
-    # Skip if any keyframe on torso.location[2] already exists
-    if rig.animation_data and rig.animation_data.action:
-        for fc in _iter_action_fcurves(rig.animation_data.action):
-            if torso.name in fc.data_path and "location" in fc.data_path and fc.array_index == 2:
-                return 0
-    torso.rotation_mode = "XYZ"
-    torso.location.z = 0.0
-    for f in range(1, frame_count + 1):
-        t = (f - 1) / max(1, fps)
-        torso.location.z = 0.010 * math.sin(2 * math.pi * 2.0 * t)
-        torso.keyframe_insert(data_path="location", index=2, frame=f)
-    return frame_count
-
-
-def _clamp_mixamo_spine(rig) -> int:
-    """Bake-clamp the Mixamo spine/neck rotation keyframes to a physiological
-    range. Retargeting a HumanML3D/MoMask BVH onto a Mixamo skeleton over-rotates
-    the spine chain (Spine1/Spine2 up to 100+deg vs ~10deg natural) because the
-    source and Mixamo spine rest orientations differ, folding the waist and
-    shattering the torso mesh. We slerp each over-limit keyframe quaternion back
-    toward identity, capping the angle, and bake it into the keys so it survives
-    glTF export (constraints are not evaluated by three.js). No-op on non-Mixamo
-    rigs (bones absent) and on already-natural motion."""
-    import mathutils
-    act = rig.animation_data.action if rig.animation_data else None
-    if not act:
-        return 0
-    limits = {
-        "mixamorig:Spine": 12.0, "mixamorig:Spine1": 12.0, "mixamorig:Spine2": 10.0,
-        "mixamorig:Neck": 22.0, "mixamorig:Head": 18.0,
-    }
-    total = 0
-    for name, max_deg in limits.items():
-        pb = rig.pose.bones.get(name)
-        if not pb:
-            continue
-        dp = pb.path_from_id("rotation_quaternion")
-        fcs = {fc.array_index: fc for fc in act.fcurves if fc.data_path == dp}
-        if len(fcs) < 4:
-            continue
-        maxr = math.radians(max_deg)
-        kmap = {i: {int(round(kp.co.x)): kp for kp in fcs[i].keyframe_points} for i in range(4)}
-        for f in sorted(kmap[0].keys()):
-            q = mathutils.Quaternion((fcs[0].evaluate(f), fcs[1].evaluate(f),
-                                      fcs[2].evaluate(f), fcs[3].evaluate(f)))
-            q.normalize()
-            if q.angle > maxr and q.angle > 1e-4:
-                qc = mathutils.Quaternion().slerp(q, maxr / q.angle)
-                for i, val in enumerate((qc.w, qc.x, qc.y, qc.z)):
-                    if f in kmap[i]:
-                        kmap[i][f].co.y = val
-                total += 1
-        for fc in fcs.values():
-            fc.update()
-    return total
-
 
 def run_mocap_bake(
     rig,
@@ -675,42 +493,29 @@ def run_mocap_bake(
     orig_mesh_names,
     ground_z: float,
     mesh_fallback=None,
-    arm_swing_boost: float = 1.3,
     per_frame_foot_lock: bool = True,
+    nom_du_clip: str = "",
 ) -> dict:
-    """Retarget a BVH onto ``rig`` and apply the gait polish. Returns a report."""
+    """Transfère le BVH sur ``rig`` selon la loi de correspondance. Rend un rapport (étapes et mesures)."""
+    import transfert_mouvement as tm
+
+    bvh_origine = bvh_path
     report = {"bvh": bvh_path, "steps": {}}
-
     _register_retarget_bvh()
+    try:
+        _bvh = tm.lire_bvh(bvh_origine)
+        images_source, pas_source = len(_bvh["mouvement"]), float(_bvh["pas_s"])
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("BVH illisible : %s" % exc) from exc
+    if images_source < 2 or not pas_source > 0:
+        raise RuntimeError("BVH sans mouvement (%d image(s), pas %r)" % (images_source, pas_source))
+    report["steps"]["cadence"] = _poser_la_cadence_de_la_source(pas_source)
 
-    # STEP 1: BVH-source arm swing amplification. MoMask walks often produce
-    # 5-6 cm wrist swing; on a mesh with damped skinning that reads as "no
-    # swing at all". Amplifying the source Euler angles at the arm/shoulder
-    # joints stretches the swing WITHOUT changing rotation axes, which is
-    # unambiguous (unlike quaternion component scaling at the pose level).
-    # See ``amplify_bvh_arm_swing`` docstring.
+    # Translation racine. Sur un rig RIGIFY, le canal Hips du BVH pilote le contrôle torso et un chemin de ~5 m
+    # déchirait chemise et cheveux (13/07/2026) : la translation est mise à zéro (marche sur place) — voie Rigify,
+    # non mesurée par l'instrument de fidélité. Sur un rig MIXAMO, Hips est la racine rigide : la translation
+    # déplace le corps entier sans rien déchirer, et la retirer fait glisser le pied d'appui ; elle est gardée.
     _tmp_bvh_files: list[str] = []
-    _arm_amp = float(os.environ.get("AURORA_MOCAP_BVH_ARM_AMP", "1.6"))
-    if _arm_amp > 1.001:
-        try:
-            import tempfile as _tf
-            with _tf.NamedTemporaryFile(suffix="_armswing.bvh", delete=False) as _tfh:
-                amplified = _tfh.name
-            _tmp_bvh_files.append(amplified)
-            _rep = amplify_bvh_arm_swing(bvh_path, amplified, factor=_arm_amp)
-            bvh_path = amplified
-            report["steps"]["bvh_arm_swing_amp"] = _rep
-        except Exception as exc:
-            report["steps"]["bvh_arm_swing_amp_error"] = str(exc)
-
-    # STEP 2: sanitize the BVH — strip root translation. On a RIGIFY rig the Hips
-    # BVH channel drives the torso IK and a ~5m path shatters the shirt/hair, so we
-    # zero it (walk-in-place). BUT on a MIXAMO rig the Hips is just the rigid root:
-    # translating it moves the whole body, no shatter — and zeroing it is exactly
-    # what makes the planted foot SKATE 1.5m (treadmill without a belt). Since the
-    # torso shatter is now prevented by _clamp_mixamo_spine, we KEEP the root
-    # translation on Mixamo -> the stance foot stays planted, no skating (the
-    # character advances forward, which is the physically correct walk).
     _is_mixamo = any("mixamo" in b.name.lower() for b in rig.data.bones)
     _keep_root = os.environ.get("AURORA_MOCAP_KEEP_ROOT_TRANS", "0") == "1" or _is_mixamo
     if _keep_root:
@@ -730,9 +535,10 @@ def run_mocap_bake(
         except Exception as exc:
             report["steps"]["sanitize_bvh_error"] = str(exc)
 
+    transfert: dict = {}
     try:
         _load_and_retarget(rig, bvh_path, use_nla=False,
-                           target_rig="Mixamo" if _is_mixamo else "")
+                           target_rig="Mixamo" if _is_mixamo else "", rapport=transfert)
     finally:
         for _tmp_bvh in _tmp_bvh_files:
             try:
@@ -740,53 +546,24 @@ def run_mocap_bake(
             except OSError:
                 pass
     report["steps"]["retarget"] = "ok"
+    # Le BVH est importé à partir de l'image 1 : le clip couvre exactement les images 1..N de la source.
+    transfert["cles_hors_source_retirees"] = _retirer_cles_hors_source(rig, 1, images_source)
+    act = rig.animation_data.action
+    act.name = tm.nom_du_clip(nom_du_clip, bvh_origine)
+    transfert["nom_du_clip"] = act.name
+    report["steps"]["transfert"] = transfert
+    try:
+        report["steps"]["retouches_ecartees"] = _mesurer_retouches_ecartees(rig)
+    except Exception as exc:  # noqa: BLE001 - une mesure manquée est rapportée, le transfert reste valable
+        report["steps"]["retouches_ecartees"] = {"mesurable": False, "motif": repr(exc)}
 
-    # Mixamo spine clamp (fixes waist shatter when a MoMask BVH is retargeted
-    # onto a MIA/Mixamo rig — see _clamp_mixamo_spine). No-op on Rigify rigs.
-    try:
-        report["steps"]["mixamo_spine_clamp"] = _clamp_mixamo_spine(rig)
-    except Exception as exc:
-        report["steps"]["mixamo_spine_clamp_error"] = str(exc)
-
-    # Neck / feet / fingers polish
-    try:
-        report["steps"]["neck_limit"] = _apply_neck_limit(rig)
-    except Exception as exc:
-        report["steps"]["neck_limit_error"] = str(exc)
-    try:
-        report["steps"]["foot_ground_clamp"] = _apply_foot_ground_clamp(rig)
-    except Exception as exc:
-        report["steps"]["foot_ground_clamp_error"] = str(exc)
-    try:
-        report["steps"]["finger_curl"] = _bake_finger_curl(rig)
-    except Exception as exc:
-        report["steps"]["finger_curl_error"] = str(exc)
-
-    # Arm swing amplification
-    try:
-        n = _amplify_arm_swing(rig, factor=arm_swing_boost)
-        report["steps"]["arm_swing_boost"] = {"factor": arm_swing_boost, "fcurves": n}
-    except Exception as exc:
-        report["steps"]["arm_swing_boost_error"] = str(exc)
-
-    # Per-frame foot lock (kills the passing-foot float).
-    # Use the retargeted action's fcurves ALONE — scn.frame_end defaults to 250
-    # in a fresh scene which would tack on 55 frames of dead space at the end.
     scn = bpy.context.scene
-    f0, f1 = 1, 1
-    if rig.animation_data and rig.animation_data.action:
-        try:
-            fcs = _iter_action_fcurves(rig.animation_data.action)
-            all_kx = [int(kp.co.x) for fc in fcs for kp in fc.keyframe_points]
-            if all_kx:
-                f0 = max(1, min(all_kx))
-                f1 = max(all_kx)
-        except Exception:
-            pass
+    f0, f1 = 1, images_source
     scn.frame_start = f0
     scn.frame_end = f1
     report["frame_range"] = [f0, f1]
 
+    # Pied IK sous le sol (voie Rigify) : relevé seulement là où la pénétration est mesurée, image par image.
     if per_frame_foot_lock:
         try:
             fixes = _foot_lock_per_frame(rig, ground_z, f0, f1)
@@ -794,6 +571,5 @@ def run_mocap_bake(
         except Exception as exc:
             report["steps"]["foot_lock_per_frame_error"] = str(exc)
 
-    # Skip _root_bounce for now — MoMask already has natural pelvis bounce.
     _to_object_mode()
     return report
