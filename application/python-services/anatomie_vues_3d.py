@@ -30,6 +30,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -183,13 +184,156 @@ def _resolve_facial_profile(anatomie: dict[str, Any] | None) -> str:
     return "visage_plat"
 
 
+# Appendice dorsal saillant, lu dans la réponse LIBRE du modèle de vision (repli : l'analyse pose désormais la
+# question booléenne `a_appendice_dorsal_saillant`, qui prime, voir `analyser_anatomie_et_vue_sujet`).
+# Historique mesuré (bancs et contre-preuves du 21/11/2026) :
+#   - Astérix : « none (back and rear are completely smooth) » — 41 caractères — dépassait l'ancienne borne de
+#     longueur (40) et valait « saillant » : la vue de dos était refusée « appendice absent » ;
+#   - deux lois grammaticales successives (« la tête négative vaut absence sauf conjonction de contraste », puis
+#     « sauf déterminant indéfini hors attribut ») se trompaient dans les deux sens : « None, the back is smooth
+#     with a flat profile », « No dorsal fin, a smooth rounded back », « There is no dorsal fin » valaient
+#     « saillant » ; « Bony plates run along the spine », « des piquants courent… » (pluriels sans déterminant)
+#     valaient « absent ». Une classe fermée de MOTS GRAMMATICAUX ne dit pas si une chose est posée.
+# Loi retenue : la réponse répond à une question qui ÉNUMÈRE ce qu'elle cherche (crête, crinière, nageoire,
+# épines, crête osseuse, ailes, queue, protubérance : question de `analyser_anatomie_et_vue_sujet`). Une chose
+# est posée quand une proposition AFFIRME un nom de cette classe morphologique (définition : la classe des
+# appendices médians dorsaux et caudaux de la question, avec leurs synonymes anatomiques anglais/français ;
+# aucune espèce, aucun sujet). Un nom de la classe est NIÉ quand une négation le précède dans sa proposition
+# (« no fin », « there is no dorsal fin ») ou quand la proposition est « nom : négation » (« fins: none »).
+# Un nom précédé d'une préposition de lieu n'est qu'un repère (« from nape to tail », « de la nuque à la
+# queue »). « spine » / « épine » au SINGULIER est la colonne (« along the spine ») ; au pluriel, des épines.
+# Une glose de la surface (« the back is smooth with a flat profile ») ne nomme rien de la classe : elle ne pose
+# rien. Une réponse SANS aucune négation garde l'ancien sens (« saillant ») : elle décrit ce que porte le dos.
+# Quatrième contre-preuve (21/11/2026), deux défauts de la loi précédente :
+#   - une négation placée APRÈS le nom (« dorsal fin absent », « fin is missing », « tail not visible », « a dorsal
+#     fin is not present ») ou distributive (« Neither fin nor spikes ») n'était pas lue : « saillant » sur un dos
+#     lisse ;
+#   - un appendice dont le nom n'est pas dans la classe (« a row of osteoderms », « a bony keel », « bristles »)
+#     était lu « absent » dès qu'une négation apparaissait ailleurs dans la phrase.
+# Loi complétée : un nom de la classe est aussi NIÉ par un prédicat négatif qui le SUIT (copule facultative puis
+# « absent / missing / none / not … »). Une proposition affirmative qui ne nomme rien de la classe pose une chose
+# dès qu'elle contient un mot de contenu qui n'est NI un mot grammatical, NI un mot de la surface (dos, corps,
+# profil, silhouette…), NI un qualificatif de lissé (smooth, flat, rounded, lisse…) : la classe ouverte est celle
+# des appendices (on ne peut pas en énumérer tous les noms), la classe FERMÉE est celle des façons de dire « le dos
+# est lisse » (définition : vocabulaire de la question « none only if back and rear are completely smooth » et
+# des gloses relevées dans les réponses des bancs et contre-preuves du 21/11/2026). Les adverbes en « -ly » sont
+# des modifieurs. Le booléen de la vision (`a_appendice_dorsal_saillant`) prime toujours (`_dos_saillant`).
+_RX_NEGATION = re.compile(
+    r"(?:^|(?<=[\s(\[\"'«]))(?:none|no|not|nothing|n/a|nil|never|without|lacks?|lacking|absent|absente|absents|"
+    r"absentes|missing|neither|nor|aucun|aucune|aucuns|aucunes|rien|sans|pas|ni|non|jamais|manquant|manquante|"
+    r"manquants|manquantes)(?=[\s,.;:!?)\]\"'»]|$)|n['’]t\b")
+# Tête négative d'une réponse entière (« Absent », « none: … ») : même classe, ancrée au début.
+_RX_REPONSE_NEGATIVE = re.compile(
+    r"^\W*(?:none|no|not|nothing|n/a|nil|never|without|absent|absente|absents|absentes|missing|neither|aucun|"
+    r"aucune|rien|sans|pas|ni|non|jamais|manquant|manquante)\b")
+_RX_SEPARATEUR_PROPOSITION = re.compile(
+    r"[.,;!?()\[\]—–]|\s-\s|\b(?:and|et|but|except|however|although|though|apart\s+from|instead|rather|whereas|"
+    r"mais|sauf|cependant|except[eé]|plut[oô]t|en\s+revanche|au\s+lieu|[aà]\s+la\s+place)\b")
+# Classe morphologique des appendices médians dorsaux et caudaux (voir la loi ci-dessus). Pluriels réguliers.
+_RX_APPENDICE_DORSAL = re.compile(
+    r"\b(?:fins?|spines|spikes?|spiky|quills?|plates?|scutes?|ridges?|crests?|manes?|sails?|"
+    r"frills?|horns?|humps?|tufts?|feathers?|wings?|tails?|protrusions?|protuberances?|appendages?|"
+    r"nageoires?|ailerons?|[eé]pines|piquants?|piques|plaques?|cr[eê]tes?|crini[eè]res?|collerettes?|cornes?|"
+    r"bosses?|touffes?|plumes?|ailes?|queues?|protub[eé]rances?|excroissances?|appendices?)\b")
+# Prépositions de lieu (classe fermée anglais/français) : le nom qui suit est un repère, pas une chose posée.
+_RX_REPERE_DE_LIEU = re.compile(
+    r"(?:\b(?:to|from|toward|towards|along|down|near|at|until|till|onto|into)|(?:^|\s)(?:à|au|aux|jusqu['’]à|"
+    r"jusqu['’]au|vers))\s+(?:(?:the|its|their|la|le|les|l['’]|sa|son|ses)\s*)?$")
+# Prédicat négatif qui SUIT le nom : copule facultative, adverbes en -ly facultatifs, puis la négation.
+_RX_NEGATION_APRES = re.compile(
+    r"^\s*(?:(?:is|are|was|were|seems?|appears?|est|sont|semble|semblent|reste|restent)\s+)?(?:\w+ly\s+)*"
+    r"(?:absent|absente|absents|absentes|missing|none|lacking|manquant|manquante|manquants|manquantes|"
+    r"not\b|n['’]t\b|pas\b|non\b|nowhere\b)")
+# Mots grammaticaux (articles, pronoms, copules, prépositions, auxiliaires, numéraux usuels ; anglais/français).
+_MOTS_GRAMMATICAUX = frozenset("""
+a an the this that these those its it it's their his her one any some there here is are was were be been being
+has have had having with of on in at to from along down up over by for as like into onto across around near
+which who whose very quite so too just only also all both each every entire whole overall either
+looks look looking seems seem appears appear resembles resemble shaped
+le la les l un une des du de d au aux ce cet cette ces son sa ses leur leurs il elle ils elles est sont a ont
+avec sur sous dans en par pour comme le long tout toute tous toutes très seulement aussi y
+""".split())
+# Surface et repères du corps : ce que la glose d'absence décrit (« the back is smooth », « le dos est lisse »).
+_MOTS_DE_SURFACE = frozenset("""
+back backs rear body torso surface surfaces profile silhouette outline contour shape skin spine midline middle
+center centre nape neck head shoulders shoulder hips hip waist character subject figure creature line top area
+side sides region view image images
+dos arriere arrière corps torse surface profil silhouette contour forme peau colonne epine épine milieu centre nuque cou tete
+tête epaules épaules hanches taille personnage sujet figure creature créature ligne haut zone cote côté côtés
+region région vue image
+""".split())
+# Qualificatifs du lissé et de l'absence (question : « none only if back and rear are completely smooth »).
+_MOTS_DE_LISSE = frozenset("""
+smooth smoothly flat plain bare clean even uniform uninterrupted unbroken featureless rounded round curved
+simple continuous regular soft gentle visible present shown applicable seen dome domed arc arched
+lisse lisses plat plate plats plates uni unie nu nue propre uniforme uniformes arrondi arrondie arrondis
+rond ronde courbe simple continu continue regulier régulier reguliere régulière doux douce visible visibles
+dome dôme bombe bombé bombée semble ressemble
+present présent presente présente
+""".split())
+_RX_MOT = re.compile(r"[a-zàâäçéèêëîïôöùûüÿœæ'’]+")
+
+
+def _pose_une_chose_hors_classe(proposition: str) -> bool:
+    """Une proposition AFFIRMATIVE (sans négation, sans nom de la classe) pose-t-elle une chose ?
+
+    Oui dès qu'un mot de contenu n'est ni grammatical, ni de surface, ni un qualificatif du lissé (adverbes en
+    « -ly » exclus) : « a row of osteoderms along the back », « a bony keel », « bristles along the spine »."""
+    for mot in _RX_MOT.findall(proposition):
+        mot = mot.strip("'’")
+        if mot.startswith(("l'", "l’", "d'", "d’")):
+            mot = mot[2:]
+        if mot.endswith(("'s", "’s")):
+            mot = mot[:-2]  # possessif anglais : « the character's back »
+        if len(mot) <= 1 or mot.endswith("ly") or mot in _MOTS_GRAMMATICAUX or mot in _MOTS_DE_SURFACE \
+                or mot in _MOTS_DE_LISSE:
+            continue
+        return True
+    return False
+
+
+def _affirme_un_appendice(proposition: str) -> bool:
+    """La proposition affirme-t-elle un appendice dorsal (nom de la classe ni nié ni simple repère, ou chose posée
+    hors de la classe dans une proposition affirmative) ?"""
+    if ":" in proposition:
+        etiquette, valeur = proposition.split(":", 1)
+        if _RX_REPONSE_NEGATIVE.match(valeur.strip()):
+            return False  # « fins: none »
+        proposition = f"{etiquette} {valeur}"
+    noms = list(_RX_APPENDICE_DORSAL.finditer(proposition))
+    for m in noms:
+        avant = proposition[:m.start()]
+        if _RX_NEGATION.search(avant) or _RX_REPERE_DE_LIEU.search(avant):
+            continue
+        if _RX_NEGATION_APRES.match(proposition[m.end():]):
+            continue  # « dorsal fin absent », « fin is missing », « tail not visible »
+        return True
+    if noms or _RX_NEGATION.search(proposition):
+        return False
+    return _pose_une_chose_hors_classe(proposition)
+
+
 def _has_salient_dorsal_appendage(appendices_en: str) -> bool:
-    low = (appendices_en or "").strip().lower()
+    low = unicodedata.normalize("NFC", (appendices_en or "").strip().lower())
     if not low or low in {"none", "aucun", "aucune", "no", "n/a", "nil", "nothing", "ras"}:
         return False
-    if re.match(r"^(?:none|no\b|nothing|aucun)\b", low) and len(low) < 40:
-        return False
-    return True
+    if not _RX_NEGATION.search(low):
+        return True
+    propositions = [p.strip(" ,") for p in _RX_SEPARATEUR_PROPOSITION.split(low)]
+    return any(_affirme_un_appendice(p) for p in propositions if p)
+
+
+def _dos_saillant(anatomie: dict[str, Any] | None) -> bool:
+    """Le dos porte-t-il un appendice saillant ? Le booléen de la vision (`a_appendice_dorsal_saillant`) PRIME ;
+    le texte libre n'est lu qu'à défaut de booléen (quatrième contre-preuve du 21/11/2026 : la consigne
+    MV-Adapter écrivait « back has dorsal fin absent » en relisant le texte seul, et les consignes FLUX faisaient
+    un OU entre les deux, si bien qu'un booléen faux de la vision était écrasé par le texte)."""
+    a = anatomie or {}
+    booleen = _booleen3(a.get("a_appendice_dorsal_saillant"))
+    if booleen is not None:
+        return booleen
+    _, _, _, _, dos = _flags_anatomiques(a)
+    return _has_salient_dorsal_appendage(dos)
 
 
 def decharger_ollama_vram(ollama_url: str | None = None, timeout_s: float = 15.0) -> int:
@@ -792,6 +936,41 @@ def _resize_rgba_premult(crop: Image.Image, target_size: tuple[int, int]) -> Ima
     return Image.fromarray(out, mode="RGBA")
 
 
+# Nombre minimal de pixels d'un détourage non vide : valeur historique de `detourer_et_centrer_rgba`
+# (« Détourage vide » sous ce compte). Sert aussi de taille minimale d'une région du sujet qui touche le cadre :
+# une région plus petite n'est pas un morceau du sujet mais une moucheture de détourage. Définition, non étalonnée.
+PIXELS_MIN_DETOURAGE = 32
+
+
+def _bords_touches_par_le_sujet(alpha: np.ndarray) -> list[str]:
+    """Bords du cadre (haut, bas, gauche, droite) touchés par le sujet détouré, mesurés sur l'image SOURCE.
+
+    Le sujet = masque alpha à mi-couverture (≥ 128, définition d'un masque binaire). Un bord est touché quand une
+    composante connexe du masque d'au moins `PIXELS_MIN_DETOURAGE` pixels y a un pixel : un sujet entier dans
+    son cadre n'en touche aucun ; une lame, un pied ou une oreille qui sort du cadre en touche un.
+    """
+    masque = np.asarray(alpha) >= 128
+    if masque.ndim != 2 or not masque.any():
+        return []
+    try:
+        from scipy import ndimage
+        etiquettes, n = ndimage.label(masque)
+        if n == 0:
+            return []
+        tailles = np.bincount(etiquettes.ravel())
+        tailles[0] = 0
+        retenues = tailles >= PIXELS_MIN_DETOURAGE
+        sujet = retenues[etiquettes]
+    except ImportError:  # pragma: no cover — scipy est une dépendance du pipeline ; repli : tout le masque
+        sujet = masque
+    bords = []
+    for nom, ligne in (("haut", sujet[0, :]), ("bas", sujet[-1, :]), ("gauche", sujet[:, 0]),
+                       ("droite", sujet[:, -1])):
+        if bool(ligne.any()):
+            bords.append(nom)
+    return bords
+
+
 def detourer_et_centrer_rgba(
     image_path: str | Path,
     dest_path: str | Path,
@@ -831,10 +1010,11 @@ def detourer_et_centrer_rgba(
             rgba = _extract_rgba_cutout(opened)
 
     ys, xs = np.nonzero(rgba[..., 3] > 24)
-    if len(ys) < 32:
+    if len(ys) < PIXELS_MIN_DETOURAGE:
         raise ValueError(f"Détourage vide pour {src}")
     x0, x1 = int(xs.min()), int(xs.max())
     y0, y1 = int(ys.min()), int(ys.max())
+    bords_touches = _bords_touches_par_le_sujet(rgba[..., 3])
     crop = Image.fromarray(rgba[y0:y1 + 1, x0:x1 + 1], mode="RGBA")
     cw, ch = crop.size
 
@@ -871,6 +1051,10 @@ def detourer_et_centrer_rgba(
         "y_range": [oy, oy + nh - 1],
         "width": canvas_size,
         "height": canvas_size,
+        # Mesures sur l'image SOURCE, avant recadrage : le recadrage efface toute trace d'une coupe par le cadre.
+        "bbox_source": [x0, y0, x1, y1],
+        "taille_source": [int(rgba.shape[1]), int(rgba.shape[0])],
+        "bords_touches": bords_touches,
     }
 
 
@@ -942,6 +1126,7 @@ def analyser_anatomie_et_vue_sujet(
         '"jonction_tete_torse_en": "...", '
         '"contre_ombrage_et_zones_ventrales_en": "...", '
         '"exact_nombre_forme_appendices_dorsaux_en": "...", '
+        '"a_appendice_dorsal_saillant": true|false, '
         '"proportions_corps_en": "...", '
         '"palette_zones_en": "...", '
         '"morphologie_espece_en": "...", '
@@ -978,8 +1163,9 @@ def analyser_anatomie_et_vue_sujet(
         "- proportions_corps_en: concise 3D anatomical measurements (always give full rounded 3D front-to-back chest volume >= 0.7x width, never call depth shallow from a flat 2D drawing), facial/snout profile depth, upper-chest width vs waist, and arm/leg thickness vs leg height.\n"
         "- palette_zones_en: plain English sentence (no Python dict braces) listing observed surface colors for head, nose/face, cheeks/marks, eyes (sclera and pupils), scarf/accessories, back torso, lower belly patch, arms, hands/paddles/fingers, legs, feet/toes, and dorsal/tail.\n"
         "- morphologie_espece_en: concise description of species anatomy, surface colors, and for flat 2D cartoons state smooth matte stylized 3D clay-toon animation surface without realistic fur strands or glossy glare.\n"
-        "- tete_face_canonique_en: target 3D head at gentle 22-degree front three-quarter angle showing both eyes clearly, faithful facial profile (flat rounded face if visage_plat, projecting snout ONLY if museau_allonge), exact ears from oreilles_et_sommet_crane_en, exact eye colors, cheek marks, nose/nostrils, and relaxed natural smile.\n"
+        "- tete_face_canonique_en: target 3D head at gentle 22-degree front three-quarter angle showing both eyes clearly, faithful facial profile (flat rounded face if visage_plat, projecting snout ONLY if museau_allonge), exact ears from oreilles_et_sommet_crane_en, exact eye colors, cheek marks, the exact nose size and shape, any facial hair (moustache, beard, eyebrows) with its exact shape and colour, and the exact mouth expression seen on the anchors (never invent a smile or remove a feature).\n"
         "- torse_3d_en: target full volumetric rounded 3D torso preserving exact chest-to-waist taper or slender profile, deep front-to-back 3D volume, and exact back, scarf/collar, and outer belly colors.\n"
+        "- a_appendice_dorsal_saillant: true if ANY crest, mane, fin, spines, spikes, plates, ridge, wings, tail or other protrusion sticks out of the back, nape or rear in these images; false ONLY if the back and rear are completely smooth.\n"
         "- appendices_medians_dos_en: strictly match exact_nombre_forme_appendices_dorsaux_en on center back midline (-Z).\n"
         "- bras_gauche_droite_apose_en: ANTI-ACTION-POSE RULE — do not describe any raised or elbow-bent arm from the drawing. Describe both identical anatomical arms or fin-arms (exact thickness, bicolor top/underside shading if present, hands/fingers/paws color) lowered symmetrically in relaxed downward A-pose clear of hips.\n"
         "- jambes_gauche_droite_en: anatomical legs and feet/paws exact thickness, height ratio, toe count/color standing upright flat on ground."
@@ -1169,6 +1355,15 @@ def analyser_anatomie_et_vue_sujet(
     if exact_dorsal_en and exact_dorsal_en.lower() != "none":
         dos_en = exact_dorsal_en
         dorsal_saillant = _has_salient_dorsal_appendage(dos_en)
+    # La réponse BOOLÉENNE dédiée prime sur la lecture du texte libre (troisième contre-preuve du 21/11/2026 :
+    # deux lois grammaticales successives sur le texte se trompaient dans les deux sens). Le texte reste le repli
+    # quand le modèle ne répond pas au booléen ; un désaccord entre les deux est consigné, pas tranché en silence.
+    dorsal_texte = bool(dorsal_saillant)
+    dorsal_booleen = _booleen3(brut.get("a_appendice_dorsal_saillant"))
+    dorsal_source = "texte_libre"
+    if dorsal_booleen is not None:
+        dorsal_saillant = dorsal_booleen
+        dorsal_source = "booleen_vision"
 
     if not a_truffe:
         tete_en = re.sub(
@@ -1216,6 +1411,8 @@ def analyser_anatomie_et_vue_sujet(
         "jambes_gauche_droite_en": jambes_en,
         "vetements_presents": bool(vetements),
         "a_appendice_dorsal_saillant": bool(dorsal_saillant),
+        "a_appendice_dorsal_source": dorsal_source,
+        "a_appendice_dorsal_desaccord_texte": bool(dorsal_booleen is not None and dorsal_booleen != dorsal_texte),
         "symetrie_bilaterale": bool(symetrie),
         "necessite_normalisation_3d": bool(est_2d or pose_nc or angle != "face"),
     }
@@ -1256,7 +1453,7 @@ def _construire_prompt_volumisation_fidele_2d(
         facial_lock = "strictly preserve the exact short muzzle silhouette and facial proportions"
     else:
         facial_lock = (
-            "strictly keep the exact flat rounded facial silhouette, small nose flush with the face, "
+            "strictly keep the exact flat rounded facial silhouette, the nose of exactly the size and shape shown in the reference, "
             "exact eye spacing, mouth, teeth and expression, ZERO elongated dog or wolf muzzle"
         )
 
@@ -1329,7 +1526,7 @@ def _construire_prompt_face_canonique(
     torse = _sanitize_positive_text(anatomie.get("torse_3d_en", ""))
     bras = _sanitize_positive_text(anatomie.get("bras_gauche_droite_apose_en", ""))
     jambes = _sanitize_positive_text(anatomie.get("jambes_gauche_droite_en", ""))
-    a_dorsal = bool(anatomie.get("a_appendice_dorsal_saillant")) or _has_salient_dorsal_appendage(dos)
+    a_dorsal = _dos_saillant(anatomie)
     profil_facial = _resolve_facial_profile(anatomie)
     acc_en = _clean_text(anatomie.get("accessoires_et_marques_en"), "none")
     has_acc_or_clothes = _has_accessories_or_clothing(anatomie)
@@ -1343,14 +1540,14 @@ def _construire_prompt_face_canonique(
         facial_clause = "natural gentle short 3D muzzle proportional to reference without elongation"
         facial_short = "short proportional facial muzzle"
     else:
-        facial_clause = "smooth rounded flat facial profile faithful to reference, small nose flush with the face, NO elongated dog or wolf snout"
+        facial_clause = "smooth rounded flat facial profile faithful to reference, nose of exactly the size and shape shown in the reference, NO elongated dog or wolf snout"
         facial_short = "smooth rounded flat facial profile"
 
     if est_cartoon:
         style_clause = (
             f"faithful stylized 3D cartoon character turnaround model / official 3D animated feature adaptation of {ref_clause}, "
             f"even smooth matte painted clay-toon 3D surface (non-glossy diffuse finish, zero plastic specular glare, zero white highlights on dark fur or fins), soft diffused studio lighting with subtle 3D curvature shading, "
-            f"STRICTLY preserving the exact torso-to-limb silhouette, exact neck/shoulder transition, exact leg-to-torso length ratio, {facial_short}, ears/fins, exact eye placement, natural smile, and exact regional countershading colors of {ref_clause}"
+            f"STRICTLY preserving the exact torso-to-limb silhouette, exact neck/shoulder transition, exact leg-to-torso length ratio, {facial_short}, ears/fins, exact eye placement, exact mouth expression and every facial feature, and exact regional countershading colors of {ref_clause}"
         )
     else:
         style_clause = (
@@ -2027,6 +2224,597 @@ def _compute_aspect_preserving_dims(image_path: str | Path, total_pixels: int = 
         return 896, 1024
 
 
+# ── Identité portée par l'image, pose lue dans le contrat (21/11/2026) ─────────────────────────────────────
+#
+# Banc « Asterix qui brandit son glaive » (application/output/3d/banc/20261121_suite/personnage_connu_pose_t0/),
+# animation désactivée. Trois causes mesurées dans `journal/identite_verdicts.json` :
+#   1. REDESCRIPTION TEXTUELLE QUI OUBLIE ET CONTREDIT. La consigne FLUX recopiait l'analyse VLM des ancres :
+#      « cheeks/marks: none », « nose flush on face », « relaxed natural smile » (champ que la question
+#      d'analyse impose), et la clause « small nose flush with the face » du profil `visage_plat`. La
+#      moustache, visible sur les deux ancres, n'est nommée nulle part (« yellow hair tufts on sides of
+#      head ») ; le grand nez est contredit en toutes lettres. Le texte l'emportait sur les pixels.
+#   2. POSE IMPOSÉE. `_construire_prompt_face_canonique` écrit toujours une A-pose ; ni l'action ni le mode
+#      d'animation n'arrivaient jusqu'ici : glaive et bras levé ne pouvaient pas être dessinés.
+#   3. VÉRIFICATION IGNORÉE. La porte de la face a répondu `meme_personnage: false`, `ok: false` (4/5) ;
+#      la fonction rendait quand même `face_3d_png` (meilleur des essais), l'appelant ne lisait que
+#      l'existence du fichier et écrivait « accepte ». Le juge d'identité contre les ancres n'était pas appelé.
+# Loi : quand l'identité vient d'un dossier d'ancres, l'identité passe par les PIXELS (conditionnement
+# ReferenceLatent) ; le texte ne dit que le médium, la vue, la pose du contrat et le cadrage. La référence
+# dessinée est VÉRIFIÉE contre les ancres par le juge existant (`juge_identite.juger_reference`, injecté) et
+# par un contrôle de pose ; un écart refait le dessin avec une correction ciblée, et après le dernier essai
+# il est DIT (aucune `face_3d_png` rendue) : il ne passe jamais pour un succès.
+
+# Repli du contrat de pose quand l'appelant n'en donne aucun : l'A-pose historique de cette synthèse.
+POSE_REPOS_PAR_DEFAUT = {"schema": "aurora.pose-reference.v1", "mode": "repos", "action": "", "action_en": "",
+                         "raison": "aucun contrat de pose fourni : pose de repos historique"}
+
+# Résolution de conditionnement des ancres : 0,75 Mpx = valeur historique de cette synthèse ; 1,0 Mpx = celle
+# du rendu d'identité solo du pipeline (`_reference_par_identite`, `reference_megapixels=1.0`). Une identité
+# refusée reçoit plus de pixels d'ancre au rendu suivant (un visage cadré en pied tient en peu de pixels).
+MEGAPIXELS_ANCRES = 0.75
+MEGAPIXELS_ANCRES_RENFORCEES = 1.0
+
+# Correction d'un rendu brut dont le sujet touche le bord du cadre (`detourer_et_centrer_rgba` →
+# `bords_touches`). Formule fixe, même sens que la correction de la question « corps entier ».
+CORRECTION_CADRE = ("zoom out: the whole character and every held object entirely inside the frame, with a wide "
+                    "white margin on every side")
+# Même correction pour un cadrage `buste` du contrat (`reference_identite.CADRAGES`) : le bas du cadre coupe le
+# corps par définition, la tête, les épaules et tout objet tenu restent dans le cadre.
+CORRECTION_CADRE_BUSTE = ("zoom out: the head, the shoulders and every held object entirely inside the frame, "
+                          "with a wide white margin above and on both sides")
+
+# Corrections par axe refusé du juge d'identité (`juge_identite.AXES`). Elles renvoient aux images de
+# référence et ne recopient aucun attribut lu par la vision ; aucune ne nomme une chose portée (§ 1.38).
+CORRECTIONS_PAR_AXE = {
+    "identite": "the head and face must be exactly those of the reference images, every facial feature kept",
+    "plan_du_corps": "exactly the body plan of the reference images, same limbs and same support",
+    "vetement": "nothing that the reference images do not show, and everything they show kept",
+    "nature": "exactly the kind of subject shown in the reference images",
+    "style": "the requested rendering medium",
+    "nombre": "exactly one single complete character, nothing else in the image",
+    "attribution": "exactly one single complete character, nothing else in the image",
+}
+
+
+def _booleen3(val: Any) -> bool | None:
+    """Vrai, faux, ou None quand la réponse est absente ou illisible (un juge muet n'accorde rien)."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        norm = val.strip().casefold()
+        if norm in {"true", "oui", "yes", "vrai"}:
+            return True
+        if norm in {"false", "non", "no", "faux"}:
+            return False
+    return None
+
+
+def _contrat_pose(pose: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(pose, dict) or pose.get("mode") not in {"repos", "neutre", "action"}:
+        return dict(POSE_REPOS_PAR_DEFAUT)
+    if pose.get("mode") == "action" and not (str(pose.get("action_en") or "").strip()
+                                             or str(pose.get("action") or "").strip()):
+        return {**pose, "mode": "neutre"}
+    return dict(pose)
+
+
+def _texte_action(pose: dict[str, Any]) -> str:
+    """L'action telle qu'écrite pour FLUX : la phrase anglaise du contrat, sinon les mots de la demande."""
+    en = str(pose.get("action_en") or "").strip()
+    fr = str(pose.get("action") or "").strip()
+    if en and fr:
+        return f"{en} (« {fr} »)"
+    return en or f"« {fr} »"
+
+
+# Pose de repos valable pour TOUT plan du corps (contre-preuve du 21/11/2026 : la formule de bipède « both arms
+# angled … feet flat on the ground » demandait des bras et des pieds à une créature sans membres, contre la
+# clause « same body plan » de la même consigne). Définition : version générique des repères de repos du
+# pipeline (`aurora_3d_pipeline.REST_POSE_CUES`, lus le 21/11/2026), sans le cadrage ni la vue qu'écrit déjà
+# la consigne. Quand l'appelant passe ses repères (`pose["reperes_repos"]`), ce sont eux qui font foi pour la
+# POSE ; leurs clauses de cadrage, de vue ou de fond sont retirées (`_reperes_de_pose`, 22/11/2026).
+POSE_REPOS_GENERIQUE_EN = (
+    "still symmetrical rest pose with exactly the body plan of the reference images, every limb, fin, wing or "
+    "tail it has held slightly away from the body, nothing touching or crossing, no action")
+# Même contrat, posé en question au modèle de vision (contrôle de pose de repos ou neutre).
+QUESTION_REPOS_EN = (
+    "is the character still in a symmetrical rest pose, every limb, fin, wing or tail it has held slightly away "
+    "from the body, nothing touching or crossing, performing no action?")
+# Pose de repos d'un cadrage `buste` (cinquième contre-preuve du 22/11/2026) : un buste montre la tête et les
+# épaules, jamais des membres écartés du corps ; exiger ce qu'aucun buste ne montre fait refuser chaque essai.
+# Définition : la part de `POSE_REPOS_GENERIQUE_EN` qu'un cadre tête-épaules peut montrer.
+POSE_REPOS_BUSTE_EN = (
+    "still symmetrical rest pose with exactly the body plan of the reference images, head straight and level, "
+    "shoulders level and relaxed, nothing raised in front of the head or chest, no action")
+QUESTION_REPOS_BUSTE_EN = (
+    "is the character still in a symmetrical rest pose, head straight and level, shoulders level, nothing raised "
+    "in front of the head or chest, performing no action?")
+
+# Vocabulaire du CADRAGE, de la VUE et du FOND (définition, 22/11/2026). La consigne écrit elle-même le cadrage
+# (corps entier ou buste), la vue (trois-quarts) et le fond : une clause des repères de repos de l'appelant qui
+# en parle (`aurora_3d_pipeline.REST_POSE_CUES` : « full body entirely visible from head to feet, front view,
+# isolated on clean neutral background ») contredirait la consigne qui la reçoit (cinquième contre-preuve du
+# 22/11/2026 : « head to feet » dans une consigne de buste, « front view » à côté de la vue trois-quarts).
+# Ces marques désignent un cadre ou une caméra, jamais un sujet.
+MARQUES_CADRAGE_VUE_FOND = ("full body", "head to feet", "entirely visible", "front view", "side view",
+                            "rear view", "back view", "profile view", "three-quarter", "background", "isolated",
+                            "framed", "framing", "close-up", "portrait", "camera")
+
+
+def _reperes_de_pose(reperes: Any) -> str:
+    """Les repères de repos de l'appelant réduits à la POSE : chaque clause (virgule hors parenthèses) qui parle
+    du cadrage, de la vue ou du fond (`MARQUES_CADRAGE_VUE_FOND`) est retirée ; le reste est gardé mot pour mot."""
+    texte = str(reperes or "").strip().rstrip(".")
+    clauses, profondeur, courant = [], 0, ""
+    for car in texte:
+        profondeur += (car == "(") - (car == ")")
+        if car == "," and profondeur <= 0:
+            clauses.append(courant)
+            courant = ""
+        else:
+            courant += car
+    clauses.append(courant)
+    gardees = [c.strip() for c in clauses
+               if c.strip() and not any(m in c.lower() for m in MARQUES_CADRAGE_VUE_FOND)]
+    return ", ".join(gardees)
+
+
+def _phrase_repos(pose: dict[str, Any]) -> str:
+    """Pose de repos écrite pour FLUX et rendue comme correction : buste → ce qu'un buste montre ; sinon les
+    repères de l'appelant réduits à la pose (`_reperes_de_pose`), sinon la pose générique."""
+    if pose.get("cadrage") == "buste":
+        return POSE_REPOS_BUSTE_EN
+    return _reperes_de_pose(pose.get("reperes_repos")) or POSE_REPOS_GENERIQUE_EN
+
+
+def _phrase_pose(pose: dict[str, Any]) -> str:
+    if pose["mode"] == "action":
+        objets = str(pose.get("objets_de_l_action") or "").strip() or (
+            "every object this action involves held as the action requires and fully visible inside the frame")
+        corps = "upper-body" if pose.get("cadrage") == "buste" else "whole-body"
+        # Les membres sont ceux du sujet (cinquième contre-preuve du 22/11/2026 : « limbs clearly readable »
+        # exigeait des membres à un sujet sans bras ni jambes, contre « same body plan »).
+        return (f"dynamic {corps} pose performing its requested action: {_texte_action(pose)}, {objets}, "
+                "with exactly the body plan of the reference images and each limb or appendage it has clearly "
+                "readable and separated from the body")
+    return _phrase_repos(pose)
+
+
+def _construire_prompt_identite_par_image(
+    anatomie: dict[str, Any],
+    n_refs: int,
+    pose: dict[str, Any] | None = None,
+    corrections: list[str] | None = None,
+    style: dict[str, Any] | None = None,
+    noms: list[str] | tuple[str, ...] = (),
+    modification: dict[str, Any] | str | None = None,
+) -> tuple[str, str]:
+    """Consigne FLUX.2 où l'identité est portée par les ancres seules (aucune redescription textuelle).
+
+    Seul un drapeau de l'analyse est lu : `est_cartoon_2d_plat` (médium de départ des ancres) — jamais un trait
+    d'identité. La pose vient du contrat (`reference_identite.pose_de_reference`). Le MÉDIUM vient du style
+    demandé (`style` = `contrat["style"]`, lu par `reference_identite.rendu_demande`) : le style demandé fixe le
+    médium, jamais l'ancre. Sans style demandé, le médium visé est le volume 3D du médium des ancres.
+    `noms` (tous les sujets du contrat) sont retirés de l'action (`reference_identite.pose_sans_noms`).
+    `modification` (`reference_identite.modification_demandee`, ou son texte) : la modification d'apparence
+    DEMANDÉE, que le juge exige sur le candidat ; elle est écrite et exemptée du filet des choses portées.
+    Les ancres fixent l'IDENTITÉ, jamais la pose ni l'angle : la consigne ne dit pas « seul le médium change »
+    quand la pose du contrat diffère de celle des ancres (troisième contre-preuve du 21/11/2026).
+    """
+    import reference_identite
+    pose_c = _contrat_pose(reference_identite.pose_sans_noms(_contrat_pose(pose), noms))
+    if isinstance(modification, dict):
+        mod_txt = str(modification.get("texte") or "").strip(" ,.")
+        remplace_tenue = modification.get("remplace_tenue") is True
+    else:
+        mod_txt, remplace_tenue = str(modification or "").strip(" ,."), False
+    images = "reference image 1 and reference image 2" if n_refs >= 2 else "reference image 1"
+    est_cartoon = bool((anatomie or {}).get("est_cartoon_2d_plat", False))
+    lu_style = reference_identite.rendu_demande(style, noms=noms)
+    if lu_style["phrase"]:
+        medium = (f"{lu_style['phrase']}, of the exact character shown in {images}, with readable solid 3D volumes "
+                  "and depth under soft even studio lighting")
+    elif est_cartoon:
+        medium = (f"high-end stylised 3D animated-feature CGI model of the exact character shown in {images}, "
+                  "smooth sculpted solid volumes with soft even studio shading")
+    else:
+        medium = (f"high-end 3D CGI character model of the exact character shown in {images}, smooth sculpted "
+                  "solid volumes with soft even studio lighting")
+    if mod_txt and remplace_tenue:
+        identite = (f"keeping exactly the identity shown in {images}: same head and face with every facial feature, "
+                    "same hands, exposed skin, body build, proportions and every unmodified feature, applying the "
+                    f"requested appearance modification fitted to its own body plan: {mod_txt}")
+    elif mod_txt:
+        identite = (f"with exactly the identity shown in {images}: same head and face with every facial feature, "
+                    "same body plan, proportions, colours and markings, and everything the character has on its "
+                    f"body, additionally applying the requested appearance modification: {mod_txt}")
+    else:
+        identite = (f"with exactly the identity shown in {images}: same head and face with every facial feature, "
+                    "same body plan, proportions, colours and markings, and everything the character has on its "
+                    "body, nothing removed and nothing added")
+    parts = [
+        medium,
+        identite,
+        (f"{images} give the identity only, never the pose nor the camera angle: the pose is the one written "
+         "below"),
+        ("gentle ~22-degree front three-quarter view with a slight ~8-degree downward camera elevation, both eyes "
+         "clearly visible"),
+        _phrase_pose(pose_c),
+        (("single centered character framed as a bust portrait, from the top of its head down to its chest, the "
+          "whole head and shoulders entirely inside the frame"
+          + (" including every held object" if pose_c["mode"] == "action" else "")
+          + ", generous pure solid white studio background (#FFFFFF) margin above and on both sides")
+         if pose_c.get("cadrage") == "buste" else
+         ("single centered whole character entirely inside the frame, from its highest point to its lowest point"
+          + (" including every held object" if pose_c["mode"] == "action" else "")
+          + ", generous pure solid white studio background (#FFFFFF) margin around the whole figure")),
+    ]
+    corps = ", ".join(p.strip(" ,.") for p in parts if p and p.strip(" ,."))
+    # La modification demandée est un choix de l'utilisateur : elle s'écrit, même si elle nomme une tenue (même
+    # exemption que `prompt_reference_identite`) ; le reste de la consigne n'en nomme jamais (§ 1.38).
+    if reference_identite.nomme_une_chose_portee(corps.replace(mod_txt, " ") if mod_txt else corps):
+        # Filet : les gabarits ci-dessus n'en contiennent aucun ; une action ou un style qui en nommerait une a
+        # déjà été écarté (`pose_de_reference`, `rendu_demande`). Le texte ne dessine jamais un vêtement (§ 1.38).
+        raise ValueError("la consigne d'identité par l'image nomme une chose portée : " + corps[:160])
+    propres = [c.strip(" .") for c in (corrections or []) if c and c.strip(" .")]
+    positif = corps + (", CRITICAL CORRECTIONS: " + "; ".join(dict.fromkeys(propres)) if propres else "")
+
+    import flux_reference_synth
+    neg_parts = [
+        _negatif_par_defaut(pose_c.get("cadrage")),
+        "redesigned character, simplified face, missing facial features, altered proportions, extra limbs, "
+        "duplicate character, extreme 90 degree side profile view, rear back view, pedestal, display stand, "
+        "round base, floor shadow, " + ("cropped head" if pose_c.get("cadrage") == "buste" else "cropped body"),
+    ]
+    if lu_style["cible"] in reference_identite.MARQUES_DU_MEDIUM:
+        # Médium demandé : on nie les marques du médium d'origine des ancres, jamais celles du médium visé
+        # (même loi que `prompt_reference_identite`) ; « cel_2d » demandé sur des dessins ne nie rien.
+        marques = reference_identite.marques_a_nier(lu_style["cible"], ["cel_2d"] if est_cartoon else [])
+        if marques:
+            neg_parts.append(", ".join(marques))
+    elif est_cartoon:
+        neg_parts.append("flat 2D drawing, 2D cartoon cel shading, black ink outlines")
+    if pose_c["mode"] == "action":
+        neg_parts.append("idle neutral standing pose, limbs hanging at the sides, A-pose, T-pose")
+    else:
+        neg_parts.append("limbs raised overhead, limbs pressed tightly against the body, limbs touching or crossing, "
+                         "action pose")
+    return positif, ", ".join(neg_parts)
+
+
+# Négations du négatif par défaut de FLUX qui nient un cadrage PARTIEL (définition, cinquième contre-preuve du
+# 22/11/2026) : un buste est une vue partielle serrée coupée sous la poitrine, sans jambes visibles ; « partial
+# view, close-up, truncated body, cut off » niaient le cadrage que le positif demande. La tête coupée reste niée
+# (« cropped head », ajouté par la consigne). `flux_reference_synth` n'est pas modifié (autres chemins).
+NEGATIONS_DU_CADRAGE_PARTIEL = frozenset({"cropped", "cut off", "out of frame", "partial view", "close-up",
+                                          "truncated body", "missing limbs"})
+
+
+def _negatif_par_defaut(cadrage: Any) -> str:
+    import flux_reference_synth
+    if cadrage != "buste":
+        return flux_reference_synth.NEGATIF_PAR_DEFAUT
+    termes = [t.strip() for t in flux_reference_synth.NEGATIF_PAR_DEFAUT.split(",")]
+    return ", ".join(t for t in termes if t and t.lower() not in NEGATIONS_DU_CADRAGE_PARTIEL)
+
+
+def verifier_pose_demandee(
+    candidate_png: str | Path,
+    pose: dict[str, Any] | None,
+    *,
+    work_dir: Path | str | None = None,
+    unload_vlm: bool = True,
+) -> dict[str, Any]:
+    """Contrôle de la pose du contrat sur la référence dessinée (vue lisible, corps entier, pose demandée).
+
+    Cadrage `buste` du contrat (`pose["cadrage"]`, `reference_identite.pose_de_reference`) : la question « corps
+    entier » devient « tête et épaules entières » (quatrième contre-preuve du 21/11/2026 : un buste demandé était
+    refusé parce que le corps n'était pas entier).
+
+    Statut « accepte » si chaque question posée reçoit la réponse favorable, « refuse » si l'une est
+    défavorable, « indisponible » si le modèle de vision est muet ou illisible : jamais une acceptation par
+    défaut. Les corrections rendues sont des formules fixes (anglais, pour FLUX), pas le texte libre du VLM.
+    """
+    pose_c = _contrat_pose(pose)
+    cand = Path(candidate_png)
+    if not cand.is_file():
+        return {"statut": "indisponible", "raisons": [f"image à contrôler introuvable : {cand}"], "corrections_en": [],
+                "pose": pose_c["mode"]}
+    cache = Path(work_dir) if work_dir is not None else cand.parent / "_vlm_blanc"
+    blanc = _aplatir_sur_blanc(cand, cache, tag="pose")
+    questions: list[tuple[str, str, str, str]] = [
+        ("vue_lisible",
+         "is the character seen from the front or a gentle front three-quarter angle with BOTH eyes visible "
+         "(false for a side profile hiding one eye or a rear view)?",
+         "vue non lisible (profil ou dos)", "gentle front three-quarter view showing both eyes clearly"),
+        (("buste_entier",
+          "is the character framed as a bust, its whole head and shoulders inside the image with nothing of the "
+          "head cut by the image border?",
+          "tête ou épaules coupées par le cadre", CORRECTION_CADRE_BUSTE)
+         if pose_c.get("cadrage") == "buste" else
+         ("corps_entier",
+          "is the whole character visible, every extremity it has (head, limbs, fins, wings, tail) inside the "
+          "image, with nothing cut by the image border?",
+          "corps coupé par le cadre", "zoom out: the whole character with a white margin all around")),
+    ]
+    if pose_c["mode"] == "action":
+        action = _texte_action(pose_c)
+        questions += [
+            ("action_executee",
+             f"is the character clearly performing this action: {action}?",
+             f"action demandée non exécutée ({action})", f"the character must clearly perform: {action}"),
+            ("objets_de_l_action_visibles",
+             "is every object this action involves visible, complete and held as the action requires "
+             "(answer true if the action involves no object)?",
+             "objet de l'action absent, coupé ou non tenu",
+             "every object this action involves fully visible and held as the action requires"),
+        ]
+    else:
+        questions.append(
+            ("pose_de_repos", QUESTION_REPOS_BUSTE_EN if pose_c.get("cadrage") == "buste" else QUESTION_REPOS_EN,
+             "pose de repos non respectée", _phrase_repos(pose_c)))
+    q = ("Inspect ONLY this single character image. Answer STRICTLY in JSON with factual booleans.\n"
+         + "\n".join(f"- {cle}: {texte}" for cle, texte, _, _ in questions))
+    schema = "{" + ", ".join(f'"{cle}": true|false' for cle, _, _, _ in questions) + "}"
+    import vlm_judge
+    try:
+        try:
+            brut = vlm_judge.ask_vlm([blanc], q, schema_hint=schema, timeout=90)
+        except Exception as exc:  # noqa: BLE001 — un juge qui plante est un juge muet, pas un accord
+            brut = {"_erreur": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if unload_vlm:
+            decharger_ollama_vram()
+    lu = brut if isinstance(brut, dict) else {}
+    reponses = {cle: _booleen3(lu.get(cle)) for cle, _, _, _ in questions}
+    raisons = [r for cle, _, r, _ in questions if reponses[cle] is False]
+    corrections = [c for cle, _, _, c in questions if reponses[cle] is False]
+    muets = [cle for cle, _, _, _ in questions if reponses[cle] is None]
+    if raisons:
+        statut = "refuse"
+    elif muets:
+        statut = "indisponible"
+        raisons = [f"juge de pose muet ou illisible sur : {', '.join(muets)}"]
+    else:
+        statut = "accepte"
+    return {"statut": statut, "pose": pose_c["mode"], "reponses": reponses, "raisons": raisons,
+            "corrections_en": corrections, "brut": json.dumps(brut, ensure_ascii=False, default=str)[:600]}
+
+
+# Nombre de questions du contrôle de pose en mode action (`verifier_pose_demandee` : vue lisible, corps entier,
+# action exécutée, objets de l'action) ; le mode repos/neutre en pose trois. Définition, pas une mesure.
+NOMBRE_QUESTIONS_POSE_MAX = 4
+# Nombre maximal de corrections écrites dans une consigne. Origine : DÉFINITION (posée le 21/11/2026 dans ce
+# chantier, aucune mesure) = nombre de formules de correction distinctes qu'une synthèse peut produire, une par
+# formule d'axe du juge d'identité (`CORRECTIONS_PAR_AXE`, « nombre » et « attribution » partagent la leur) et
+# une par question de pose. Les corrections sont des formules FIXES dédupliquées : la liste cumulée n'excède
+# donc jamais ce nombre, le plafond n'est qu'un garde-fou contre une formule libre qui s'y glisserait. La
+# première version (6, sans origine) coupait la correction de l'objet de l'action dès qu'un seul refus portait
+# 3 axes d'identité et 4 questions de pose (contre-preuve du 21/11/2026).
+# + 1 : la correction de cadrage (`CORRECTION_CADRE`), mesure déterministe du rendu brut (troisième contre-preuve).
+PLAFOND_CORRECTIONS = len(set(CORRECTIONS_PAR_AXE.values())) + NOMBRE_QUESTIONS_POSE_MAX + 1
+
+
+def _corrections_depuis_verdicts(verdict_identite: dict[str, Any], verdict_pose: dict[str, Any],
+                                 phrase_style: str = "", modification: str = "",
+                                 pose: dict[str, Any] | None = None) -> list[str]:
+    """Corrections du dernier rendu : une formule par axe refusé du juge d'identité, puis celles de la pose.
+
+    L'axe « style » nomme le médium DEMANDÉ (`phrase_style`, lu par `reference_identite.rendu_demande`) : une
+    correction « the requested rendering medium » ne disait pas lequel (contre-preuve du 21/11/2026).
+    L'axe « vetement » d'un sujet à modification DEMANDÉE (`modification`) : le juge le refuse aussi quand la
+    modification MANQUE (`juge_identite._question`) ; « nothing that the reference images do not show »
+    interdirait précisément ce que la demande veut (troisième contre-preuve du 21/11/2026). La correction exige
+    alors ce que montrent les ancres ET la modification.
+    Même loi pour la pose d'ACTION (`pose`, quatrième contre-preuve du 21/11/2026) : l'objet que l'action met en
+    jeu (le glaive brandi) n'est sur aucune ancre ; « nothing that the reference images do not show » ordonnait
+    de le retirer alors que la même consigne l'exige tenu. La correction garde alors l'objet de l'action."""
+    pose_c = _contrat_pose(pose) if pose is not None else None
+    action = _texte_action(pose_c) if pose_c is not None and pose_c["mode"] == "action" else ""
+    corrections: list[str] = []
+    for axe in verdict_identite.get("axes_refuses") or []:
+        texte = CORRECTIONS_PAR_AXE.get(str(axe))
+        if str(axe) == "style" and phrase_style:
+            texte = f"the rendering medium must be exactly: {phrase_style}"
+        if str(axe) == "vetement" and (modification or action):
+            ajouts = []
+            if modification:
+                ajouts.append(f"the requested appearance modification clearly applied: {modification}")
+            if action:
+                ajouts.append(f"every object the requested action involves held as it requires: {action}")
+            texte = ("everything the reference images show kept, nothing else added except " + "; and ".join(ajouts)
+                     if action else
+                     "everything the reference images show kept, plus " + ajouts[0])
+        if texte and texte not in corrections:
+            corrections.append(texte)
+    for texte in verdict_pose.get("corrections_en") or []:
+        if texte and texte not in corrections:
+            corrections.append(texte)
+    return corrections
+
+
+def _cumuler_corrections(precedentes: list[str], nouvelles: list[str],
+                         plafond: int = PLAFOND_CORRECTIONS) -> list[str]:
+    """Corrections du rendu suivant : celles du dernier refus D'ABORD, puis celles déjà écrites, gardées.
+
+    Une correction qui a réparé un axe reste écrite (contre-preuve du 21/11/2026 : l'identité réparée à
+    l'essai 1 perdait sa correction à l'essai 2, refusé pour la pose seule, et pouvait se redégrader ; les
+    mégapixels renforcés, eux, restaient). Au-delà du plafond, ce sont les plus anciennes qui sortent : celles
+    dont le juge vient de se plaindre ne sont JAMAIS retirées, même si elles dépassent à elles seules le plafond
+    (le plafond ne borne que les corrections héritées)."""
+    dernieres = list(dict.fromkeys(c for c in nouvelles if c))
+    place = max(0, int(plafond) - len(dernieres))
+    heritees = [c for c in dict.fromkeys(c for c in precedentes if c) if c not in dernieres][:place]
+    return dernieres + heritees
+
+
+def _synthetiser_face_par_identite_image(
+    refs: list[str],
+    anatomie: dict[str, Any],
+    out_dir: Path,
+    stem: str,
+    *,
+    pose: dict[str, Any] | None,
+    verifier_identite: Any,
+    essais: int,
+    free_after: bool,
+    style: dict[str, Any] | None = None,
+    noms: list[str] | tuple[str, ...] = (),
+    modification: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Dessin → vérification contre les ancres (juge d'identité + pose) → nouvel essai ciblé, `essais` fois.
+
+    Avant les juges, une mesure déterministe sur le rendu BRUT : un sujet qui touche le bord du cadre est coupé
+    (`contact_bord_cadre`) ; le détourage recadre puis ajoute une marge, si bien que ni le vote « corps entier »
+    ni le juge ne voient plus la coupe (troisième contre-preuve du 21/11/2026). L'essai est refusé et refait
+    avec une correction de cadrage, sans dépenser les votes de vision."""
+    import reference_identite
+    # Le contrat de pose est purgé des noms de TOUS les sujets une fois pour toutes : la consigne ET la question
+    # de pose posée au modèle de vision lisent la même action.
+    pose_c = _contrat_pose(reference_identite.pose_sans_noms(_contrat_pose(pose), noms))
+    if pose_c.get("cadrage") not in reference_identite.CADRAGES:
+        # Le cadrage du contrat (`buste` | `entier`) que porte le juge, quand la pose ne le porte pas.
+        sous = getattr(verifier_identite, "sous_contrat", None)
+        sujets = sous.get("sujets") if isinstance(sous, dict) else None
+        cadrage = sujets[0].get("cadrage") if sujets and isinstance(sujets[0], dict) else None
+        if cadrage in reference_identite.CADRAGES:
+            pose_c = {**pose_c, "cadrage": cadrage}
+    if callable(getattr(verifier_identite, "pour_pose", None)):
+        # Le juge juge la pose DESSINÉE (quatrième contre-preuve du 21/11/2026) : en pose d'action il exige
+        # l'objet de l'action et ne le compte pas comme accessoire parasite ; en repos, il ne l'exige pas.
+        verifier_identite = verifier_identite.pour_pose(pose_c)
+    face_3d_path = out_dir / f"{stem}_face_3d.png"
+    lu_mod = modification if isinstance(modification, dict) else {"texte": "", "remplace_tenue": False}
+    mod_txt = str(lu_mod.get("texte") or "").strip(" ,.")
+    lu_style = reference_identite.rendu_demande(style, noms=noms)
+    avertissements = [str(pose_c["action_ecartee"])] if pose_c.get("action_ecartee") else []
+    base = {"mode": "identite_par_image", "pose": pose_c, "face_3d_png": None, "style_demande": lu_style,
+            "modification_demandee": mod_txt or None, "avertissements": avertissements}
+    if not callable(verifier_identite):
+        return {**base, "ok": False, "statut": "indisponible", "essais": [],
+                "motif": ("identité non vérifiable : aucun juge d'identité fourni (verifier_identite) — la "
+                          "référence dessinée ne peut pas être comparée aux ancres")}
+    if not assurer_comfyui():
+        return {**base, "ok": False, "statut": "indisponible", "essais": [],
+                "motif": "moteur d'images indisponible (ComfyUI) : aucune référence dessinée"}
+    buste = pose_c.get("cadrage") == "buste"
+    correction_cadre = CORRECTION_CADRE_BUSTE if buste else CORRECTION_CADRE
+    flux_try_dir = out_dir / "_essais_face3d"
+    flux_try_dir.mkdir(parents=True, exist_ok=True)
+    journal: list[dict[str, Any]] = []
+    corrections: list[str] = []
+    megapixels = MEGAPIXELS_ANCRES
+    dernier_refus: dict[str, Any] | None = None
+    for essai in range(max(1, int(essais))):
+        seed = 137 + 7919 * essai
+        try:
+            positif, negatif = _construire_prompt_identite_par_image(anatomie, len(refs), pose_c, corrections,
+                                                                     style=style, noms=noms, modification=lu_mod)
+        except ValueError as exc:
+            # Consigne non écrivable (elle nommerait une chose portée, § 1.38) : rien n'a été dessiné ni jugé.
+            # L'échec est dit avec un statut et un motif structurés, comme les autres (contre-preuve du 21/11).
+            decharger_ollama_vram()
+            if free_after:
+                liberer_comfyui_vram()
+            return {**base, "ok": False, "statut": "indisponible", "essais": journal,
+                    "motif": f"consigne d'identité par l'image non écrivable : {exc}"[:600]}
+        run_try = f"{stem}_face3d_try{essai}"
+        decharger_ollama_vram()
+        res = _executer_flux_synth(
+            positif, run_try, output_dir=flux_try_dir, width=896, height=1024, steps=16, seed=seed,
+            reference_images=list(refs), reference_megapixels=megapixels, negative_prompt=negatif, keep_warm=True,
+        )
+        trace: dict[str, Any] = {"essai": essai, "seed": seed, "positif": positif, "negatif": negatif,
+                                 "reference_images": list(refs), "reference_megapixels": megapixels,
+                                 "corrections": list(corrections)}
+        if not res.get("ok"):
+            journal.append({**trace, "rendu": False, "erreur": res.get("error")})
+            continue
+        brut = str(res.get("reference_path") or (flux_try_dir / f"{run_try}_reference.png"))
+        detoure = flux_try_dir / f"{run_try}_rgba.png"
+        try:
+            decoupe = detourer_et_centrer_rgba(brut, detoure, canvas_size=1024, marge_ratio=0.08)
+        except Exception as exc:  # noqa: BLE001 — un détourage vide est un rendu inutilisable, dit comme tel
+            journal.append({**trace, "rendu": True, "image": brut, "erreur": f"détourage impossible : {exc}"})
+            continue
+        bords = list(decoupe.get("bords_touches") or [])
+        if buste:
+            # Un buste est coupé en bas PAR DÉFINITION : seul un autre bord touché est une coupe.
+            bords = [b for b in bords if b != "bas"]
+        if bords:
+            v_cadre = {"statut": "refuse", "pose": pose_c["mode"], "mesure": "contact_bord_cadre",
+                       "bords_touches": bords, "bbox_source": decoupe.get("bbox_source"),
+                       "taille_source": decoupe.get("taille_source"),
+                       "raisons": [f"sujet coupé par le cadre du rendu brut (bord(s) : {', '.join(bords)})"],
+                       "corrections_en": [correction_cadre]}
+            journal.append({**trace, "rendu": True, "image": brut, "image_jugee": str(detoure),
+                            "identite": {"verdict": "non_juge", "axes_refuses": [],
+                                         "raison": "rendu coupé par le cadre : juges non appelés"},
+                            "pose_verdict": v_cadre})
+            dernier_refus = {"image_jugee": str(detoure),
+                             "identite": {"verdict": "non_juge", "axes_refuses": [], "raison": None},
+                             "pose": v_cadre}
+            corrections = _cumuler_corrections(corrections, [correction_cadre])
+            continue
+        try:
+            v_id = verifier_identite(str(detoure))
+        except Exception as exc:  # noqa: BLE001 — juge planté = identité non mesurée
+            v_id = {"verdict": "indisponible", "raison": f"juge d'identité en échec ({type(exc).__name__}: {exc})"}
+        if not isinstance(v_id, dict):
+            v_id = {"verdict": "indisponible", "raison": f"verdict d'identité illisible : {v_id!r}"[:200]}
+        v_pose = verifier_pose_demandee(detoure, pose_c, work_dir=out_dir / "_vlm_blanc")
+        resume_id = {"verdict": v_id.get("verdict"), "axes_refuses": list(v_id.get("axes_refuses") or []),
+                     "raison": v_id.get("raison"),
+                     "raisons": [r for s in v_id.get("sujets") or [] if isinstance(s, dict)
+                                 for r in s.get("raisons") or []]}
+        journal.append({**trace, "rendu": True, "image": brut, "image_jugee": str(detoure),
+                        "identite": resume_id, "pose_verdict": v_pose})
+        if v_id.get("verdict") == "accepte" and v_pose.get("statut") == "accepte":
+            shutil.copyfile(str(detoure), str(face_3d_path))
+            decharger_ollama_vram()
+            if free_after:
+                liberer_comfyui_vram()
+            verdict = {"ok": True, "mode": "identite_par_image", "identite": resume_id, "pose": v_pose}
+            statut = "accepte"
+            if pose_c.get("action_ecartee"):
+                # Une action DEMANDÉE qui n'a pas pu être écrite (chaque clause nommait une chose portée, § 1.38)
+                # n'est pas dans le dessin : l'identité est acceptée, la demande ne l'est qu'en partie. L'écart
+                # est porté par le statut et par le verdict que le pipeline écrit, pas par une liste annexe
+                # (contre-preuve du 21/11/2026 : « lance son chapeau en l'air » sortait « accepte »).
+                statut = "accepte_sans_action"
+                verdict["action_ecartee"] = str(pose_c["action_ecartee"])
+            return {**base, "ok": True, "statut": statut, "face_3d_png": str(face_3d_path),
+                    "raw_candidate_png": brut, "y_range": decoupe["y_range"], "bbox": decoupe["bbox"],
+                    "seed_retenu": seed, "essais": journal, "verdict": verdict,
+                    **({"motif": verdict["action_ecartee"]} if "action_ecartee" in verdict else {})}
+        dernier_refus = {"image_jugee": str(detoure), "identite": resume_id, "pose": v_pose}
+        corrections = _cumuler_corrections(corrections, _corrections_depuis_verdicts(
+            v_id, v_pose, lu_style["phrase"], mod_txt, pose=pose_c))
+        if set(resume_id["axes_refuses"]) & {"identite", "plan_du_corps"}:
+            megapixels = MEGAPIXELS_ANCRES_RENFORCEES
+    decharger_ollama_vram()
+    if free_after:
+        liberer_comfyui_vram()
+    if dernier_refus is None:
+        return {**base, "ok": False, "statut": "indisponible", "essais": journal,
+                "motif": "aucun rendu exploitable : chaque essai a échoué avant la vérification"}
+    refuse = (dernier_refus["identite"].get("verdict") == "refuse"
+              or dernier_refus["pose"].get("statut") == "refuse")
+    raisons = ([str(dernier_refus["identite"].get("raison") or "")] if dernier_refus["identite"].get("verdict")
+               not in {"accepte", "non_juge"} else []) + list(dernier_refus["pose"].get("raisons") or [])
+    # Le compte vient du JOURNAL (cinquième contre-preuve du 22/11/2026) : un essai sans rendu exploitable
+    # (FLUX en échec, détourage vide) n'a rien jugé et n'est pas un écart d'identité mesuré.
+    juges = sum(1 for e in journal if e.get("pose_verdict") is not None)
+    sans_rendu = len(journal) - juges
+    return {**base, "ok": False, "statut": "refuse" if refuse else "indisponible",
+            "candidat_refuse_png": dernier_refus["image_jugee"], "essais": journal,
+            "essais_juges": juges, "essais_sans_rendu": sans_rendu,
+            "motif": (f"référence dessinée {'refusée' if refuse else 'non vérifiée'} contre les ancres après "
+                      f"{juges} essai(s) jugé(s)"
+                      + (f" ({sans_rendu} autre(s) sans rendu exploitable)" if sans_rendu else "")
+                      + " : " + " ; ".join(r for r in raisons if r))[:600]}
+
+
 def synthetiser_face_3d_canonique(
     ancres: list[str],
     anatomie: dict[str, Any],
@@ -2037,13 +2825,59 @@ def synthetiser_face_3d_canonique(
     free_after: bool = True,
     mode_intention: str = "auto",
     semantique: dict[str, Any] | None = None,
+    identite_par_image: bool = False,
+    pose: dict[str, Any] | None = None,
+    verifier_identite: Any = None,
+    essais_identite: int | None = None,
+    style: dict[str, Any] | None = None,
+    modification: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
-    """Étape 2 — Référence 3D fidèle : contournement FLUX sur photo fidèle, ombrage Lumo 2D verrouillé, ou FLUX avec porte d'identité."""
+    """Étape 2 — Référence 3D fidèle : contournement FLUX sur photo fidèle, ombrage Lumo 2D verrouillé, ou FLUX avec porte d'identité.
+
+    `identite_par_image=True` (ancres issues d'un dossier d'identité) : la consigne ne redécrit pas l'identité,
+    la pose suit `pose` (`reference_identite.pose_de_reference`), chaque rendu est vérifié par
+    `verifier_identite(image) -> verdict aurora.juge-identite.v1` et par `verifier_pose_demandee` ; sans
+    acceptation, `ok` est faux, `face_3d_png` vaut None et `motif` dit pourquoi. `essais_identite` : nombre de
+    rendus (défaut : AURORA_IDENTITE_ESSAIS, sinon 3 — le budget du rendu d'identité du pipeline). `style` :
+    `contrat["style"]` (cible + texte) ; à défaut, celui que porte le juge (`verifier_identite.style`, posé par
+    `reference_identite.verificateur_identite`) — le médium demandé est écrit, jamais celui des ancres.
+    `modification` : la modification d'apparence demandée (`reference_identite.modification_demandee`) ; à défaut,
+    celle que porte le juge (`verifier_identite.modification`, ou lue dans `verifier_identite.sous_contrat`).
+    """
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     refs = [str(Path(a)) for a in (ancres or []) if a and Path(a).is_file()][:2]
     if not refs:
         return {"ok": False, "error": "aucune ancre valide pour synthetiser_face_3d_canonique"}
+    if not identite_par_image and (verifier_identite is not None or pose is not None):
+        # Le mode historique ne sait ni vérifier contre les ancres ni suivre un contrat de pose : un appelant qui
+        # les fournit sans `identite_par_image=True` croirait sa référence jugée et posée alors que rien ne l'est
+        # (contre-preuve du 21/11/2026, point non testé). Erreur d'appel dite, jamais ignorée en silence.
+        raise ValueError("synthetiser_face_3d_canonique : `verifier_identite` et `pose` exigent "
+                         "identite_par_image=True (le mode historique ne vérifie ni l'identité ni la pose)")
+    if identite_par_image:
+        n_id = essais_identite if essais_identite is not None else int(os.environ.get("AURORA_IDENTITE_ESSAIS", "3"))
+        # Un style n'est un style que s'il dit quelque chose (cible ou texte) : `contrat.get("style") or {}` rend
+        # `{}`, qui écrasait le style que porte le juge (troisième contre-preuve du 21/11/2026).
+        style_dit = isinstance(style, dict) and bool(str(style.get("cible") or "").strip()
+                                                     or str(style.get("texte") or "").strip())
+        style_eff = style if style_dit else getattr(verifier_identite, "style", None)
+        noms_eff = list(getattr(verifier_identite, "noms", None) or ())
+        if modification is None:
+            modification = getattr(verifier_identite, "modification", None)
+            if modification is None:
+                sous = getattr(verifier_identite, "sous_contrat", None)
+                sujets = sous.get("sujets") if isinstance(sous, dict) else None
+                if sujets:
+                    import reference_identite
+                    modification = reference_identite.modification_demandee(sujets[0], noms_eff)
+        elif isinstance(modification, str):
+            modification = {"texte": modification, "remplace_tenue": False}
+        return _synthetiser_face_par_identite_image(
+            refs, anatomie, out_dir, stem, pose=pose, verifier_identite=verifier_identite,
+            essais=max(1, int(n_id)), free_after=free_after, style=style_eff, noms=noms_eff,
+            modification=modification if isinstance(modification, dict) else None,
+        )
 
     sem = semantique or {}
     eff_mode = mode_intention if mode_intention != "auto" else str(sem.get("mode_intention") or "auto")
@@ -2358,6 +3192,18 @@ def synthetiser_face_3d_canonique(
     }
 
 
+def _pose_des_vues(pose: dict[str, Any] | None, repli: str) -> str:
+    """Formule de pose des vues dérivées : la vue de face fait foi. Sans contrat de pose (`pose` None), la
+    formule historique `repli` (A-pose) est gardée mot pour mot ; avec un contrat de repos ou neutre, la vue de
+    face (déjà contrôlée) porte la pose pour tout plan du corps, au lieu d'une formule de bipède."""
+    p = _contrat_pose(pose)
+    if p["mode"] == "action":
+        return f"the same action pose as the front hero view ({_texte_action(p)})"
+    if isinstance(pose, dict) and pose.get("mode") in {"repos", "neutre"}:
+        return "the same still rest pose as the front hero view, every limb, fin, wing or tail placed as in that view"
+    return repli
+
+
 def _verifier_vue_derivee_vlm(
     view_png: str | Path,
     face_3d_png: str | Path,
@@ -2366,6 +3212,7 @@ def _verifier_vue_derivee_vlm(
     anatomie: dict[str, Any],
     *,
     work_dir: Path,
+    pose: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Contrôle VLM d'une vue dérivée (`profil_90`, `profil_270`, `dos_180`).
 
@@ -2386,7 +3233,7 @@ def _verifier_vue_derivee_vlm(
     )
     imgs_pair = [v_blanc, f_blanc] + ([a_blanc] if a_blanc else [])
 
-    a_dorsal = bool(anatomie.get("a_appendice_dorsal_saillant"))
+    a_dorsal = _dos_saillant(anatomie)
     dos_desc = str(anatomie.get("appendices_medians_dos_en") or "none")
 
     import vlm_judge
@@ -2444,7 +3291,8 @@ def _verifier_vue_derivee_vlm(
         )
         q_id = (
             "Image 1 is the candidate REAR BACK VIEW, Image 2 is the HERO 3D FRONT VIEW, and Image 3 (if present) is the official identity anchor.\n"
-            "1. meme_personnage_et_pose: Answer true if Image 1 matches the EXACT same back/head/limb colors (NO blackened torso if anchor is warm brown!), smooth matte 3D style, limb proportions, and upright standing A-pose as Image 2 & Image 3.\n"
+            "1. meme_personnage_et_pose: Answer true if Image 1 matches the EXACT same back/head/limb colors (NO blackened torso if anchor is warm brown!), smooth matte 3D style, limb proportions, and "
+            f"{_pose_des_vues(pose, 'upright standing A-pose as Image 2 & Image 3')}.\n"
             f"{dorsal_anchor_clause}"
         )
         brut_id = vlm_judge.ask_vlm(imgs_pair, q_id, schema_hint=schema_id, timeout=90) or {}
@@ -2498,12 +3346,27 @@ def _verifier_vue_derivee_vlm(
         if a_dorsal
         else "4. appendice_dorsal_present: true (no special dorsal appendage required)."
     )
+    # La profondeur exigée du visage suit le profil facial RELEVÉ (`_resolve_facial_profile`), comme la consigne de
+    # ces vues : un museau conique exigé d'un visage plat (humain, grand nez) refusait chaque profil fidèle
+    # « profil_trop_plat » (quatrième contre-preuve du 21/11/2026). Définition, aucun sujet nommé.
+    profil_facial = _resolve_facial_profile(anatomie)
+    if profil_facial == "museau_allonge":
+        relief_visage = "a protruding conical muzzle/snout"
+        flanc_visage = "torso/back/snout flank parity, NO blackened torso or faded gray snout!"
+    elif profil_facial == "museau_court":
+        relief_visage = "a short protruding muzzle exactly as long as in Image 2 & Image 3"
+        flanc_visage = "torso/back/muzzle flank parity, NO blackened torso or faded gray muzzle!"
+    else:
+        relief_visage = ("the face in true relief exactly as in Image 2 & Image 3 (nose, brow, cheeks and chin with "
+                         "their own depth, no muzzle or snout invented)")
+        flanc_visage = "torso/back/face flank parity, NO blackened torso!"
     q = (
         "Image 1 is a candidate ~90-degree SIDE PROFILE VIEW of the 3D character shown in Image 2 (3D hero) and Image 3 (if present, official identity anchor).\n"
         "Verify STRICTLY:\n"
         "1. est_vue_profil: Is Image 1 genuinely a ~90-degree side profile view (NOT facing straight forward)?\n"
-        "2. volume_torse_museau_epais: Does the character show thick rounded 3D front-to-back depth in torso and protruding conical muzzle/snout (NOT flat like cardboard)?\n"
-        "3. meme_personnage_et_pose: Exact same colors (including torso/back/snout flank parity, NO blackened torso or faded gray snout!), smooth 3D style, limb proportions, and upright standing A-pose as Image 2 & Image 3?\n"
+        f"2. volume_torse_museau_epais: Does the character show thick rounded 3D front-to-back depth in torso and {relief_visage} (NOT flat like cardboard)?\n"
+        f"3. meme_personnage_et_pose: Exact same colors (including {flanc_visage}), smooth 3D style, limb proportions, and "
+        f"{_pose_des_vues(pose, 'upright standing A-pose as Image 2 & Image 3')}?\n"
         f"{dorsal_instr}\n"
         "5. silhouette_coherente_sans_artefact: Compare Image 1 strictly against Image 2 & Image 3. Return FALSE if Image 1 hallucinates spiky cheek tufts or multiple extra dorsal spikes absent from Image 2/3, distorts ears/head, or lets arms/hands overlap/collide across torso or legs!"
     )
@@ -2546,8 +3409,20 @@ def _synthetiser_vue_flux_orthographique(
     *,
     face_y_range: tuple[int, int] | None,
     max_essais: int = 2,
+    pose: dict[str, Any] | None = None,
+    identite_par_image: bool = False,
+    style: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Synthétise via FLUX une vue de profil (90°/270°) ou de dos (180°) du même modèle 3D."""
+    """Synthétise via FLUX une vue de profil (90°/270°) ou de dos (180°) du même modèle 3D.
+
+    `identite_par_image=True` : aucune redescription textuelle de l'identité (couleurs, morphologie, bras,
+    jambes, accessoires lus par le VLM) n'est écrite ; la vue de face et l'ancre la portent par leurs pixels.
+    `pose` : contrat de pose ; une action garde la pose de la vue de face au lieu d'une A-pose.
+    `style` (`contrat["style"]`, cible + texte) : le médium DEMANDÉ. En identité par l'image, le négatif nie les
+    marques du médium d'origine des ancres vers ce médium (`reference_identite.marques_a_nier`), jamais le
+    médium demandé (cinquième contre-preuve du 22/11/2026 : « photorealistic hair fibers » et « 2D flat cartoon »
+    restaient niés quel que soit le style, alors que la vue de face vérifiée porte le médium demandé).
+    """
     import flux_reference_synth
 
     if not assurer_comfyui():
@@ -2557,12 +3432,22 @@ def _synthetiser_vue_flux_orthographique(
     if ancres and Path(ancres[0]).is_file():
         refs.append(str(ancres[0]))
 
+    if identite_par_image:
+        anatomie = {k: anatomie.get(k) for k in ("est_cartoon_2d_plat", "a_appendice_dorsal_saillant",
+                                                  "appendices_medians_dos_en",
+                                                  "exact_nombre_forme_appendices_dorsaux_en",
+                                                  "symetrie_bilaterale", "vetements_presents")
+                    if k in anatomie}
+        # « vetements_presents » est gardé VRAI par défaut : sans relevé, aucune liste de vêtements niés.
+        anatomie.setdefault("vetements_presents", True)
     morph = _sanitize_positive_text(anatomie.get("morphologie_espece_en", ""))
     torse = _sanitize_positive_text(anatomie.get("torse_3d_en", ""))
     bras = _sanitize_positive_text(anatomie.get("bras_gauche_droite_apose_en", ""))
     jambes = _sanitize_positive_text(anatomie.get("jambes_gauche_droite_en", ""))
+    if _contrat_pose(pose)["mode"] == "action":
+        bras = jambes = ""
     is_neckless, is_single_fin, jonction, contre_ombrage, dos = _flags_anatomiques(anatomie)
-    a_dorsal = bool(anatomie.get("a_appendice_dorsal_saillant")) or _has_salient_dorsal_appendage(dos)
+    a_dorsal = _dos_saillant(anatomie)
 
     est_cartoon = bool(anatomie.get("est_cartoon_2d_plat", True))
     palette = _sanitize_positive_text(anatomie.get("palette_zones_en", ""))
@@ -2591,6 +3476,10 @@ def _synthetiser_vue_flux_orthographique(
         if est_cartoon
         else "3D CGI shading"
     )
+    if identite_par_image:
+        # La vue de face, dessinée dans le médium DEMANDÉ et vérifiée (style compris), fait foi : un médium
+        # déduit des ancres (« clay-toon » sur des dessins) contredirait un style demandé (21/11/2026).
+        style_hint = "rendering medium and shading of reference image 1"
     profil_facial = _resolve_facial_profile(anatomie)
     acc_en = _clean_text(anatomie.get("accessoires_et_marques_en"), "none")
     acc_clause = f"wearing/featuring exact {acc_en}, " if acc_en and acc_en.lower() not in _NONE_TOKENS else ""
@@ -2599,6 +3488,11 @@ def _synthetiser_vue_flux_orthographique(
         if profil_facial == "museau_allonge"
         else "smooth rounded facial profile faithful to reference (no elongated dog snout), "
     )
+    if identite_par_image:
+        # Le profil facial redécrit par le VLM (« nose flush on face ») a effacé le grand nez d'Astérix :
+        # en identité par l'image, la face se lit sur la vue de face et l'ancre, jamais dans le texte.
+        snout_profile_clause = "exact facial profile of reference image 1 and reference image 2, "
+        profil_facial = "lu_sur_les_ancres"
     if role == "dos_180":
         base_seed = 503
         dorsal_clause = (
@@ -2610,7 +3504,7 @@ def _synthetiser_vue_flux_orthographique(
         positif_base = (
             f"EXACT 180-degree STRAIGHT REAR BACK VIEW directly behind the exact character model from reference image 1 and reference image 2, "
             f"camera aligned straight behind spine (-Z) showing the solid back of the skull/ears, nape, back torso, and back of limbs, completely unmarked smooth solid back of the head with ZERO snout tip, ZERO teeth, ZERO eyes and ZERO front face peeking around the cheeks, "
-            f"{acc_clause}exact same {style_hint}, exact same head/torso/limb colors ({palette}), {extra_anatomy_cues}, limb proportions, standing upright symmetrical A-pose "
+            f"{acc_clause}exact same {style_hint}, exact same head/torso/limb colors ({palette}), {extra_anatomy_cues}, limb proportions, {_pose_des_vues(pose, 'standing upright symmetrical A-pose')} "
             f"and exact same vertical scale as reference image 1, {morph}, {torse}, {dorsal_clause}, {bras}, {jambes}, "
             "pure solid white studio background (#FFFFFF), single centered full-body figure with clear margin"
         )
@@ -2629,9 +3523,9 @@ def _synthetiser_vue_flux_orthographique(
         )
         positif_base = (
             f"Exact orthographic 90 degree SIDE PROFILE VIEW of the exact character model from reference image 1 and reference image 2, "
-            f"{facing}, {acc_clause}maintaining the exact same {style_hint}, exact uniform colors ({palette}), {extra_anatomy_cues}, exact limb thinness/proportions, standing upright A-pose and exact same vertical scale as reference image 1, "
+            f"{facing}, {acc_clause}maintaining the exact same {style_hint}, exact uniform colors ({palette}), {extra_anatomy_cues}, exact limb thinness/proportions, {_pose_des_vues(pose, 'standing upright A-pose')} and exact same vertical scale as reference image 1, "
             f"showing full thick rounded 3D front-to-back depth of skull, {snout_profile_clause}exact ears or smooth earless head, and deep rounded chest and abdomen ({torse}), "
-            f"{morph}, {dorsal_clause}, arms hanging downward along the side of the body, upright legs with feet flat on ground, "
+            f"{morph}, {dorsal_clause}, {_pose_des_vues(pose, 'arms hanging downward along the side of the body, upright legs with feet flat on ground')}, "
             "pure solid white studio background (#FFFFFF), single centered full-body figure with clear margin"
         )
         neg_extra = (
@@ -2640,8 +3534,32 @@ def _synthetiser_vue_flux_orthographique(
             "multiple invented spikes when reference has one fin, raised arms, V-pose, 2D flat cartoon, black ink outlines, pedestal, base, cropped feet"
         )
 
+    if identite_par_image:
+        positif_base = (
+            positif_base.replace("()", "")
+            + ", keeping exactly the identity, colours, markings and everything on the body shown in reference "
+              "image 1 and reference image 2, nothing removed and nothing added"
+        )
+        positif_base = re.sub(r"(?:,\s*){2,}", ", ", positif_base)
+    if _contrat_pose(pose)["mode"] == "action":
+        # Une action peut lever un bras : les négations de bras levés de l'A-pose la contrediraient.
+        neg_extra = re.sub(r",\s*raised arms,\s*V-pose", "", neg_extra)
+    marques_medium: list[str] = []
+    cible_style = None
+    if identite_par_image:
+        import reference_identite
+        cible_style = reference_identite.rendu_demande(style)["cible"]
+        if cible_style in reference_identite.MARQUES_DU_MEDIUM:
+            # Médium demandé : les négations de médium écrites ci-dessus pour le volume clay-toon sont retirées,
+            # remplacées par les marques du médium d'origine niées VERS le médium demandé (même loi que la face).
+            neg_extra = re.sub(r",\s*2D flat cartoon,\s*black ink outlines", "", neg_extra)
+            marques_medium = reference_identite.marques_a_nier(cible_style, ["cel_2d"] if est_cartoon else [])
+        else:
+            cible_style = None
     neg_parts = [flux_reference_synth.NEGATIF_PAR_DEFAUT, neg_extra]
-    if est_cartoon:
+    if marques_medium:
+        neg_parts.append(", ".join(marques_medium))
+    if est_cartoon and cible_style is None:
         neg_parts.append(
             "realistic animal fur strands, fuzzy plush teddy bear texture, photorealistic hair fibers, generic bear proportions"
         )
@@ -2699,6 +3617,7 @@ def _synthetiser_vue_flux_orthographique(
             role,
             anatomie,
             work_dir=vlm_work,
+            pose=pose,
         )
         score = sum(
             1 for k, v in verdict.items()
@@ -2729,8 +3648,16 @@ def generer_multivues_anatomiques_3d(
     stem: str,
     *,
     face_y_range: tuple[int, int] | None = None,
+    pose: dict[str, Any] | None = None,
+    identite_par_image: bool = False,
+    style: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Étape 3 — Multi-vues 360° anatomiquement cohérentes (MV-Adapter + contrôle/enrichissement FLUX)."""
+    """Étape 3 — Multi-vues 360° anatomiquement cohérentes (MV-Adapter + contrôle/enrichissement FLUX).
+
+    `pose` (contrat `reference_identite.pose_de_reference`) : une action garde la pose de la vue de face dans
+    chaque vue dérivée. `identite_par_image=True` : aucune redescription textuelle de l'identité n'est écrite.
+    `style` (`contrat["style"]`) : le médium demandé, transmis à chaque vue dérivée FLUX (négatif du médium).
+    """
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     face_p = Path(face_3d_png)
@@ -2763,12 +3690,22 @@ def generer_multivues_anatomiques_3d(
     if is_single_fin_mv:
         extra_mv += ", ONE single smooth dorsal fin only, no multiple spikes"
     mv_text = f"3D CGI character model, {morph_clean}{clay_hint}{extra_mv}, back has {dos_clean}"
+    if identite_par_image:
+        # Le médium se lit sur la vue de face (dessinée dans le style DEMANDÉ et jugée contre les ancres), jamais
+        # sur l'analyse des ancres : `clay_hint` écrivait « clay-toon maquette » dès que les ancres étaient des
+        # dessins (défaut VRAI si la clé manque), y compris sous un contrat « photo » (contre-preuve du
+        # 21/11/2026, règle « le style demandé fixe le médium »). Même loi que les vues FLUX (`role_medium`).
+        mv_text = ("3D CGI character model, exactly the character of the front view, in exactly the rendering "
+                   "medium, shading and colours of the front view, clean consistent head contour matching the "
+                   "front view"
+                   + (f", back has {dos_clean}" if _dos_saillant(anatomie) else ""))
+    pose_mv = _pose_des_vues(pose, "standing upright in symmetrical front A-pose")
     mv_res = mvadapter_multiview.generate(
         front_png=str(face_p),
         out_dir=str(out_dir),
         stem=stem,
         text=mv_text,
-        pose_desc="standing upright in symmetrical front A-pose",
+        pose_desc=pose_mv,
         pick=[2, 3, 4],
     )
     if not mv_res.get("ok") and "out of memory" in str(mv_res.get("error") or "").lower():
@@ -2780,7 +3717,7 @@ def generer_multivues_anatomiques_3d(
             out_dir=str(out_dir),
             stem=stem,
             text=mv_text,
-            pose_desc="standing upright in symmetrical front A-pose",
+            pose_desc=pose_mv,
             pick=[2, 3, 4],
         )
 
@@ -2810,7 +3747,7 @@ def generer_multivues_anatomiques_3d(
             if vp.is_file():
                 bords_ok = _a_bords_transparents_et_sans_boite(vp)
                 v = _verifier_vue_derivee_vlm(
-                    vp, face_p, ancres, role, anatomie, work_dir=vlm_work
+                    vp, face_p, ancres, role, anatomie, work_dir=vlm_work, pose=pose
                 )
                 if not bords_ok:
                     v["bords_transparents"] = False
@@ -2829,8 +3766,12 @@ def generer_multivues_anatomiques_3d(
 
     # 4. Enrichissement anatomique ciblé via FLUX si MV-Adapter a halluciné des yeux dans le dos,
     #    aplati le profil ou oublié un appendice dorsal saillant (aileron, crête, queue).
-    a_dorsal = bool(anatomie.get("a_appendice_dorsal_saillant"))
-    symetrique = bool(anatomie.get("symetrie_bilaterale", True))
+    a_dorsal = _dos_saillant(anatomie)
+    # Le miroir 90° ↔ 270° suppose un sujet ET une pose symétriques. Une pose d'ACTION (objet tenu d'une main,
+    # bras levé d'un côté) n'est pas symétrique : son miroir montre l'objet dans l'autre main et les vues
+    # envoyées au générateur se contredisent (contre-preuve du 21/11/2026). Les poses de repos et neutre sont
+    # symétriques par définition (`POSE_REPOS_GENERIQUE_EN`, `REST_POSE_CUES` : « body straight and symmetric »).
+    symetrique = bool(anatomie.get("symetrie_bilaterale", True)) and _contrat_pose(pose)["mode"] != "action"
     enrichissements: dict[str, Any] = {}
 
     def _profil_geom_ok(v: dict[str, Any]) -> bool:
@@ -2862,7 +3803,8 @@ def generer_multivues_anatomiques_3d(
     p90_remplace = False
     if need_flux_p90 or (need_flux_p270 and symetrique and not _profil_geom_ok(verdicts["profil_90"])):
         p90_new, v90_new = _synthetiser_vue_flux_orthographique(
-            face_p, ancres, anatomie, out_dir, stem, "profil_90", face_y_range=face_y_range
+            face_p, ancres, anatomie, out_dir, stem, "profil_90", face_y_range=face_y_range,
+            pose=pose, identite_par_image=identite_par_image, style=style,
         )
         enrichissements["profil_90"] = v90_new
         if p90_new and Path(p90_new).is_file() and (
@@ -2886,7 +3828,8 @@ def generer_multivues_anatomiques_3d(
             enrichissements["profil_270"] = verdicts["profil_270"]
         elif need_flux_p270:
             p270_new, v270_new = _synthetiser_vue_flux_orthographique(
-                face_p, ancres, anatomie, out_dir, stem, "profil_270", face_y_range=face_y_range
+                face_p, ancres, anatomie, out_dir, stem, "profil_270", face_y_range=face_y_range,
+                pose=pose, identite_par_image=identite_par_image, style=style,
             )
             enrichissements["profil_270"] = v270_new
             if p270_new and Path(p270_new).is_file() and (
@@ -2915,7 +3858,8 @@ def generer_multivues_anatomiques_3d(
             )
 
         p180_new, v180_new = _synthetiser_vue_flux_orthographique(
-            face_p, ancres, anatomie, out_dir, stem, "dos_180", face_y_range=face_y_range
+            face_p, ancres, anatomie, out_dir, stem, "dos_180", face_y_range=face_y_range,
+            pose=pose, identite_par_image=identite_par_image, style=style,
         )
         enrichissements["dos_180"] = v180_new
         if p180_new and Path(p180_new).is_file() and v180_new.get("pas_de_visage_ou_yeux_dans_le_dos"):
@@ -2984,3 +3928,76 @@ def generer_multivues_anatomiques_3d(
         "verdicts": verdicts,
         "enrichissements": enrichissements,
     }
+
+
+# ── Ligne de commande : expliquer la consigne d'un run réel (CPU, aucun modèle appelé) ───────────────────────
+def expliquer_consigne_run(run_dir: str | Path) -> dict[str, Any]:
+    """Recompose, depuis le journal d'un run, la consigne historique et la consigne « identité par l'image ».
+
+    Lit `journal/identite_verdicts.json` (anatomie VLM enregistrée par sujet) et `journal/audit.json`
+    (`lecture_demande` : mouvement, animation). N'appelle aucun modèle : c'est une preuve de composition.
+    « consigne_redescription_textuelle » = `_construire_prompt_face_canonique` du code ACTUEL (gabarits déjà
+    corrigés : plus de « small nose flush with the face » ni de « natural smile » écrits par le gabarit) sur
+    l'anatomie enregistrée : les fragments qui restent viennent du texte de l'analyse VLM lui-même.
+    """
+    import reference_identite
+
+    racine = Path(run_dir)
+    verdicts = json.loads((racine / "journal" / "identite_verdicts.json").read_text(encoding="utf-8"))
+    audit = json.loads((racine / "journal" / "audit.json").read_text(encoding="utf-8"))
+    lecture = next((e for e in audit if isinstance(e, dict) and e.get("stage") == "lecture_demande"), {}) or {}
+    sujet_contrat = {"nom": lecture.get("sujet"), "mouvement": lecture.get("mouvement") or "",
+                     "mouvement_en": lecture.get("mouvement_en") or ""}
+    # Même règle `animer` que le pipeline (« auto » + mouvement = animé) : une seule loi, partagée.
+    animation = reference_identite.animation_appliquee(lecture.get("animation"), [sujet_contrat])
+    pose = reference_identite.pose_de_reference(sujet_contrat, animation=animation)
+    sortie: dict[str, Any] = {"run": str(racine), "lecture_demande": lecture, "pose": pose, "sujets": {}}
+    for entree in verdicts:
+        for cle, sujet in (entree.get("sujets") or {}).items():
+            anat = dict(sujet.get("anatomie") or {})
+            dos = str(anat.get("exact_nombre_forme_appendices_dorsaux_en") or anat.get("appendices_medians_dos_en") or "")
+            ancien_pos, ancien_neg = _construire_prompt_face_canonique(
+                {**anat, "a_appendice_dorsal_saillant": anat.get("a_appendice_dorsal_saillant")}, 2, [])
+            anat_corrige = {**anat, "a_appendice_dorsal_saillant": _has_salient_dorsal_appendage(dos)}
+            nouveau_pos, nouveau_neg = _construire_prompt_identite_par_image(anat_corrige, 2, pose, [])
+            # Fragments mesurés : ce que la consigne historique écrivait et que les ancres contredisent ou
+            # que la demande exclut. Ils sont cherchés tels quels dans chaque consigne, sans interprétation.
+            # « both arms angled » / « feet flat on the ground » : formule de bipède de la contre-preuve.
+            fragments = ("nose flush", "smile", "A-pose", "cheeks/marks: none", "dorsal spine strictly has none",
+                         "both arms angled", "feet flat on the ground")
+            sortie["sujets"][cle] = {
+                "verdict_face_enregistre": {k: (sujet.get("face_verdict") or {}).get(k)
+                                            for k in ("ok", "meme_personnage", "score_criteres", "corrections_en")},
+                "verdict_ecrit_par_le_pipeline": entree.get("verdict"),
+                "dorsal_texte": dos,
+                "dorsal_saillant_enregistre": anat.get("a_appendice_dorsal_saillant"),
+                "dorsal_saillant_loi_corrigee": _has_salient_dorsal_appendage(dos),
+                "consigne_redescription_textuelle": {"positif": ancien_pos, "negatif": ancien_neg,
+                                        "fragments": {f: (f in ancien_pos) for f in fragments}},
+                "consigne_identite_par_image": {"positif": nouveau_pos, "negatif": nouveau_neg,
+                                                "fragments": {f: (f in nouveau_pos) for f in fragments}},
+            }
+    return sortie
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    analyseur = argparse.ArgumentParser(description="Explique la consigne de référence d'un run réel "
+                                                    "(historique contre identité par l'image), sans modèle")
+    analyseur.add_argument("--run", required=True, help="dossier du run (contient journal/)")
+    analyseur.add_argument("--sortie", required=True, help="fichier JSON de preuve à écrire")
+    arguments = analyseur.parse_args(argv)
+    resultat = expliquer_consigne_run(arguments.run)
+    Path(arguments.sortie).parent.mkdir(parents=True, exist_ok=True)
+    Path(arguments.sortie).write_text(json.dumps(resultat, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({k: v for k, v in resultat.items() if k != "sujets"} | {
+        "sujets": {c: {"fragments_redescription_textuelle": s["consigne_redescription_textuelle"]["fragments"],
+                       "fragments_identite_par_image": s["consigne_identite_par_image"]["fragments"],
+                       "dorsal": [s["dorsal_saillant_enregistre"], s["dorsal_saillant_loi_corrigee"]]}
+                   for c, s in resultat["sujets"].items()}}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

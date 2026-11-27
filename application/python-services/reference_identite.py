@@ -28,9 +28,13 @@ Lois appliquées, pour tout sujet (aucune entrée propre à un nom, aucune lectu
    que `trellis_multi_character.detect_and_crop_characters` sépare (min(RGB) ≥ 240) pour découper
    exactement les sujets que TRELLIS reconstruira.
 6. Animation demandée : les repères de pose de repos du pipeline (`REST_POSE_CUES`, passés par
-   l'appelant) sont ajoutés ; sans animation, chaque sujet garde l'action demandée.
+   l'appelant) sont ajoutés ; sans animation, chaque sujet garde l'action demandée, objets de
+   l'action tenus (`pose_de_reference`, contrat partagé avec `anatomie_vues_3d`, 21/11/2026).
+7. Une référence dessinée se VÉRIFIE contre les ancres par le juge d'identité existant
+   (`verificateur_identite`, sujet par sujet) ; un écart refait le dessin ou est dit.
 
-Ce module n'appelle aucun modèle et n'écrit aucun fichier : il compose du texte. Le rendu se fait
+Ce module n'appelle aucun modèle et n'écrit aucun fichier : il compose du texte (seul le vérificateur
+rendu par `verificateur_identite` appelle le juge, à la demande de l'appelant). Le rendu se fait
 par `flux_reference_synth.synth(positif, run_id, reference_images=references, negative_prompt=negatif)`
 (une liste `references` vide = rendu sans `reference_images`).
 """
@@ -367,6 +371,263 @@ def _images(numeros: list[int]) -> str:
     return "reference images %s and %d" % (", ".join(str(n) for n in numeros[:-1]), numeros[-1])
 
 
+SCHEMA_POSE = "aurora.pose-reference.v1"
+
+# Acteur générique des phrases `mouvement_en` : convention écrite dans la consigne de `lecture_demande`
+# (« avec « a person » comme acteur », lue le 21/11/2026). Sur une référence, l'acteur est le personnage dessiné.
+_RX_ACTEUR_GENERIQUE = re.compile(r"^\s*(?:a|the|one)\s+person\b", re.I)
+
+# Clause ajoutée à toute pose d'ACTION : un objet que l'action met en jeu fait partie de la pose. Elle ne
+# nomme aucun objet (le nom vient de la phrase de l'action elle-même) et ne nomme aucune chose portée (§ 1.38).
+CLAUSE_OBJETS_DE_L_ACTION = ("every object this action involves held as the action requires and fully visible "
+                             "inside the frame")
+
+# Cadrages du contrat de demande (`lecture_demande`, champ `cadrage` ; `juge_identite._sujets` lit les mêmes).
+CADRAGES = ("entier", "buste")
+
+
+def animation_appliquee(animation, sujets: Iterable[dict] = (), *, architecture: bool = False) -> bool:
+    """Une animation sera-t-elle appliquée au livrable ? Une seule loi pour le pipeline et pour ses preuves.
+
+    Recopie exacte de la règle `animer` de `aurora_3d_pipeline._reference_par_identite` (lue le 21/11/2026) :
+    « on » anime, « auto » anime dès qu'un sujet porte un mouvement, « off » n'anime pas, une architecture
+    n'est jamais animée. La preuve en ligne de commande (`anatomie_vues_3d.expliquer_consigne_run`) testait
+    « on » seul et affirmait une pose d'action là où le pipeline posait le repos du rig (contre-preuve du
+    21/11/2026). Le pipeline devrait appeler cette fonction plutôt que garder sa propre copie.
+    """
+    if architecture:
+        return False
+    mode = str(animation or "auto").strip().lower()
+    if mode == "on":
+        return True
+    return mode == "auto" and any(isinstance(s, dict) and s.get("mouvement") for s in sujets or ())
+
+
+def pose_de_reference(sujet: dict, *, animation: bool, noms: Iterable[str] = ()) -> dict:
+    """Contrat de pose d'une référence dessinée, lu dans le contrat de demande (21/11/2026).
+
+    Banc « Asterix qui brandit son glaive », animation désactivée : la référence montrait le personnage
+    debout, bras le long du corps, sans glaive, parce que la synthèse canonique écrivait toujours une A-pose.
+    Loi (la même pour tout sujet) :
+      - une animation sera appliquée → `repos` : pose de repos de rig, l'action est portée par le rig ;
+      - livraison statique avec une action → `action` : la pose de l'action demandée, objets de l'action tenus ;
+      - livraison statique sans action → `neutre` : pose de repos lisible (rien n'est demandé d'autre).
+    L'action vient de `mouvement` (mots exacts de la demande) et de `mouvement_en` (phrase anglaise du contrat,
+    acteur « a person » remplacé par « the character ») ; les noms propres en sont retirés, une clause qui nomme
+    une chose portée est écartée et rapportée (elle resterait dessinée, § 1.38).
+    """
+    noms_n = sorted({_normaliser(n) for n in noms if _normaliser(n)}
+                    | ({_normaliser(sujet.get("nom"))} if _normaliser(sujet.get("nom")) else set()))
+    ecartes: list[dict] = []
+    # Le cadrage du contrat (`entier` | `buste`, `lecture_demande`) voyage avec la pose : la consigne et le
+    # contrôle de pose l'appliquent (quatrième contre-preuve du 21/11/2026 : un buste demandé était dessiné et
+    # exigé en pied). Absent ou illisible : rien n'est ajouté, la consigne garde le corps entier.
+    cadrage = {"cadrage": sujet["cadrage"]} if sujet.get("cadrage") in CADRAGES else {}
+    if animation:
+        return {"schema": SCHEMA_POSE, "mode": "repos", "action": "", "action_en": "", "ecartes": ecartes,
+                "raison": "une animation sera appliquée : pose de repos de rig, l'action est portée par le rig",
+                **cadrage}
+    action_fr = ", ".join(_filtrer(_clauses(_retirer_noms(str(sujet.get("mouvement") or ""), noms_n)),
+                                   noms=noms_n, sujet=None, champ="mouvement", ecartes=ecartes))
+    brut_en = _RX_ACTEUR_GENERIQUE.sub("the character", str(sujet.get("mouvement_en") or "").strip())
+    action_en = ", ".join(_filtrer(_clauses(_retirer_noms(brut_en, noms_n)), noms=noms_n, sujet=None,
+                                   champ="mouvement_en", ecartes=ecartes))
+    if not action_fr and not action_en:
+        demandee = bool(str(sujet.get("mouvement") or "").strip() or str(sujet.get("mouvement_en") or "").strip())
+        pose = {"schema": SCHEMA_POSE, "mode": "neutre", "action": "", "action_en": "", "ecartes": ecartes,
+                "raison": "livraison statique sans action écrivable : pose de repos lisible"}
+        if demandee:
+            # Une action DEMANDÉE dont chaque clause a été écartée n'est pas dessinée : c'est dit (contre-preuve
+            # du 21/11/2026, « lance son chapeau en l'air » devenait une pose neutre acceptée en silence).
+            motifs = " ; ".join(dict.fromkeys(e["raison"] for e in ecartes)) or "il ne restait que des noms propres"
+            pose["action_ecartee"] = f"action demandée non écrivable ({motifs}) : pose neutre dessinée"
+        return {**pose, **cadrage}
+    return {"schema": SCHEMA_POSE, "mode": "action", "action": action_fr, "action_en": action_en,
+            "objets_de_l_action": CLAUSE_OBJETS_DE_L_ACTION, "ecartes": ecartes,
+            "raison": "livraison statique : la référence montre la pose de l'action demandée", **cadrage}
+
+
+def pose_sans_noms(pose: dict, noms: Iterable[str] = ()) -> dict:
+    """Le contrat de pose dont l'action ne contient plus aucun des noms propres `noms` (tous les sujets).
+
+    Troisième contre-preuve du 21/11/2026 : `pose_de_reference(sujet, animation=...)` appelé sans `noms` ne
+    retire que le nom du sujet lui-même ; une action qui nomme un AUTRE sujet (« frappe Obelix ») envoyait ce nom
+    à FLUX, alors que `prompt_reference_identite` retire les noms de tous les sujets. Même loi que
+    `pose_de_reference` (retrait du nom, clauses filtrées) : appliquée à un contrat déjà composé, elle est
+    idempotente. Une action dont il ne reste rien devient une pose neutre, et l'écart est dit (`action_ecartee`).
+    """
+    if not isinstance(pose, dict) or pose.get("mode") != "action":
+        return dict(pose) if isinstance(pose, dict) else pose
+    noms_n = sorted({_normaliser(n) for n in noms if _normaliser(n)})
+    if not noms_n:
+        return dict(pose)
+    ecartes = list(pose.get("ecartes") or [])
+    action_fr = ", ".join(_filtrer(_clauses(_retirer_noms(str(pose.get("action") or ""), noms_n)),
+                                   noms=noms_n, sujet=None, champ="mouvement", ecartes=ecartes))
+    action_en = ", ".join(_filtrer(_clauses(_retirer_noms(str(pose.get("action_en") or ""), noms_n)),
+                                   noms=noms_n, sujet=None, champ="mouvement_en", ecartes=ecartes))
+    if action_fr or action_en:
+        return {**pose, "action": action_fr, "action_en": action_en, "ecartes": ecartes}
+    motifs = " ; ".join(dict.fromkeys(e["raison"] for e in ecartes)) or "il ne restait que des noms propres"
+    return {"schema": SCHEMA_POSE, "mode": "neutre", "action": "", "action_en": "", "ecartes": ecartes,
+            "raison": "livraison statique sans action écrivable : pose de repos lisible",
+            "action_ecartee": f"action demandée non écrivable ({motifs}) : pose neutre dessinée",
+            **({"cadrage": pose["cadrage"]} if pose.get("cadrage") in CADRAGES else {})}
+
+
+def modification_demandee(sujet: dict, noms: Iterable[str] = ()) -> dict:
+    """La modification d'apparence DEMANDÉE pour un sujet, telle qu'écrite pour FLUX (noms propres retirés).
+
+    Une seule lecture pour les deux chemins de référence dessinée : `prompt_reference_identite` et la synthèse
+    d'identité par l'image de `anatomie_vues_3d` (troisième contre-preuve du 21/11/2026 : celle-ci écrivait
+    « nothing removed and nothing added » alors que le juge d'identité EXIGE la modification sur le candidat).
+    La modification est un choix de l'utilisateur : elle n'est pas filtrée comme chose portée (une tenue demandée
+    s'écrit). Retourne {"texte", "remplace_tenue"} ; `texte` est vide quand rien n'est demandé.
+    """
+    noms_n = sorted({_normaliser(n) for n in noms if _normaliser(n)})
+    brut = sujet.get("modifications") if isinstance(sujet, dict) and isinstance(sujet.get("modifications"), dict) \
+        else None
+    if not brut:
+        return {"texte": "", "remplace_tenue": False}
+    brut_en = str(brut.get("texte_en") or "").strip()
+    brut_fr = str(brut.get("texte") or "").strip()
+    return {"texte": _retirer_noms(brut_en, noms_n) or _retirer_noms(brut_fr, noms_n),
+            "remplace_tenue": brut.get("remplace_tenue") is True}
+
+
+def rendu_demande(style, *, noms: Iterable[str] = ()) -> dict:
+    """Le médium de rendu DEMANDÉ, lu dans `contrat["style"]` (`cible` + `texte`), tel qu'écrit pour FLUX.
+
+    Règle « le style demandé fixe le médium » (15/11/2026) : réaliste OU animation selon la DEMANDE, jamais
+    selon l'ancre. Une seule lecture pour les deux chemins de référence dessinée (`prompt_reference_identite`
+    et la synthèse d'identité par l'image de `anatomie_vues_3d`, contre-preuve du 21/11/2026 : celle-ci écrivait
+    « animated-feature » sur des ancres dessinées alors que le contrat demandait `photo`). Le texte de
+    l'utilisateur est filtré comme ailleurs (nom propre ou chose portée écartés et rapportés).
+    Retourne {"cible", "rendu", "texte", "phrase", "ecartes"} ; `phrase` est vide quand rien n'est demandé.
+    """
+    style = style if isinstance(style, dict) else {}
+    noms_n = sorted({_normaliser(n) for n in noms if _normaliser(n)})
+    ecartes: list[dict] = []
+    cible = _medium(style.get("cible"))
+    texte = ", ".join(_filtrer(_clauses(style.get("texte")), noms=noms_n, sujet=None, champ="style.texte",
+                               ecartes=ecartes))
+    rendu = RENDU_PAR_CIBLE.get(cible or "", "")
+    demande = ("requested style « %s »" % texte) if texte else ""
+    phrase = ("%s (%s)" % (rendu, demande)) if rendu and demande else (rendu or demande)
+    return {"cible": cible, "rendu": rendu, "texte": texte, "phrase": phrase, "ecartes": ecartes}
+
+
+def marques_a_nier(cible, origines: Iterable) -> list[str]:
+    """Marques des médiums d'origine des ancres à écrire au négatif quand le médium visé diffère.
+
+    Même loi que le négatif de `prompt_reference_identite` : les marques du médium visé et les traits qu'il
+    partage (`TRAITS_PARTAGES_PAR_CIBLE`) ne sont jamais niés ; une origine inconnue n'ajoute rien."""
+    cible = _medium(cible)
+    if cible not in MARQUES_DU_MEDIUM:
+        return []
+    exclues = TRAITS_PARTAGES_PAR_CIBLE.get(cible, frozenset()) | set(MARQUES_DU_MEDIUM[cible])
+    marques: list[str] = []
+    for origine in origines:
+        if origine not in MARQUES_DU_MEDIUM or origine == cible:
+            continue
+        for marque in MARQUES_DU_MEDIUM[origine]:
+            if marque not in exclues and marque not in marques:
+                marques.append(marque)
+    return marques
+
+
+def sous_contrat_et_dossier(contrat: dict, dossier: dict, rang: int) -> tuple[dict, dict]:
+    """Le contrat et le dossier réduits au seul sujet de rang `rang` (index 0), pour juger un rendu solo."""
+    sujets = _verifier_contrat(contrat)
+    entrees = _verifier_dossier(dossier)
+    if not 0 <= int(rang) < len(sujets):
+        raise ValueError("rang %r hors du contrat (%d sujet(s))" % (rang, len(sujets)))
+    sujet = sujets[int(rang)]
+    entree = _entree_du_dossier(int(rang), sujet, entrees)
+    sous_contrat = {**contrat, "sujets": [dict(sujet)]}
+    sous_dossier = {**dossier, "sujets": ([{**entree, "index": 0}] if entree is not None else [])}
+    return sous_contrat, sous_dossier
+
+
+def contrat_du_juge(sous_contrat: dict, pose: dict | None) -> dict:
+    """Le sous-contrat que lit le juge d'identité pour un dessin posé selon `pose` (`pose_de_reference`).
+
+    Quatrième contre-preuve du 21/11/2026 : la question de l'axe `vetement` du juge EXISTANT est « le candidat
+    porte-t-il un accessoire qu'AUCUNE ancre ne montre ? » et elle ne lit pas l'action ; seule la modification
+    demandée (`modifications`) en est exemptée. Le glaive d'« Astérix brandit son glaive », que la consigne exige
+    tenu (`CLAUSE_OBJETS_DE_L_ACTION`), devenait un ajout parasite à refuser. Loi : en pose d'ACTION, l'action et
+    les objets qu'elle met en jeu sont une demande de l'utilisateur au même titre qu'une modification ; ils sont
+    joints à `modifications` (canal que le juge lit déjà : « DOIT être présente », « ne compte jamais contre
+    l'identité ni comme vêtement indésirable »), la modification d'apparence demandée restant en tête. En pose de
+    repos ou neutre, rien n'est ajouté : l'objet de l'action n'est pas dessiné, il n'est pas exigé.
+    Le sous-contrat de l'utilisateur n'est pas modifié (copie)."""
+    pose = pose if isinstance(pose, dict) else {}
+    action_fr = " ".join(str(pose.get("action") or "").split())
+    action_en = " ".join(str(pose.get("action_en") or "").split())
+    if pose.get("mode") != "action" or not (action_fr or action_en):
+        return sous_contrat
+    sujet = dict(sous_contrat["sujets"][0])
+    mods = sujet.get("modifications") if isinstance(sujet.get("modifications"), dict) else {}
+    phrase_fr = (f"pose de l'action demandée « {action_fr or action_en} », chaque objet que cette action met en "
+                 "jeu tenu comme l'action l'exige et entièrement visible")
+    phrase_en = f"{action_en or action_fr}, {CLAUSE_OBJETS_DE_L_ACTION}"
+    texte = " ; ".join(t for t in (" ".join(str(mods.get("texte") or "").split()), phrase_fr) if t)
+    texte_en = " ; ".join(t for t in (" ".join(str(mods.get("texte_en") or "").split()), phrase_en) if t)
+    sujet["modifications"] = {**mods, "texte": texte, "texte_en": texte_en,
+                              "remplace_tenue": mods.get("remplace_tenue") is True,
+                              "action_demandee": {"action": action_fr, "action_en": action_en}}
+    return {**sous_contrat, "sujets": [sujet]}
+
+
+def verificateur_identite(contrat: dict, dossier: dict, rang: int, *, juger=None, pose: dict | None = None,
+                          **options):
+    """Rend `verifier(image) -> verdict aurora.juge-identite.v1` : le juge d'identité EXISTANT appliqué au
+    sujet de rang `rang` contre ses ancres. `juger` remplace `juge_identite.juger_reference` (tests).
+
+    `pose` : le contrat de pose DESSINÉ (`pose_de_reference`). Le juge le lit (`contrat_du_juge`) : en pose
+    d'action, l'action et ses objets tenus sont exigés et exemptés de l'axe `vetement`. Sans `pose`, celle de la
+    livraison statique (`pose_de_reference(sujet, animation=False)`) ; `verifier.pour_pose(p)` rend le même
+    juge pour une autre pose, et `anatomie_vues_3d.synthetiser_face_3d_canonique` l'appelle toujours avec la
+    pose qu'il dessine (le juge ne juge jamais contre une pose que le dessin ne porte pas)."""
+    sous_contrat, sous_dossier = sous_contrat_et_dossier(contrat, dossier, rang)
+    if juger is None:
+        import juge_identite
+        juger = juge_identite.juger_reference
+    noms = [s.get("nom") for s in _verifier_contrat(contrat)] + [e.get("nom") for e in _verifier_dossier(dossier)]
+    noms = [n for n in noms if n]
+    pose_jugee = pose if isinstance(pose, dict) else pose_de_reference(sous_contrat["sujets"][0], animation=False,
+                                                                       noms=noms)
+    pose_jugee = pose_sans_noms(pose_jugee, noms)
+    contrat_juge = contrat_du_juge(sous_contrat, pose_jugee)
+
+    def verifier(image_path) -> dict:
+        # Un rendu jugé = un sous-dossier de découpes et un identifiant à lui (troisième contre-preuve du
+        # 21/11/2026) : avec un `dossier_decoupes` fixe, chaque essai écrasait les découpes du précédent et la
+        # preuve de ce qui avait été jugé aux essais refusés disparaissait. Sans `dossier_decoupes`, le juge
+        # écrit déjà à côté de l'image (`<nom>_juge_identite/`), donc par essai.
+        opts = dict(options)
+        tige = Path(str(image_path)).stem
+        if opts.get("dossier_decoupes"):
+            opts["dossier_decoupes"] = str(Path(str(opts["dossier_decoupes"])) / tige)
+        if opts.get("run_id"):
+            opts["run_id"] = f"{opts['run_id']}_{tige}"
+        return juger(str(image_path), sous_dossier, contrat_juge, **opts)
+
+    verifier.sous_contrat = sous_contrat  # type: ignore[attr-defined]
+    verifier.sous_dossier = sous_dossier  # type: ignore[attr-defined]
+    verifier.pose = pose_jugee  # type: ignore[attr-defined]
+    verifier.contrat_juge = contrat_juge  # type: ignore[attr-defined]
+    verifier.pour_pose = (lambda p: verificateur_identite(  # type: ignore[attr-defined]
+        contrat, dossier, rang, juger=juger, pose=p, **options))
+    # Le style demandé voyage avec le juge : le dessin vérifié contre ce contrat doit être écrit dans ce médium.
+    verifier.style = sous_contrat.get("style") if isinstance(sous_contrat.get("style"), dict) else {}  # type: ignore[attr-defined]
+    verifier.noms = [n for n in noms if n]  # type: ignore[attr-defined]
+    # La modification demandée voyage aussi : le juge l'EXIGE sur le candidat (`juge_identite._question`), le
+    # dessin doit donc l'écrire (même lecture que `prompt_reference_identite`).
+    verifier.modification = modification_demandee(sous_contrat["sujets"][0], verifier.noms)  # type: ignore[attr-defined]
+    return verifier
+
+
 def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, rest_pose_cues: str,
                               accepter_non_etablis: bool = False, renforces: Iterable[int] = ()) -> dict:
     """Compose le prompt FLUX.2 d'une référence où chaque sujet ancré est « le personnage de l'image k ».
@@ -438,16 +699,11 @@ def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, 
         # couleurs ou vêtements faisait fuir un attribut d'un sujet à l'autre (le short sur les deux), et lire
         # « aucun vêtement visible » comme une absence pouvait dévêtir une personne réelle cadrée en buste.
         absent = False
-        mod_brut = sujet.get("modifications") if isinstance(sujet.get("modifications"), dict) else None
-        mod_txt = ""
-        remplace_tenue = False
-        if mod_brut:
-            brut_en = str(mod_brut.get("texte_en") or "").strip()
-            brut_fr = str(mod_brut.get("texte") or "").strip()
-            mod_txt = _retirer_noms(brut_en, noms) or _retirer_noms(brut_fr, noms)
-            remplace_tenue = mod_brut.get("remplace_tenue") is True
-            if mod_txt:
-                modifications_ecrites.append(mod_txt)
+        lu_mod = modification_demandee(sujet, noms)
+        mod_txt = lu_mod["texte"]
+        remplace_tenue = lu_mod["remplace_tenue"]
+        if mod_txt:
+            modifications_ecrites.append(mod_txt)
         sujet_visuel = "Structure" if architecture else "Character"
         tete = f"{sujet_visuel} {position}"
         if total > 1:
@@ -478,10 +734,16 @@ def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, 
             if mod_txt:
                 phrase += f", applying the requested appearance modification: {mod_txt}"
         if not animation:
-            action = _filtrer(_clauses(sujet.get("mouvement")), noms=noms, sujet=rang, champ="mouvement",
-                              ecartes=ecartes)
-            if action:
-                phrase += "; in the pose of its requested action « %s »" % ", ".join(action)
+            pose = pose_de_reference(sujet, animation=False, noms=noms)
+            ecartes.extend({**e, "sujet": rang} for e in pose["ecartes"])
+            if pose["mode"] == "action":
+                if pose["action"]:
+                    phrase += "; in the pose of its requested action « %s »" % pose["action"]
+                    if pose["action_en"]:
+                        phrase += " (%s)" % pose["action_en"]
+                else:
+                    phrase += "; in the pose of its requested action: %s" % pose["action_en"]
+                phrase += ", " + pose["objets_de_l_action"]
         descriptions.append(phrase + ".")
         identite = "etablie" if chemins else ("non_verifiee" if sujet.get("nomme") else "non_nomme")
         traces.append({"index": rang, "position": position, "nom": sujet.get("nom"),
@@ -514,13 +776,11 @@ def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, 
     morceaux.extend(descriptions)
 
     style = contrat.get("style") if isinstance(contrat.get("style"), dict) else {}
-    cible = _medium(style.get("cible"))
-    texte_style = ", ".join(_filtrer(_clauses(style.get("texte")), noms=noms, sujet=None, champ="style.texte",
-                                     ecartes=ecartes))
-    rendu = RENDU_PAR_CIBLE.get(cible or "", "")
-    demande = ("requested style « %s »" % texte_style) if texte_style else ""
-    if rendu or demande:
-        phrase_style = "Rendering: " + (("%s (%s)" % (rendu, demande)) if rendu and demande else (rendu or demande))
+    lu_style = rendu_demande(style, noms=noms)
+    ecartes.extend(lu_style["ecartes"])
+    cible = lu_style["cible"]
+    if lu_style["phrase"]:
+        phrase_style = "Rendering: " + lu_style["phrase"]
         if references:
             if architecture:
                 phrase_style += f"; only the rendering medium changes, every {sujet_visuel.lower()} keeps the identity of its reference image"
@@ -568,13 +828,7 @@ def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, 
         negatif.append(", ".join(ABSENCES_VETEMENT))
     marques: list[str] = []
     if cible in MARQUES_DU_MEDIUM:
-        exclues = TRAITS_PARTAGES_PAR_CIBLE.get(cible, frozenset()) | set(MARQUES_DU_MEDIUM[cible])
-        for origine in [t["style_origine"] for t in traces]:
-            if origine not in MARQUES_DU_MEDIUM or origine == cible:
-                continue
-            for marque in MARQUES_DU_MEDIUM[origine]:
-                if marque not in exclues and marque not in marques:
-                    marques.append(marque)
+        marques = marques_a_nier(cible, [t["style_origine"] for t in traces])
         raison_marques = ("medium d'origine des ancres different du medium vise : ses marques sont niees" if marques
                           else "medium d'origine identique, inconnu ou non evalue : rien a nier")
     else:
