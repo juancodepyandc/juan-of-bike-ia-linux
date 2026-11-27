@@ -423,6 +423,138 @@ def test_un_rig_qui_tient_ses_controles_n_est_remplace_que_si_aucun_ne_recule():
     assert poids_de_peau._prefere(bon, bilan({"a": 0.1, "b": 0.6}), bilan({"a": 0.45, "b": 0.5}))
 
 
+# --------------------------------------------------------------------------- pièces séparées
+
+def _anneau(x0, x1, rayon, pas=0.05, tours=24):
+    """Bracelet : tube creux ouvert (un seul feuillet) coaxial à l'axe x, de x0 à x1."""
+    n = int(round((x1 - x0) / pas)) + 1
+    phi = np.linspace(0, 2 * np.pi, tours, endpoint=False)
+    sommets = np.array([(x, rayon * np.cos(p), rayon * np.sin(p)) for x in np.linspace(x0, x1, n) for p in phi])
+    faces = []
+    for i in range(n - 1):
+        for j in range(tours):
+            a, b = i * tours + j, i * tours + (j + 1) % tours
+            faces += [(a, b, b + tours), (a, b + tours, a + tours)]
+    return sommets, np.asarray(faces)
+
+
+def test_une_piece_flottante_emportee_par_un_coude_remonte_a_son_porteur(tmp_path):
+    """Réponse connue : un petit tube séparé, à 0,35 de la surface du bras (bien au-delà de la distance de contact
+    du juge, max(0,5 % × diagonale, 2 × arête médiane) ≈ 0,1), lié entièrement au coude. L'épreuve du coude plie le
+    bras et emporte le tube entier loin de tout : déplacement parasite. Le tube ne touche rien de ce que le coude
+    plie ; lié à l'épaule (le porteur du coude, racine dont l'épreuve emporte tout d'un bloc), il n'en a plus."""
+    bras_s, bras_f = _bras()
+    piece_s, piece_f = _tube(np.linspace((1.5, 0.6, 0), (1.7, 0.6, 0), 5), 0.05, tours=8)
+    sommets = np.concatenate([bras_s, piece_s])
+    faces = np.concatenate([bras_f, piece_f + len(bras_s)])
+    j, w = _deux_os(sommets, TRANSITION)
+    w[len(bras_s):] = [0.0, 1.0, 0.0, 0.0]
+    source = _ecrire_glb(tmp_path / "flottante.glb", sommets, faces, j, w, BRAS)
+    assert _coude(rig.mesurer(source))["deplacement_parasite"]["part_aire_piece_separee_entiere_a_distance"] > 0
+    rapport = poids_de_peau.recalculer(source, tmp_path / "portee.glb")
+    assert rapport["modifie"] is True, rapport.get("motif")
+    apres = rig.mesurer(tmp_path / "portee.glb")
+    for a in apres["epreuve_de_pose"]["par_articulation"]:
+        assert a["deplacement_parasite"]["deplacement_max_relatif"] == 0.0, a["articulation"]
+    pieces = rapport["calcul"]["pieces_liees_d_un_seul_tenant"]
+    assert [p["os"] for p in pieces] == ["epaule"] and "porteur" in pieces[0]["motif"]
+    joints, poids = _poids_lus(tmp_path / "portee.glb")
+    assert np.allclose(poids[len(bras_s):].max(axis=1), 1.0)
+    assert (joints[len(bras_s):][np.arange(len(piece_s)), np.argmax(poids[len(bras_s):], axis=1)] == 0).all()
+
+
+BRAS3 = [("epaule", -1, (0.0, 0.0, 0.0)), ("coude", 0, (1.0, 0.0, 0.0)), ("poignet", 1, (2.0, 0.0, 0.0))]
+
+
+def test_la_region_le_long_de_la_surface_coupe_le_bras_au_coude():
+    """Réponse connue : sur le tube, les colliers de l'épaule (x = 0,25 ; 0,5 ; 0,75, sur son segment vers le coude)
+    et du coude (os terminal : un seul collier, à sa tête x = 1) partent de leur distance au plan de coupe : la
+    frontière tombe à mi-chemin des colliers les plus proches, x = 0,875."""
+    s, f = _bras()
+    centres = np.array([[0.0, 0, 0], [1.0, 0, 0]])
+    parent = np.array([-1, 0])
+    aretes, _, _ = rig._aretes_et_incidence(f, len(s))
+    longueur = np.linalg.norm(s[aretes[:, 0]] - s[aretes[:, 1]], axis=1)
+    diag = float(np.linalg.norm(np.ptp(s, axis=0)))
+    region, atteinte = poids_de_peau._region_le_long_de_la_surface(s, aretes, longueur, centres, parent,
+                                                                    np.array([0, 1]), np.array([0, 1]), diag)
+    assert atteinte.all()
+    assert (region[s[:, 0] < 0.875 - 1e-6] == 0).all() and (region[s[:, 0] > 0.875 + 1e-6] == 1).all()
+
+
+def test_une_piece_liee_d_un_seul_tenant_l_est_a_l_os_dont_elle_est_la_region(tmp_path):
+    """Réponse connue : un bracelet séparé (rayon 0,22, à 0,02 de la peau) de x = 1,9 à 2,3 autour d'un bras à trois
+    os. Aucun de ses sommets n'est le plus proche d'un point d'os (la peau est plus près) : il n'a pas d'attache.
+    Les os les plus proches de ses sommets sont le coude (x < 2) et le poignet : leur ancêtre commun est le coude,
+    dont aucun collier (x ≤ 1,85) ne touche le bracelet ; seul le collier du poignet (tête en x = 2, rayon
+    1,2 × 0,2 = 0,24) l'atteint. Lié au coude, le bracelet est dominé par un os dont la région est ailleurs : le juge
+    le compte en captation. Lié au poignet, dont il est la région, il n'y en a plus."""
+    bras_s, bras_f = _tube(np.linspace((0.0, 0, 0), (3.0, 0, 0), 61), 0.2)
+    anneau_s, anneau_f = _anneau(1.9, 2.3, 0.22)
+    sommets = np.concatenate([bras_s, anneau_s])
+    faces = np.concatenate([bras_f, anneau_f + len(bras_s)])
+    x = sommets[:, 0]
+    w_coude, w_poignet = _lisse((x - 0.6) / 0.8), _lisse((x - 1.6) / 0.8)
+    joints = np.tile([0, 1, 2, 0], (len(sommets), 1))
+    poids = np.column_stack([1 - w_coude, w_coude - w_poignet, w_poignet, np.zeros(len(sommets))])
+    poids[len(bras_s):] = [0.0, 1.0, 0.0, 0.0]                  # bracelet lié au coude
+    source = _ecrire_glb(tmp_path / "bracelet.glb", sommets, faces, joints, poids, BRAS3)
+    captation = lambda r: r["captation_au_repos"]["geodesique"][
+        "part_aire_dominee_par_un_os_non_contigu_au_plus_proche"]
+    avant = rig.mesurer(source)
+    aire_bracelet = 2 * np.pi * 0.22 * 0.4
+    assert captation(avant) > 0.5 * aire_bracelet / (2 * np.pi * 0.2 * 3.0 + aire_bracelet)
+    rapport = poids_de_peau.recalculer(source, tmp_path / "region.glb")
+    assert rapport["modifie"] is True, rapport.get("motif")
+    pieces = rapport["calcul"]["pieces_liees_d_un_seul_tenant"]
+    assert [p["os"] for p in pieces] == ["poignet"] and "région" in pieces[0]["motif"]
+    apres = rig.mesurer(tmp_path / "region.glb")
+    assert captation(apres) == 0.0
+    for a in apres["epreuve_de_pose"]["par_articulation"]:
+        assert a["deplacement_parasite"]["deplacement_max_relatif"] == 0.0, a["articulation"]
+
+
+def test_la_captation_d_une_piece_qu_aucun_os_n_atteint_ne_depend_pas_des_poids(tmp_path):
+    """Réponse connue : un second tube, identique au bras, à 0,15 de lui. Les colliers du juge partent des sommets à
+    moins de 1,2 fois la distance du point d'os au plus proche sommet (0,2 × 1,2 = 0,24) ; le second tube est à 0,35
+    au moins de l'axe : aucun os ne l'atteint le long de la surface, quel que soit le poids. Sa part d'aire, 1/2,
+    minore la captation de tout poids : celle d'origine comme celle du recalcul."""
+    bras_s, bras_f = _bras()
+    voisin_s, voisin_f = _tube(np.linspace((0.0, 0.55, 0), (2.0, 0.55, 0), 41), 0.2)
+    sommets = np.concatenate([bras_s, voisin_s])
+    faces = np.concatenate([bras_f, voisin_f + len(bras_s)])
+    j, w = _deux_os(sommets, TRANSITION)
+    source = _ecrire_glb(tmp_path / "isole.glb", sommets, faces, j, w, BRAS)
+    loc = poids_de_peau.localiser(source)
+    borne = loc["captation"]["borne_inferieure_quels_que_soient_les_poids"]
+    assert borne == pytest.approx(0.5, abs=1e-6) and loc["captation"]["pieces_hors_d_atteinte_de_tout_os"] == 1
+    captation = lambda r: r["captation_au_repos"]["geodesique"][
+        "part_aire_dominee_par_un_os_non_contigu_au_plus_proche"]
+    assert captation(rig.mesurer(source)) >= borne - 1e-6
+    poids_de_peau.recalculer(source, tmp_path / "recalcule.glb")
+    assert captation(rig.mesurer(tmp_path / "recalcule.glb")) >= borne - 1e-6
+
+
+def test_un_ilot_emporte_sur_la_meme_piece_est_rattache_a_ce_qui_l_entoure():
+    """Réponse connue : sur le bras, le coude porte une transition lisse vers l'avant-bras, plus un îlot de poids
+    0,5 sur l'anneau x = 0,25, séparé de l'avant-bras par de la surface où il ne porte rien. Sous l'épreuve du coude,
+    cet îlot bougerait loin de ce qui se plie. Il est rattaché : poids du coude 0 et de l'épaule 1 sur l'îlot, rien
+    d'autre ne change."""
+    s, f = _bras()
+    prep = poids_de_peau._preparer(s, f, np.array([[0.0, 0, 0], [1.0, 0, 0]]), np.array([-1, 0]),
+                                   np.array([True, True]), np.array([0, 1]))
+    w_coude = TRANSITION(s[:, 0])
+    ilot = np.abs(s[:, 0] - 0.25) < 1e-6
+    w_coude[ilot] = 0.5
+    os_sommet = np.tile([0, 1, 0, 0], (len(s), 1))
+    poids = np.column_stack([1 - w_coude, w_coude, np.zeros(len(s)), np.zeros(len(s))])
+    os2, poids2, retires = poids_de_peau._ilots_emportes(prep, os_sommet, poids)
+    assert retires == int(ilot.sum())
+    coude2 = (poids2 * (os2 == 1)).sum(axis=1)
+    assert (coude2[ilot] == 0.0).all() and np.allclose(poids2[ilot].sum(axis=1), 1.0)
+    assert np.array_equal(coude2[~ilot], w_coude[~ilot])
+
+
 # --------------------------------------------------------------------------- refus motivés
 
 def test_un_fichier_sans_peau_absent_ou_compresse_rend_un_motif(tmp_path):
@@ -450,3 +582,141 @@ def test_un_fichier_sans_peau_absent_ou_compresse_rend_un_motif(tmp_path):
     r = poids_de_peau.recalculer(compresse)
     assert r["modifie"] is False and "compressée" in r["motif"]
     assert not (tmp_path / "x.glb").exists()
+
+
+# --------------------------------------------------------------------------- morceaux captés, rattachés d'un tenant
+
+def test_un_morceau_capte_est_rattache_au_moins_profond_des_os_dont_il_touche_la_region():
+    """Réponse connue : bras de 0 à 3, trois os (épaule en 0, coude en 1, poignet en 2, terminal). Régions le long de
+    la surface (colliers de l'épaule en x = 0,25 ; 0,5 ; 0,75, du coude en 1,25 ; 1,5 ; 1,75, du poignet à sa tête
+    x = 2) : épaule x < 1, coude 1 < x < 1,875, poignet au-delà. Les poids posés : épaule jusqu'à 0,9, coude jusqu'à
+    1,7, épaule de nouveau de 1,7 à 2,1, poignet au-delà. Le morceau [1,7 ; 2,1] est dominé par l'épaule, dont la
+    région est ailleurs : capté. Il touche les régions du coude et du poignet ; le coude est le moins profond des
+    deux : tout le morceau, et lui seul, lui est rattaché."""
+    s, f = _tube(np.linspace((0.0, 0, 0), (3.0, 0, 0), 61), 0.2)
+    prep = poids_de_peau._preparer(s, f, np.array([[0.0, 0, 0], [1.0, 0, 0], [2.0, 0, 0]]), np.array([-1, 0, 1]),
+                                   np.array([True, True, True]), np.array([0, 1, 2]))
+    x = s[:, 0]
+    dominant = np.where(x < 0.9 - 1e-9, 0, np.where(x < 1.7 - 1e-9, 1, np.where(x <= 2.1 + 1e-9, 0, 2)))
+    os_sommet = np.tile([0, 1, 2, 0], (len(s), 1))
+    poids = np.zeros((len(s), 4))
+    poids[np.arange(len(s)), dominant] = 1.0
+    region = prep["region"]
+    assert (region[x < 1.0 - 1e-6] == 0).all() and (region[(x > 1.0 + 1e-6) & (x < 1.875 - 1e-6)] == 1).all()
+    assert (region[x > 1.875 + 1e-6] == 2).all()
+    masque, etiquette = poids_de_peau._rattachement_des_morceaux_captes(prep, os_sommet, poids)
+    capte = (x >= 1.7 - 1e-9) & (x <= 2.1 + 1e-9)
+    assert np.array_equal(masque, capte)
+    assert (etiquette[masque] == 1).all()
+    # Un morceau qui ne touche que la région du poignet lui est rattaché : seul candidat.
+    dominant2 = np.where(x < 0.9 - 1e-9, 0, np.where(x < 2.3 - 1e-9, 1, np.where(x <= 2.6 + 1e-9, 0, 2)))
+    poids2 = np.zeros((len(s), 4))
+    poids2[np.arange(len(s)), dominant2] = 1.0
+    masque2, etiquette2 = poids_de_peau._rattachement_des_morceaux_captes(prep, os_sommet, poids2)
+    assert np.array_equal(masque2, (x >= 2.3 - 1e-9) & (x <= 2.6 + 1e-9)) and (etiquette2[masque2] == 2).all()
+
+
+def test_sans_morceau_capte_la_loi_rattachee_rend_la_loi_conforme():
+    """Réponse connue : sur le bras droit à deux os, la loi conforme ne laisse aucun morceau capté ; la seconde
+    passe n'a rien à rattacher et la loi rattachée rend exactement les mêmes poids."""
+    s, f = _bras()
+    prep = poids_de_peau._preparer(s, f, np.array([[0.0, 0, 0], [1.0, 0, 0]]), np.array([-1, 0]),
+                                   np.array([True, True]), np.array([0, 1]))
+    os_c, poids_c = poids_de_peau._transition_conforme(prep)
+    assert not poids_de_peau._morceaux_captes(prep, os_c, poids_c).any()
+    os_r, poids_r = poids_de_peau._transition_conforme_rattachee(prep)
+    assert np.array_equal(os_r, os_c) and np.array_equal(poids_r, poids_c)
+
+
+# --------------------------------------------------------------------------- ce qui ne dépend pas des poids
+
+def test_la_parente_de_deux_os_est_lue_dans_la_hierarchie():
+    parent = np.array([-1, 0, 1, 0])                  # 0 racine ; 1 et 3 enfants de 0 ; 2 enfant de 1
+    assert poids_de_peau._parente(parent, 1, 0) == "parent"
+    assert poids_de_peau._parente(parent, 0, 1) == "enfant"
+    assert poids_de_peau._parente(parent, 2, 0) == "ancêtre"
+    assert poids_de_peau._parente(parent, 0, 2) == "descendant"
+    assert poids_de_peau._parente(parent, 2, 3) == "sans lien"
+    assert poids_de_peau._parente(parent, 3, 3) == "même"
+
+
+def test_les_retournes_de_la_pose_livree_que_la_pose_impose_seule(tmp_path):
+    """Réponse connue : le coude rangé tourné de 170° autour de z dans les nœuds. Le juge compte une face retournée
+    quand n₀·n₁ < 0, sans retirer la rotation de l'os : une face de normale n portée rigidement par le coude l'est
+    dès que cos 170° + (1 − cos 170°)·n_z² < 0, soit |n_z| < 0,704. Les facettes du tube (24, centrées à 7,5° + k·15°)
+    le sont pour la moitié d'entre elles, et le bouchon du coude (normale selon x) en entier. Dominées par le coude :
+    les bandes qui partent des anneaux x ≥ 1 (x = 1 : égalité des poids) et le bouchon en x = 2, d'où une part de
+    l'aire entre 0,261 et 0,273. Dans la région du coude le long de la surface (x > 0,875 : bandes depuis
+    x = 0,9), toute attribution rigide au coude la retourne : 0,295. L'épaule, immobile, n'en retourne aucune."""
+    from monde import animation_gltf
+
+    s, f = _bras()
+    j, w = _deux_os(s, TRANSITION)
+    source = _ecrire_glb(tmp_path / "pose.glb", s, f, j, w, BRAS)
+    gltf, binaire = glb_lecture.lire(source)
+    gltf["nodes"][3]["rotation"] = [0.0, 0.0, float(np.sin(np.radians(85.0))), float(np.cos(np.radians(85.0)))]
+    animation_gltf._ecrire(source, gltf, binaire)
+    impose = poids_de_peau.localiser(source)["pose_livree"]["ce_que_la_pose_impose"]
+    assert 0.258 <= impose["part_retournee_si_chaque_face_suivait_rigidement_son_os_dominant"] <= 0.275
+    assert impose["part_retournee_pour_tout_os_de_son_membre"] == pytest.approx(0.2953, abs=0.004)
+    assert impose["part_retournee_pour_tout_os"] == 0.0
+    assert [o["os"] for o in impose["par_os_dominant"]] == ["coude"]
+
+
+def test_la_loi_de_la_chaleur_resout_l_equation_de_baran_et_popovic_sur_le_tube():
+    """Réponse connue : sur le tube de rayon r = 0,2, chaque sommet du flanc est à d = r de l'os le plus proche, qu'il
+    voit ; H = 1/r². L'attache du coude commence à l'anneau x = 1,05 (l'anneau x = 1, à égale distance des deux os,
+    va au premier) : la frontière des sources tombe en x₀ = 1,025. Le long du tube, −w'' + w/r² = p/r² (p = 1 au-delà
+    de x₀) a pour solution w = ½·e^((x − x₀)/r) avant x₀ et 1 − ½·e^(−(x − x₀)/r) après : une transition dont la
+    largeur est l'épaisseur du membre, centrée sur la frontière des attaches."""
+    s, f = _bras()
+    prep = poids_de_peau._preparer(s, f, np.array([[0.0, 0, 0], [1.0, 0, 0]]), np.array([-1, 0]),
+                                   np.array([True, True]), np.array([0, 1]))
+    os_sommet, poids = poids_de_peau._transition_chaleur(prep)
+    coude = (poids * (os_sommet == 1)).sum(axis=1)
+    x = s[:, 0]
+    flanc = (np.abs(np.linalg.norm(s[:, 1:], axis=1) - RAYON) < 1e-6) & (x > 0.39) & (x < 1.61)
+    x0 = 1.025
+    attendu = np.where(x < x0, 0.5 * np.exp((x - x0) / RAYON), 1.0 - 0.5 * np.exp(-(x - x0) / RAYON))
+    assert np.abs(coude[flanc] - attendu[flanc]).max() < 0.02
+    assert np.allclose(poids.sum(axis=1), 1.0, atol=1e-6)
+
+
+def test_la_rotation_d_un_os_se_decompose_en_flexion_et_torsion():
+    """Réponse connue : pour l'axe a = x, une rotation de 170° autour de x est une torsion pure (170°, 0°) ; de 90°
+    autour de z, une flexion pure (0°, 90°) ; leur composée R = Rz(90°)·Rx(40°) garde chaque part (40°, 90°)."""
+    from scipy.spatial.transform import Rotation
+
+    x = np.array([1.0, 0.0, 0.0])
+    assert poids_de_peau._torsion_flexion(Rotation.from_euler("x", 170, degrees=True).as_matrix(), x) == \
+        pytest.approx((170.0, 0.0), abs=1e-6)
+    assert poids_de_peau._torsion_flexion(Rotation.from_euler("z", 90, degrees=True).as_matrix(), x) == \
+        pytest.approx((0.0, 90.0), abs=1e-6)
+    composee = (Rotation.from_euler("z", 90, degrees=True) * Rotation.from_euler("x", 40, degrees=True)).as_matrix()
+    assert poids_de_peau._torsion_flexion(composee, x) == pytest.approx((40.0, 90.0), abs=1e-6)
+    assert poids_de_peau._torsion_flexion(np.eye(3), None) == (None, None)
+
+
+def test_la_pose_livree_tordue_retourne_la_zone_rigide_quels_que_soient_les_poids(tmp_path):
+    """Réponse connue : le coude rangé TORDU de 170° autour de son axe (x) dans les nœuds. La localisation lit une
+    torsion de 170° et aucune flexion. Les faces du coude portées rigidement (poids 1 du coude, x ≥ 1,4 avec la
+    transition sur [0,6 ; 1,4]) sont retournées dès que cos 170° + (1 − cos 170°)·n_x² < 0 : les facettes du flanc
+    (n_x = 0) toutes, le bouchon (n = x) jamais. Aire rigide du flanc : 2π·0,2·0,6 = 0,754 sur une aire totale
+    2π·0,2·2 + 2π·0,2² = 2,765 (bouchon de x = 2 compris), soit 0,273 retournés parmi les faces portées
+    rigidement, et 0,273 + 0,045 = 0,318 portés rigidement par le coude. L'épaule (poids 1 sur x ≤ 0,6, bouchon de
+    x = 0 compris : 0,318 aussi) n'est pas tournée : sa zone rigide ne retourne rien ; 0,636 en tout est rigide."""
+    from monde import animation_gltf
+
+    s, f = _bras()
+    j, w = _deux_os(s, TRANSITION)
+    source = _ecrire_glb(tmp_path / "torsion.glb", s, f, j, w, BRAS)
+    gltf, binaire = glb_lecture.lire(source)
+    gltf["nodes"][3]["rotation"] = [float(np.sin(np.radians(85.0))), 0.0, 0.0, float(np.cos(np.radians(85.0)))]
+    animation_gltf._ecrire(source, gltf, binaire)
+    loc = poids_de_peau.localiser(source)
+    coude = next(l for l in loc["pose_livree"]["luxations"] if l["articulation"] == "coude")
+    assert coude["torsion_deg"] == pytest.approx(170.0, abs=1e-3)
+    assert coude["flexion_deg"] == pytest.approx(0.0, abs=1e-3)
+    impose = loc["pose_livree"]["ce_que_la_pose_impose"]
+    assert impose["part_retournee_parmi_les_faces_portees_rigidement"] == pytest.approx(0.273, abs=0.012)
+    assert impose["part_aire_portee_rigidement_par_un_seul_os"] == pytest.approx(0.273 + 0.045 + 0.318, abs=0.02)
