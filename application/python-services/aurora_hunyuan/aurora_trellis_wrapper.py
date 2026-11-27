@@ -2144,6 +2144,13 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
         # est opaque (AURORA_PAROI_EXTERIEURE=1, posé par le pipeline d'après la lecture de la demande : rien dont
         # on voie l'intérieur à travers), l'export ne garde que les faces qu'une direction de vue montre
         # (`paroi_exterieure`) : remaillage encadré, ou maillage décodé trié quand l'export ne remaille pas.
+        # L'unification native des orientations est encadrée elle aussi : le maillage décodé n'est pas orientable
+        # (rejeu du 27/11/2026, application/output/3d/juge/paroi/20261121/orientation/ : 97 % de son aire dans une
+        # nappe non orientable, 49 % de son aire vue ne l'est que par l'envers), aucune étape de l'export sans
+        # remaillage ne le répare et l'unification native ne peut rien sur une nappe tordue (sans tri : intérieur
+        # visible 0,21 ; trié : 0,011). Chaque paroi est donc tournée vers l'extérieur d'après la vue, les faces
+        # cachées qui portent une torsion et les facettes rabattues dont le retrait ne se voit pas sont retirées
+        # (intérieur visible 0,0001), et le décodé est trié par arête variété (`ANNEAU_DU_DECODE_ORIENTE`).
         _paroi_journal: list = []
         _paroi_mod = None
         _paroi_decode = None
@@ -2151,6 +2158,7 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
             try:
                 import paroi_exterieure as _paroi_mod
                 _atlas_pile.enter_context(_paroi_mod.remaillage_sans_l_invisible(_paroi_journal))
+                _atlas_pile.enter_context(_paroi_mod.orientation_par_la_vue(_paroi_journal))
             except Exception as _paroi_exc:  # noqa: BLE001 - sans encadrement l'export natif reste ce qu'il était
                 _paroi_mod = None
                 _paroi_journal.append({"etape": "encadrement", "panne": "%r" % (_paroi_exc,)})
@@ -2182,7 +2190,8 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                         # Sans remaillage, c'est le maillage décodé lui-même qui perd ses faces invisibles (une
                         # seule fois : les paliers de texture suivants reprennent le même tri).
                         if _paroi_decode is None:
-                            _paroi_decode = _paroi_mod.trier_le_decode(mesh.vertices, mesh.faces, _paroi_journal)
+                            _paroi_decode = _paroi_mod.trier_le_decode(
+                                mesh.vertices, mesh.faces, _paroi_journal, anneau=_paroi_mod.ANNEAU_DU_DECODE_ORIENTE)
                         _v_arg, _f_arg = _paroi_decode
                     glb = _call_to_glb_highres_dc(
                         vertices=_v_arg, faces=_f_arg, attr_volume=_a_arg,
@@ -2267,6 +2276,21 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                              _paroi_bilan.get("etape"), _paroi_bilan.get("part_des_faces_vues"),
                              _paroi_bilan.get("faces_gardees"), _paroi_bilan.get("faces"),
                              _paroi_bilan.get("retire"), _paroi_bilan.get("panne"))
+                    _paroi_or = _paroi_bilan.get("orientation") or {}
+                    if _paroi_or:
+                        log.info("[trellis2] orientation par la vue: %s faces retournees, %s cachees retirees sur une "
+                                 "torsion, %s plis vus retires, torsions coupees %s, pixels vus par l'envers "
+                                 "%s -> %s, non orientable apres %s (motif=%s, panne=%s)",
+                                 _paroi_or.get("retournees"), _paroi_or.get("faces_cachees_retirees_sur_une_torsion"),
+                                 _paroi_or.get("plis_vus_retires"), _paroi_or.get("torsions_coupees"),
+                                 _paroi_or.get("pixels_par_l_envers_avant"), _paroi_or.get("pixels_par_l_envers_apres"),
+                                 _paroi_or.get("part_aire_non_orientable_apres"), _paroi_or.get("motif"),
+                                 _paroi_or.get("panne"))
+                        if _paroi_or.get("repli"):
+                            log.warning("[trellis2] orientation par la vue reprise a resolution reduite apres: %s",
+                                        _paroi_or.get("repli"))
+                    if _paroi_bilan.get("avertissement"):
+                        log.warning("[trellis2] paroi exterieure: %s", _paroi_bilan["avertissement"])
             except Exception as _paroi_exc_b:  # noqa: BLE001
                 log.warning("[trellis2] bilan de la paroi exterieure indisponible: %r", _paroi_exc_b)
         try:

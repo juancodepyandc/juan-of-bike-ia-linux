@@ -28,6 +28,7 @@ dessinateur est un paramètre : les tests en injectent un petit, en numpy, pour 
 """
 from __future__ import annotations
 
+import sys
 import time
 from typing import Any, Callable
 
@@ -68,6 +69,23 @@ def dessiner_en_numpy(sommets: np.ndarray, faces: np.ndarray, direction: np.ndar
                       rayon: float, resolution: int) -> np.ndarray:
     """Indices des faces qui gagnent un pixel, vues le long de `direction` (tampon de profondeur, projection
     parallèle). Dessinateur de référence, lent : il sert aux tests et aux petits maillages."""
+    return np.unique(dessiner_pixels_en_numpy(sommets, faces, direction, centre, rayon, resolution))
+
+
+def dessiner_pixels_en_numpy(sommets: np.ndarray, faces: np.ndarray, direction: np.ndarray, centre: np.ndarray,
+                             rayon: float, resolution: int) -> np.ndarray:
+    """Comme `dessiner_en_numpy`, mais une entrée par pixel couvert : l'indice de la face qui le gagne. Le compte
+    des pixels de chaque face est ce qui départage son endroit et son envers (`cotes_vus`). Le regard va le long
+    de `direction` : le point de plus petit p·d est devant."""
+    image = dessiner_image_en_numpy(sommets, faces, direction, centre, rayon, resolution)
+    return image[image >= 0]
+
+
+def dessiner_image_en_numpy(sommets: np.ndarray, faces: np.ndarray, direction: np.ndarray, centre: np.ndarray,
+                            rayon: float, resolution: int) -> np.ndarray:
+    """L'image entière, pixel par pixel (resolution² entrées, ligne après ligne) : l'indice de la face qui gagne le
+    pixel, −1 pour le fond. Deux images de la même direction, du même centre et du même rayon se comparent pixel à
+    pixel : c'est ce qui dit ce que découvre le retrait d'une face (`_pixels_decouverts`)."""
     x, y = _repere(direction)
     p = sommets - centre
     u = ((p @ x) / rayon * 0.5 + 0.5) * resolution
@@ -97,12 +115,13 @@ def dessiner_en_numpy(sommets: np.ndarray, faces: np.ndarray, direction: np.ndar
         devant = dedans & (zz < zone_p)
         zone_p[devant] = zz[devant]
         zone_g[devant] = indice
-    return np.unique(gagnante[gagnante >= 0])
+    return gagnante.reshape(-1)
 
 
-def _dessinateur_carte():
+def _dessinateur_carte(pixels: bool = False, image: bool = False):
     """Dessinateur sur carte graphique (nvdiffrast) : rend une fonction de même contrat que `dessiner_en_numpy`
-    mais qui reçoit et rend des tenseurs torch déjà sur la carte."""
+    (ou `dessiner_pixels_en_numpy` si `pixels`, `dessiner_image_en_numpy` si `image`) mais qui reçoit et rend des
+    tenseurs torch déjà sur la carte."""
     import nvdiffrast.torch as dr
     import torch
 
@@ -113,9 +132,12 @@ def _dessinateur_carte():
         x, y = (torch.as_tensor(a, dtype=sommets.dtype, device=sommets.device) for a in _repere(np.asarray(direction)))
         p = sommets - centre
         clip = torch.stack([(p @ x) / rayon, (p @ y) / rayon, (p @ d) / rayon, torch.ones_like(p[:, 0])], dim=1)[None]
-        image, _ = dr.rasterize(contexte, clip, faces, resolution=[resolution, resolution])
-        ids = image[0, ..., 3].long().reshape(-1)
-        return torch.unique(ids[ids > 0] - 1)
+        rendu, _ = dr.rasterize(contexte, clip, faces, resolution=[resolution, resolution])
+        ids = rendu[0, ..., 3].long().reshape(-1)
+        if image:
+            return ids - 1
+        ids = ids[ids > 0] - 1
+        return ids if pixels else torch.unique(ids)
 
     return dessiner
 
@@ -180,11 +202,45 @@ def _anneau(faces: Any, vues: Any) -> Any:
     return touche[faces].any(axis=1)
 
 
+def _anneau_par_arete(faces: Any, vues: Any) -> Any:
+    """Les faces vues, celles qui partagent avec une face vue une arête VARIÉTÉ (portée par deux faces exactement),
+    et celles dont deux arêtes au moins bordent une face vue, quelle que soit l'arête. Une face qui ne touche la
+    paroi vue que par un sommet, ou par une seule arête où se croisent plus de deux faces (jonction d'une couche
+    interne avec la paroi), n'est pas gardée. Une facette rasante bordée de faces vues sur deux côtés ou plus
+    comble un creux de la paroi vue, même quand ses arêtes portent aussi une couche interne : la retirer ouvrirait
+    un trou d'épingle (loi 3)."""
+    if hasattr(faces, "is_cuda"):
+        import torch
+
+        f = faces.long()
+        n = int(f.max()) + 1
+        a, b = f.reshape(-1), f[:, [1, 2, 0]].reshape(-1)
+        _, arete, compte = torch.unique(torch.minimum(a, b) * n + torch.maximum(a, b), return_inverse=True,
+                                        return_counts=True)
+        touchee = torch.zeros(int(compte.shape[0]), dtype=torch.bool, device=f.device)
+        touchee[arete.reshape(-1, 3)[vues].reshape(-1)] = True
+        bord_vu = touchee[arete].reshape(-1, 3)
+        return vues | ((compte[arete] == 2).reshape(-1, 3) & bord_vu).any(dim=1) | (bord_vu.sum(dim=1) >= 2)
+    f = np.asarray(faces, dtype=np.int64)
+    n = int(f.max()) + 1
+    a, b = f.reshape(-1), f[:, [1, 2, 0]].reshape(-1)
+    _, arete, compte = np.unique(np.minimum(a, b) * n + np.maximum(a, b), return_inverse=True, return_counts=True)
+    touchee = np.zeros(len(compte), dtype=bool)
+    touchee[arete.reshape(-1, 3)[vues].reshape(-1)] = True
+    bord_vu = touchee[arete].reshape(-1, 3)
+    return vues | ((compte[arete] == 2).reshape(-1, 3) & bord_vu).any(axis=1) | (bord_vu.sum(axis=1) >= 2)
+
+
+ANNEAUX = {"sommet": _anneau, "arête": _anneau_par_arete}
+
+
 def garder_le_visible(sommets: Any, faces: Any, *, occultantes: Any = None, directions: int | None = None,
-                      resolution: int | None = None, dessiner: Callable[..., Any] | None = None) -> dict[str, Any]:
+                      resolution: int | None = None, dessiner: Callable[..., Any] | None = None,
+                      anneau: str = "sommet") -> dict[str, Any]:
     """Retire les faces qu'aucune direction ne montre. Rend {"sommets", "faces", "gardees", "rapport"} dans le type
     reçu (numpy, ou tenseurs torch sur la carte). `rapport["retire"]` dit si quelque chose a été retiré ; sinon
-    `rapport["motif"]` dit pourquoi et la surface est rendue telle quelle."""
+    `rapport["motif"]` dit pourquoi et la surface est rendue telle quelle. `anneau` : les voisines gardées avec les
+    faces vues, par « sommet » partagé ou par « arête » variété partagée (`ANNEAUX`)."""
     debut = time.monotonic()
     directions = DIRECTIONS if directions is None else directions
     resolution = RESOLUTION if resolution is None else resolution
@@ -203,7 +259,8 @@ def garder_le_visible(sommets: Any, faces: Any, *, occultantes: Any = None, dire
                             % part_vue)
         rapport["duree_s"] = round(time.monotonic() - debut, 2)
         return tout
-    gardees = _anneau(f, vues)
+    gardees = ANNEAUX[anneau](f, vues)
+    rapport["anneau"] = anneau
     part_gardee = float(gardees.float().mean()) if sur_carte else float(gardees.mean())
     rapport["part_des_faces_gardees"] = round(part_gardee, 6)
     if part_gardee >= 1.0:
@@ -224,12 +281,695 @@ def garder_le_visible(sommets: Any, faces: Any, *, occultantes: Any = None, dire
     return {"sommets": sommets2, "faces": faces2, "gardees": gardees, "correspondance": utilises, "rapport": rapport}
 
 
+# ------------------------------------------------------------------------- côté par lequel chaque face est vue
+
+def _couches(occultantes: Any, m: int) -> list[np.ndarray]:
+    """Les faces à dessiner ensemble : les opaques d'un côté, les non occultantes de l'autre. Une face non
+    occultante ne cache rien aux faces opaques (loi 2) ; entre elles, elles se dessinent comme une surface à part,
+    pour que chacune ait aussi ses pixels d'endroit et d'envers."""
+    if occultantes is None:
+        return [np.arange(m)]
+    occ = np.asarray(occultantes.cpu() if hasattr(occultantes, "is_cuda") else occultantes, dtype=bool).reshape(-1)
+    return [c for c in (np.flatnonzero(occ), np.flatnonzero(~occ)) if len(c)]
+
+
+def cotes_vus(sommets: Any, faces: Any, *, directions: int | None = None, resolution: int | None = None,
+              dessiner_pixels: Callable[..., Any] | None = None, occultantes: Any = None) -> dict[str, Any]:
+    """Pixels gagnés par l'ENDROIT et par l'ENVERS de chaque face, sur toutes les directions de vue.
+
+    L'endroit d'une face est le côté vers lequel pointe sa normale (b − a) × (c − a). Le regard va le long de
+    `direction` ; une face gagnante montre son endroit quand sa normale regarde l'observateur (n · d < 0), son
+    envers sinon. Une face d'une paroi fermée bien orientée n'est jamais vue par son envers : derrière elle, il y
+    a la matière, que la paroi d'en face cache. `occultantes` : comme `faces_vues` ; les faces non occultantes ne
+    cachent rien aux opaques et sont dessinées entre elles (`_couches`). Rend {"endroit", "envers"} (comptes par
+    face, dans le type reçu).
+    """
+    directions = DIRECTIONS if directions is None else directions
+    resolution = RESOLUTION if resolution is None else resolution
+    if hasattr(sommets, "is_cuda"):
+        import torch
+
+        s = sommets.float()
+        a_dessiner = faces.int().contiguous()
+        t = s[a_dessiner.long()]
+        normale = torch.linalg.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        del t
+        bas, haut = s.min(dim=0).values, s.max(dim=0).values
+        centre, rayon = 0.5 * (bas + haut), float(0.5 * (haut - bas).norm()) * 1.02
+        m = int(a_dessiner.shape[0])
+        endroit = torch.zeros(m, dtype=torch.int64, device=s.device)
+        envers = torch.zeros(m, dtype=torch.int64, device=s.device)
+        dessiner = dessiner_pixels or _dessinateur_carte(pixels=True)
+        for couche in _couches(occultantes, m):
+            rang = torch.from_numpy(couche).to(s.device)
+            sous = a_dessiner if len(couche) == m else a_dessiner[rang].contiguous()
+            for direction in directions_de_vue(directions):
+                gagnantes = rang[dessiner(s, sous, direction, centre, rayon, resolution)]
+                cote = (normale @ torch.as_tensor(direction, dtype=normale.dtype, device=normale.device))[gagnantes]
+                endroit += torch.bincount(gagnantes[cote < 0], minlength=m)
+                envers += torch.bincount(gagnantes[cote > 0], minlength=m)
+        return {"endroit": endroit, "envers": envers}
+    s = np.asarray(sommets, dtype=np.float64)
+    f = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+    t = s[f]
+    normale = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    centre, rayon = 0.5 * (s.min(axis=0) + s.max(axis=0)), float(0.5 * np.linalg.norm(np.ptp(s, axis=0))) * 1.02
+    if len(f) == 0 or not rayon > 0:
+        raise ValueError("surface vide ou sans étendue")
+    endroit, envers = np.zeros(len(f), np.int64), np.zeros(len(f), np.int64)
+    dessiner = dessiner_pixels or dessiner_pixels_en_numpy
+    for couche in _couches(occultantes, len(f)):
+        for direction in directions_de_vue(directions):
+            gagnantes = couche[np.asarray(dessiner(s, f[couche], direction, centre, rayon, resolution), dtype=np.int64)]
+            cote = (normale @ direction)[gagnantes]
+            endroit += np.bincount(gagnantes[cote < 0], minlength=len(f))
+            envers += np.bincount(gagnantes[cote > 0], minlength=len(f))
+    return {"endroit": endroit, "envers": envers}
+
+
+def _souder_par_position(sommets: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Les faces réindexées sur les positions distinctes. Deux sommets au même endroit (couture, ou dédoublement
+    laissé par une réparation d'arête) n'en font qu'un, comme quand le juge soude le fichier livré."""
+    s = np.ascontiguousarray(sommets) + 0.0           # + 0.0 confond -0.0 et 0.0, qui n'ont pas les mêmes octets
+    cle = s.view(np.dtype((np.void, s.dtype.itemsize * 3))).reshape(-1)
+    _, inverse = np.unique(cle, return_inverse=True)
+    return inverse.reshape(-1)[faces]
+
+
+def _voisines_par_arete(faces: np.ndarray) -> dict[str, np.ndarray]:
+    """Paires de faces qui se partagent une arête VARIÉTÉ (portée par exactement deux faces), et si elles la
+    parcourent dans le même sens (orientations incohérentes) ; nombre de faces de chaque arête."""
+    n = int(faces.max()) + 1 if len(faces) else 0
+    a = faces.reshape(-1)
+    b = faces[:, [1, 2, 0]].reshape(-1)
+    cle = np.minimum(a, b) * np.int64(n) + np.maximum(a, b)
+    ordre = np.argsort(cle, kind="stable")
+    triee = cle[ordre]
+    nouvelle = np.ones(len(triee), dtype=bool)
+    nouvelle[1:] = triee[1:] != triee[:-1]
+    debut = np.flatnonzero(nouvelle)
+    compte = np.diff(np.append(debut, len(triee)))
+    deux = debut[compte == 2]
+    he1, he2 = ordre[deux], ordre[deux + 1]
+    f1, f2 = he1 // 3, he2 // 3
+    distinctes = f1 != f2
+    he1, he2, f1, f2 = he1[distinctes], he2[distinctes], f1[distinctes], f2[distinctes]
+    return {"f1": f1, "f2": f2, "meme_sens": (a[he1] < b[he1]) == (a[he2] < b[he2]), "compte": compte}
+
+
+def _nappes(nombre_faces: int, f1: np.ndarray, f2: np.ndarray, meme_sens: np.ndarray) -> dict[str, np.ndarray]:
+    """Nappes du revêtement double : (f, 0) et (f, 1) sont les deux orientations de la face f ; deux voisines par
+    une arête variété relient des orientations cohérentes. Une nappe dont les deux orientations d'une même face
+    se rejoignent n'est pas orientable (définition du juge, `juge_3d.impression`). `parite` dit dans laquelle des
+    deux classes de sa nappe est l'orientation actuelle de la face."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    nf = int(nombre_faces)
+    lignes = np.concatenate([f1, f1 + nf])
+    colonnes = np.concatenate([np.where(meme_sens, f2 + nf, f2), np.where(meme_sens, f2, f2 + nf)])
+    _, etiquette = connected_components(coo_matrix((np.ones(len(lignes), np.int8), (lignes, colonnes)),
+                                                   shape=(2 * nf, 2 * nf)), directed=False)
+    e0, e1 = etiquette[:nf], etiquette[nf:]
+    return {"nappe": np.minimum(e0, e1), "parite": (e0 > e1).astype(np.int64), "non_orientable": e0 == e1}
+
+
+def _propager(etat: np.ndarray, f1: np.ndarray, f2: np.ndarray, relation: np.ndarray) -> tuple[np.ndarray, int]:
+    """Les faces sans décision (0) prennent, de proche en proche par les arêtes variétés, l'orientation qui les
+    rend cohérentes avec leurs voisines décidées (+1 garder, −1 retourner ; `relation` vaut −1 quand les deux faces
+    parcourent leur arête dans le même sens). Plusieurs voisines qui proposent : la majorité l'emporte."""
+    pas = 0
+    while True:
+        ea, eb = etat[f1], etat[f2]
+        vers_b = (ea != 0) & (eb == 0)
+        vers_a = (eb != 0) & (ea == 0)
+        if not (vers_b.any() or vers_a.any()):
+            return etat, pas
+        cible = np.concatenate([f2[vers_b], f1[vers_a]])
+        valeur = np.concatenate([ea[vers_b] * relation[vers_b], eb[vers_a] * relation[vers_a]]).astype(np.int64)
+        somme = np.bincount(cible, weights=valeur, minlength=len(etat))[cible]
+        etat[cible] = np.where(somme > 0, 1, np.where(somme < 0, -1, valeur)).astype(etat.dtype)
+        pas += 1
+
+
+def _portrait_des_torsions(sommets: np.ndarray, faces: np.ndarray, a: np.ndarray, b: np.ndarray,
+                           pixels: np.ndarray, aire: np.ndarray) -> dict[str, Any]:
+    """Ce que sont les torsions qui restent (paires de faces voisines a[i], b[i] qui parcourent leur arête dans le
+    même sens, `faces` déjà orientées) : combien de pixels gagne la moins vue des deux, et l'angle entre leurs
+    normales (cosinus proche de −1 : la surface se replie sur elle-même, un aileron sans épaisseur vu des deux
+    côtés ; proche de 1 : deux faces presque à plat dont l'une a été retournée seule)."""
+    if not len(a):
+        return {"paires": 0}
+    t = sommets[faces]
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+    cos = (n[a] * n[b]).sum(axis=1)
+    faible = np.minimum(pixels[a], pixels[b])
+    faces_touchees = np.unique(np.concatenate([a, b]))
+    return {"paires": int(len(a)),
+            "pixels_de_la_moins_vue": {"mediane": float(np.median(faible)), "p90": float(np.quantile(faible, 0.9)),
+                                       "zero": int((faible == 0).sum())},
+            "cos_entre_normales": {"p10": round(float(np.quantile(cos, 0.1)), 3),
+                                   "mediane": round(float(np.median(cos)), 3),
+                                   "p90": round(float(np.quantile(cos, 0.9)), 3),
+                                   "part_sous_moins_0_5": round(float((cos < -0.5).mean()), 4),
+                                   "part_au_dessus_de_0_5": round(float((cos > 0.5).mean()), 4)},
+            "part_aire_des_faces_touchees": round(float(aire[faces_touchees].sum()) / (float(aire.sum()) or 1.0), 6)}
+
+
+def _pixels_decouverts(sommets: np.ndarray, faces: np.ndarray, gardees: np.ndarray, essai: np.ndarray,
+                       groupe: np.ndarray, soudees: np.ndarray, *, directions: int | None, resolution: int | None,
+                       dessiner_image: Callable[..., Any] | None, sur_carte: bool,
+                       occultantes: Any = None) -> tuple[np.ndarray, np.ndarray]:
+    """Ce que découvrirait le retrait des faces `essai` d'entre les faces `gardees` (`faces` orientées).
+
+    Chaque direction est dessinée deux fois, avec et sans les faces à l'essai (même centre, même rayon, donc pixel
+    pour pixel la même image). Pour chaque pixel que gagnait une face à l'essai, on regarde ce qui le gagne une
+    fois elle partie. La place est REPRISE quand c'est l'endroit d'une face du VOISINAGE de son groupe
+    (`groupe[f]`) : une face qui touche par un sommet le groupe ou l'une de ses voisines (`soudees` : faces sur
+    les positions soudées). Une facette rabattue recouvre la voisine dont elle est repliée et ce qui touche
+    celle-ci ; la retirer montre la surface même qu'elle recouvrait. Le fond (un trou ouvert), un envers, ou une
+    surface plus lointaine (un trou dans une paroi posée sur une autre) se verraient. Les faces opaques et les
+    non occultantes (`occultantes`) se dessinent chacune entre elles (`_couches`). Rend, par face, les pixels
+    gagnés et ceux qui se verraient."""
+    directions = DIRECTIONS if directions is None else directions
+    resolution = RESOLUTION if resolution is None else resolution
+    m = len(faces)
+    avant = np.flatnonzero(gardees)
+    apres = np.flatnonzero(gardees & ~essai)
+    t = sommets[faces]
+    normale = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    centre = 0.5 * (sommets.min(axis=0) + sommets.max(axis=0))
+    rayon = float(0.5 * np.linalg.norm(np.ptp(sommets, axis=0))) * 1.02
+    # Les sommets de chaque groupe, en clés (groupe, sommet soudé) triées : une face touche le groupe g quand
+    # l'une des clés (g, ses trois sommets) y figure.
+    nombre_sommets = np.int64(int(soudees.max()) + 1)
+    dans = np.flatnonzero(essai)
+    # Voisines du groupe : faces gardées qui partagent un sommet soudé avec l'une de ses faces.
+    incidence_s = soudees[avant].reshape(-1)
+    incidence_f = np.repeat(avant, 3)
+    ordre = np.argsort(incidence_s, kind="stable")
+    incidence_s, incidence_f = incidence_s[ordre], incidence_f[ordre]
+    sommet_g = soudees[dans].reshape(-1)
+    groupe_g = np.repeat(groupe[dans], 3)
+    debut_v = np.searchsorted(incidence_s, sommet_g, side="left")
+    fin_v = np.searchsorted(incidence_s, sommet_g, side="right")
+    longueur = fin_v - debut_v
+    rang_v = np.repeat(debut_v, longueur) + (np.arange(int(longueur.sum())) - np.repeat(np.cumsum(longueur) - longueur,
+                                                                                         longueur))
+    g_appui = np.concatenate([groupe[dans], np.repeat(groupe_g, longueur)])
+    f_appui = np.concatenate([dans, incidence_f[rang_v]])
+    cles = np.unique(g_appui[:, None] * nombre_sommets + soudees[f_appui])
+
+    def touche(ancien: np.ndarray, neuf: np.ndarray) -> np.ndarray:
+        k = groupe[ancien][:, None] * nombre_sommets + soudees[neuf]
+        rang = np.clip(np.searchsorted(cles, k), 0, len(cles) - 1)
+        return (cles[rang] == k).any(axis=1)
+
+    gagnes, mauvais = np.zeros(m, np.int64), np.zeros(m, np.int64)
+    if sur_carte:
+        import torch
+
+        appareil = torch.device("cuda")
+        s = torch.from_numpy(sommets).float().to(appareil)
+        c = torch.from_numpy(centre).float().to(appareil)
+        dans_l_essai = torch.from_numpy(essai).to(appareil)
+        dessiner = dessiner_image or _dessinateur_carte(image=True)
+
+        def preparer(avant: np.ndarray, apres: np.ndarray) -> tuple[Any, ...]:
+            # Une fois par couche : les faces passent sur la carte avant la boucle des directions.
+            return (torch.from_numpy(avant).to(appareil), torch.from_numpy(apres).to(appareil),
+                    torch.from_numpy(faces[avant]).int().to(appareil).contiguous(),
+                    torch.from_numpy(faces[apres]).int().to(appareil).contiguous(), len(apres))
+
+        def dessin(couche: tuple[Any, ...], direction: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            ia, ib, fa, fb, nombre_apres = couche
+            image_a = dessiner(s, fa, direction, c, rayon, resolution)
+            image_b = dessiner(s, fb, direction, c, rayon, resolution) if nombre_apres else torch.full_like(image_a, -1)
+            ga = torch.where(image_a >= 0, ia[image_a.clamp_min(0)], torch.full_like(image_a, -1))
+            choisi = ga >= 0
+            choisi[choisi.clone()] = dans_l_essai[ga[choisi]]
+            neuf = image_b[choisi]
+            if nombre_apres:
+                neuf = torch.where(neuf >= 0, ib[neuf.clamp_min(0)], neuf)
+            return ga[choisi].cpu().numpy(), neuf.cpu().numpy()
+    else:
+        dessiner = dessiner_image or dessiner_image_en_numpy
+
+        def preparer(avant: np.ndarray, apres: np.ndarray) -> tuple[Any, ...]:
+            return avant, apres
+
+        def dessin(couche: tuple[Any, ...], direction: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            avant, apres = couche
+            image_a = np.asarray(dessiner(sommets, faces[avant], direction, centre, rayon, resolution), np.int64)
+            image_b = (np.asarray(dessiner(sommets, faces[apres], direction, centre, rayon, resolution), np.int64)
+                       if len(apres) else np.full_like(image_a, -1))
+            ga = np.where(image_a >= 0, avant[np.maximum(image_a, 0)], -1)
+            choisi = ga >= 0
+            choisi[choisi] = essai[ga[choisi]]
+            neuf = image_b[choisi]
+            return ga[choisi], (np.where(neuf >= 0, apres[np.maximum(neuf, 0)], -1) if len(apres) else neuf)
+
+    for couche in _couches(occultantes, m):
+        dans_la_couche = np.zeros(m, dtype=bool)
+        dans_la_couche[couche] = True
+        if not (essai & dans_la_couche).any():
+            continue
+        prete = preparer(avant[dans_la_couche[avant]], apres[dans_la_couche[apres]])
+        for direction in directions_de_vue(directions):
+            ancien, neuf = dessin(prete, direction)
+            if not len(ancien):
+                continue
+            repris = neuf >= 0
+            repris[repris] = (normale[neuf[repris]] @ direction) < 0
+            repris[repris] = touche(ancien[repris], neuf[repris])
+            gagnes += np.bincount(ancien, minlength=m)
+            mauvais += np.bincount(ancien[~repris], minlength=m)
+    return gagnes, mauvais
+
+
+def _faces_du_voisinage(faces_choisies: np.ndarray, soudees: np.ndarray,
+                        gardees: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Couples (rang de la face choisie, face) : chaque face choisie et les faces gardées qui partagent une arête
+    avec elle (variété ou non). Le voisinage se prend par les arêtes et non par les sommets : sur le rejeu du
+    personnage (27/11/2026), les faces en torsion touchent souvent un sommet soudé que portent des centaines de
+    faces (jusqu'à 679), et un voisinage par sommet y engloberait toute une région."""
+    rang = np.flatnonzero(gardees)
+    n = np.int64(int(soudees.max()) + 1)
+
+    def aretes(f: np.ndarray) -> np.ndarray:
+        a, b = f.reshape(-1), f[:, [1, 2, 0]].reshape(-1)
+        return np.minimum(a, b) * n + np.maximum(a, b)
+
+    cle = aretes(soudees[rang])
+    proprio = np.repeat(rang, 3)
+    ordre = np.argsort(cle, kind="stable")
+    cle, proprio = cle[ordre], proprio[ordre]
+    siennes = aretes(soudees[faces_choisies])
+    qui = np.repeat(np.arange(len(faces_choisies)), 3)
+    debut = np.searchsorted(cle, siennes, side="left")
+    longueur = np.searchsorted(cle, siennes, side="right") - debut
+    total = int(longueur.sum())
+    rangs = np.repeat(debut, longueur) + (np.arange(total) - np.repeat(np.cumsum(longueur) - longueur, longueur))
+    couples = np.unique(np.concatenate([np.arange(len(faces_choisies)) * np.int64(len(soudees)) + faces_choisies,
+                                        np.repeat(qui, longueur) * np.int64(len(soudees)) + proprio[rangs]]))
+    return couples // np.int64(len(soudees)), couples % np.int64(len(soudees))
+
+
+def _voisinage_partage(ecartees: np.ndarray, essai: np.ndarray, soudees: np.ndarray, gardees: np.ndarray) -> np.ndarray:
+    """Pour chaque face écartée, vrai si son voisinage (`_faces_du_voisinage`) partage une face avec celui d'une
+    AUTRE face de l'essai : leurs retraits ont pu se gêner."""
+    if not len(ecartees):
+        return np.zeros(0, dtype=bool)
+    qui, face = _faces_du_voisinage(essai, soudees, gardees)
+    par_face = np.bincount(face, minlength=len(soudees))       # nombre de voisinages qui contiennent la face
+    partage = np.zeros(len(essai), dtype=bool)
+    np.logical_or.at(partage, qui, par_face[face] > 1)
+    ordre = np.argsort(essai, kind="stable")
+    return partage[ordre[np.searchsorted(essai[ordre], ecartees)]]
+
+
+def _candidates_eloignees(candidates: np.ndarray, soudees: np.ndarray, gardees: np.ndarray) -> np.ndarray:
+    """Parmi `candidates` (dans l'ordre de priorité), celles dont les voisinages ne partagent aucune face (la
+    définition de `_voisinage_partage`) : chacune est jugée comme si elle partait seule. Les autres attendent le
+    passage suivant."""
+    qui, face = _faces_du_voisinage(candidates, soudees, gardees)
+    debut = np.searchsorted(qui, np.arange(len(candidates)), side="left")
+    fin = np.searchsorted(qui, np.arange(len(candidates)), side="right")
+    occupe = np.zeros(len(soudees), dtype=bool)
+    retenues = []
+    for rang in range(len(candidates)):
+        siennes = face[debut[rang]:fin[rang]]
+        if occupe[siennes].any():
+            continue
+        occupe[siennes] = True
+        retenues.append(candidates[rang])
+    return np.asarray(retenues, dtype=np.int64)
+
+
+def _retrait_qui_ne_se_voit_pas(sommets: np.ndarray, faces: np.ndarray, gardees: np.ndarray, candidates: np.ndarray,
+                                groupe: np.ndarray, soudees: np.ndarray,
+                                **dessin: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Les candidates qui peuvent partir sans que rien ne se voie, par groupes entiers (`groupe[f]` : le groupe de
+    la face f ; un groupe part tout entier ou reste). L'essai est refait sans les groupes refusés jusqu'à ce qu'il
+    ne refuse plus rien : un groupe n'est accepté que si son retrait ne découvre rien une fois les refusés remis
+    en place. Rend les pixels gagnés et ceux qui se verraient (premier essai) et les faces qui partent."""
+    m = len(faces)
+    essai = np.zeros(m, dtype=bool)
+    essai[candidates] = True
+    premier = None
+    while essai.any():
+        gagnes, mauvais = _pixels_decouverts(sommets, faces, gardees, essai, groupe, soudees, **dessin)
+        if premier is None:
+            premier = (gagnes, mauvais)
+        dans = np.flatnonzero(essai)
+        refuse = np.bincount(groupe[dans], weights=mauvais[dans], minlength=int(groupe.max()) + 1) > 0
+        if not refuse[groupe[dans]].any():
+            break
+        essai[dans[refuse[groupe[dans]]]] = False
+    if premier is None:
+        premier = (np.zeros(m, np.int64), np.zeros(m, np.int64))
+    return premier[0], premier[1], np.flatnonzero(essai)
+
+
+def orienter_par_la_vue(sommets: Any, faces: Any, *, directions: int | None = None, resolution: int | None = None,
+                        dessiner_pixels: Callable[..., Any] | None = None,
+                        dessiner_image: Callable[..., Any] | None = None,
+                        retirer_les_torsions_cachees: bool = True,
+                        retirer_les_plis_vus: bool = True,
+                        decision_d_un_seul_cote: bool = True,
+                        couper_les_torsions_restantes: bool = True,
+                        occultantes: Any = None) -> dict[str, Any]:
+    """Tourne chaque paroi vers l'extérieur : une face vue de l'extérieur regarde son observateur.
+
+    La loi, sans rien savoir du sujet, sur le maillage soudé (positions confondues = un sommet, comme le juge) :
+
+    1. Chaque face compte les pixels gagnés par son endroit et par son envers (`cotes_vus`). Les faces que
+       `occultantes` déclare non occultantes ne cachent rien aux opaques et se dessinent entre elles.
+    2. Une nappe ORIENTABLE (faces liées par des arêtes variétés, sans torsion) prend, d'un bloc, l'orientation
+       que réclame la majorité de ses pixels vus : chaque face ne réclame que ce de quoi son endroit (ou son
+       envers) l'emporte, les pixels qui se compensent ne disent rien. Sans majorité, elle prend l'orientation
+       cohérente la plus proche de l'orientation native. Une nappe n'est jamais mise en damier ; un feuillet vu
+       autant des deux côtés n'a pas de dehors et garde son orientation native.
+    3. Dans une nappe NON orientable (une torsion la relie à elle-même retournée, aucune orientation cohérente
+       n'existe), la face vue d'un seul côté décide pour elle-même (une face de paroi opaque n'est jamais vue des
+       deux) ; les autres suivent leurs voisines décidées par les arêtes variétés. L'incohérence inévitable tombe
+       ainsi là où personne ne regarde.
+    4. Un morceau tordu qu'aucune décision n'atteint (vu des deux côtés, ou jamais vu) reste d'un bloc : il garde
+       son orientation native si elle n'a pas plus d'arêtes incohérentes que l'orientation propagée depuis sa face
+       la plus vue, sinon il prend celle-ci. Sa torsion n'y fait qu'une couture, coupée par la règle 7, au lieu
+       d'une torsion par face décidée sur le bruit de ses pixels.
+    5. Une face qu'aucune direction ne montre et qui porte une torsion (arête variété parcourue dans le même sens
+       par ses deux faces) est retirée (`retirer_les_torsions_cachees`) : la torsion cachée disparaît sans trou
+       visible.
+    6. Une torsion entre deux faces VUES est un pli de la surface sur elle-même (mesuré le 27/11/2026 sur le rejeu
+       du personnage : 1 114 des 2 041 torsions restantes relient deux faces vues chacune d'un seul côté et
+       presque superposées, cosinus médian des normales 0,93 — une facette rabattue sur sa voisine). La moins vue
+       des deux est retirée si son retrait ne découvre RIEN : chacun des pixels qu'elle gagnait, sur toutes les
+       directions, est alors gagné par l'endroit d'une face qui la touche (la surface qu'elle recouvrait,
+       `_pixels_decouverts`). Si un seul de ses pixels montrerait le fond (un trou ouvert), un envers ou une
+       surface plus lointaine, elle reste, et l'autre face de la paire est essayée à son tour ; puis les paires
+       refusées sont essayées par grappes. Une torsion dont aucune face ne peut partir sans se voir reste et est
+       comptée (`retirer_les_plis_vus`). On recommence jusqu'à ce qu'aucune torsion n'ait de face à retirer.
+    7. Les torsions qui restent sont coupées sur leur face la moins vue (`couper_les_torsions_restantes`), sauf si
+       le contrôle des plis est en panne : sans lui, rien ne dit que la coupe ne se verrait pas, et rien n'est coupé.
+
+    Rend {"faces", "retournees", "gardees", "rapport"} dans le type reçu (`faces` : les faces gardées, orientées ;
+    `retournees` et `gardees` : masques sur les faces reçues, None si rien n'a changé). Les pixels vus par l'envers
+    après sont REMESURÉS sur la surface rendue (`pixels_par_l_envers_apres`) : une coupe découvre ce qui était
+    derrière la face coupée.
+    """
+    debut = time.monotonic()
+    sur_carte = hasattr(sommets, "is_cuda")
+    m = int(faces.shape[0])
+    rapport: dict[str, Any] = {"schema": SCHEMA, "etape": "orientation d'après la vue", "faces": m,
+                               "retournees": 0, "retourne": False}
+    tel_quel = {"faces": faces, "retournees": None, "gardees": None, "rapport": rapport}
+    cotes = cotes_vus(sommets, faces, directions=directions, resolution=resolution, dessiner_pixels=dessiner_pixels,
+                      occultantes=occultantes)
+    occ = None if occultantes is None else np.asarray(
+        occultantes.cpu() if hasattr(occultantes, "is_cuda") else occultantes, dtype=bool).reshape(-1)
+    if sur_carte:
+        e, r = cotes["endroit"].cpu().numpy(), cotes["envers"].cpu().numpy()
+        s, f = sommets.double().cpu().numpy(), faces.long().cpu().numpy()
+    else:
+        e, r = np.asarray(cotes["endroit"]), np.asarray(cotes["envers"])
+        s, f = np.asarray(sommets, np.float64), np.asarray(faces, np.int64).reshape(-1, 3)
+    vus = (e + r) > 0
+    rapport.update({"part_des_faces_vues": round(float(vus.mean()), 6), "pixels_par_l_envers_avant": int(r.sum()),
+                    "pixels_vus": int((e + r).sum())})
+    if not vus.any():
+        rapport["motif"] = "aucune face vue : le dessin n'a rien couvert, l'orientation native est gardée"
+        rapport["duree_s"] = round(time.monotonic() - debut, 2)
+        return tel_quel
+    voisines = _voisines_par_arete(_souder_par_position(s, f))
+    f1, f2, meme_sens = voisines["f1"], voisines["f2"], voisines["meme_sens"]
+    nappes = _nappes(m, f1, f2, meme_sens)
+    nappe, parite, tordue = nappes["nappe"], nappes["parite"], nappes["non_orientable"]
+    vote = (e - r).astype(np.float64)
+    t = s[f]
+    aire = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    aire_totale = float(aire.sum()) or 1.0
+    # 2. Nappes orientables : la classe « A » garde les faces de parité 0 et retourne celles de parité 1. Chaque
+    #    face réclame, de ses pixels, la classe où son endroit l'emporte, et seulement de ce qui l'emporte (|e − r|) :
+    #    les pixels qui se compensent (vus des deux côtés) ne disent rien. La nappe prend la classe que réclame la
+    #    MAJORITÉ de tous ses pixels vus, sinon la classe la plus proche de l'orientation native (le plus d'aire
+    #    déjà dans ce sens). Une coque fermée n'est vue que d'un côté : sa majorité est entière. Un feuillet vu
+    #    autant des deux côtés n'a pas de dehors : presque tous ses pixels se compensent, l'orientation native reste.
+    ouverte = ~tordue
+    garder_si_a = np.where(parite == 0, 1, -1)
+    vers_a_f = np.maximum(garder_si_a * vote, 0.0)
+    vers_b_f = np.maximum(-garder_si_a * vote, 0.0)
+    pour_a = np.bincount(nappe[ouverte], weights=vers_a_f[ouverte], minlength=2 * m)[nappe]
+    pour_b = np.bincount(nappe[ouverte], weights=vers_b_f[ouverte], minlength=2 * m)[nappe]
+    vu_total = np.bincount(nappe[ouverte], weights=(e + r)[ouverte].astype(np.float64), minlength=2 * m)[nappe]
+    natif_a = np.bincount(nappe[ouverte], weights=(garder_si_a * aire)[ouverte], minlength=2 * m)[nappe]
+    vers_a, vers_b = 2 * pour_a > vu_total, 2 * pour_b > vu_total
+    par_la_vue = ouverte & (vers_a | vers_b)
+    choix_a = np.where(par_la_vue, vers_a, natif_a >= 0)
+    etat = np.where(ouverte, np.where(choix_a, garder_si_a, -garder_si_a), 0).astype(np.int8)
+    rapport["nappes_orientables_tournees_par_la_vue"] = int(len(np.unique(nappe[par_la_vue])))
+    rapport["nappes_orientables_sans_majorite"] = int(len(np.unique(nappe[ouverte & ~par_la_vue])))
+    # 3. Nappes non orientables : la face vue décide, les autres suivent. Avec `decision_d_un_seul_cote`, seule
+    #    une face vue d'UN côté décide (une face de paroi opaque n'est jamais vue par ses deux côtés) ; une face
+    #    vue des deux côtés est dans un feuillet sans épaisseur, où la vue ne dit pas où est le dehors : elle suit
+    #    ses voisines, comme une face cachée (règle 4 si aucune voisine décidée ne l'atteint).
+    decide = tordue & ((e == 0) | (r == 0)) if decision_d_un_seul_cote else tordue
+    etat[decide] = np.sign(vote[decide]).astype(np.int8)
+    decidees = int((etat[tordue] != 0).sum())
+    dans_la_torsion = tordue[f1] & tordue[f2]
+    etat, pas = _propager(etat, f1[dans_la_torsion], f2[dans_la_torsion],
+                          np.where(meme_sens[dans_la_torsion], -1, 1).astype(np.int8))
+    # 4. Les faces d'une nappe tordue qu'aucune décision n'atteint (vues des deux côtés, ou jamais vues) : par
+    #    morceau d'un seul tenant, la plus vue garde son orientation native et les autres la suivent de proche en
+    #    proche. Le morceau reste cohérent d'un bloc ; l'incohérence qu'impose sa torsion tombe en une seule
+    #    couture, là où les fronts se rejoignent, au lieu d'une torsion par face décidée sur le bruit de ses pixels.
+    sans_decision = tordue & (etat == 0)
+    graines = 0
+    if sans_decision.any():
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        rang = np.flatnonzero(sans_decision)
+        lien = sans_decision[f1] & sans_decision[f2]
+        ia, ib = np.searchsorted(rang, f1[lien]), np.searchsorted(rang, f2[lien])
+        _, morceau = connected_components(coo_matrix((np.ones(len(ia), np.int8), (ia, ib)),
+                                                     shape=(len(rang), len(rang))), directed=False)
+        ordre = np.lexsort((-(e + r)[rang], morceau))
+        premiere = np.ones(len(ordre), dtype=bool)
+        premiere[1:] = morceau[ordre][1:] != morceau[ordre][:-1]
+        graine = rang[ordre[premiere]]
+        etat[graine] = 1
+        graines = int(len(graine))
+        etat, pas_2 = _propager(etat, f1[dans_la_torsion], f2[dans_la_torsion],
+                                np.where(meme_sens[dans_la_torsion], -1, 1).astype(np.int8))
+        pas += pas_2
+        # La couture la plus courte : l'orientation native d'un morceau est gardée telle quelle si elle laisse au
+        # plus autant d'arêtes incohérentes que l'orientation propagée (une maille native déjà juste, dont la
+        # seule couture est la torsion elle-même, n'est pas déplacée) ; sinon la propagée la remplace.
+        incoherente_propagee = meme_sens[lien] == (etat[f1[lien]] == etat[f2[lien]])
+        nombre = int(morceau.max()) + 1
+        propagee = np.bincount(morceau[ia], weights=incoherente_propagee, minlength=nombre)
+        native = np.bincount(morceau[ia], weights=meme_sens[lien], minlength=nombre)
+        garder_natif = native <= propagee
+        etat[rang[garder_natif[morceau]]] = 1
+        graines = int((~garder_natif).sum())
+        rapport["morceaux_tordus_natifs"] = int(garder_natif.sum())
+    rapport["morceaux_tordus_reorientes_depuis_leur_face_la_plus_vue"] = graines
+    rapport["faces_vues_des_deux_cotes_dans_la_torsion"] = int((tordue & (e > 0) & (r > 0)).sum())
+    retournees = etat < 0
+    # 5. Une torsion est une arête variété que ses deux faces parcourent dans le même sens après orientation.
+    #    Là où l'une des deux faces n'est vue d'aucune direction, elle est retirée : la nappe redevient
+    #    orientable sans qu'aucun trou ne se voie. Retirer une face peut rendre variété une arête qui ne l'était
+    #    pas (trois faces → deux) : on recommence jusqu'à ce qu'aucune torsion ne touche une face cachée.
+    # 6. Puis les plis vus : la moins vue de chaque paire part si sa place est reprise par l'endroit d'une autre.
+    gardees = np.ones(m, dtype=bool)
+    soudees = _souder_par_position(s, f)
+    soudees[retournees] = soudees[retournees][:, [0, 2, 1]]
+    orientees = np.array(f)
+    orientees[retournees] = orientees[retournees][:, [0, 2, 1]]
+    pixels = e + r
+    refusees = np.zeros(m, dtype=bool)
+    torsions_visibles, passes, passes_plis = 0, 0, 0
+    grappe_essayee = np.zeros(m, dtype=bool)
+    seules = False
+    plis = {"essayes": 0, "retires": 0, "refuses": 0, "retires_par_grappes": 0, "pixels_repris": 0,
+            "pixels_qui_se_verraient": 0, "par_passage": []}
+    while retirer_les_torsions_cachees or retirer_les_plis_vus:
+        rang = np.flatnonzero(gardees)
+        v = _voisines_par_arete(soudees[rang])
+        tordue_ici = v["meme_sens"]
+        a, b = rang[v["f1"][tordue_ici]], rang[v["f2"][tordue_ici]]
+        torsions_visibles = int((vus[a] & vus[b]).sum())
+        cachees = np.unique(np.concatenate([a[~vus[a]], b[~vus[b]]])) if retirer_les_torsions_cachees else []
+        if len(cachees):
+            gardees[cachees] = False
+            passes += 1
+            continue
+        if not retirer_les_plis_vus or not torsions_visibles:
+            break
+        deux_vues = vus[a] & vus[b]
+        a, b = a[deux_vues], b[deux_vues]
+        # D'abord une face par paire, la moins vue (puis l'autre si la première est refusée) ; quand plus aucune
+        # face seule ne peut partir, les paires refusées sont essayées par grappes (faces reliées par des
+        # torsions refusées), retirées ensemble : un pli à trois couches ne se défait qu'en ôtant les deux du dessus.
+        moins_vue = np.where(pixels[a] <= pixels[b], a, b)
+        plus_vue = np.where(pixels[a] <= pixels[b], b, a)
+        candidate = np.where(~refusees[moins_vue], moins_vue, np.where(~refusees[plus_vue], plus_vue, -1))
+        candidate = np.unique(candidate[candidate >= 0])
+        groupe = np.full(m, -1, dtype=np.int64)
+        if len(candidate):
+            if seules:
+                candidate = _candidates_eloignees(candidate[np.argsort(pixels[candidate], kind="stable")], soudees,
+                                                  gardees)
+            groupe[candidate] = np.arange(len(candidate))
+            etage = "faces"
+        else:
+            neuves = ~grappe_essayee[a] | ~grappe_essayee[b]
+            if not neuves.any():
+                break
+            a, b = a[neuves], b[neuves]
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+
+            noeuds = np.unique(np.concatenate([a, b]))
+            ia, ib = np.searchsorted(noeuds, a), np.searchsorted(noeuds, b)
+            _, etiquette = connected_components(coo_matrix((np.ones(len(ia), np.int8), (ia, ib)),
+                                                           shape=(len(noeuds), len(noeuds))), directed=False)
+            groupe[noeuds] = etiquette
+            grappe_essayee[noeuds] = True
+            candidate = noeuds
+            etage = "grappes"
+        try:
+            gagnes, mauvais, partants = _retrait_qui_ne_se_voit_pas(
+                s, orientees, gardees, candidate, groupe, soudees, directions=directions, resolution=resolution,
+                dessiner_image=dessiner_image, sur_carte=sur_carte, occultantes=occ)
+        except Exception as erreur:  # noqa: BLE001 - les plis restent, l'orientation est gardée
+            plis["panne"] = "%s: %s" % (type(erreur).__name__, erreur)
+            break
+        # Toutes les candidates d'un passage sont essayées ensemble. Une candidate écartée n'est refusée que si
+        # aucune autre candidate de l'essai ne touchait son voisinage : sinon elle a pu être jugée sur un retrait
+        # commun, et elle est réessayée sur la surface à jour. Un passage qui n'accepte rien est suivi d'un
+        # passage de candidates éloignées les unes des autres (`_candidates_eloignees`), qui décide de chacune ;
+        # une grappe refusée l'est pour de bon (`grappe_essayee`) : chaque passage avance, la boucle finit.
+        reste_la = candidate[~np.isin(candidate, partants)]
+        differees = np.zeros(len(reste_la), dtype=bool)
+        if etage == "faces" and not seules:
+            differees = _voisinage_partage(reste_la, candidate, soudees, gardees)
+        refusees[reste_la[~differees]] = True
+        gardees[partants] = False
+        # Après un essai commun qui n'a rien retiré, les essais de faces éloignées se suivent jusqu'à ce que l'un
+        # d'eux retire quelque chose ; chacun décide de toutes ses candidates, donc chacun avance.
+        seules = etage == "faces" and not len(partants) and (seules or bool(differees.any()))
+        reste_la = reste_la[~differees]
+        plis["essayes"] += int(len(candidate))
+        plis["retires"] += int(len(partants))
+        plis["refuses"] += int(len(reste_la))
+        plis["retires_par_grappes"] += int(len(partants)) if etage == "grappes" else 0
+        plis["pixels_repris"] += int(gagnes[partants].sum())
+        plis["pixels_qui_se_verraient"] += int(mauvais[reste_la].sum())
+        plis["par_passage"].append([etage[0], int(len(candidate)), int(len(partants))])
+        passes_plis += 1
+    rapport["plis_vus"] = dict(plis, passes=passes_plis, retirer_les_plis_vus=bool(retirer_les_plis_vus))
+    # 7. Les torsions qui restent sont coupées. Une seule arête variété parcourue dans le même sens par ses deux
+    #    faces suffit à rendre non orientable toute la nappe qu'elle referme sur elle-même (définition du juge :
+    #    les deux orientations d'une face se rejoignent) ; sur le rejeu du personnage (27/11/2026), 139 torsions
+    #    vues tenaient ainsi 98 % de l'aire. Aucune orientation ne les défait : il faut couper. La moins vue des
+    #    deux faces part (puis on recommence : un retrait peut rendre variété une arête qui portait trois faces).
+    #    Sans torsion, toute nappe est orientable et l'orientation choisie est cohérente partout. Ce que la coupe
+    #    peut montrer est borné par les pixels que gagnaient les faces coupées (`pixels_des_faces_coupees`).
+    #    Sans contrôle des plis (panne du dessin), rien ne dit qu'une coupe ne se verrait pas : aucune face vue
+    #    n'est coupée, les torsions restent et sont comptées.
+    coupe: dict[str, Any] = {"faces": 0, "pixels_des_faces_coupees": 0, "passes": 0}
+    couper = bool(couper_les_torsions_restantes)
+    if couper and plis.get("panne"):
+        couper = False
+        coupe["motif"] = "contrôle des plis en panne : aucune torsion n'est coupée sans savoir si la coupe se voit"
+    while couper:
+        rang = np.flatnonzero(gardees)
+        v = _voisines_par_arete(soudees[rang])
+        tordue_ici = v["meme_sens"]
+        if not tordue_ici.any():
+            break
+        a, b = rang[v["f1"][tordue_ici]], rang[v["f2"][tordue_ici]]
+        partantes = np.unique(np.where(pixels[a] <= pixels[b], a, b))
+        gardees[partantes] = False
+        coupe["faces"] += int(len(partantes))
+        coupe["pixels_des_faces_coupees"] += int(pixels[partantes].sum())
+        coupe["passes"] += 1
+    rapport["torsions_coupees"] = dict(coupe, couper_les_torsions_restantes=bool(couper_les_torsions_restantes))
+    rang = np.flatnonzero(gardees)
+    v = _voisines_par_arete(soudees[rang])
+    reste = _nappes(len(rang), v["f1"], v["f2"], v["meme_sens"])["non_orientable"]
+    rapport["torsions_restantes"] = _portrait_des_torsions(s, soudees, rang[v["f1"][v["meme_sens"]]],
+                                                           rang[v["f2"][v["meme_sens"]]], e + r, aire)
+    rapport.update({"retirer_les_torsions_cachees": bool(retirer_les_torsions_cachees),
+                    "faces_cachees_retirees_sur_une_torsion": int((~gardees & ~vus).sum()),
+                    "plis_vus_retires": int(plis["retires"]),
+                    "part_aire_retiree": round(float(aire[~gardees].sum()) / aire_totale, 6),
+                    "passes_de_retrait": passes, "torsions_visibles": torsions_visibles,
+                    "paires_incoherentes_apres": int(v["meme_sens"].sum()),
+                    "part_aire_non_orientable_apres": round(float(aire[rang][reste].sum()) / aire_totale, 6)})
+    rapport.update({
+        "nappes_non_orientables": int(len(np.unique(nappe[tordue]))),
+        "part_aire_dans_une_nappe_non_orientable": round(float(aire[tordue].sum()) / aire_totale, 6),
+        "faces_decidees_par_leur_vue_dans_la_torsion": decidees,
+        "faces_qui_suivent_leurs_voisines": int(((etat != 0) & tordue).sum()) - decidees,
+        "pas_de_propagation": int(pas),
+        "faces_sans_decision": int((etat == 0).sum()),
+        "retournees": int(retournees.sum()), "retourne": bool(retournees.any()),
+        "part_aire_retournee": round(float(aire[retournees].sum()) / aire_totale, 6),
+        "pixels_par_l_envers_apres": int(r.sum())})
+    if not retournees.any() and gardees.all():
+        restantes = int(v["meme_sens"].sum())
+        rapport["motif"] = ("aucune paroi n'est vue davantage par son envers ni tordue : rien à changer" if not restantes
+                            else "rien à retourner ni à retirer sans que cela se voie : %d torsion(s) restent" % restantes)
+        rapport["duree_s"] = round(time.monotonic() - debut, 2)
+        return tel_quel
+    # Les pixels vus par l'envers APRÈS se remesurent sur la surface rendue : une coupe découvre ce qui était
+    # derrière la face coupée, que les comptes d'avant ignorent.
+    sortie = np.array(f)
+    sortie[retournees] = sortie[retournees][:, [0, 2, 1]]
+    sortie = sortie[gardees]
+    occ_apres = None if occ is None else occ[gardees]
+    if sur_carte:
+        import torch
+
+        faces_apres = torch.from_numpy(sortie).to(device=faces.device, dtype=faces.dtype)
+        remesure = cotes_vus(sommets, faces_apres, directions=directions, resolution=resolution,
+                             dessiner_pixels=dessiner_pixels, occultantes=occ_apres)
+        envers_apres = int(remesure["envers"].sum())
+    else:
+        remesure = cotes_vus(s, sortie, directions=directions, resolution=resolution,
+                             dessiner_pixels=dessiner_pixels, occultantes=occ_apres)
+        envers_apres = int(np.asarray(remesure["envers"]).sum())
+    rapport["pixels_par_l_envers_apres"] = envers_apres
+    rapport["duree_s"] = round(time.monotonic() - debut, 2)
+    if sur_carte:
+        import torch
+
+        masque = torch.from_numpy(retournees).to(faces.device)
+        garde = torch.from_numpy(gardees).to(faces.device)
+        return {"faces": faces_apres.contiguous(), "retournees": masque, "gardees": garde, "rapport": rapport}
+    return {"faces": sortie, "retournees": retournees, "gardees": gardees, "rapport": rapport}
+
+
 # ------------------------------------------------------------------------------------------- dans l'export natif
 
-def trier_le_decode(sommets: Any, faces: Any, journal: list | None = None) -> tuple[Any, Any]:
+# L'anneau du tri du décodé quand l'orientation d'après la vue encadre l'export. Mesuré le 27/11/2026 sur le rejeu
+# du personnage (application/output/3d/juge/paroi/20261121/orientation/, comparaison_orientation.json) : avec
+# l'orientation d'après la vue, l'anneau par arête variété laisse 4 à 5 fois moins d'auto-intersections dans une
+# même coque (7 261 contre 29 196 à 37 777), 4 fois moins d'aire enfouie (0,021 contre 0,076 à 0,081) et 2,5
+# fois moins de torsions (253 contre 625) que l'anneau par sommet, à intérieur visible égal (0,0001 à 0,0002).
+# SANS cette orientation il est pire (intérieur visible 0,10 contre 0,011) : le tri par défaut reste par sommet.
+ANNEAU_DU_DECODE_ORIENTE = "arête"
+
+
+def trier_le_decode(sommets: Any, faces: Any, journal: list | None = None, anneau: str = "sommet") -> tuple[Any, Any]:
     """Le maillage décodé sans ses faces invisibles (branche de l'export sans remaillage). Mesuré le 21/11/2026 :
     le maillage décodé lui-même n'est vu qu'à 42 à 61 % de son aire. Une panne laisse le maillage tel quel et
-    l'écrit au journal."""
+    l'écrit au journal. `anneau` : voir `garder_le_visible` (par arête quand l'orientation d'après la vue suit,
+    `ANNEAU_DU_DECODE_ORIENTE`)."""
     trace: dict[str, Any] = {"etape": "maillage décodé"}
     if journal is not None:
         journal.append(trace)
@@ -237,7 +977,7 @@ def trier_le_decode(sommets: Any, faces: Any, journal: list | None = None) -> tu
         if hasattr(sommets, "is_cuda") and not sommets.is_cuda:
             # L'export porte de toute façon le maillage sur la carte ; le dessin en a besoin dès maintenant.
             sommets, faces = sommets.cuda(), faces.cuda()
-        tri = garder_le_visible(sommets, faces)
+        tri = garder_le_visible(sommets, faces, anneau=anneau)
         trace.update(tri["rapport"])
         return tri["sommets"], tri["faces"]
     except Exception as erreur:  # noqa: BLE001 - l'export continue sur le maillage d'origine
@@ -325,15 +1065,194 @@ def remaillage_sans_l_invisible(journal: list | None = None, module: Any = None)
     return bloc()
 
 
+ETAPE_ORIENTATION = "orientation d'après la vue"
+ETAPE_BOUCHAGE = "bouchage du visible"
+
+
+def bouchage_du_visible(journal: list | None = None, module: Any = None):
+    """Encadre `cumesh.CuMesh.fill_holes` le temps du bloc : le bouchage natif se fait, puis chaque bouchon
+    (composante des faces ajoutées, liées par une arête) qu'aucune direction de vue ne montre est retiré. Un trou
+    dont le bouchon ne se voit pas est caché par construction ; boucher ce qu'on ne voit pas ne fait que poser des
+    parois dans la matière. Une panne laisse le bouchage natif et l'écrit au journal."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def bloc():
+        cible = module
+        if cible is None:
+            import cumesh
+
+            cible = cumesh.CuMesh
+        origine = cible.fill_holes
+        etat = _Remaillage(journal)
+
+        def boucher(maillage: Any, *args: Any, **kwargs: Any) -> Any:
+            avant = maillage.read()
+            resultat = origine(maillage, *args, **kwargs)
+            trace: dict[str, Any] = {"etape": ETAPE_BOUCHAGE}
+            etat.journal.append(trace)
+            try:
+                trace.update(_retirer_les_bouchons_caches(maillage, *avant))
+            except Exception as erreur:  # noqa: BLE001 - l'export continue sur le bouchage natif
+                trace["panne"] = "%s: %s" % (type(erreur).__name__, erreur)
+            return resultat
+
+        cible.fill_holes = boucher
+        try:
+            yield etat
+        finally:
+            cible.fill_holes = origine
+
+    return bloc()
+
+
+def _retirer_les_bouchons_caches(maillage: Any, sommets_avant: Any, faces_avant: Any) -> dict[str, Any]:
+    debut = time.monotonic()
+    sommets, faces = maillage.read()
+    sur_carte = hasattr(sommets, "is_cuda")
+    sa = sommets_avant.cpu().numpy() if sur_carte else np.asarray(sommets_avant)
+    s = sommets.cpu().numpy() if sur_carte else np.asarray(sommets)
+    fa = faces_avant.long().cpu().numpy() if sur_carte else np.asarray(faces_avant, np.int64)
+    f = faces.long().cpu().numpy() if sur_carte else np.asarray(faces, np.int64)
+    if len(s) < len(sa) or not np.array_equal(s[:len(sa)], sa):
+        return {"motif": "le bouchage a renuméroté les sommets : bouchons non identifiables, bouchage natif gardé"}
+    n = np.int64(len(s) + 1)
+
+    def cles(tri: np.ndarray) -> np.ndarray:
+        t = np.sort(tri, axis=1)
+        return (t[:, 0] * n + t[:, 1]) * n + t[:, 2]
+
+    nouvelles = ~np.isin(cles(f), cles(fa))
+    rapport: dict[str, Any] = {"faces_ajoutees": int(nouvelles.sum())}
+    if not nouvelles.any():
+        rapport["motif"] = "aucun trou bouché"
+        return rapport
+    vues = faces_vues(sommets, faces)["vues"]
+    vues = vues.cpu().numpy() if sur_carte else np.asarray(vues)
+    rang = np.flatnonzero(nouvelles)
+    v = _voisines_par_arete(f[rang])
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    nombre, bouchon = connected_components(coo_matrix((np.ones(len(v["f1"]), np.int8), (v["f1"], v["f2"])),
+                                                      shape=(len(rang), len(rang))), directed=False)
+    bouchon_vu = np.bincount(bouchon, weights=vues[rang].astype(np.float64), minlength=nombre) > 0
+    retirer = np.zeros(len(f), dtype=bool)
+    retirer[rang[~bouchon_vu[bouchon]]] = True
+    rapport.update({"bouchons": int(nombre), "bouchons_vus": int(bouchon_vu.sum()),
+                    "faces_retirees": int(retirer.sum())})
+    if retirer.any():
+        # Le maillage est réinitialisé avec les faces gardées (comme le fait l'orientation d'après la vue) : un
+        # retrait en place (`remove_faces`) laisse au CuMesh des tables d'adjacence périmées, et l'étape native
+        # suivante (`remove_small_connected_components`) échoue alors sur la carte (mesuré le 27/11/2026,
+        # « invalid configuration argument »).
+        if sur_carte:
+            import torch
+
+            garde = torch.from_numpy(~retirer).to(faces.device)
+            maillage.init(sommets.contiguous(), faces[garde].contiguous())
+        else:
+            maillage.init(sommets, np.asarray(faces)[~retirer])
+        if hasattr(maillage, "remove_unreferenced_vertices"):
+            maillage.remove_unreferenced_vertices()
+    rapport["duree_s"] = round(time.monotonic() - debut, 2)
+    return rapport
+
+
+def orientation_par_la_vue(journal: list | None = None, module: Any = None, **reglages: Any):
+    """Encadre `cumesh.CuMesh.unify_face_orientations` (ou la méthode de la classe `module`, pour les tests) le
+    temps du bloc, comme `atlas_isotrope` encadre le dépliage : l'unification native se fait d'abord, puis chaque
+    paroi est tournée vers l'extérieur d'après la vue (`orienter_par_la_vue`) et le maillage est réinitialisé avec
+    les faces retournées. Une panne laisse l'orientation native et l'écrit au journal ; la méthode d'origine est
+    rétablie à la sortie. `reglages` : options de `orienter_par_la_vue` (pour comparer les lois au rejeu)."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def bloc():
+        cible = module
+        if cible is None:
+            import cumesh
+
+            cible = cumesh.CuMesh
+        origine = cible.unify_face_orientations
+        etat = _Remaillage(journal)
+
+        def unifier(maillage: Any, *args: Any, **kwargs: Any) -> Any:
+            resultat = origine(maillage, *args, **kwargs)
+            trace: dict[str, Any] = {"etape": ETAPE_ORIENTATION}
+            etat.journal.append(trace)
+            try:
+                sommets, faces = maillage.read()
+                try:
+                    oriente = orienter_par_la_vue(sommets, faces, **reglages)
+                except Exception as erreur:  # noqa: BLE001 - un second essai, plus léger, avant de renoncer
+                    # Sans orientation, le décodé trié par arête est livré pire qu'avec le tri par sommet (mesuré
+                    # le 27/11/2026, `ANNEAU_DU_DECODE_ORIENTE`) : avant de renoncer, un second essai libère la
+                    # mémoire de la carte et dessine à la moitié du côté (le quart de la mémoire d'une image).
+                    trace["repli"] = "%s: %s" % (type(erreur).__name__, erreur)
+                    if hasattr(sommets, "is_cuda"):
+                        import torch
+
+                        torch.cuda.empty_cache()
+                    plus_leger = dict(reglages)
+                    plus_leger["resolution"] = max(1, int(reglages.get("resolution") or RESOLUTION) // 2)
+                    oriente = orienter_par_la_vue(sommets, faces, **plus_leger)
+                    trace["resolution_du_repli"] = plus_leger["resolution"]
+                trace.update(oriente["rapport"])
+                if oriente["retournees"] is not None:
+                    garde = sommets.contiguous() if hasattr(sommets, "is_cuda") else sommets
+                    maillage.init(garde, oriente["faces"])
+                    if hasattr(maillage, "remove_unreferenced_vertices"):
+                        maillage.remove_unreferenced_vertices()
+            except Exception as erreur:  # noqa: BLE001 - l'export continue sur l'orientation native
+                trace["panne"] = "%s: %s" % (type(erreur).__name__, erreur)
+            return resultat
+
+        cible.unify_face_orientations = unifier
+        try:
+            yield etat
+        finally:
+            cible.unify_face_orientations = origine
+
+    return bloc()
+
+
 def resume(journal: list) -> dict[str, Any] | None:
-    """Ce que le dernier tri du journal a mesuré, en peu de champs, pour l'audit du pipeline."""
+    """Ce que le dernier tri du journal a mesuré, en peu de champs, pour l'audit du pipeline ; et, sous
+    « orientation », ce que la dernière orientation d'après la vue a fait."""
     traces = [t for t in journal or [] if isinstance(t, dict)]
     if not traces:
         return None
-    t = traces[-1]
-    return {"tris": len(traces), "etape": t.get("etape"), "faces": t.get("faces"),
-            "part_des_faces_vues": t.get("part_des_faces_vues"), "faces_gardees": t.get("faces_gardees"),
-            "retire": t.get("retire"), "motif": t.get("motif"), "panne": t.get("panne"), "duree_s": t.get("duree_s")}
+    tris = [t for t in traces if t.get("etape") not in (ETAPE_ORIENTATION, ETAPE_BOUCHAGE)]
+    bouchages = [t for t in traces if t.get("etape") == ETAPE_BOUCHAGE]
+    orientations = [t for t in traces if t.get("etape") == ETAPE_ORIENTATION]
+    t = tris[-1] if tris else {}
+    bilan = {"tris": len(tris), "etape": t.get("etape"), "faces": t.get("faces"),
+             "part_des_faces_vues": t.get("part_des_faces_vues"), "faces_gardees": t.get("faces_gardees"),
+             "anneau": t.get("anneau"), "retire": t.get("retire"), "motif": t.get("motif"), "panne": t.get("panne"),
+             "duree_s": t.get("duree_s")}
+    if orientations:
+        o = orientations[-1]
+        bilan["orientation"] = {k: o.get(k) for k in (
+            "orientations", "faces", "retournees", "part_aire_retournee", "part_aire_dans_une_nappe_non_orientable",
+            "faces_cachees_retirees_sur_une_torsion", "plis_vus_retires", "torsions_coupees", "part_aire_retiree",
+            "torsions_visibles", "paires_incoherentes_apres",
+            "part_aire_non_orientable_apres", "pixels_par_l_envers_avant", "pixels_par_l_envers_apres", "pixels_vus",
+            "motif", "panne", "duree_s")}
+        bilan["orientation"]["orientations"] = len(orientations)
+        bilan["orientation"]["repli"] = o.get("repli")
+    # Le décodé trié par arête suppose l'orientation d'après la vue (`ANNEAU_DU_DECODE_ORIENTE`) : sans elle, la
+    # livraison est pire qu'avec le tri par sommet (intérieur visible 0,10 contre 0,011, mesuré le 27/11/2026).
+    if t.get("anneau") == "arête" and t.get("retire") and (not orientations or orientations[-1].get("panne")):
+        bilan["avertissement"] = ("décodé trié par arête sans orientation d'après la vue réussie : surface livrée "
+                                  "moins juste qu'avec le tri par sommet (intérieur visible mesuré 0,10 contre 0,011)")
+    if bouchages:
+        bilan["bouchage"] = {"bouchages": len(bouchages),
+                             "bouchons": sum(int(t.get("bouchons") or 0) for t in bouchages),
+                             "bouchons_vus": sum(int(t.get("bouchons_vus") or 0) for t in bouchages),
+                             "faces_retirees": sum(int(t.get("faces_retirees") or 0) for t in bouchages),
+                             "pannes": [t["panne"] for t in bouchages if t.get("panne")] or None}
+    return bilan
 
 
 # ----------------------------------------------------------------------------------------- comparaison rejouable
@@ -425,10 +1344,361 @@ def comparer_sur_un_maillage_decode(decode: str, sortie: str, *, resolution_rema
     return rapport
 
 
+# Points tirés sur la surface (au prorata de l'aire) pour la part enfouie. Le juge en tire 32 768 sur processeur
+# (`juge_3d.impression.POINTS_DE_PAROI`) ; huit fois plus sur la carte coûte moins d'une seconde et rend l'écart
+# d'une étape à l'autre lisible au millième (écart type d'une proportion de 0,05 : 0,0004).
+POINTS_ENFOUIS = 262_144
+# Départ d'un rayon, en fraction de la taille. Le juge part à 1e-6 en double précision ; la carte calcule en
+# simple précision (7 chiffres, soit 6e-8 sur des coordonnées d'ordre 0,5) : 1e-5 laisse 150 pas d'arrondi entre
+# la face de départ et le point d'où part le rayon, et reste 65 fois sous la taille d'un voxel du décodage (1/1536).
+DEPART_RAYON_CARTE = 1e-5
+
+
+def _topologie_du_juge(sommets: np.ndarray, faces: np.ndarray) -> dict[str, Any]:
+    """Étanchéité telle que `juge_3d.impression` la mesure sur un fichier : sommets confondus soudés, puis arêtes,
+    nappes et éventails (même code que le juge, pour que la mesure de chaque étape soit celle du fichier livré)."""
+    from juge_3d import impression
+    from juge_3d import maillage as lecture
+
+    utiles, local = np.unique(faces, return_inverse=True)
+    employe = lecture.Maillage(np.asarray(sommets, np.float64)[utiles], local.reshape(-1, 3).astype(np.int64),
+                               np.zeros(len(faces), np.int64))
+    soude = lecture.souder(employe)
+    utiles, local = np.unique(soude.faces, return_inverse=True)
+    f = local.reshape(-1, 3).astype(np.int64)
+    s = soude.sommets[utiles]
+    aires = lecture.aires(lecture.Maillage(s, f, np.zeros(len(f), np.int64)))
+    topo = impression._topologie(f, len(s), aires)
+    total = float(aires.sum()) or 1.0
+    return {"aretes_libres": int((topo["compte"] == 1).sum()), "aretes_multiples": int((topo["compte"] > 2).sum()),
+            "sommets_non_varietes": int((topo["eventails"] > 1).sum()), "faces_en_double": int(topo["faces_en_double"]),
+            "paires_voisines_incoherentes": int(topo["paires_incoherentes"]), "coques": int(topo["nombre_coques"]),
+            "part_aire_non_orientable": round(float(aires[topo["non_orientable"]].sum()) / total, 6),
+            "part_aire_a_retourner": round(float(topo["aire_a_retourner"]) / total, 6)}
+
+
+def mesurer_l_orientation(sommets: Any, faces: Any, *, directions: int | None = None, resolution: int | None = None,
+                          points: int = POINTS_ENFOUIS, topologie: bool = True) -> dict[str, Any]:
+    """Ce qui dit si une surface est tournée vers l'extérieur (tenseurs sur la carte) :
+
+    - part de l'aire vue qui n'est vue QUE par son envers (une paroi retournée, ou l'intérieur d'une couche) ;
+    - part des pixels où la face gagnante montre son envers ;
+    - part de l'aire ENFOUIE : un rayon qui part d'un point de la surface le long de sa normale ressort d'une paroi
+      par son envers, donc le point est dans la matière (définition de `juge_3d.impression`) ;
+    - l'étanchéité du juge (arêtes multiples, paires incohérentes, aire non orientable), sur processeur.
+    """
+    import cumesh
+    import torch
+
+    s = sommets.float().contiguous()
+    f = faces.int().contiguous()
+    t = s[f.long()]
+    n = torch.linalg.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    aire = 0.5 * n.norm(dim=1)
+    unitaire = n / aire.clamp_min(1e-30).unsqueeze(1) * 0.5
+    cotes = cotes_vus(s, f, directions=directions, resolution=resolution)
+    e, r = cotes["endroit"], cotes["envers"]
+    vue = (e + r) > 0
+    aire_totale = float(aire.sum())
+    aire_vue = float(aire[vue].sum()) or 1.0
+    rapport: dict[str, Any] = {
+        "faces": int(f.shape[0]), "aire": round(aire_totale, 5),
+        "part_des_faces_vues": round(float(vue.float().mean()), 6),
+        "part_aire_vue": round(aire_vue / aire_totale, 6),
+        "part_aire_vue_par_l_envers_seul": round(float(aire[(r > 0) & (e == 0)].sum()) / aire_vue, 6),
+        "part_aire_vue_surtout_par_l_envers": round(float(aire[r > e].sum()) / aire_vue, 6),
+        "part_des_pixels_par_l_envers": round(float(r.sum()) / max(float((e + r).sum()), 1.0), 6)}
+    # Part enfouie : points tirés au prorata de l'aire, rayon le long de la normale.
+    generateur = torch.Generator(device=s.device).manual_seed(0)
+    cumul = torch.cumsum(aire.double(), dim=0)
+    tirage = (torch.arange(points, device=s.device, dtype=torch.float64) + 0.5) / points * cumul[-1]
+    face = torch.searchsorted(cumul, tirage).clamp_max(f.shape[0] - 1)
+    u = torch.rand(points, device=s.device, generator=generateur)
+    v = torch.rand(points, device=s.device, generator=generateur)
+    dehors = u + v > 1
+    u, v = torch.where(dehors, 1 - u, u), torch.where(dehors, 1 - v, v)
+    tf = t[face]
+    point = tf[:, 0] + u.unsqueeze(1) * (tf[:, 1] - tf[:, 0]) + v.unsqueeze(1) * (tf[:, 2] - tf[:, 0])
+    taille = float((s.max(dim=0).values - s.min(dim=0).values).max())
+    direction = unitaire[face]
+    bvh = cumesh.cuBVH(s, f)
+    _, touchee, _ = bvh.ray_trace(point + DEPART_RAYON_CARTE * taille * direction, direction)
+    cote = (unitaire[touchee.clamp_min(0)] * direction).sum(dim=1)
+    rapport["part_aire_enfouie"] = round(float(((touchee >= 0) & (cote > 0)).float().mean()), 6)
+    del bvh, t, tf
+    if topologie:
+        rapport.update(_topologie_du_juge(s.double().cpu().numpy(), f.long().cpu().numpy()))
+    return rapport
+
+
+def _rotation_gltf(sommets: np.ndarray) -> np.ndarray:
+    """Le repère du fichier livré : l'export natif écrit (x, z, −y) (`o_voxel.postprocess.to_glb`)."""
+    p = np.array(sommets, dtype=np.float64)
+    return np.column_stack([p[:, 0], p[:, 2], -p[:, 1]])
+
+
+def rejouer_l_export_sans_remaillage(decode: str, sortie: str, nom: str, *, tri: str | None = None,
+                                     orientation: str = "native", bouchage: str = "natif",
+                                     faces_cible: int = 650_000, mesurer_chaque_etape: bool = True,
+                                     juger: bool = True, reglages_orientation: dict | None = None,
+                                     remaillage: bool = False, resolution_remaillage: int = 768,
+                                     recollage: float = 0.94) -> dict[str, Any]:
+    """Rejoue, hors du générateur, la chaîne géométrique de l'export SANS remaillage
+    (`o_voxel.postprocess.to_glb`, branche `remesh=False`) sur un maillage décodé gardé, et mesure après CHAQUE
+    étape ce qui dit l'orientation (`mesurer_l_orientation`). Avec `remaillage`, c'est la branche `remesh=True`
+    (remaillage par bande, trié par `remaillage_sans_l_invisible` si `tri` est donné) qui est rejouée.
+
+    `tri` : None (aucun), ou l'anneau du tri du décodé (« sommet », « arête »). `orientation` : « native »
+    (`unify_face_orientations` seul) ou « vue » (encadrement `orientation_par_la_vue`). `bouchage` : « natif » ou
+    « visible » (encadrement `bouchage_du_visible`). Écrit `<nom>.ply` (repère du fichier livré),
+    `<nom>.rejeu.json` et, si `juger`, les mesures `juge_3d.solidite` et `juge_3d.impression` du résultat.
+    Demande la carte graphique.
+    """
+    import contextlib
+    import json
+    from pathlib import Path
+
+    import cumesh
+    import torch
+    import trimesh
+
+    debut = time.monotonic()
+    dossier = Path(sortie)
+    dossier.mkdir(parents=True, exist_ok=True)
+    torch.cuda.reset_peak_memory_stats()
+    libre_au_depart = torch.cuda.mem_get_info()[0]
+    libre_minimal = [libre_au_depart]
+    lu = np.load(decode)
+    v = torch.from_numpy(lu["vertices"]).float().cuda()
+    f = torch.from_numpy(lu["faces"].astype(np.int32)).cuda()
+    journal: list = []
+    rapport: dict[str, Any] = {"schema": SCHEMA, "decode": str(decode), "nom": nom, "tri": tri,
+                               "remaillage": bool(remaillage),
+                               "orientation": orientation, "reglages_orientation": reglages_orientation,
+                               "bouchage": bouchage, "faces_cible": faces_cible,
+                               "etapes": []}
+
+    def noter(etape: str, points: Any, triangles: Any, duree: float, mesurer: bool = True) -> None:
+        libre_minimal[0] = min(libre_minimal[0], torch.cuda.mem_get_info()[0])
+        ligne: dict[str, Any] = {"etape": etape, "duree_s": round(duree, 2), "faces": int(triangles.shape[0])}
+        if mesurer:
+            ligne.update(mesurer_l_orientation(points, triangles))
+        rapport["etapes"].append(ligne)
+        print(json.dumps(ligne, ensure_ascii=False), flush=True)
+
+    noter("maillage décodé", v, f, 0.0, mesurer_chaque_etape)
+    if tri is not None and not remaillage:
+        t0 = time.monotonic()
+        tri_r = garder_le_visible(v, f, anneau=tri)
+        rapport["rapport_du_tri"] = tri_r["rapport"]
+        v, f = tri_r["sommets"].contiguous(), tri_r["faces"].int().contiguous()
+        torch.cuda.synchronize()
+        noter("tri du décodé (anneau par %s)" % tri, v, f, time.monotonic() - t0, mesurer_chaque_etape)
+
+    pile = contextlib.ExitStack()
+    if orientation == "vue":
+        pile.enter_context(orientation_par_la_vue(journal, **(reglages_orientation or {})))
+    if bouchage == "visible":
+        pile.enter_context(bouchage_du_visible(journal))
+    if remaillage and tri is not None:
+        pile.enter_context(remaillage_sans_l_invisible(journal))
+    with pile:
+        m = cumesh.CuMesh()
+        m.init(v, f)
+
+        def remailler() -> None:
+            # Branche `remesh=True` de `o_voxel.postprocess.to_glb`, à la résolution que le générateur débloque
+            # (`AURORA_TRELLIS2_REMESH_RES`, 768 par défaut) et au recollage qu'il emploie (0,94).
+            points, triangles = m.read()
+            bvh = cumesh.cuBVH(points, triangles)
+            m.init(*cumesh.remeshing.remesh_narrow_band_dc(
+                points, triangles, center=torch.zeros(3, device="cuda"),
+                scale=(resolution_remaillage + 3.0) / resolution_remaillage, resolution=resolution_remaillage,
+                band=1, project_back=recollage, verbose=False, bvh=bvh))
+
+        if remaillage:
+            chaine = [("bouchage initial", lambda: m.fill_holes(max_hole_perimeter=2.5)),
+                      ("remaillage par bande" + (" trié" if tri is not None else ""), remailler),
+                      ("simplification à la cible", lambda: m.simplify(faces_cible, verbose=False)),
+                      ("faces en double retirées", m.remove_duplicate_faces),
+                      ("arêtes non variétés réparées", m.repair_non_manifold_edges),
+                      ("petits morceaux retirés", lambda: m.remove_small_connected_components(1e-4)),
+                      ("bouchage", lambda: m.fill_holes(max_hole_perimeter=2.5)),
+                      ("orientation unifiée", m.unify_face_orientations)]
+        else:
+            chaine = [("bouchage initial", lambda: m.fill_holes(max_hole_perimeter=2.5)),
+                      ("simplification à 3 × la cible", lambda: m.simplify(faces_cible * 3, verbose=False)),
+                      ("faces en double retirées", m.remove_duplicate_faces),
+                      ("arêtes non variétés réparées", m.repair_non_manifold_edges),
+                      ("petits morceaux retirés", lambda: m.remove_small_connected_components(1e-4)),
+                      ("bouchage", lambda: m.fill_holes(max_hole_perimeter=2.5)),
+                      ("simplification à la cible", lambda: m.simplify(faces_cible, verbose=False)),
+                      ("faces en double retirées (2)", m.remove_duplicate_faces),
+                      ("arêtes non variétés réparées (2)", m.repair_non_manifold_edges),
+                      ("petits morceaux retirés (2)", lambda: m.remove_small_connected_components(1e-4)),
+                      ("bouchage (2)", lambda: m.fill_holes(max_hole_perimeter=2.5)),
+                      ("orientation unifiée", m.unify_face_orientations)]
+        for rang, (etape, action) in enumerate(chaine):
+            t0 = time.monotonic()
+            action()
+            torch.cuda.synchronize()
+            points, triangles = m.read()
+            noter(etape, points, triangles, time.monotonic() - t0, mesurer_chaque_etape or rang == len(chaine) - 1)
+        points, triangles = m.read()
+    rapport["journal"] = [t for t in journal if isinstance(t, dict)]
+    rapport["memoire_carte_pic_torch_go"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
+    rapport["memoire_carte_prise_au_pic_go"] = round((libre_au_depart - libre_minimal[0]) / 1e9, 2)
+    chemin = dossier / (nom + ".ply")
+    trimesh.Trimesh(_rotation_gltf(points.cpu().numpy()), triangles.cpu().numpy(), process=False).export(chemin)
+    rapport["fichier"] = str(chemin)
+    del m, v, f, points, triangles
+    torch.cuda.empty_cache()
+    if juger:
+        from juge_3d import impression, solidite
+
+        s = solidite.mesurer(chemin)
+        (dossier / (nom + ".solidite.json")).write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
+        i = impression.mesurer(chemin, vertical=(0.0, 1.0, 0.0))
+        (dossier / (nom + ".impression.json")).write_text(json.dumps(i, ensure_ascii=False, indent=1),
+                                                          encoding="utf-8")
+        rapport["juge"] = {"interieur_visible": s.get("interieur_visible"), "morceaux": s.get("morceaux", {}).get("nombre"),
+                           "etancheite": i.get("etancheite"),
+                           "auto_intersections": {k: w for k, w in (i.get("auto_intersections") or {}).items()
+                                                  if not isinstance(w, (dict, list))},
+                           "epaisseur_de_paroi": (i.get("epaisseur_de_paroi") or {}).get("relative")}
+    rapport["duree_s"] = round(time.monotonic() - debut, 1)
+    (dossier / (nom + ".rejeu.json")).write_text(json.dumps(rapport, ensure_ascii=False, indent=1), encoding="utf-8")
+    return rapport
+
+
+# Vues des planches de contrôle f3d : (nom, azimut, élévation) en degrés, autour de la verticale +Y du fichier
+# livré (glTF). La vue de dessus s'arrête à 89° : à 90° la verticale de la caméra devient parallèle au regard.
+VUES_F3D = (("face", 0, 0), ("dos", 180, 0), ("dessus", 0, 89))
+F3D = "/home/juan/.local/bin/f3d"
+
+
+def rendre_avec_f3d(fichier: str, dossier: str, nom: str, *, resolution: int = 1024,
+                    faces_arriere: tuple[str, ...] = ("hidden", "default")) -> dict[str, Any]:
+    """Rendus f3d de contrôle : face, dos et dessus (`VUES_F3D`), faces arrière cachées (une paroi retournée
+    devient un trou) puis montrées. Rend les chemins écrits et, pour un rendu qui échoue, son motif."""
+    import subprocess
+    from pathlib import Path
+
+    sortie = Path(dossier)
+    sortie.mkdir(parents=True, exist_ok=True)
+    ecrits: dict[str, Any] = {}
+    for vue, azimut, elevation in VUES_F3D:
+        for arriere in faces_arriere:
+            chemin = sortie / ("%s_%s_%s.png" % (nom, vue, arriere))
+            commande = [F3D, str(fichier), "--output", str(chemin), "--resolution", "%d,%d" % (resolution, resolution),
+                        "--bg-color", "1,1,1", "--camera-azimuth-angle", str(azimut),
+                        "--camera-elevation-angle", str(elevation), "--backface-type", arriere]
+            fait = subprocess.run(commande, capture_output=True, text=True, timeout=300)
+            ecrits["%s_%s" % (vue, arriere)] = str(chemin) if fait.returncode == 0 and chemin.exists() else {
+                "motif": (fait.stderr or fait.stdout or "code %d" % fait.returncode)[-300:]}
+    return ecrits
+
+
+def bilan_des_rejeux(dossier: str, essais: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Tableau des rejeux d'un dossier (`*.rejeu.json`) et des fichiers d'essai donnés (`<chemin sans extension>`,
+    dont `.solidite.json` et `.impression.json` existent), sur les mêmes grandeurs : intérieur visible (part et
+    pire vue), étanchéité, auto-intersections, aire enfouie, paroi, et, pour un rejeu, la durée de l'orientation
+    et la mémoire de la carte. Écrit `comparaison_orientation.json` dans `dossier`."""
+    import json
+    from pathlib import Path
+
+    def juge(solidite: dict, impression: dict) -> dict[str, Any]:
+        et = impression.get("etancheite") or {}
+        ai = impression.get("auto_intersections") or {}
+        paroi = impression.get("epaisseur_de_paroi") or {}
+        iv = solidite.get("interieur_visible") or {}
+        return {"interieur_visible": iv.get("part"), "interieur_visible_pire_vue": (iv.get("pire_vue") or {}).get("part"),
+                "morceaux": (solidite.get("morceaux") or {}).get("nombre"),
+                **{k: et.get(k) for k in ("part_aire_non_orientable", "paires_voisines_incoherentes", "aretes_libres",
+                                          "aretes_multiples", "sommets_non_varietes", "faces_en_double", "ferme")},
+                "auto_intersections_dans_une_coque": ai.get("dans_une_meme_coque"),
+                "part_aire_enfouie": ai.get("part_aire_enfouie"),
+                "paroi_mediane": paroi.get("mediane"), "paroi_centile_5": paroi.get("centile_5")}
+
+    lignes: dict[str, Any] = {}
+    for chemin in sorted(Path(dossier).glob("*.rejeu.json")):
+        r = json.loads(chemin.read_text(encoding="utf-8"))
+        base = chemin.with_suffix("").with_suffix("")
+        sol, imp = base.with_suffix(".solidite.json"), base.with_suffix(".impression.json")
+        if not (sol.exists() and imp.exists()):
+            continue
+        fin = (r.get("etapes") or [{}])[-1]
+        orientation = [t for t in r.get("journal") or [] if t.get("etape") == ETAPE_ORIENTATION]
+        o = orientation[-1] if orientation else {}
+        lignes[r.get("nom") or base.name] = {
+            "branche": "avec remaillage" if r.get("remaillage") else "sans remaillage", "tri": r.get("tri"),
+            "orientation": r.get("orientation"), "reglages_orientation": r.get("reglages_orientation"),
+            "bouchage": r.get("bouchage"), "faces": fin.get("faces"), "part_des_faces_vues": fin.get("part_des_faces_vues"),
+            **juge(json.loads(sol.read_text(encoding="utf-8")), json.loads(imp.read_text(encoding="utf-8"))),
+            "duree_orientation_s": o.get("duree_s"), "plis_vus_retires": o.get("plis_vus_retires"),
+            "faces_cachees_retirees_sur_une_torsion": o.get("faces_cachees_retirees_sur_une_torsion"),
+            "duree_rejeu_s": r.get("duree_s"), "memoire_carte_pic_torch_go": r.get("memoire_carte_pic_torch_go"),
+            "memoire_carte_prise_au_pic_go": r.get("memoire_carte_prise_au_pic_go")}
+    for essai in essais:
+        base = Path(essai)
+        sol, imp = base.with_suffix(".solidite.json"), base.with_suffix(".impression.json")
+        if sol.exists() and imp.exists():
+            lignes["essai:" + base.name] = {"branche": "fichier livré par le générateur", **juge(
+                json.loads(sol.read_text(encoding="utf-8")), json.loads(imp.read_text(encoding="utf-8")))}
+    bilan = {"schema": SCHEMA, "dossier": str(dossier), "lignes": lignes}
+    (Path(dossier) / "comparaison_orientation.json").write_text(json.dumps(bilan, ensure_ascii=False, indent=1),
+                                                                encoding="utf-8")
+    return bilan
+
+
 def main(arguments: list[str] | None = None) -> int:
     import argparse
     import json
 
+    arguments = list(sys.argv[1:] if arguments is None else arguments)
+    if arguments[:1] == ["bilan"]:
+        b = argparse.ArgumentParser(description="Tableau des rejeux et des fichiers d'essai")
+        b.add_argument("dossier")
+        b.add_argument("--essai", action="append", default=[], help="chemin d'un fichier d'essai, sans extension")
+        a_b = b.parse_args(arguments[1:])
+        print(json.dumps(bilan_des_rejeux(a_b.dossier, tuple(a_b.essai)), ensure_ascii=False, indent=1))
+        return 0
+    if arguments[:1] == ["rendre"]:
+        d = argparse.ArgumentParser(description="Rendus f3d de contrôle (face, dos, dessus)")
+        d.add_argument("fichier")
+        d.add_argument("--sortie", required=True)
+        d.add_argument("--nom", required=True)
+        a_d = d.parse_args(arguments[1:])
+        print(json.dumps(rendre_avec_f3d(a_d.fichier, a_d.sortie, a_d.nom), ensure_ascii=False, indent=1))
+        return 0
+    if arguments[:1] == ["rejouer"]:
+        r = argparse.ArgumentParser(description="Rejouer l'export sans remaillage, mesuré à chaque étape")
+        r.add_argument("decode")
+        r.add_argument("--sortie", required=True)
+        r.add_argument("--nom", required=True)
+        r.add_argument("--tri", choices=sorted(ANNEAUX), default=None)
+        r.add_argument("--orientation", choices=("native", "vue"), default="native")
+        r.add_argument("--bouchage", choices=("natif", "visible"), default="natif")
+        r.add_argument("--faces-cible", type=int, default=650_000)
+        r.add_argument("--seulement-la-fin", action="store_true", help="ne mesurer que le résultat")
+        r.add_argument("--sans-plis", action="store_true", help="orientation : ne pas retirer les plis vus")
+        r.add_argument("--remaillage", action="store_true",
+                       help="branche avec remaillage par bande (le tri est alors celui du remaillage)")
+        r.add_argument("--toute-face-decide", action="store_true",
+                       help="orientation : une face vue des deux côtés décide elle aussi")
+        r.add_argument("--sans-juge", action="store_true")
+        a_r = r.parse_args(arguments[1:])
+        rapport = rejouer_l_export_sans_remaillage(a_r.decode, a_r.sortie, a_r.nom, tri=a_r.tri,
+                                                   orientation=a_r.orientation, bouchage=a_r.bouchage,
+                                                   faces_cible=a_r.faces_cible,
+                                                   mesurer_chaque_etape=not a_r.seulement_la_fin,
+                                                   juger=not a_r.sans_juge, remaillage=a_r.remaillage,
+                                                   reglages_orientation={
+                                                       "retirer_les_plis_vus": not a_r.sans_plis,
+                                                       "decision_d_un_seul_cote": not a_r.toute_face_decide})
+        print(json.dumps({k: rapport.get(k) for k in ("nom", "juge", "duree_s", "memoire_carte_pic_torch_go",
+                                                      "memoire_carte_prise_au_pic_go")}, ensure_ascii=False))
+        return 0
     a = argparse.ArgumentParser(description="Comparer l'export avec et sans le retrait des faces invisibles")
     a.add_argument("decode", nargs="+", help="maillage(s) décodé(s) gardé(s) par AURORA_TRELLIS2_GARDER_DECODE")
     a.add_argument("--sortie", required=True)
