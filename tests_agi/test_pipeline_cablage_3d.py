@@ -324,7 +324,19 @@ def test_une_scene_sans_fichier_ne_peut_pas_etre_livree(tmp_path, monkeypatch, v
     assert any(e["stage"] == "livraison_scene" and not e["ok"] for e in resultat["audit_trail"])
 
 
-@pytest.mark.parametrize("mode,ok", [("decide", False), ("observe", True)])
+def test_la_maquette_annoncee_doit_exister_meme_si_la_scene_complete_existe(tmp_path, monkeypatch):
+    fichier = _decentre(tmp_path, "scene.glb")
+    monkeypatch.setenv("AURORA_JUGE_MESURE", "0")
+    monkeypatch.setattr(pipeline, "_run_pipeline_core", lambda *args, **options: {
+        "ok": True, "is_scene": True, "final_mesh": str(fichier), "audit_trail": [],
+        "livraison": {"scene_couleurs": str(tmp_path / "maquette.glb"), "scene_visite": str(fichier)},
+    })
+    resultat = pipeline.run_pipeline("une scène", "maquette_absente", output_dir=tmp_path)
+    assert not resultat["ok"]
+    assert "scene_couleurs" in resultat["error"]
+
+
+@pytest.mark.parametrize("mode,ok", [("decide", False), ("avis", True)])
 def test_panne_du_juge_scene_respecte_le_mode(tmp_path, monkeypatch, mode, ok):
     import juge_livraison
 

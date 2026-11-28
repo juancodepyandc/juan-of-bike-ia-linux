@@ -4915,16 +4915,22 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
     # ajoutées au journal à la fin (contre-preuve D3 : elles manquaient à journal/audit.json).
     _n_audit_coeur = len(result.get("audit_trail") or []) if isinstance(result, dict) else 0
     if isinstance(result, dict) and result.get("ok") and result.get("is_scene"):
-        fichier_scene = result.get("final_mesh")
-        try:
-            chemin_scene = Path(fichier_scene) if fichier_scene else None
-            disponible = bool(chemin_scene and chemin_scene.is_file() and chemin_scene.stat().st_size)
-        except (OSError, TypeError, ValueError):
-            disponible = False
-        if not disponible:
-            erreur = "fichier final de la scène absent ou vide"
-            result.update(ok=False, error=erreur, regenerable=False)
-            result.setdefault("audit_trail", []).append({"stage": "livraison_scene", "ok": False, "error": erreur})
+        livraison_scene = result.get("livraison")
+        fichiers_scene = {"final_mesh": result.get("final_mesh")}
+        if isinstance(livraison_scene, dict):
+            fichiers_scene.update({cle: livraison_scene[cle] for cle in ("scene_couleurs", "scene_visite", "scene_maquette")
+                                   if livraison_scene.get(cle) is not None})
+        for role, fichier_scene in fichiers_scene.items():
+            try:
+                chemin_scene = Path(fichier_scene) if fichier_scene else None
+                disponible = bool(chemin_scene and chemin_scene.is_file() and chemin_scene.stat().st_size)
+            except (OSError, TypeError, ValueError):
+                disponible = False
+            if not disponible:
+                erreur = f"fichier de la scène absent ou vide ({role})"
+                result.update(ok=False, error=erreur, regenerable=False)
+                result.setdefault("audit_trail", []).append({"stage": "livraison_scene", "ok": False, "error": erreur})
+                break
     # ÉCHELLE ET SOL SUR LES AUTRES VOIES (21/11/2026). La voie principale les applique avant son juge ; une scène,
     # un lieu, un assemblage, une voie procédurale ou photogrammétrique rendaient leur fichier sans l'une ni l'autre,
     # et sans le dire. Ils passent ici, avant les matières et le juge des autres voies.

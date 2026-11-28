@@ -41,3 +41,16 @@ def test_sans_livraison_rangee_et_sans_maillage_le_resultat_le_dit(tmp_path):
     (tmp_path / "run_b").mkdir()
     rendu = pipeline_delivery.preserve_failed_mesh({"ok": False, "error": "panne"}, tmp_path / "run_b", "run_b")
     assert rendu["mesh_produced"] is False
+
+
+def test_un_refus_de_scene_conserve_les_deux_glb_et_leurs_roles(tmp_path):
+    run = tmp_path / "run_scene"
+    maquette = _un_glb(run / "modele" / "maquette.glb", 1)
+    visite = _un_glb(run / "modele" / "visite.glb", 2)
+    avant = {fichier: fichier.read_bytes() for fichier in (maquette, visite)}
+    resultat = {"ok": False, "is_scene": True, "final_mesh": str(visite),
+                "livraison": {"scene_couleurs": str(maquette), "scene_visite": str(visite)}}
+    rendu = pipeline_delivery.preserve_failed_mesh(resultat, run, run.name)
+    assert rendu["livraison"] == resultat["livraison"] and rendu["final_mesh"] == str(visite)
+    assert rendu["livraison_deja_rangee"] and rendu["mesh_produced"]
+    assert all(fichier.read_bytes() == octets for fichier, octets in avant.items())

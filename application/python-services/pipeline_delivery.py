@@ -38,6 +38,10 @@ def preserve_failed_mesh(result, output_dir, run_id):
     # mouvement/mouvement_couleurs.glb disparaissait. Le refus arrive apres le rangement : les fichiers sont deja
     # a leur place, le resultat le dit, rien n'est deplace.
     rangee=result.get('livraison') if isinstance(result.get('livraison'),dict) else {}
+    if result.get("is_scene") and any(cle in rangee for cle in ("scene_couleurs", "scene_visite", "scene_maquette")):
+        chemins = [result.get("final_mesh"), *(rangee.get(cle) for cle in ("scene_couleurs", "scene_visite", "scene_maquette"))]
+        produit = any(valid_mesh(chemin) for chemin in dict.fromkeys(c for c in chemins if isinstance(c, str)))
+        return {**result, "mesh_produced": produit, "validation_status": "failed", "livraison_deja_rangee": True}
     modele_range=rangee.get('modele_couleurs')
     if isinstance(modele_range,str) and Path(modele_range).is_file() and valid_mesh(modele_range):
         return {**result,'mesh_produced':True,'validation_status':'failed','livraison_deja_rangee':True}
