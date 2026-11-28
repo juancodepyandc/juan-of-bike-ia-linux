@@ -121,7 +121,12 @@ carnets `application/output/3d/juge/vague_20261128/*.md`.
 
 ### B. Finir et prouver ce qui est ouvert
 
-- Tri de visibilité : un vrai tirage du générateur sur les deux branches de l'export décide de passer
+- Tri de visibilité — vrai tirage FAIT le 28/11 sur les deux branches (`application/output/3d/juge/paroi/20261128/
+  tirage_reel/`, quatre fichiers natif/tri) : aire non orientable 0 partout ; faces en double 4 468 → 0 sans
+  remaillage et 8 122 → 0 avec ; arêtes libres 3 723 → 613 avec remaillage mais 2 442 → 3 594 sans (trous cachés,
+  donc pas un solide fermé : l'impression passe par `solide_imprimable.py`). L'intérieur visible mesuré par le juge
+  sur ces fichiers est dans le carnet `juge/vague_20261128/orientation.md` (plancher de 0,47 à 0,62 % dû aux nappes
+  ouvertes) : lis-le avant de décider de passer
   `AURORA_TRI_VISIBILITE` à 1 par défaut (rejeu mesuré : envers visible 1,83 % → 0,015 %).
 - Carte des tests 3D du 28/11 au soir (110 fichiers, commit 250d5f6, plafond de 10 Go par fichier ; détail dans
   `application/output/3d/juge/etat_tests/20261128_soir/`) : 102 verts, 8 non verts —
@@ -139,6 +144,10 @@ carnets `application/output/3d/juge/vague_20261128/*.md`.
 - Contrôles du juge à écrire pour les exigences encore « non jugées » : `scene_coherente`, `style_respecte`,
   `fidelite_identite`, `aucun_voisin`, `matiere_animee`, `mecanisme_juste`, `physique_secondaire`, et le fichier
   d'impression. Chaque seuil s'étalonne sur les livraisons du banc (PC seulement).
+
+- Bancs du 28/11 (`application/output/3d/banc/20261128_{nuit,matin,soir}/`) : les créneaux rejoués sont encore
+  REFUSÉS par le juge (objet multi-matières : fragments séparés ; multi-photos à vérité terrain ; récipient avec
+  liquide). Le module n'est pas au but : chaque refus est un chantier, lis les verdicts.
 
 ### C. « Utilisable par tous »
 
