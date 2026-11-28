@@ -168,6 +168,28 @@ def test_mesurer_pieces_contrat_et_fidelite_visible():
 
 
 
+def test_mesure_par_nom_retrouve_les_patchs_permutés_dans_le_repere_mondial(tmp_path):
+    patch = trimesh.creation.box()
+    scene = trimesh.Scene()
+    chemins = []
+    for nom, translation in (("a", (0, 0, 0)), ("b", (20, 0, 0))):
+        matrice = trimesh.transformations.translation_matrix(translation)
+        scene.add_geometry(patch.copy(), geom_name=nom, node_name=nom, transform=matrice)
+        chemin = tmp_path / f"complete_{nom}.glb"
+        patch.copy().apply_transform(matrice).export(chemin)
+        chemins.append(chemin)
+    source = tmp_path / "patchs.glb"
+    scene.export(source)
+
+    inverse = gp._mesurer_fichiers(chemins[::-1], None, str(source))
+    assert inverse["ok"]
+    assert inverse["mesures"]["noms_pieces"] == ["b", "a"]
+    assert all(m["p95"] < 0.01 for m in inverse["mesures"]["fidelite_visible"])
+
+    doublon = gp._mesurer_fichiers([chemins[0]] * 2, None, str(source))
+    assert not doublon["ok"]
+
+
 def test_entree_holopart_une_geometrie_par_etiquette(tmp_path):
     a, b, union = _deux_boites()
     etiquettes = np.array([0] * 12 + [1] * 12)

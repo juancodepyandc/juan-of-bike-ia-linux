@@ -568,6 +568,44 @@ def completer_pieces(scene: str | Path, dossier: str | Path, *, graine: int = 42
                           python=python, prefixe=prefixe, delai=delai, executer=executer)
 
 
+def _patchs_par_nom(chemin: str | Path) -> dict:
+    """Lit chaque patch dans le repère mondial, avec l'identité de sa géométrie."""
+    import trimesh
+
+    scene = trimesh.load(chemin, force="scene", process=False)
+    patchs = {}
+    for noeud in scene.graph.nodes_geometry:
+        matrice, nom = scene.graph[noeud]
+        if nom in patchs:
+            raise ValueError(f"la géométrie {nom} est instanciée plusieurs fois")
+        patch = scene.geometry[nom].copy()
+        patch.apply_transform(matrice)
+        patchs[nom] = patch
+    return patchs
+
+
+def _mesurer_fichiers(chemins: Sequence[str | Path], reference: str | None,
+                      source_patchs: str | None) -> dict:
+    """Les noms de sortie HoloPart établissent la correspondance, même après permutation."""
+    patchs = None
+    noms = []
+    if source_patchs:
+        try:
+            attendus = _patchs_par_nom(source_patchs)
+        except ValueError as erreur:
+            return _rapport(False, {}, str(erreur))
+        noms = [Path(chemin).stem.removeprefix("complete_") for chemin in chemins]
+        if len(set(noms)) != len(noms) or set(noms) != attendus.keys():
+            return _rapport(False, {"pieces_recues": noms, "patchs_attendus": sorted(attendus)},
+                            "les noms des pièces et des patchs ne correspondent pas")
+        patchs = [attendus[nom] for nom in noms]
+    ref = charger_maillage(reference) if reference else None
+    rapport = mesurer_pieces(charger_pieces(chemins), ref, patchs)
+    if noms:
+        rapport["mesures"]["noms_pieces"] = noms
+    return rapport
+
+
 def mesurer_pieces(pieces: Sequence, reference=None, patchs: Sequence | None = None) -> dict:
     """Mesure un jeu de pièces : santé de chacune, pénétrations, et — si `patchs` (la partie d'origine de chaque
     pièce) est donné — la fidélité de la partie visible (écart du patch à la pièce complétée)."""
@@ -728,12 +766,14 @@ def _moteur_holopart(args) -> dict:
     from holopart.pipelines.pipeline_holopart import HoloPartPipeline
     from holopart.inference_utils import hierarchical_extract_geometry
     sortie = Path(args.sortie)
-    scene = trimesh.load(args.scene)
-    noms = list(scene.geometry.keys())
+    patchs = _patchs_par_nom(args.scene)
+    if not patchs:
+        return _rapport(False, {}, "aucun patch à compléter")
+    noms = list(patchs)
     # Préparation identique à scripts/inference_holopart.py (prepare_data).
     pc, wc, plc, centres, echelles, nuages = [], [], [], [], [], []
     for i, nom in enumerate(noms):
-        m = scene.geometry[nom]
+        m = patchs[nom]
         pts, fi = m.sample(HOLOPART_POINTS, return_index=True)
         nuages.append(np.concatenate([pts, np.full((len(pts), 1), i)], 1))
         cond = torch.cat([torch.FloatTensor(pts), torch.FloatTensor(m.face_normals[fi])], -1)
@@ -745,7 +785,7 @@ def _moteur_holopart(args) -> dict:
         loc[:, :3] /= ech
         pc.append(cond), plc.append(loc), centres.append(centre.numpy()), echelles.append(ech)
     nuage = np.concatenate(nuages).astype(np.float32)
-    entier = scene.dump(concatenate=True)
+    entier = trimesh.util.concatenate(list(patchs.values()))
     wp, wfi = entier.sample(HOLOPART_POINTS, return_index=True)
     wp_t, wn_t = torch.FloatTensor(wp), torch.FloatTensor(entier.face_normals[wfi])
     # Les entrées sont des points 3D en coordonnées mondiales. Le plus proche
@@ -818,7 +858,7 @@ def _principal(arguments: list[str] | None = None) -> int:
     rep.add_argument("--sortie", required=True)
     mes = sous.add_parser("mesurer", help="santé, pénétrations et fidélité visible d'un jeu de pièces")
     mes.add_argument("pieces", nargs="+")
-    mes.add_argument("--patchs", default=None, help="scène des parties d'origine (une géométrie par pièce)")
+    mes.add_argument("--patchs", default=None, help="scène des patchs, appariés par nom aux fichiers complete_<nom>.glb")
     mes.add_argument("--reference", default=None, help="maillage dont la diagonale sert de taille")
     mes.add_argument("--sortie", required=True)
     mes.add_argument("--coloree", default=None, help="GLB : une couleur par pièce")
@@ -830,16 +870,9 @@ def _principal(arguments: list[str] | None = None) -> int:
         print(json.dumps(_json(r), ensure_ascii=False, indent=1))
         return 0 if r["ok"] else 1
     if args.commande == "mesurer":
-        import trimesh
-        pieces = charger_pieces(args.pieces)
-        patchs = None
-        if args.patchs:
-            sc = trimesh.load(args.patchs)
-            patchs = [sc.geometry[n] for n in sc.geometry]
-        ref = charger_maillage(args.reference) if args.reference else None
-        r = mesurer_pieces(pieces, ref, patchs)
+        r = _mesurer_fichiers(args.pieces, args.reference, args.patchs)
         if args.coloree:
-            ecrire_scene_coloree(pieces, args.coloree)
+            ecrire_scene_coloree(charger_pieces(args.pieces), args.coloree)
         sortie.parent.mkdir(parents=True, exist_ok=True)
         sortie.write_text(json.dumps(_json(r), ensure_ascii=False, indent=1))
         print(json.dumps(_json(r), ensure_ascii=False, indent=1))
