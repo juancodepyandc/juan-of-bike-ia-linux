@@ -546,6 +546,11 @@ def test_pipeline_multi_character_routes_anatomie_and_passes_extra_views(tmp_pat
     monkeypatch.setenv("AURORA_GEOMETRIE", "0")
     monkeypatch.setenv("AURORA_MATERIAL_INTEL", "0")
     monkeypatch.setenv("AURORA_ORGANISER", "1")
+    # Ce test porte sur le routage (deux sujets nommés → anatomie → trois vues chacun). Son faux
+    # générateur livre une boîte unie au dépliage nul, que le juge mesuré refuse à juste titre
+    # (dépliage écrasé, aucune ressemblance avec la référence) : comme les autres portes simulées
+    # ci-dessus, le juge est coupé ici ; il a ses propres tests (test_pipeline_juge_mesure.py).
+    monkeypatch.setenv("AURORA_JUGE_MESURE", "0")
 
     contrat = {
         "schema": "aurora.lecture-demande.v2",
