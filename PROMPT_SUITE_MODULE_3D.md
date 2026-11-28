@@ -1,0 +1,169 @@
+# Suite du module 3D d'AuroraIA — consigne pour une session Claude
+
+Tu reprends un chantier en cours. Ce fichier dit où il en est au 28/11/2026, ce qui reste, dans quel ordre, et
+comment le prouver. Il ne remplace ni le code ni `ARCHITECTURE_MAITRE.md` : vérifie chaque affirmation datée par
+`git log`, les tests et les fichiers de preuve avant de t'appuyer dessus.
+
+## 1. But
+
+Faire du module 3D d'AuroraIA un générateur qui sait tout livrer — sujet riggé ou non, connu ou inventé, objet seul
+ou scène, réaliste ou stylisé — pour quatre usages (visualiseur web, moteurs de jeu, impression 3D, film sous
+Blender), 100 % en local, et le prouver par la mesure. Demande de Juan : installer et brancher tout modèle ou outil
+qui améliore vraiment, et que tout soit directement utilisable par toutes les voies (application, web, ligne de commande).
+
+## 1 bis. La demande, sans la réduire
+
+Mot pour mot : « pose toute question, organise les sous-agents et toi-même avec l'effort et le modèle qu'il te faut et
+surtout fais tout au maximum, et si tu découvres de nouveaux chantiers entre-temps ajoute-les, tant que mon IA peut
+aller à la perfection et atteindre et dépasser des modèles frontières ; fais tout, installation de nouveaux modèles ;
+le 3D doit pouvoir tout faire. »
+
+Ce que cela t'impose :
+
+- La liste du § 5 est un plancher, pas un plafond. Après chaque chantier, cherche le manque suivant par la mesure
+  (banc, juge, rendus f3d regardés) et ouvre-le toi-même, sans attendre qu'on te le demande.
+- « Tout faire » se vérifie capacité par capacité, et chacune doit avoir sa mesure : forme fidèle sous toutes les
+  vues ; pièces séparées et fermées (vêtements, accessoires, objets tenus) ; texture nette à 360° et matières PBR
+  vraies (albédo sans éclairage cuit, rugosité, métal, normales cuites depuis la géométrie, transparence) ; rig de
+  toute morphologie avec doigts, visage et os nommés ; mouvement qui suit la phrase, humanoïde ou non ; physique
+  secondaire ; matières animées (eau, gaz, feu) ; mécanismes qui fonctionnent ; scènes cohérentes ; styles
+  (réaliste, dessin, facettes, blocs) ; identité d'un personnage connu ou d'une photo ; échelle réelle ; et les
+  quatre usages — web, jeu (budget de triangles, niveaux de détail), impression (solide fermé en mm, pièces
+  séparables), film (objets nommés, hiérarchie propre).
+- Compare-toi aux meilleurs modèles du moment sur les mêmes demandes quand c'est mesurable, et dis l'écart.
+- N'adopte rien sans épreuve, n'écarte rien sans mesure. Un modèle installé et jamais branché est une dette : branche-le
+  ou supprime-le, preuve à l'appui.
+- Organise des sous-agents au niveau qu'il faut (écrivain fort, contradicteur moins cher, jamais d'effort réduit pour
+  aller vite) et tiens le budget : peu d'agents à la fois, étapes courtes, un commit par étape.
+- Ne sollicite Juan que pour l'irréversible (suppression, accès à demander sur son compte, dépense inhabituelle).
+
+## 2. Règles (lis `AGENTS.md` à la racine du dépôt, elles priment)
+
+- Zéro règle par sujet, par nom ou par mot-clé ; un défaut se corrige à la source par une loi générale.
+- Pas de script jetable pour un résultat cité : preuves sous `application/output/3d/juge/<chantier>/<date>/`.
+- Chaque seuil porte son origine (définition, norme, ou mesure datée sur des fichiers réels). Le juge mesuré
+  (`application/python-services/juge_3d/`) décide ; un seuil ne se resserre que sur preuve et ne se relâche jamais.
+- Une étape qui ne peut pas conclure le DIT ; jamais de repli silencieux, jamais de succès sans mesure.
+- Aller vite en parallélisant, jamais en réfléchissant moins : chaque chantier passe par écrire → contredire
+  (un second agent prouve les défauts par des tests qui échouent) → réparer.
+- Commits locaux, un par étape cohérente, message en anglais, SANS ligne de co-auteur. Aucun push sur `main` sans
+  l'accord de Juan. Ne jamais embarquer les fichiers d'un autre module (image, code, conversation).
+- Usage strictement personnel : une licence qui exclut l'UE ou qui est « non commercial » n'écarte plus un modèle
+  (décision de Juan du 28/11). Conditions qui restent : gratuit, poids téléchargeables, local, et adoption seulement
+  si une mesure du juge s'améliore sur le banc. Annoncer nom, source et taille de tout téléchargement.
+
+## 3. Ce que tu peux faire selon l'endroit où tu tournes
+
+| | Sur le PC de Juan | Sur une copie GitHub (nuage) |
+|---|---|---|
+| Code, tests à faux moteurs, documentation | oui | oui |
+| Générateur 3D, banc, f3d, Blender, Ollama, modèles | oui (carte RTX 5070 Ti 16 Go) | NON : ni carte, ni poids, ni preuves |
+| Étalonner un seuil sur des fichiers réels | oui | NON |
+
+Sur GitHub : travaille sur une branche `suite-3d-<date>`, n'invente aucune mesure, et termine par la liste exacte de
+ce qui reste à valider sur la carte. Les sorties (`application/output/`), `Inputs/` et les modèles ne sont pas dans git.
+
+Sur le PC : tout calcul sur la carte passe par
+`flock -w 4200 application/output/3d/juge/vague_20261128/carte.verrou <commande>` ; préfixe pytest et calculs lourds par
+`systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0` ; ne lance jamais
+`tests_agi/test_photo_to_3d_fidelity_and_deblur.py` (16 Go). Tests :
+`PYTHONPATH=application/python-services:<venv aurora-remote-cli>/site-packages application/.venv/bin/python -m pytest tests_agi/<fichier> -q -p no:cacheprovider`.
+N'installe rien dans `application/.venv` : environnements à part sous `~/.local/share/auroraia/envs/`.
+
+## 4. État au 28/11/2026 (à revérifier)
+
+Commité (local) : juge mesuré et ses instruments (fichier, solidité, impression, texture, rig, mouvement, fidélité
+en perspective, vérité, scène, style, identité, matière) ; atlas isotrope ; tri de visibilité + orientation par la vue
+(`paroi_exterieure.py`, interrupteur `AURORA_TRI_VISIBILITE`, éteint par défaut) ; transfert fidèle du mouvement
+(`transfert_mouvement.py`) ; poids de peau à lois candidates ; mécanismes traversants (vis, glissière, pivot) ;
+référence d'identité avec action ; prompt de référence par le contrat de lecture ; texture repeinte seulement sur
+preuve ; échelle, pose au sol, journal de lecture, cible « jeu » dans le pipeline.
+
+Sur le disque, PAS commité ou PAS branché : `generation_par_pieces.py`, `mouvement_source.py`,
+`juge_3d/source_mouvement.py`, `cache_modeles.py`, `normales_cuites.py`, `juge_3d/normales.py`,
+`visage_articule.py`, `juge_3d/visage.py`, `physique_secondaire.py`, `juge_3d/secondaire.py`, `solide_imprimable.py`.
+
+Sources d'état : `git log` ; mémoire `~/.claude/projects/-home-juan-AuroraIA/memory/` (`reprise-3d-21-11-limite-usage`,
+`licences-usage-perso-ue`, `pieges-outillage-3d`) ; plan des modèles `audit/3d_2026-11-28/modeles_candidats.json` ;
+carnets `application/output/3d/juge/vague_20261128/*.md`.
+
+## 5. Ce qui reste, dans l'ordre
+
+### A. Brancher les modèles installés (sur le PC pour la preuve ; le câblage se prépare partout)
+
+1. **Génération par pièces** — PartCrafter (code `~/.local/share/auroraia/external/PartCrafter`, poids dans le cache
+   du Hub) tourne sur la carte : 3, 5, 8 pièces en 41 à 105 s, 5,4 Go, toutes fermées, mais elles se chevauchent
+   (jusqu'à 24 %). Preuves : `application/output/3d/juge/pieces/20261128/`. Reste : la cape et les cheveux sont-ils des
+   pièces distinctes (rendu en couleurs par pièce) ; finesse face à TRELLIS.2 ; si elle est moindre, garder le
+   maillage TRELLIS.2, l'étiqueter par la pièce la plus proche et refermer chaque pièce avec HoloPart ; reporter la
+   texture ; brancher quand la lecture de la demande annonce des pièces distinctes. Épreuve d'adoption : l'escrimeuse
+   (`banc/20261128_nuit/personnage_anime_mouvement_t0/`), mesures du juge avant → après (solidité par pièce, poids
+   de peau du bras, intérieur visible).
+2. **Source du mouvement choisie par la mesure** — le premier tirage est pris sans être regardé (marche de 3,7 m pour
+   « salue puis se met en garde », saut de 170° en une image). Modules écrits, non vérifiés ; comparer MoMask,
+   HY-Motion et MotionStreamer (installé, jamais branché, 20 Go : à supprimer s'il échoue). Preuves :
+   `juge/source_mouvement/20261128/`.
+3. **Raffinage de forme** — UltraShape-1.0 (poids sur le disque, 7,7 Go, jamais branché). Épreuve : sujet à vérité
+   terrain (`verite.f_score`), doigts, mèches.
+4. **Visage et doigts** — Anny (gabarit humain, 104 os, 52 actions ARKit ; roue dans `external/anny_roue`),
+   CaptureForge (`external/captureforge`), repères MediaPipe (`external/mediapipe_face_landmarker`) : à croiser avec
+   `visage_articule.py`.
+5. **Mouvement non humanoïde** — MoCapAnything V2 (vidéo → BVH tout squelette ; remplacer son RMBG-1.4 par BiRefNet).
+6. **Vues multiples** — Qwen-Image-Edit + LoRA Multiple-Angles (en cache, jamais cité dans le code) pour un dos net.
+7. **À télécharger ensuite** (63 Go libres) : Puppeteer (rig toute morphologie, 11,3 Go), MVInverse (matières,
+   4,1 Go), Particulate (objets articulés, 1,9 Go) ; Direct3D-V3 demande l'accès DINOv3 sur le compte de Juan. Le jeton
+   Hugging Face enregistré est expiré : dépôts publics avec `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`.
+
+### B. Finir et prouver ce qui est ouvert
+
+- Tri de visibilité : un vrai tirage du générateur sur les deux branches de l'export décide de passer
+  `AURORA_TRI_VISIBILITE` à 1 par défaut (rejeu mesuré : envers visible 1,83 % → 0,015 %).
+- Tests rouges connus : `test_pipeline_cablage_3d_contre.py` D5 et D5_bis (borner les paliers de repli de
+  `_raw_glb_ladder` et le plancher multi-entités par la cible quand elle vient d'un usage, dans
+  `aurora_hunyuan/aurora_trellis_wrapper.py`) ; `test_juge_3d_rendu_fidelite_contre.py` (verticale du format).
+- Chantiers interrompus : normales cuites depuis la surface décodée ; visage articulé ; physique secondaire (cape,
+  cheveux) ; solide imprimable STL en mm ; suite des mécanismes (goupille qui traverse pendant le montage, filets
+  réels dans les STL) ; réparations prouvées mais non faites de l'instrument de matière.
+- Contrôles du juge à écrire pour les exigences encore « non jugées » : `scene_coherente`, `style_respecte`,
+  `fidelite_identite`, `aucun_voisin`, `matiere_animee`, `mecanisme_juste`, `physique_secondaire`, et le fichier
+  d'impression. Chaque seuil s'étalonne sur les livraisons du banc (PC seulement).
+
+### C. « Utilisable par tous »
+
+Parité des trois voies (voir la matrice du maître) : chaque option nouvelle (usages, cote, pièces, interrupteurs) et
+le verdict du juge doivent être exposés par le pont HTTP, la ligne de commande et l'interface (`ModelView`), avec le
+motif d'un refus affiché à l'utilisateur.
+
+### D. Banc et documentation
+
+Rejouer le banc par le pipeline natif (`cd application/python-services && PYTHONPATH=. ../.venv/bin/python -m
+banc_3d.lanceur --sortie ../output/3d/banc/<date> --creneau <id>`), relire les verdicts, vérifier chaque livraison à
+`/home/juan/.local/bin/f3d` (face, dos, profils), puis mettre à jour `ARCHITECTURE_MAITRE.md` et lancer
+`python3 scripts/documentation/doc_master.py --write`.
+
+## 6. Ne pas toucher
+
+`application/output/3d/juge/` et `banc/` (preuves citées par les commits), `modele/renforce/` (registres du juge),
+`Inputs/banc_3d/`, `archives/`, les modèles des autres modules, les secrets. Une suppression se propose avec sa
+taille et s'exécute après l'accord de Juan ; `cache_modeles.py` dédoublonne sans perte (à blanc par défaut).
+
+## 7. Compte rendu attendu
+
+Pour chaque chantier : verdict chiffré d'abord (avant → après), cause prouvée, loi retenue et lois écartées par la
+mesure, tests, limites honnêtes, et ce qui n'a PAS été vérifié sur la carte.
+
+## 8. Terminé veut dire
+
+Chaque créneau du banc fixe est ACCEPTÉ par le juge mesuré, sans exigence « non jugée », livraisons regardées à f3d ;
+les quatre usages produisent leur fichier ; les trois voies (application, web, ligne de commande) exposent les mêmes
+options et le même verdict ; `ARCHITECTURE_MAITRE.md` dit l'état réel ; aucun modèle installé ne reste sans emploi
+ni sans décision. Tant que ce n'est pas vrai, il reste du travail : continue.
+
+## 9. Chantiers à ouvrir après le § 5 (non commencés)
+
+Choix du moteur de forme par la mesure quand une forme est refusée ; noms d'os des quadrupèdes et créatures par la
+vision ; cheveux fins ; visage au-delà de l'entrée de 518 px ; niveaux de détail et export pour moteurs de jeu ;
+découpe d'un modèle en pièces imprimables ; détourage des références sans l'ombre au sol (puis retour des contrôles
+de silhouette à la décision) ; garde de continuité à la source du mouvement ; émetteur de particules qui fait sauter
+les gouttes ; scènes sur plusieurs niveaux et animation de scène ; affichage du verdict et de ses motifs dans
+l'interface.
