@@ -447,11 +447,10 @@ def test_R2_bis_nappes_doubles_a_un_rapport_de_reduction_realiste_le_budget_est_
     assert mesure["interieur_apres"] <= seuil, mesure
 
 
-@pytest.mark.xfail(strict=True, reason="DÉFAUT MESURÉ (tour2/R2_ter_nappes_minces.json) : à un rapport de réduction de 10 "
-                   "pour 1 (budget inatteignable : les coutures retiennent 2 300 à 2 950 triangles pour 2 000), la borne "
-                   "ne tient que le déplacement de CHAQUE nappe sous une demi-couche, pas leur déplacement relatif : "
-                   "l'intérieur visible dépasse le seuil du juge (tore et gourde à 0,02) et le fichier appauvri est "
-                   "écrit quand même (`modifie` vrai, `atteint` faux)")
+# Marque `xfail(strict=True)` retirée au tour 3 : le défaut mesuré au tour 2 (tore et gourde à 0,02 d'intérieur
+# visible pour un seuil de 0,0067) a disparu avec la borne d'écart mesurée à l'origine dans les deux sens et la
+# paroi mince cherchée sur la grille (`budget_d_usage`, points 8 et 9) ; mesure du tour 3 :
+# vague_20261128/livraison_preuves/tour3/apres/R2_ter_nappes_minces.json (tore 0,0045, gourde 0,0022).
 def test_R2_ter_un_budget_inatteignable_ne_fait_pas_ecrire_un_fichier_qui_perd_volume_ferme(tmp_path):
     seuil = float(seuils.valeur("solidite.interieur_visible"))
     mesures = [_reduire_une_forme(tmp_path, nom, 0.07, budget_relatif=0.1) for nom in FORMES]

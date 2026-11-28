@@ -31,13 +31,39 @@ budget de cet usage, et la réduction n'invente ni n'interpole aucune donnée :
    comprise. L'appui borne l'écart géométrique ; l'écart que le juge MESURE dépend aussi de son échantillonnage
    (un point par face au moins), et c'est le rattachement (`fragments_flottants.rattacher`), appliqué APRÈS
    cette réduction dans le pipeline, qui remet au contact une pièce restée juste au-delà ;
-8. une paroi mince ne laisse pas voir son envers : là où une nappe orientée à l'opposé se trouve à moins d'une
-   couche du juge (1,5 pixel de sa trame de 256, `juge_3d.solidite._vue`), le déplacement cumulé de la surface
-   (distance des sommets effondrés au plan tangent d'origine) reste sous la moitié de cette couche. Mesuré le
-   28/11 sur l'exploratrice (deux nappes TRELLIS presque confondues, `reparation/R2_*.json`) : sans cette borne,
-   les grandes faces d'une nappe passaient de 1,6 à 4,5 pixels devant l'autre et l'intérieur visible montait de
-   0,002183 à 0,014634 (seuil 0,01). Une première version qui bornait à la distance mesurée entre nappes (médiane
-   1,3 % de la couche) figeait presque tout : 536 794 faces, budget non tenu.
+8. l'écart est borné dans les DEUX sens, sur toute la surface : tout point de la surface d'origine reste à moins de
+   la tolérance de la surface réduite, et tout point de la surface réduite à moins de la tolérance de l'origine.
+   La tolérance d'une pièce (composante connexe) est la plus grande de deux mesures du juge : sa distance de
+   contact (`juge_3d.solidite.CONTACT_RELATIF` de la diagonale) prise sur la boîte de la PIÈCE elle-même (en
+   deçà, le juge tient deux surfaces pour une seule : la pièce vue seule ne change pas pour lui), et une couche
+   de sa trame sur l'OBJET que forme la pièce avec celles qu'il tient en contact (`juge_3d.solidite._vue` : la
+   première surface d'un rayon réunit ce qui se trouve à 1,5 pixel derrière elle, sur `RESOLUTION` rayons par
+   côté du rayon englobant) : une nappe qui reste dans sa couche est lue au même endroit sur l'objet. Une pièce
+   isolée d'une grande scène est son propre objet : la couche d'une scène de 500 m (3 m) ne s'applique pas à
+   un rocher posé seul. Là où une nappe tournée à l'opposé est à moins d'une couche (paroi mince), la tolérance
+   est une demi-couche au plus : les deux nappes ne se croisent jamais, l'envers d'une paroi ne passe pas devant
+   l'endroit. Cette recherche se fait sur une grille par octave de couche, arrêtée au premier voisin opposé
+   trouvé (`_parois_minces`). L'écart se
+   mesure à la surface d'ORIGINE, jamais à une surface déjà réduite : chaque point d'origine (sommets et centres
+   des faces denses) est porté par la face réduite la plus proche que la réduction lui a trouvée ; quand u rejoint
+   v, les points que portaient les faces de u cherchent leur face d'après (distance point–triangle exacte) et
+   l'effondrement est refusé si l'un d'eux reste au-delà de la tolérance ; dans l'autre sens, le centre de chaque
+   face d'après et le milieu de ses arêtes neuves doivent avoir une face d'origine à moins de la tolérance (grille
+   des faces denses). Une ligne de bord ne recule donc pas et un coin ne se coupe pas au-delà de la tolérance, ce
+   que la quadrique seule ne voit pas : une pièce plate et ouverte n'a aucune erreur dans son plan, et ses bords
+   glissaient le long d'eux-mêmes jusqu'à ce qu'elle disparaisse (mesuré le 28/11 sur la scène du phare,
+   `tour3/diag_sol_eau_avant`). Une borne CUMULÉE (écart local de chaque effondrement ajouté à celui de
+   l'éventail) a été essayée et rejetée sur la mesure : elle surestimait l'écart réel et la lanterne s'arrêtait à
+   260 464 triangles pour 135 000 (`tour3/temps/lanterne_apres_borne_cumulee_rejetee.json`).
+   La borne de paroi mince d'avant (`reparation/R2_*.json`, demi-couche) est gardée ; sa recherche réunissait
+   tous les voisins à moins d'une couche en mémoire, 157 millions de paires (9,3 Go) sur un maillage de 336
+   pièces étalées sur 500 m (`tour3/diag_memoire_phare_avant.json`) ; la grille ne réunit plus rien ;
+9. aucune pièce ne disparaît : un effondrement qui retirerait la dernière face d'une composante connexe ou d'une
+   primitive est refusé. Un budget qui ne peut pas être tenu sans vider ou rétrécir une pièce ne l'est pas, et le
+   rapport le dit (`atteint: False`, motif) ;
+10. aucun fichier écrit ne porte de primitive sans triangle, d'accesseur de compte nul ni de vue vide, ni plus de
+   manquements à la norme glTF 2.0 que l'original selon l'instrument du juge (`juge_3d.fichier`) : sinon le
+   palier n'est pas retenu, l'original reste et le motif est dit.
 
 Second palier (`recuisson`), seulement quand les coutures d'un atlas morcelé retiennent plus de sommets que le
 budget n'en permet : les mêmes effondrements, coutures d'atlas ignorées (matières, bords, contacts et peau tenus),
@@ -78,9 +104,13 @@ PART_PAR_PASSE = 0.12            # chaque passe retire au plus 12 % des faces vi
 DEGRE_MAXIMAL = 192              # un sommet de plus de 192 faces n'est pas touché (tableaux locaux bornés)
 CONTACT_RELATIF = 0.005          # repli si le juge est illisible : sa définition du contact (0,5 % de la diagonale)
 VOISINS_DE_CONTACT_MAX = 4096    # recherche des autres morceaux : au-delà, le voisinage est dit indéterminé
+VOISINS_PAR_TRANCHE = 4_000_000  # recherche des autres morceaux : voisins demandés ensemble (mémoire bornée, ~64 Mo)
 COUCHE_DU_JUGE_PX = 1.5          # définition du juge (`juge_3d.solidite._vue`) : la première surface d'un rayon
 #                                  réunit ce qui se trouve à 1,5 pixel derrière elle
 RESOLUTION_DU_JUGE = 256         # repli si le juge est illisible : `juge_3d.solidite.RESOLUTION`
+COUCHES_ADMISES = 1.0            # point 8 : une nappe qui reste dans sa couche du juge est vue au même endroit
+TOLERANCE_EN_COUCHES = 0.5       # point 8 : en paroi mince, l'écart admis est la moitié d'une couche du juge
+CELLULES_PAR_FACE = 64           # une face d'origine qui couvre plus de 64 cellules de la grille est lue à part
 EXTENSIONS_REFUSEES = ("KHR_draco_mesh_compression", "EXT_meshopt_compression", "EXT_mesh_gpu_instancing")
 
 TYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
@@ -299,15 +329,178 @@ def _qualite(p):
 
 
 @njit(cache=True)
+def _point_segment(px, py, pz, ax, ay, az, bx, by, bz):
+    """Carré de la distance d'un point à un segment."""
+    ex, ey, ez = bx - ax, by - ay, bz - az
+    l2 = ex * ex + ey * ey + ez * ez
+    t = 0.0
+    if l2 > 0.0:
+        t = min(max(((px - ax) * ex + (py - ay) * ey + (pz - az) * ez) / l2, 0.0), 1.0)
+    dx, dy, dz = px - (ax + t * ex), py - (ay + t * ey), pz - (az + t * ez)
+    return dx * dx + dy * dy + dz * dz
+
+
+@njit(cache=True)
+def _point_face(X, a, b, c, px, py, pz):
+    """Carré de la distance d'un point au triangle (a, b, c) ; un triangle sans aire est lu par ses côtés."""
+    nx, ny, nz = _normale(X, a, b, c)
+    if nx * nx + ny * ny + nz * nz == 0.0:
+        d = _point_segment(px, py, pz, X[a, 0], X[a, 1], X[a, 2], X[b, 0], X[b, 1], X[b, 2])
+        d = min(d, _point_segment(px, py, pz, X[b, 0], X[b, 1], X[b, 2], X[c, 0], X[c, 1], X[c, 2]))
+        return min(d, _point_segment(px, py, pz, X[c, 0], X[c, 1], X[c, 2], X[a, 0], X[a, 1], X[a, 2]))
+    return _point_triangle(px, py, pz, X[a, 0], X[a, 1], X[a, 2], X[b, 0], X[b, 1], X[b, 2],
+                           X[c, 0], X[c, 1], X[c, 2])[0]
+
+
+@njit(cache=True)
+def _chainer(portee_par, tete, suivant):
+    """Listes chaînées des points d'origine par face porteuse."""
+    for s in range(portee_par.shape[0] - 1, -1, -1):
+        f = portee_par[s]
+        suivant[s] = tete[f]
+        tete[f] = s
+
+
+@njit(cache=True)
+def _cellule(x, o, h, n):
+    c = int(np.floor((x - o) / h))
+    return min(max(c, 0), n - 1)
+
+
+@njit(cache=True)
+def _grille_de_l_origine(X, F, vivant, o, h, dims, kmax):
+    """Grille des faces d'origine (point 8 : l'écart se mesure à la surface d'ORIGINE, jamais à une surface déjà
+    réduite) : (clés de cellule triées, face de chaque entrée, faces trop grandes pour la grille, lues à part)."""
+    total = 0
+    n_gros = 0
+    for f in range(F.shape[0]):
+        if not vivant[f]:
+            continue
+        compte = 1
+        for c in range(3):
+            lo = min(X[F[f, 0], c], X[F[f, 1], c], X[F[f, 2], c])
+            hi = max(X[F[f, 0], c], X[F[f, 1], c], X[F[f, 2], c])
+            compte *= _cellule(hi, o[c], h, dims[c]) - _cellule(lo, o[c], h, dims[c]) + 1
+        if compte <= kmax:
+            total += compte
+        else:
+            n_gros += 1
+    cles = np.empty(total, np.int64)
+    faces = np.empty(total, np.int64)
+    gros = np.empty(n_gros, np.int64)
+    t = 0
+    g = 0
+    lo = np.empty(3, np.int64)
+    hi = np.empty(3, np.int64)
+    for f in range(F.shape[0]):
+        if not vivant[f]:
+            continue
+        compte = 1
+        for c in range(3):
+            lo[c] = _cellule(min(X[F[f, 0], c], X[F[f, 1], c], X[F[f, 2], c]), o[c], h, dims[c])
+            hi[c] = _cellule(max(X[F[f, 0], c], X[F[f, 1], c], X[F[f, 2], c]), o[c], h, dims[c])
+            compte *= hi[c] - lo[c] + 1
+        if compte > kmax:
+            gros[g] = f
+            g += 1
+            continue
+        for i in range(lo[0], hi[0] + 1):
+            for j in range(lo[1], hi[1] + 1):
+                for k in range(lo[2], hi[2] + 1):
+                    cles[t] = i + dims[0] * (j + dims[1] * k)
+                    faces[t] = f
+                    t += 1
+    ordre = np.argsort(cles, kind="mergesort")
+    return cles[ordre], faces[ordre], gros
+
+
+@njit(cache=True)
+def _pres_de_l_origine(X, F0, cles, faces, gros, o, h, dims, px, py, pz, r, nx, ny, nz):
+    """Vrai si une face d'origine tournée du même côté que (nx, ny, nz) passe à moins de r du point : la nappe
+    opposée d'une paroi mince ne compte pas, une face qui passerait sur elle s'est écartée de la sienne. La
+    recherche couvre les cellules voisines : r est pris au plus égal au pas h de la grille, ce qui ne peut que
+    refuser davantage."""
+    r = min(r, h)
+    r2 = r * r
+    i0, i1 = _cellule(px - r, o[0], h, dims[0]), _cellule(px + r, o[0], h, dims[0])
+    j0, j1 = _cellule(py - r, o[1], h, dims[1]), _cellule(py + r, o[1], h, dims[1])
+    k0, k1 = _cellule(pz - r, o[2], h, dims[2]), _cellule(pz + r, o[2], h, dims[2])
+    for i in range(i0, i1 + 1):
+        for j in range(j0, j1 + 1):
+            for k in range(k0, k1 + 1):
+                cle = i + dims[0] * (j + dims[1] * k)
+                a = np.searchsorted(cles, cle)
+                while a < cles.shape[0] and cles[a] == cle:
+                    f = faces[a]
+                    mx, my, mz = _normale(X, F0[f, 0], F0[f, 1], F0[f, 2])
+                    if mx * nx + my * ny + mz * nz > 0.0 and \
+                            _point_face(X, F0[f, 0], F0[f, 1], F0[f, 2], px, py, pz) <= r2:
+                        return True
+                    a += 1
+    for t in range(gros.shape[0]):
+        f = gros[t]
+        mx, my, mz = _normale(X, F0[f, 0], F0[f, 1], F0[f, 2])
+        if mx * nx + my * ny + mz * nz > 0.0 and _point_face(X, F0[f, 0], F0[f, 1], F0[f, 2], px, py, pz) <= r2:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _parois_minces(X, N0, cherches, cellules, portee, rangs, cles, dims):
+    """Vrai pour chaque sommet `cherches[t]` qu'un sommet d'orientation opposée (produit des normales négatif)
+    approche à moins de `portee[t]`. Tous les sommets sont rangés par cellules (`cles` triées, `rangs`) d'un côté au
+    moins égal à chaque portée : les 27 cellules voisines couvrent la boule, la recherche s'arrête au premier
+    trouvé et rien n'est réuni en mémoire, quel que soit le nombre de voisins."""
+    n = cherches.shape[0]
+    marque = np.zeros(n, np.bool_)
+    for t in range(n):
+        u = cherches[t]
+        c2 = portee[t] * portee[t]
+        trouve = False
+        for di in range(-1, 2):
+            i = cellules[t, 0] + di
+            if i < 0 or i >= dims[0] or trouve:
+                continue
+            for dj in range(-1, 2):
+                j = cellules[t, 1] + dj
+                if j < 0 or j >= dims[1] or trouve:
+                    continue
+                for dk in range(-1, 2):
+                    k = cellules[t, 2] + dk
+                    if k < 0 or k >= dims[2] or trouve:
+                        continue
+                    cle = i + dims[0] * (j + dims[1] * k)
+                    q = np.searchsorted(cles, cle)
+                    while q < cles.shape[0] and cles[q] == cle:
+                        w = rangs[q]
+                        q += 1
+                        if N0[u, 0] * N0[w, 0] + N0[u, 1] * N0[w, 1] + N0[u, 2] * N0[w, 2] >= 0.0:
+                            continue
+                        dx, dy, dz = X[u, 0] - X[w, 0], X[u, 1] - X[w, 1], X[u, 2] - X[w, 2]
+                        if dx * dx + dy * dy + dz * dz <= c2:
+                            trouve = True
+                            break
+                    if trouve:
+                        break
+        marque[t] = trouve
+    return marque
+
+
+@njit(cache=True)
 def _passe(X, F, C, vivant, Q, UV, a_uv, ptr, idx, cu, cv, ordre, a_retirer,
-           cos_ret, q_min, aniso_max, densite_max, degre_max, fixe, N0, E, R):
+           cos_ret, q_min, aniso_max, densite_max, degre_max, fixe, comp_f, prim_f, viv_comp, viv_prim,
+           T, P, Ts, tete, suivant, tampon_s, tampon_f, F0, cles, faces_g, gros, origine, h, dims):
     """Une passe d'effondrements dans l'ordre des coûts ; un sommet touché attend la passe suivante ; un sommet
     `fixe` (contact avec un autre morceau) ne bouge jamais, mais un voisin peut le rejoindre.
 
-    Paroi mince (point 8 de l'en-tête) : `R[v]` borne l'écart cumulé, le long de la normale d'origine `N0`, de la
-    surface que le sommet v représente ; `E[v]` est la couche du juge là où une nappe opposée est à sa portée. Un
-    effondrement qui porterait R au-delà de la moitié de E est refusé : chacune des deux nappes s'écarte au plus
-    d'une demi-couche, l'envers ne passe jamais devant l'endroit de plus d'une couche."""
+    Écart (point 8 de l'en-tête), mesuré à la surface d'ORIGINE dans les deux sens. Côté d'origine : chaque point
+    d'origine `P[s]` (sommets et centres des faces denses) est porté par une face vivante (`tete`/`suivant` : listes
+    chaînées par face) ; quand u rejoint v, chaque point que portaient les faces de u cherche la plus proche des
+    faces d'après (faces de u, u remplacé par v, et autres faces de v) et l'effondrement est refusé si l'une est
+    au-delà de la tolérance `Ts[s]` de sa pièce. Côté réduit : le centre de chaque face d'après et le milieu de ses
+    arêtes issues de v doivent avoir une face d'origine à moins de la tolérance `T[v]` (grille `cles`/`faces_g`,
+    faces trop grandes `gros`). Pièces (point 9) : `viv_comp` et `viv_prim` comptent les faces vivantes de chaque
+    composante (`comp_f`) et de chaque primitive (`prim_f`) ; aucune ne perd sa dernière face."""
     nv = X.shape[0]
     touche = np.zeros(nv, np.bool_)
     retire = 0
@@ -330,16 +523,6 @@ def _passe(X, F, C, vivant, Q, UV, a_uv, ptr, idx, cu, cv, ordre, a_retirer,
         v = cv[ordre[o]]
         if touche[u] or touche[v] or u == v or fixe[u]:
             continue
-        # écart de la surface là où était u : elle passe sur le plan tangent de v. L'écart compte dans les DEUX sens
-        # (mesuré le 28/11 : ne compter que le recul contre la normale laissait 0,0199 d'intérieur visible, plus que
-        # sans borne, `reparation/R2_borne_signee.json`) — l'orientation des deux nappes d'une reconstruction ne dit
-        # pas laquelle le juge verra de l'extérieur
-        ecart = abs((X[u, 0] - X[v, 0]) * N0[v, 0] + (X[u, 1] - X[v, 1]) * N0[v, 1]
-                    + (X[u, 2] - X[v, 2]) * N0[v, 2])
-        r_n = max(R[v], R[u] + ecart)
-        e_n = min(E[v], E[u])
-        if r_n > 0.5 * e_n:
-            continue                                  # la surface traverserait la nappe qui lui fait face
         du = ptr[u + 1] - ptr[u]
         dv = ptr[v + 1] - ptr[v]
         if du > D or dv > D or du == 0:
@@ -519,6 +702,91 @@ def _passe(X, F, C, vivant, Q, UV, a_uv, ptr, idx, cu, cv, ordre, a_retirer,
                         break
         if not ok:
             continue
+        # point 9 : ni la composante ni une primitive ne perd sa dernière face
+        retirees = 0
+        for q in range(ptr[u], ptr[u + 1]):
+            f = idx[q]
+            if _rang(F, f, v) >= 0:
+                retirees += 1
+                meme_prim = 0
+                for q2 in range(ptr[u], ptr[u + 1]):
+                    f2 = idx[q2]
+                    if prim_f[f2] == prim_f[f] and _rang(F, f2, v) >= 0:
+                        meme_prim += 1
+                if viv_prim[prim_f[f]] - meme_prim < 1:
+                    ok = False
+        if not ok or viv_comp[comp_f[idx[ptr[u]]]] - retirees < 1:
+            continue
+        # point 8, côté réduit : chaque face d'après reste près de la surface d'origine
+        for q in range(ptr[u], ptr[u + 1]):
+            f = idx[q]
+            if _rang(F, f, v) >= 0:
+                continue
+            k = _rang(F, f, u)
+            a = F[f, (k + 1) % 3]
+            b = F[f, (k + 2) % 3]
+            nx, ny, nz = _normale(X, v, a, b)
+            for e in range(3):
+                if e == 0:
+                    px = (X[v, 0] + X[a, 0] + X[b, 0]) / 3.0
+                    py = (X[v, 1] + X[a, 1] + X[b, 1]) / 3.0
+                    pz = (X[v, 2] + X[a, 2] + X[b, 2]) / 3.0
+                else:
+                    w = a if e == 1 else b
+                    px, py, pz = 0.5 * (X[v, 0] + X[w, 0]), 0.5 * (X[v, 1] + X[w, 1]), 0.5 * (X[v, 2] + X[w, 2])
+                if not _pres_de_l_origine(X, F0, cles, faces_g, gros, origine, h, dims, px, py, pz, T[v],
+                                          nx, ny, nz):
+                    ok = False
+                    break
+            if not ok:
+                break
+        if not ok:
+            continue
+        # point 8, côté d'origine : chaque point que portaient les faces de u retrouve une face d'après assez proche
+        n_tampon = 0
+        for q in range(ptr[u], ptr[u + 1]):
+            s = tete[idx[q]]
+            while s >= 0:
+                meilleur = np.inf
+                quelle = -1
+                for q2 in range(ptr[u], ptr[u + 1]):
+                    g = idx[q2]
+                    if _rang(F, g, v) >= 0:
+                        continue
+                    k = _rang(F, g, u)
+                    d2 = _point_face(X, v, F[g, (k + 1) % 3], F[g, (k + 2) % 3], P[s, 0], P[s, 1], P[s, 2])
+                    if d2 < meilleur:
+                        meilleur, quelle = d2, g
+                for q2 in range(ptr[v], ptr[v + 1]):
+                    g = idx[q2]
+                    if _rang(F, g, u) >= 0:
+                        continue
+                    d2 = _point_face(X, F[g, 0], F[g, 1], F[g, 2], P[s, 0], P[s, 1], P[s, 2])
+                    if d2 < meilleur:
+                        meilleur, quelle = d2, g
+                if meilleur > Ts[s] * Ts[s]:
+                    # le point a pu glisser vers une face voisine : faces vivantes des voisins de u (leurs listes
+                    # datent du début de la passe ; une face qui y manque ne fait que refuser davantage)
+                    for j in range(m):
+                        x = nb[j]
+                        for q2 in range(ptr[x], ptr[x + 1]):
+                            g = idx[q2]
+                            if not vivant[g] or _rang(F, g, u) >= 0:
+                                continue
+                            d2 = _point_face(X, F[g, 0], F[g, 1], F[g, 2], P[s, 0], P[s, 1], P[s, 2])
+                            if d2 < meilleur:
+                                meilleur, quelle = d2, g
+                if quelle < 0 or meilleur > Ts[s] * Ts[s]:
+                    ok = False
+                    break
+                tampon_s[n_tampon] = s
+                tampon_f[n_tampon] = quelle
+                n_tampon += 1
+                s = suivant[s]
+            if not ok:
+                break
+        if not ok:
+            continue
         # effondrement u → v
         for q in range(ptr[u], ptr[u + 1]):
             f = idx[q]
@@ -526,6 +794,8 @@ def _passe(X, F, C, vivant, Q, UV, a_uv, ptr, idx, cu, cv, ordre, a_retirer,
                 touche[F[f, k]] = True
             if _rang(F, f, v) >= 0:
                 vivant[f] = False
+                viv_comp[comp_f[f]] -= 1
+                viv_prim[prim_f[f]] -= 1
                 retire += 1
                 continue
             k = _rang(F, f, u)
@@ -541,8 +811,12 @@ def _passe(X, F, C, vivant, Q, UV, a_uv, ptr, idx, cu, cv, ordre, a_retirer,
                 touche[F[f, k]] = True
         for i in range(10):
             Q[v, i] += Q[u, i]
-        R[v] = r_n
-        E[v] = e_n
+        for q in range(ptr[u], ptr[u + 1]):
+            tete[idx[q]] = -1
+        for i in range(n_tampon):
+            s = tampon_s[i]
+            suivant[s] = tete[tampon_f[i]]
+            tete[tampon_f[i]] = s
         effondres += 1
     return retire, effondres
 
@@ -636,7 +910,8 @@ class _Maillage:
     primitives différentes ne sont jamais le même coin, si bien qu'une frontière de matière se comporte comme une
     couture."""
 
-    def __init__(self, gltf: dict, binaire: bytes, i_m: int, *, sans_atlas: bool = False):
+    def __init__(self, gltf: dict, binaire: bytes, i_m: int, *, sans_atlas: bool = False,
+                 laissees: frozenset = frozenset()):
         self.i_m = i_m
         self.sans_atlas = sans_atlas
         self.prims: list[dict[str, Any]] = []
@@ -646,7 +921,7 @@ class _Maillage:
         self.a_peau = False
         for i_p, prim in enumerate(gltf["meshes"][i_m].get("primitives", [])):
             attrs = prim.get("attributes", {})
-            if "POSITION" not in attrs:
+            if "POSITION" not in attrs or i_p in laissees:
                 continue
             pos_brut = _brut(gltf, binaire, attrs["POSITION"])
             faces = _faces_de(gltf, binaire, prim, len(pos_brut))
@@ -702,6 +977,13 @@ class _Maillage:
         self.X = X
         F = inverse[self.C]
         degeneree = (F[:, 0] == F[:, 1]) | (F[:, 1] == F[:, 2]) | (F[:, 0] == F[:, 2])
+        # une primitive dont toutes les faces sont dégénérées (soudées en un point ou une ligne) serait récrite vide :
+        # elle n'est pas suivie, ses octets restent (point 10)
+        vides = frozenset(self.prims[r]["indice"] for r in range(len(self.prims))
+                          if degeneree[self.etiquette == r].all())
+        if vides:
+            self.__init__(gltf, binaire, i_m, sans_atlas=sans_atlas, laissees=laissees | vides)
+            return
         self.degenerees = int(degeneree.sum())
         self.F = np.ascontiguousarray(F)
         self.vivant = ~degeneree
@@ -781,6 +1063,7 @@ class _Maillage:
         fixe = np.zeros(n, np.bool_)
         indetermines = 0
         paires = 0
+        paires_de_morceaux = np.zeros((0, 2), np.int64)
         arete = float(np.median(np.linalg.norm(self.X[a] - self.X[b], axis=1))) if len(a) else 0.0
         rayon = relatif * self.diag + arete
         if morceaux > 1:
@@ -792,18 +1075,25 @@ class _Maillage:
             k = 16
             while len(a_traiter):
                 kk = min(k, len(ids))
-                d, j = arbre.query(self.X[ids[a_traiter]], k=kk, distance_upper_bound=rayon, workers=4)
-                d, j = d.reshape(len(a_traiter), -1), j.reshape(len(a_traiter), -1)
-                dans = np.isfinite(d)
-                lab = etiquette[ids[np.where(dans, j, 0)]]
-                autre = dans & (lab != etiquette[ids[a_traiter]][:, None])
-                trouve = autre.any(axis=1)
-                premier = np.argmax(autre, axis=1)          # voisins triés : le premier d'un autre morceau
-                ici = a_traiter[trouve]
-                distance[ici] = d[trouve, premier[trouve]]
-                voisin[ici] = lab[trouve, premier[trouve]]
-                # les kk voisins sont tous du même morceau et dans la portée : un autre morceau peut être plus loin
-                a_traiter = a_traiter[~trouve & dans[:, -1]]
+                restants = []
+                # par tranches de VOISINS_PAR_TRANCHE voisins : à k = 4096, tous les sommets d'un maillage dense
+                # d'un seul tenant demandaient ensemble 221 664 × 4096 voisins (14 Go, scène du phare, 28/11)
+                pas = max(1, VOISINS_PAR_TRANCHE // kk)
+                for debut in range(0, len(a_traiter), pas):
+                    tranche = a_traiter[debut:debut + pas]
+                    d, j = arbre.query(self.X[ids[tranche]], k=kk, distance_upper_bound=rayon, workers=4)
+                    d, j = d.reshape(len(tranche), -1), j.reshape(len(tranche), -1)
+                    dans = np.isfinite(d)
+                    lab = etiquette[ids[np.where(dans, j, 0)]]
+                    autre = dans & (lab != etiquette[ids[tranche]][:, None])
+                    trouve = autre.any(axis=1)
+                    premier = np.argmax(autre, axis=1)          # voisins triés : le premier d'un autre morceau
+                    ici = tranche[trouve]
+                    distance[ici] = d[trouve, premier[trouve]]
+                    voisin[ici] = lab[trouve, premier[trouve]]
+                    # les kk voisins sont tous du même morceau et dans la portée : un autre morceau peut être plus loin
+                    restants.append(tranche[~trouve & dans[:, -1]])
+                a_traiter = np.concatenate(restants) if restants else a_traiter[:0]
                 if kk == len(ids) or k >= VOISINS_DE_CONTACT_MAX:
                     indetermines = int(len(a_traiter)) if kk < len(ids) else 0
                     break
@@ -816,72 +1106,136 @@ class _Maillage:
                 premiers = ordre[np.r_[0, np.flatnonzero(np.diff(rang[ordre])) + 1]]
                 fixe[ids[avec[premiers]]] = True                      # le sommet d'appui de chaque morceau
                 paires = int(len(cles))
+                base = int(etiquette.max()) + 1
+                paires_de_morceaux = np.stack([cles // base, cles % base], axis=1).astype(np.int64)
         self._contacts = {"maillage": self.i_m, "morceaux": morceaux, "portee": rayon, "paires_en_contact": paires,
-                          "fixe": fixe, "sommets_fixes": int(fixe.sum()), "indetermines": indetermines}
+                          "fixe": fixe, "sommets_fixes": int(fixe.sum()), "indetermines": indetermines,
+                          "composante": etiquette.astype(np.int64), "paires_de_morceaux": paires_de_morceaux}
         return self._contacts
 
-    def parois(self) -> dict[str, Any]:
-        """Normale d'origine de chaque sommet et paroi mince (point 8 de l'en-tête).
+    def pieces(self) -> dict[str, Any]:
+        """Pièces, tolérances, points d'origine et grille de la surface d'origine (points 8 et 9 de l'en-tête).
 
-        Un sommet est en paroi mince quand un sommet d'orientation opposée (produit des normales négatif) se trouve à
-        moins d'une couche du juge : deux nappes qui se font face plus près que la couche sont, pour le juge, une
-        seule paroi vue de l'extérieur. Son épaisseur `E` vaut alors la couche ; ailleurs elle est infinie (rien ne
-        borne le déplacement que l'erreur quadrique). La couche est celle où `juge_3d.solidite` lit la première
-        surface d'un rayon : 1,5 pixel d'une grille de `RESOLUTION` rayons sur le rayon englobant. Mesuré le 28/11
-        sur l'exploratrice : la plus petite distance le long de la normale entre nappes opposées a pour médiane
-        1,3 % de la couche (les reconstructions portent des nappes presque confondues) ; la borner par elle-même
-        figeait la réduction à 536 794 triangles (`reparation/R2_*`)."""
-        if getattr(self, "_parois", None) is not None:
-            return self._parois
-        from scipy.spatial import cKDTree
-
+        La tolérance d'une pièce (composante connexe) est la plus grande de deux mesures du juge : sa distance de
+        contact (`juge_3d.solidite.CONTACT_RELATIF`) prise sur la diagonale de la boîte de la pièce, et
+        `COUCHES_ADMISES` couche de sa trame sur l'objet (pièces en contact, paires de `contacts`) ; en paroi mince
+        (nappe opposée à moins d'une couche), `TOLERANCE_EN_COUCHES` couche au plus. Les points d'origine sont les sommets et les centres des faces denses ; chacun est
+        porté par une face vivante, d'abord la sienne. La grille range les faces denses par cellules de deux
+        longueurs d'arête médianes (au moins 1/1024 de la diagonale, pour borner le nombre de cellules)."""
+        if getattr(self, "_pieces", None) is not None:
+            return self._pieces
         try:
             from juge_3d import solidite as _solidite
-            resolution = int(_solidite.RESOLUTION)
+            resolution, contact = int(_solidite.RESOLUTION), float(_solidite.CONTACT_RELATIF)
         except Exception:  # noqa: BLE001 — la définition du juge, recopiée, sert de repli dit
-            resolution = RESOLUTION_DU_JUGE
-        n = self.X.shape[0]
-        Fv = self.F[self.vivant]
-        ids = np.unique(Fv.reshape(-1))
-        N0 = np.zeros((n, 3))
-        if len(Fv):
+            resolution, contact = RESOLUTION_DU_JUGE, CONTACT_RELATIF
+        etiquette = self.contacts()["composante"]
+        n_comp = int(etiquette.max()) + 1 if len(etiquette) else 0
+        vivantes = np.flatnonzero(self.vivant)
+        Fv = self.F[vivantes]
+        dans_une_face = np.zeros(self.X.shape[0], bool)
+        dans_une_face[Fv.reshape(-1)] = True
+        bas = np.full((n_comp, 3), np.inf)
+        haut = np.full((n_comp, 3), -np.inf)
+        np.minimum.at(bas, etiquette[dans_une_face], self.X[dans_une_face])
+        np.maximum.at(haut, etiquette[dans_une_face], self.X[dans_une_face])
+        diagonale = np.where(np.isfinite(bas).all(axis=1), np.linalg.norm(haut - bas, axis=1), 0.0)
+        # assemblages : les pièces que le juge tient en contact (paires d'appui de `contacts`) forment un objet ; la
+        # couche du juge se prend sur l'objet (son rayon englobant, centre de sa boîte) : une nappe qui reste dans
+        # sa couche est lue au même endroit. Une pièce isolée d'une grande scène est son propre objet.
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        paires_m = self.contacts()["paires_de_morceaux"]
+        if n_comp:
+            _, objet = connected_components(coo_matrix((np.ones(len(paires_m), np.int8),
+                                                        (paires_m[:, 0], paires_m[:, 1])), shape=(n_comp, n_comp)),
+                                            directed=False)
+        else:
+            objet = np.zeros(0, np.int64)
+        ids = np.flatnonzero(dans_une_face)
+        n_obj = int(objet.max()) + 1 if len(objet) else 0
+        ob_s = objet[etiquette[ids]] if len(ids) else np.zeros(0, np.int64)
+        bas_o = np.full((n_obj, 3), np.inf)
+        haut_o = np.full((n_obj, 3), -np.inf)
+        np.minimum.at(bas_o, ob_s, self.X[ids])
+        np.maximum.at(haut_o, ob_s, self.X[ids])
+        centre_o = np.where(np.isfinite(bas_o), 0.5 * (bas_o + haut_o), 0.0)
+        rayon_o = np.zeros(n_obj)
+        np.maximum.at(rayon_o, ob_s, np.linalg.norm(self.X[ids] - centre_o[ob_s], axis=1))
+        couche_o = COUCHE_DU_JUGE_PX * 2.0 * rayon_o / max(resolution - 1, 1)
+        couche_comp = couche_o[objet] if n_comp else np.zeros(0)
+        tolerance_comp = np.maximum(contact * diagonale, COUCHES_ADMISES * couche_comp)
+        comp_f = np.ascontiguousarray(etiquette[self.F[:, 0]])
+        T = tolerance_comp[etiquette].copy()
+        couche = float(couche_o.max()) if n_obj else 0.0
+        # paroi mince : là où une nappe tournée à l'opposé est à moins d'une couche de son objet, chaque nappe
+        # s'écarte d'une demi-couche au plus (l'envers ne passe jamais devant l'endroit). Recherche sur une grille
+        # par octave de couche (une cellule couvre la couche de chaque sommet de l'octave), voisins de tout le
+        # maillage, arrêtée au premier trouvé.
+        en_paroi = 0
+        rc = couche_comp[etiquette[ids]] if len(ids) else np.zeros(0)
+        a_chercher = np.flatnonzero((T[ids] > TOLERANCE_EN_COUCHES * rc) & (rc > 0))
+        if len(a_chercher):
+            N0 = np.zeros_like(self.X)
             nf = np.cross(self.X[Fv[:, 1]] - self.X[Fv[:, 0]], self.X[Fv[:, 2]] - self.X[Fv[:, 0]])
-            for s in range(3):
-                np.add.at(N0, Fv[:, s], nf)
-        longueur = np.linalg.norm(N0, axis=1)
-        N0[longueur > 0] /= longueur[longueur > 0, None]
-        centre = 0.5 * (self.X[ids].max(axis=0) + self.X[ids].min(axis=0)) if len(ids) else np.zeros(3)
-        rayon = float(np.linalg.norm(self.X[ids] - centre, axis=1).max()) if len(ids) else 0.0
-        couche = COUCHE_DU_JUGE_PX * 2.0 * rayon / max(resolution - 1, 1)
-        E = np.full(n, np.inf)
-        paires = 0
-        if len(ids) > 1 and couche > 0:
-            arbre = cKDTree(self.X[ids])
-            # par tranches : la portée d'une couche réunit quelques dizaines de voisins par sommet
-            for debut in range(0, len(ids), 50_000):
-                bloc = ids[debut:debut + 50_000]
-                voisins = arbre.query_ball_point(self.X[bloc], r=couche, workers=4)
-                longueurs = np.fromiter((len(v) for v in voisins), np.int64, len(voisins))
-                if not longueurs.sum():
-                    continue
-                u = np.repeat(bloc, longueurs)
-                w = ids[np.concatenate([np.asarray(v, np.int64) for v in voisins if len(v)])]
-                oppose = np.einsum("ij,ij->i", N0[u], N0[w]) < 0.0
-                paires += int(oppose.sum())
-                E[np.unique(u[oppose])] = couche
-        self._parois = {"N0": np.ascontiguousarray(N0), "E": E, "couche": couche, "paires_opposees": paires,
-                        "sommets_en_paroi_mince": int(np.isfinite(E[ids]).sum()) if len(ids) else 0}
-        return self._parois
+            for k in range(3):
+                np.add.at(N0, Fv[:, k], nf)
+            N0 /= np.maximum(np.linalg.norm(N0, axis=1, keepdims=True), 1e-300)
+            N0 = np.ascontiguousarray(N0)
+            bas_m = self.X[ids].min(axis=0)
+            etendue_m = float((self.X[ids].max(axis=0) - bas_m).max())
+            octave = np.floor(np.log2(rc[a_chercher])).astype(np.int64)
+            for oc in np.unique(octave):
+                ici = a_chercher[octave == oc]
+                cellule = max(float(2.0 ** (oc + 1)), etendue_m / 2.0e6)
+                cel = np.floor((self.X[ids] - bas_m) / cellule).astype(np.int64)
+                dims_m = (cel.max(axis=0) + 1).astype(np.int64)
+                cles_m = cel[:, 0] + dims_m[0] * (cel[:, 1] + dims_m[1] * cel[:, 2])
+                rang = np.argsort(cles_m, kind="stable")
+                marque = _parois_minces(self.X, N0, np.ascontiguousarray(ids[ici]), np.ascontiguousarray(cel[ici]),
+                                        np.ascontiguousarray(rc[ici]), np.ascontiguousarray(ids[rang]),
+                                        np.ascontiguousarray(cles_m[rang]), dims_m)
+                oppose = ids[ici][marque]
+                T[oppose] = np.minimum(T[oppose], TOLERANCE_EN_COUCHES * rc[ici][marque])
+                en_paroi += int(len(oppose))
+        T = np.ascontiguousarray(T)
+        # points d'origine : sommets des faces vivantes (portés par une de leurs faces) puis centres des faces
+        porteuse = np.full(self.X.shape[0], -1, np.int64)
+        for k in range(3):
+            porteuse[Fv[:, k]] = vivantes
+        sommets = np.flatnonzero(porteuse >= 0)
+        P = np.ascontiguousarray(np.concatenate([self.X[sommets], self.X[Fv].mean(axis=1)]))
+        portee_par = np.concatenate([porteuse[sommets], vivantes]).astype(np.int64)
+        Ts = np.ascontiguousarray(np.concatenate([T[sommets], T[Fv].min(axis=1)]))
+        tete = np.full(self.F.shape[0], -1, np.int64)
+        suivant = np.full(len(P), -1, np.int64)
+        _chainer(portee_par, tete, suivant)
+        # grille de la surface d'origine
+        aretes = np.linalg.norm(self.X[Fv[:, [1, 2, 0]]] - self.X[Fv], axis=2).reshape(-1) if len(Fv) else \
+            np.zeros(1)
+        o = self.X[sommets].min(axis=0) if len(sommets) else np.zeros(3)
+        etendue = (self.X[sommets].max(axis=0) - o) if len(sommets) else np.zeros(3)
+        h = max(2.0 * float(np.median(aretes)), float(np.linalg.norm(etendue)) / 1024.0, 1e-12)
+        dims = np.maximum(np.ceil(etendue / h).astype(np.int64) + 1, 1)
+        cles, faces_g, gros = _grille_de_l_origine(self.X, self.F0, self.vivant0, o, h, dims, CELLULES_PAR_FACE)
+        self._pieces = {"comp_f": comp_f, "T": T, "tolerance_comp": tolerance_comp, "couche": couche,
+                        "sommets_en_paroi_mince": int(en_paroi),
+                        "viv_comp": np.bincount(comp_f[self.vivant], minlength=n_comp).astype(np.int64),
+                        "viv_prim": np.bincount(self.etiquette[self.vivant],
+                                                minlength=len(self.prims)).astype(np.int64),
+                        "P": P, "Ts": Ts, "tete": tete, "suivant": suivant,
+                        "tampon_s": np.empty(len(P), np.int64), "tampon_f": np.empty(len(P), np.int64),
+                        "cles": cles, "faces_g": faces_g, "gros": gros, "o": o.astype(np.float64), "h": float(h),
+                        "dims": dims.astype(np.int64)}
+        return self._pieces
 
     def reduire(self, cible: int, journal: list) -> None:
         bf, bk = self.lignes()
         Q = _quadriques(self.X, self.F, self.vivant, bf, bk, POIDS_DES_BORDS)
         poids_peau = POIDS_DE_LA_PEAU if self.a_peau else 0.0
         fixe = self.contacts()["fixe"]
-        parois = self.parois()
-        N0 = parois["N0"]
-        E = parois["E"].copy()
-        R = np.zeros(self.X.shape[0])
+        p = self.pieces()
+        prim_f = np.ascontiguousarray(self.etiquette.astype(np.int64))
         while True:
             vivantes = self.faces_vivantes()
             if vivantes <= cible:
@@ -892,7 +1246,10 @@ class _Maillage:
             a_retirer = int(min(vivantes - cible, max(1, PART_PAR_PASSE * vivantes)))
             retire, effondres = _passe(self.X, self.F, self.C, self.vivant, Q, self.UV, bool(self.a_uv and not self.sans_atlas), ptr, idx,
                                        cu, cv, ordre, a_retirer, COS_RETOURNEMENT, QUALITE_MINIMALE,
-                                       ANISOTROPIE_UV, DENSITE_UV, DEGRE_MAXIMAL, fixe, N0, E, R)
+                                       ANISOTROPIE_UV, DENSITE_UV, DEGRE_MAXIMAL, fixe, p["comp_f"], prim_f,
+                                       p["viv_comp"], p["viv_prim"], p["T"], p["P"], p["Ts"], p["tete"],
+                                       p["suivant"], p["tampon_s"], p["tampon_f"], self.F0, p["cles"],
+                                       p["faces_g"], p["gros"], p["o"], p["h"], p["dims"])
             journal.append({"maillage": self.i_m, "faces": vivantes, "retirees": int(retire),
                             "effondrements": int(effondres)})
             if retire < max(1, 0.002 * vivantes):
@@ -991,17 +1348,6 @@ def _retirer_accesseurs_orphelins(gltf: dict) -> None:
     for c, k in refs:
         if _entier(c[k]):
             c[k] = nouvel[c[k]]
-
-
-def _triangles_dessines(chemin: Path) -> int | None:
-    """Mesure de l'instrument du juge (celle que compare `jeu.triangles`)."""
-    try:
-        from juge_3d import fichier as instrument_fichier
-        rapport = instrument_fichier.mesurer(chemin)
-        valeur = (rapport.get("contenu") or {}).get("triangles_dessines")
-        return int(valeur) if isinstance(valeur, (int, float)) else None
-    except Exception:  # noqa: BLE001 - instrument absent : la mesure est dite manquante
-        return None
 
 
 def compter(source: str | Path) -> dict[str, Any]:
@@ -1635,7 +1981,9 @@ def _reduire_document(source: Path, budget: int, compte: dict, sans_atlas: bool)
         if sum(m.faces_vivantes() * instances[m.i_m] for m in maillages) + fixes <= budget:
             break
     apres = sum(m.faces_vivantes() * instances[m.i_m] for m in maillages) + fixes
-    details["contacts"] = [{k: v for k, v in m.contacts().items() if k != "fixe"} for m in maillages]
+    details["contacts"] = [{k: v for k, v in m.contacts().items() if k not in ("fixe", "composante", "paires_de_morceaux")}
+                           for m in maillages]
+    details["pieces"] = [_resume_des_pieces(m) for m in maillages]
     if sans_atlas:
         if apres <= budget:
             _recuire(gltf, binaire, maillages, details)
@@ -1648,9 +1996,60 @@ def _reduire_document(source: Path, budget: int, compte: dict, sans_atlas: bool)
     return gltf, binaire, apres, details
 
 
-def _ecrire_verifie(gltf: dict, binaire: bytearray, cible_fichier: Path, attendu: int) -> tuple[Path | None, dict]:
-    """Écrit un fichier provisoire à côté de la cible, l'allège des octets orphelins et le mesure."""
-    from monde import animation_gltf
+def _resume_des_pieces(m: _Maillage) -> dict[str, Any]:
+    """Ce que les points 8 et 9 ont tenu sur un maillage : pièces, tolérances, points d'origine suivis."""
+    p = m.pieces()
+    vivantes = p["viv_comp"] > 0
+    return {"maillage": m.i_m, "pieces": int(vivantes.sum()),
+            "tolerance_min": float(p["tolerance_comp"][vivantes].min()) if vivantes.any() else None,
+            "tolerance_max": float(p["tolerance_comp"][vivantes].max()) if vivantes.any() else None,
+            "couche_du_juge": p["couche"], "sommets_en_paroi_mince": p["sommets_en_paroi_mince"],
+            "points_d_origine": int(len(p["P"])), "pas_de_grille": p["h"],
+            "faces_hors_grille": int(len(p["gros"])), "primitives_sans_face": int((p["viv_prim"] < 1).sum())}
+
+
+def _manquements_d_ecriture(gltf: dict) -> list[str]:
+    """Point 10 : ce qu'un fichier écrit ne porte jamais — primitive dessinée sans triangle, accesseur de compte nul,
+    vue de longueur nulle."""
+    manques = []
+    for i, acc in enumerate(gltf.get("accessors", [])):
+        if not _entier(acc.get("count")) or acc["count"] < 1:
+            manques.append("accesseur %d de compte %r" % (i, acc.get("count")))
+    for i, vue in enumerate(gltf.get("bufferViews", [])):
+        if not _entier(vue.get("byteLength")) or vue["byteLength"] < 1:
+            manques.append("vue %d de longueur %r" % (i, vue.get("byteLength")))
+    accesseurs = gltf.get("accessors", [])
+    for i_m, mesh in enumerate(gltf.get("meshes", [])):
+        for i_p, prim in enumerate(mesh.get("primitives", [])):
+            if prim.get("mode", 4) != 4:
+                continue
+            j = prim.get("indices", (prim.get("attributes") or {}).get("POSITION"))
+            nombre = accesseurs[j].get("count", 0) if _entier(j) and 0 <= j < len(accesseurs) else 0
+            if not _entier(nombre) or nombre < 3:
+                manques.append("primitive %d du maillage %d sans triangle" % (i_p, i_m))
+    return manques
+
+
+def _norme_du_juge(chemin: Path) -> tuple[int | None, int | None, dict]:
+    """(triangles dessinés, manquements à la norme glTF 2.0, manquements par famille) selon `juge_3d.fichier`."""
+    try:
+        from juge_3d import fichier as instrument_fichier
+        rapport = instrument_fichier.mesurer(chemin)
+    except Exception:  # noqa: BLE001 - instrument absent : la mesure est dite manquante
+        return None, None, {}
+    triangles = (rapport.get("contenu") or {}).get("triangles_dessines")
+    validite = rapport.get("validite") or {}
+    erreurs = validite.get("nombre_erreurs")
+    familles = {k: int(n) for k, n in (validite.get("erreurs_par_famille") or {}).items() if n}
+    return (int(triangles) if isinstance(triangles, (int, float)) else None,
+            int(erreurs) if isinstance(erreurs, (int, float)) else None, familles)
+
+
+def _ecrire_verifie(gltf: dict, binaire: bytearray, cible_fichier: Path, attendu: int,
+                    norme_d_origine: int | None = None) -> tuple[Path | None, dict]:
+    """Écrit un fichier provisoire à côté de la cible, l'allège des octets orphelins et le mesure ; refuse un
+    fichier hors norme (point 10)."""
+    from monde import animation_gltf, glb_lecture
     import fichier_allege
     cible_fichier.parent.mkdir(parents=True, exist_ok=True)
     descripteur, provisoire = tempfile.mkstemp(dir=str(cible_fichier.parent), prefix=cible_fichier.stem + ".",
@@ -1660,9 +2059,21 @@ def _ecrire_verifie(gltf: dict, binaire: bytearray, cible_fichier: Path, attendu
         animation_gltf._ecrire(Path(provisoire), gltf, binaire)
         fichier_allege.alleger(provisoire)                 # vues, images et octets que plus rien ne désigne
         lu = compter(provisoire)["triangles_dessines"]
-        mesure = {"triangles_apres": int(lu), "triangles_mesures_par_le_juge": _triangles_dessines(Path(provisoire))}
-        if lu != attendu:
-            mesure["motif"] = "le fichier récrit ne dessine pas ce que la réduction a laissé (%d ≠ %d)" % (lu, attendu)
+        triangles_juge, norme, familles = _norme_du_juge(Path(provisoire))
+        mesure = {"triangles_apres": int(lu), "triangles_mesures_par_le_juge": triangles_juge,
+                  "manquements_a_la_norme": norme, "manquements_a_la_norme_avant": norme_d_origine}
+        motif = None
+        manques = _manquements_d_ecriture(glb_lecture.lire(provisoire)[0])
+        if manques:
+            motif = "le fichier récrit sortirait de la norme glTF 2.0 (%d : %s)" % (
+                len(manques), "; ".join(manques[:4]) + ("…" if len(manques) > 4 else ""))
+        elif norme is not None and norme_d_origine is not None and norme > norme_d_origine:
+            motif = ("le juge relève %d manquements à la norme glTF 2.0 dans le fichier récrit, %d dans l'original "
+                     "(%s)" % (norme, norme_d_origine, ", ".join("%s %d" % kv for kv in sorted(familles.items()))))
+        elif lu != attendu:
+            motif = "le fichier récrit ne dessine pas ce que la réduction a laissé (%d ≠ %d)" % (lu, attendu)
+        if motif:
+            mesure["motif"] = motif
             os.unlink(provisoire)
             return None, mesure
         return Path(provisoire), mesure
@@ -1707,6 +2118,8 @@ def tenir(source: str | Path, budget: int, sortie: str | Path | None = None, *,
     paliers = [False, True] if recuisson else [False]
     retenu: tuple[Path, dict, dict] | None = None
     rapport["paliers"] = []
+    # point 10 : un fichier récrit ne relève jamais plus de manquements à la norme que l'original
+    _, rapport["manquements_a_la_norme_avant"], _ = _norme_du_juge(source)
     try:
         for sans_atlas in paliers:
             doc, binaire, apres, details = _reduire_document(source, budget, compte, sans_atlas)
@@ -1715,7 +2128,8 @@ def tenir(source: str | Path, budget: int, sortie: str | Path | None = None, *,
             rapport["paliers"].append(essai)
             if sans_atlas and apres > budget:
                 break                                       # le second palier n'écrit rien qui ne tienne pas
-            provisoire, mesure = _ecrire_verifie(doc, binaire, cible_fichier, apres)
+            provisoire, mesure = _ecrire_verifie(doc, binaire, cible_fichier, apres,
+                                                 rapport["manquements_a_la_norme_avant"])
             essai.update(mesure)
             if provisoire is None:
                 continue
@@ -1737,7 +2151,8 @@ def tenir(source: str | Path, budget: int, sortie: str | Path | None = None, *,
     provisoire, essai, details = retenu
     if essai["triangles_apres"] >= compte["triangles_dessines"]:
         provisoire.unlink(missing_ok=True)
-        rapport["motif"] = "aucune face n'a pu être retirée sans toucher une ligne de caractère : original gardé"
+        rapport["motif"] = ("aucune face n'a pu être retirée sans toucher une ligne de caractère, passer l'écart "
+                            "admis ou vider une pièce : original gardé")
         return rapport
     shutil.copymode(source, provisoire)                    # mkstemp crée en 0600 : droits de l'original gardés
     os.replace(provisoire, cible_fichier)
@@ -1750,8 +2165,9 @@ def tenir(source: str | Path, budget: int, sortie: str | Path | None = None, *,
         if cle in details:
             rapport[cle] = details[cle]
     if lu > budget:
-        rapport["motif"] = ("les lignes de caractère (coutures, frontières de matière, bords) retiennent %d "
-                            "triangles : budget %d non atteint sans les détruire" % (lu, budget))
+        rapport["motif"] = ("les lignes de caractère (coutures, frontières de matière, bords), l'écart admis (le contact du "
+                            "juge sur chaque pièce, au moins une couche de sa trame sur l'objet) et les pièces à garder retiennent %d triangles : budget "
+                            "%d non atteint sans les détruire" % (lu, budget))
     if dire:
         dire("%s : %d → %d triangles dessinés (budget %d, palier %s%s)" % (
             source.name, compte["triangles_dessines"], lu, budget, details["palier"],
