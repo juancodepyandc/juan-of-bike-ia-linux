@@ -1301,6 +1301,8 @@ Après une interruption de téléchargement, le client calcule l’empreinte sur
 
 `jobia mission "demande" --plan` produit le contrat JSON `jobia.mission-preview.v1` avant admission. Il décrit les voies possibles, le trajet et la taille des références, les permissions demandées, le budget de contexte demandé et le dossier client. En mode automatique, la disponibilité du bridge reste à observer au lancement. Le test interdit l’ouverture du bridge et vérifie l’absence de checkpoint ou d’historique créé par cet aperçu.
 
+`jobia missions export-evidence ID LIVRABLE_JSON CONTRAT_JSON` écrit sur stdout un dossier `jobia.json-evidence-bundle.v1` avec les octets UTF-8 du livrable, les reçus complets explicitement cités dans `bindings` et les éventuelles `expressions`. Le parcours local lit le checkpoint et le parcours distant utilise les reçus retenus du bridge. `jobia missions verify-evidence DOSSIER [--artifact LIVRABLE_JSON]` recalcule les empreintes et les correspondances hors ligne, et contrôle avec cette option les octets d'un fichier externe. La taille du dossier est bornée. Les preuves exportées peuvent contenir des données de mission. Les empreintes détectent une modification et la vérification ne fournit ni signature du producteur ni preuve de vérité externe. Ce contrat concerne les livrables JSON.
+
 Les travaux ci-dessous sont des **propositions**, pas des correctifs exécutés par cette consolidation. Les priorités reflètent l’impact ; elles ne constituent pas une note de qualité globale.
 
 | ID | Priorité | Constat et preuve locale | Amélioration et critère d’acceptation |
