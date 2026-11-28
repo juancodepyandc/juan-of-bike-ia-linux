@@ -16,7 +16,7 @@
   }
  },
  "source_files": 2565,
- "source_lines": 930248,
+ "source_lines": 930367,
  "static_route_declarations": 719,
  "by_repository": {
   "AuroraIA": 2243,
@@ -21772,8 +21772,8 @@
   {
    "repo": "aurora-remote-cli",
    "path": "aurora_cli/bridge.py",
-   "sha256": "082d4deb32d72a364fe13f1769b7b2ccc28ee5a2887216f027c82f732d6fc876",
-   "lines": 598,
+   "sha256": "b7dc04329a16843dc523702b6b7385f3e2f7503d998369975323ac357fba7cae",
+   "lines": 603,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21796,8 +21796,8 @@
   {
    "repo": "aurora-remote-cli",
    "path": "aurora_cli/cli.py",
-   "sha256": "ae6c3b6256f3b3229c6010ebb4c9a5991681fc60b417d454e76a382b09219d76",
-   "lines": 2077,
+   "sha256": "9338d7050a7e7476c2604512285f134a32f1b37a5213b744b8a1fc0e017edbed",
+   "lines": 2140,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -21908,8 +21908,8 @@
   {
    "repo": "aurora-remote-cli",
    "path": "aurora_cli/core/conversation.py",
-   "sha256": "1671f52144f61d870ae67065eabb4b1ccbd2240bf570426075dce7f2749cab7f",
-   "lines": 268,
+   "sha256": "f688b05a50145c8eb71f290207e9a45cfb4e13cefbdbc2c6155bf20c63c1428b",
+   "lines": 270,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -22276,7 +22276,7 @@
   {
    "repo": "aurora-remote-cli",
    "path": "aurora_cli/local_mission.py",
-   "sha256": "4872973ff27931603bf48bb6f745b0c1bec5e4947bc85d3b703c191575f59b33",
+   "sha256": "7e4457544945d5c658f22431ed808a96f5600bf5faa801bac3c3c68d6dfeadb2",
    "lines": 1254,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
@@ -23654,8 +23654,8 @@
   {
    "repo": "aurora-remote-cli",
    "path": "tests/test_local_mission.py",
-   "sha256": "d8d572dff72708767b84d30ed3c3ae1b1b4835480dc2d3561bc0ae3c2b27968f",
-   "lines": 504,
+   "sha256": "07702ace42859252b0118e00ae612476d4d1c456eca3dfc19beb1506caf802c7",
+   "lines": 553,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },

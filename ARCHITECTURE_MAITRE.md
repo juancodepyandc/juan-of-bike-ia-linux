@@ -1299,6 +1299,8 @@ Le lot associé dans `aurora-remote-cli` transmet les références explicites au
 
 Après une interruption de téléchargement, le client calcule l’empreinte sur le fichier partiel complet avant de remplacer la destination. Le test simule une réponse initiale HTTP 200 interrompue, puis une reprise HTTP 206 à la position exacte avec `Range` et `If-Range`.
 
+`jobia mission "demande" --plan` produit le contrat JSON `jobia.mission-preview.v1` avant admission. Il décrit les voies possibles, le trajet et la taille des références, les permissions demandées, le budget de contexte demandé et le dossier client. En mode automatique, la disponibilité du bridge reste à observer au lancement. Le test interdit l’ouverture du bridge et vérifie l’absence de checkpoint ou d’historique créé par cet aperçu.
+
 Les travaux ci-dessous sont des **propositions**, pas des correctifs exécutés par cette consolidation. Les priorités reflètent l’impact ; elles ne constituent pas une note de qualité globale.
 
 | ID | Priorité | Constat et preuve locale | Amélioration et critère d’acceptation |
