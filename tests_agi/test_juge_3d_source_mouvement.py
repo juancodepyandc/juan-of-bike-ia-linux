@@ -267,6 +267,21 @@ def test_juge_qui_dit_oui_a_tout_ne_conclut_pas(tmp_path):
     assert r2["verdict"] == "non_juge" and "inverse_refuse" in r2["motif"]
 
 
+def test_temoin_inverse_sans_instants_ne_prouve_pas_le_refus(tmp_path):
+    src = ecrire_bvh(tmp_path / "c.bvh", mouvement_lisse())
+    juste = _faux_juge()
+
+    def vision(images, question):
+        reponse = juste(images, question)
+        if "temoin_inverse" in Path(images[0]).name:
+            for action in reponse["actions"]:
+                action["instants"] = []
+        return reponse
+
+    rapport = sm.juger_phrase(src, "x", ACTIONS, tmp_path / "j", vision=vision)
+    assert rapport["verdict"] == "non_juge"
+    assert rapport["temoins"]["inverse_refuse"] is None
+
 def test_juge_qui_ne_voit_pas_l_action_refuse(tmp_path):
     src = ecrire_bvh(tmp_path / "c.bvh", mouvement_lisse())
     juste = _faux_juge()

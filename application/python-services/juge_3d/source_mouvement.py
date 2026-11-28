@@ -901,8 +901,10 @@ def juger_phrase(source: str | Path | dict[str, Any], texte: str, actions: list[
     temoins = {"fige_refuse": _aucune_vue(f)}
     if "inverse" in lues:
         ordre_inverse = _dans_l_ordre(lues["inverse"])
-        temoins["inverse_refuse"] = None if ordre_inverse is None and _toutes_vues(lues["inverse"]) is None else (
-            ordre_inverse is not True)
+        toutes_inverse = _toutes_vues(lues["inverse"])
+        # Une réponse incomplète ne prouve pas que le juge a refusé le témoin.
+        temoins["inverse_refuse"] = True if toutes_inverse is False else (
+            None if ordre_inverse is None else not ordre_inverse)
     rapport["temoins"] = temoins
     rapport["lecture"] = lues
     separe = all(v is True for v in temoins.values())

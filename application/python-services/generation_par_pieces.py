@@ -195,8 +195,16 @@ def etiqueter_faces(sommets: np.ndarray, faces: np.ndarray, pieces: Sequence[np.
         return _rapport(False, {}, "aucune pièce à reporter")
     if len(faces) == 0:
         return _rapport(False, {}, "maillage sans face")
-    centres = np.asarray(sommets, float)[np.asarray(faces)].mean(1)
-    distances = np.stack([cKDTree(p).query(centres)[0] for p in pieces], 1)
+    triangles = np.asarray(sommets, float)[np.asarray(faces)]
+    centres = triangles.mean(axis=1)
+    distances = np.zeros((len(faces), len(pieces)))
+    # Quadrature triangulaire à trois points, exacte pour un polynôme de degré deux.
+    # On évalue un point à la fois pour borner la mémoire des requêtes KD-tree.
+    arbres = [cKDTree(p) for p in pieces]
+    for coin in range(3):
+        points = (centres + triangles[:, coin]) * 0.5
+        for i, arbre in enumerate(arbres):
+            distances[:, i] += arbre.query(points)[0] / 3
     ordre = np.argsort(distances, 1)
     etiquettes = ordre[:, 0]
     d1 = distances[np.arange(len(centres)), ordre[:, 0]]
@@ -205,10 +213,14 @@ def etiqueter_faces(sommets: np.ndarray, faces: np.ndarray, pieces: Sequence[np.
         marge = d1 / np.maximum(d2, 1e-30)
     else:
         marge = np.zeros(len(centres))
+    etiquettes_proches = etiquettes
+    if adjacence is not None and len(adjacence):
+        etiquettes = _corriger_ilots(etiquettes, distances, centres, adjacence)
     aires = np.ones(len(faces)) if aires is None else np.asarray(aires, float)
     mesures: dict[str, Any] = {
         "etiquettes": etiquettes,
         "marge": marge,
+        "faces_reattribuees": int(np.count_nonzero(etiquettes != etiquettes_proches)),
         "marge_quantiles": {str(q): float(np.percentile(marge, q)) for q in (50, 90, 99)},
         "aire_par_piece": {int(i): float(aires[etiquettes == i].sum() / aires.sum()) for i in range(len(pieces))},
     }
@@ -218,6 +230,32 @@ def etiqueter_faces(sommets: np.ndarray, faces: np.ndarray, pieces: Sequence[np.
         mesures["paires_frontiere"] = float(diff.mean())
         mesures["composantes"] = _composantes_par_etiquette(etiquettes, adj, aires, len(pieces))
     return _rapport(True, mesures, f"{len(faces)} faces réparties sur {len(pieces)} pièces")
+
+
+def _corriger_ilots(etiquettes, distances, centres, adjacence):
+    """Réattribue une face isolée seulement si son voisinage est unanime et proche."""
+    gauche, droite = np.asarray(adjacence).T
+    source = np.concatenate([gauche, droite])
+    cible = np.concatenate([droite, gauche])
+    n = len(etiquettes)
+    minimum = np.full(n, distances.shape[1], dtype=int)
+    maximum = np.full(n, -1, dtype=int)
+    np.minimum.at(minimum, source, etiquettes[cible])
+    np.maximum.at(maximum, source, etiquettes[cible])
+    petits = np.flatnonzero((minimum == maximum) & (maximum != etiquettes)
+                            & (np.bincount(source, minlength=n) >= 2))
+    pas = np.full(n, np.inf)
+    np.minimum.at(pas, source, np.linalg.norm(centres[source] - centres[cible], axis=1))
+    ecart = distances[petits, maximum[petits]] - distances[petits, etiquettes[petits]]
+    petits = petits[ecart <= pas[petits]]
+    candidats = np.zeros(n, dtype=bool)
+    candidats[petits] = True
+    # Deux candidats adjacents pourraient permuter leurs étiquettes simultanément.
+    conflits = source[candidats[source] & candidats[cible]]
+    candidats[conflits] = False
+    resultat = etiquettes.copy()
+    resultat[candidats] = maximum[candidats]
+    return resultat
 
 
 def _composantes_par_etiquette(etiquettes: np.ndarray, adj: np.ndarray, aires: np.ndarray, n: int) -> dict:
@@ -239,6 +277,21 @@ def _composantes_par_etiquette(etiquettes: np.ndarray, adj: np.ndarray, aires: n
     return sortie
 
 
+def _topologie_soudee(maillage):
+    from juge_3d.maillage import Maillage, souder
+
+    faces = maillage.faces
+    return souder(Maillage(maillage.vertices, faces, np.zeros(len(faces), dtype=int),
+                          origine=np.arange(len(faces))))
+
+
+def _adjacence_geometrique(maillage):
+    import trimesh
+
+    topologie = _topologie_soudee(maillage)
+    return topologie.origine[trimesh.graph.face_adjacency(faces=topologie.faces)]
+
+
 def mesurer_piece(maillage) -> dict:
     """Santé d'une pièce trimesh : faces, composantes, arêtes de bord, arêtes non variétés, volume.
 
@@ -246,7 +299,8 @@ def mesurer_piece(maillage) -> dict:
     faces). Les arêtes partagées par plus de deux faces (deux morceaux qui se touchent par une arête, fréquent en
     sortie de cubes marchants) sont comptées à part (`variete`), elles n'ouvrent pas la surface."""
     import trimesh
-    m = maillage
+    topologie = _topologie_soudee(maillage)
+    m = trimesh.Trimesh(topologie.sommets, topologie.faces, process=False)
     if len(m.faces) == 0:
         return {"faces": 0, "fermee": False, "motif": "pièce vide"}
     aretes = m.edges_sorted
@@ -418,7 +472,7 @@ def reporter_pieces_sur_maillage(chemin_fin: str | Path, chemins_pieces: Sequenc
     ecart = ecart_surfaces(af, au, taille)
     nuages = [trimesh.sample.sample_surface(p, max(2000, int(MESURE_POINTS * p.area / union.area)),
                                             seed=graine + 4 + i)[0] for i, p in enumerate(pieces)]
-    et = etiqueter_faces(fin.vertices, fin.faces, nuages, fin.face_adjacency, fin.area_faces)
+    et = etiqueter_faces(fin.vertices, fin.faces, nuages, _adjacence_geometrique(fin), fin.area_faces)
     if not et["ok"]:
         return et
     etiquettes = et["mesures"].pop("etiquettes")

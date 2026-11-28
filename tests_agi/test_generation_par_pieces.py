@@ -1,6 +1,45 @@
 """Génération par pièces : réponses connues, sans carte ni réseau (faux moteurs injectés)."""
 from __future__ import annotations
 
+
+def test_ilot_ambigu_corrige_mais_frontiere_ou_preuve_forte_conservee():
+    etiquettes = np.array([0, 1, 1, 0, 0, 1])
+    centres = np.column_stack([np.arange(6.), np.zeros((6, 2))])
+    adjacence = np.array([[0, 1], [0, 2], [3, 1], [3, 2], [4, 3], [4, 5]])
+    distances = np.array([[0., .2], [2., 0.], [2., 0.], [0., 5.], [0., .2], [2., 0.]])
+    assert gp._corriger_ilots(etiquettes, distances, centres, adjacence).tolist() == [1, 1, 1, 0, 0, 1]
+
+
+def test_adjacence_soudee_conserve_les_indices_des_faces():
+    import numpy as np
+    import trimesh
+    from generation_par_pieces import _adjacence_geometrique
+
+    cube = trimesh.creation.box()
+    triangles = cube.vertices[cube.faces].reshape(-1, 3)
+    faces = np.arange(len(triangles)).reshape(-1, 3)
+    # Une face dégénérée avant le cube décale tous les indices d'origine.
+    maillage = trimesh.Trimesh(triangles, np.vstack([[0, 0, 0], faces]), process=False)
+    assert not len(maillage.face_adjacency)
+    assert {tuple(sorted(paire)) for paire in _adjacence_geometrique(maillage)} == {
+        tuple(sorted(paire + 1)) for paire in cube.face_adjacency
+    }
+
+
+def test_coutures_uv_ne_creent_pas_de_bords():
+    import numpy as np
+    import trimesh
+    from generation_par_pieces import mesurer_piece
+
+    cube = trimesh.creation.box()
+    triangles = cube.vertices[cube.faces].reshape(-1, 3)
+    faces = np.arange(len(triangles)).reshape(-1, 3)
+    mesures = mesurer_piece(trimesh.Trimesh(triangles, faces, process=False))
+    assert mesures['fermee']
+    assert mesures['aretes_bord'] == 0
+    assert mesures['composantes'] == 1
+    assert np.isclose(mesures['volume'], cube.volume)
+
 import json
 import sys
 from pathlib import Path
@@ -61,6 +100,14 @@ def test_etiquetage_frontiere_mesuree_sur_une_surface_partagee():
 def test_etiquetage_panne_dite():
     assert not gp.etiqueter_faces(np.zeros((3, 3)), np.array([[0, 1, 2]]), [])["ok"]
     assert not gp.etiqueter_faces(np.zeros((3, 3)), np.zeros((0, 3), int), [np.zeros((4, 3))])["ok"]
+
+
+def test_etiquetage_utilise_la_surface_plutot_que_le_seul_centre():
+    triangle = np.array([[0., 0., 0.], [6., 0., 0.], [0., 6., 0.]])
+    centre = triangle.mean(axis=0)
+    surface = (triangle + centre) / 2
+    resultat = gp.etiqueter_faces(triangle, np.array([[0, 1, 2]]), [centre[None], surface])
+    assert resultat["mesures"]["etiquettes"].tolist() == [1]
 
 
 def test_recalage_retrouve_une_similitude_connue():

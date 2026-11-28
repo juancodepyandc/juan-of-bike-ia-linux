@@ -1188,12 +1188,14 @@ def classer(candidats: list[dict[str, Any]], actions: dict[str, Any] | None = No
                                                    "phrase respectée, puis non jugée ; puis le coût des défauts notables"}
     if tenus:
         sortie.update({"meilleur": tenus[0], "aucun_ne_tient": False, "motif": None,
+                       "phrase_verifiee": tenus[0]["phrase"] == "respecte",
                        "classement": [l["id"] for l in tenus]})
         if tenus[0]["phrase"] != "respecte":
             sortie["motif"] = "le meilleur candidat n'a pas été vu respecter la phrase (%s)" % (
                 tenus[0]["phrase_motif"] or "non jugé")
         return sortie
     mesurables = [l for l in tableau if l["mesurable"]] or tableau
+    sortie["phrase_verifiee"] = False
     if not mesurables:
         sortie.update({"meilleur": None, "aucun_ne_tient": True, "moins_mauvais": None,
                        "motif": "aucun candidat"})
@@ -1586,7 +1588,7 @@ def main(arguments: list[str] | None = None) -> int:
         dossier = Path(a.dossier)
         actions = json.loads(Path(a.actions).read_text(encoding="utf-8"))
         mesures = json.loads((dossier / "mesures.json").read_text(encoding="utf-8"))
-        bilan = memoire_gpu.faire_place(dire=lambda m: print("memoire:", m, flush=True))
+        memoire_avant_vision = memoire_gpu.faire_place(dire=lambda m: print("memoire:", m, flush=True))
         texte = actions.get("texte_en") or actions.get("texte")
         # les K premiers du classement par la mesure seule (phrase non encore jugée) : la vision coûte deux à trois
         # questions par candidat ; un candidat écarté par la mesure ne remonte pas par la phrase
@@ -1601,16 +1603,16 @@ def main(arguments: list[str] | None = None) -> int:
                                                  vision=vision_par_defaut, nom=c["id"])
                 print(c["id"], c["phrase"].get("verdict"), c["phrase"].get("motif"), flush=True)
         _ecrire_json(dossier / "mesures.json", mesures)
-        _ecrire_json(dossier / "memoire_avant_vision.json", bilan)
+        _ecrire_json(dossier / "memoire_avant_vision.json", memoire_avant_vision)
         return 0
     if a.etape == "fiabilite":
         import memoire_gpu
         plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-        bilan = memoire_gpu.faire_place(dire=lambda m: print("memoire:", m, flush=True))
+        memoire_avant_vision = memoire_gpu.faire_place(dire=lambda m: print("memoire:", m, flush=True))
         actions = {d: json.loads(Path(v["actions"]).read_text(encoding="utf-8")) for d, v in plan.items()}
         r = fiabilite_du_juge({d: {"source": v["source"]} for d, v in plan.items()}, actions, a.dossier,
                               vision_par_defaut)
-        r["memoire"] = bilan
+        r["memoire"] = memoire_avant_vision
         _ecrire_json(Path(a.dossier) / "fiabilite.json", r)
         print(json.dumps({k: r[k] for k in ("acceptation_diagonale", "acceptation_hors_diagonale", "separe", "motif")},
                          ensure_ascii=False))
@@ -1630,7 +1632,7 @@ def main(arguments: list[str] | None = None) -> int:
                     c["phrase"] = {"verdict": "non_juge", "motif": fi.get("motif")}
         choix = classer(mesures, actions)
         _ecrire_json(dossier / "choix.json", choix)
-        print(json.dumps({k: choix.get(k) for k in ("candidats", "tenus", "aucun_ne_tient", "motif")} |
+        print(json.dumps({k: choix.get(k) for k in ("candidats", "tenus", "aucun_ne_tient", "phrase_verifiee", "motif")} |
                          {"meilleur": (choix.get("meilleur") or {}).get("id"),
                           "moins_mauvais": (choix.get("moins_mauvais") or {}).get("id")}, ensure_ascii=False))
         return 0
@@ -1644,7 +1646,8 @@ def main(arguments: list[str] | None = None) -> int:
             choisi = c.get("meilleur") or c.get("moins_mauvais")
             if choisi:
                 plan[d.name] = {"source": choisi["bvh"], "actions": str(d / "actions.json"), "candidat": choisi["id"],
-                                "tient": bool(c.get("meilleur"))}
+                                "tient": bool(c.get("meilleur")),
+                                "phrase_verifiee": c["phrase_verifiee"]}
         _ecrire_json(a.sortie, plan)
         print(json.dumps(plan, ensure_ascii=False, indent=1))
         return 0 if plan else 2
