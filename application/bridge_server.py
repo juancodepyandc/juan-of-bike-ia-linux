@@ -1086,6 +1086,12 @@ def _ext_3d_worker(job_id):
         score = _ext_3d_score(audit)
         job["audit"] = audit
         job["score"] = score
+        if (isinstance(audit, dict) and audit.get("ok") is False
+                and audit.get("regenerable") is False and audit.get("run_id", run_id) == run_id):
+            job["error"] = job.get("last_stderr") or "La livraison a été refusée et ne peut pas être régénérée."
+            job["state"] = "failed"
+            job["finished"] = time.time()
+            return
         if glb and (score is None or score >= _EXT_3D_MIN_SCORE):
             job["glb"] = glb
             job["glb_url"] = "/api/3d/file/" + quote(glb, safe="/")

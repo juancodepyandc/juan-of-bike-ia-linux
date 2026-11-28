@@ -263,7 +263,25 @@ class ExternalDelivery(unittest.TestCase):
         (self.output/'run_current_mesh.glb').write_bytes(b'old output')
         BRIDGE._ext_3d_worker('fixture')
         self.assertEqual(job['state'], 'failed')
+        self.assertEqual(job['attempts'], 2)
         self.assertIn('CUDA driver unavailable', job['error'])
+        self.assertNotIn('glb_url', job)
+
+    def test_terminal_delivery_failure_does_not_regenerate(self):
+        services = self.workspace/'python-services'
+        services.mkdir()
+        (services/'aurora_3d_pipeline.py').write_text(
+            'import json,sys\n'
+            'run_id=sys.argv[sys.argv.index("--run-id")+1]\n'
+            'print(json.dumps({"ok":False,"run_id":run_id,"regenerable":False,"error":"juge mesuré indisponible"}))\n'
+            'sys.exit(1)\n',
+            encoding='utf-8',
+        )
+        job = self.job()
+        BRIDGE._ext_3d_worker('fixture')
+        self.assertEqual(job['state'], 'failed')
+        self.assertEqual(job['attempts'], 1)
+        self.assertEqual(job['error'], 'juge mesuré indisponible')
         self.assertNotIn('glb_url', job)
 
     def test_existing_run_requires_explicit_recovery(self):
