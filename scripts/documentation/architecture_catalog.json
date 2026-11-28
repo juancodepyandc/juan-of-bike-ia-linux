@@ -15,11 +15,11 @@
    "working_tree_drafts_included": false
   }
  },
- "source_files": 2563,
- "source_lines": 929965,
+ "source_files": 2564,
+ "source_lines": 930004,
  "static_route_declarations": 719,
  "by_repository": {
-  "AuroraIA": 2242,
+  "AuroraIA": 2243,
   "aurora-remote-cli": 317,
   "aurora-live": 4
  },
@@ -9659,8 +9659,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/routes/status_bp_routes.py",
-   "sha256": "38fa68fbb08f84be3360d8941ffd4a7b8161af654dcf991f7d51afb0a828be59",
-   "lines": 28,
+   "sha256": "9cb378690d87e1d82dc8b053515075cc948eda8f82981f2bb4dbefb1510329ea",
+   "lines": 26,
    "http_routes": [
     {
      "path": "/api/services/status",
@@ -9668,7 +9668,7 @@
       "GET"
      ],
      "handler": "services_status",
-     "line": 13
+     "line": 20
     }
    ],
    "route_analysis": "static_decorators_only"
@@ -10944,8 +10944,8 @@
   {
    "repo": "AuroraIA",
    "path": "application/scripts/test-fx-sync.mjs",
-   "sha256": "ba593be8f01eb3d774aa1684c30fe3baeabe78b54668cc190d33ef9e7e95e3f4",
-   "lines": 133
+   "sha256": "09076534384173cf8004b8abe707d52821c8f685634c34ccb0ca570b58f7206a",
+   "lines": 138
   },
   {
    "repo": "AuroraIA",
@@ -11802,7 +11802,7 @@
   {
    "repo": "AuroraIA",
    "path": "application/src/components/generationFx/fxPhases.ts",
-   "sha256": "ce1f256e2ed5da6c8d7659a526ecc04407c806c1cf7d0322ab6b9dfc3dff8897",
+   "sha256": "095c71bbd1fb80415ffca1cd77c1a00fd1b64336b4d08de9681a49077229d807",
    "lines": 191
   },
   {
@@ -21498,6 +21498,14 @@
    "path": "tests_agi/test_semantic_animation.py",
    "sha256": "863cc1b1ae4060abc3ee94ca6cd53a067734cf9515d45bb54067a775a77f59ea",
    "lines": 149,
+   "http_routes": [],
+   "route_analysis": "static_decorators_only"
+  },
+  {
+   "repo": "AuroraIA",
+   "path": "tests_agi/test_services_status.py",
+   "sha256": "8cb5925ea230a093ef43360ddaaa520aa84060346704f65286e293ab6355d498",
+   "lines": 36,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
