@@ -1,0 +1,195 @@
+"""Génération par pièces : réponses connues, sans carte ni réseau (faux moteurs injectés)."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import trimesh
+
+SERVICES = Path(__file__).resolve().parents[1] / "application" / "python-services"
+sys.path.insert(0, str(SERVICES))
+
+import generation_par_pieces as gp  # noqa: E402
+
+
+def _boite(centre, cote=1.0):
+    m = trimesh.creation.box(extents=(cote, cote, cote))
+    m.apply_translation(centre)
+    return m
+
+
+def _deux_boites():
+    a, b = _boite((0, 0, 0)), _boite((3, 0, 0))
+    return a, b, trimesh.util.concatenate([a, b])
+
+
+def test_rotations_du_cube_sont_24_rotations_distinctes():
+    r = gp.rotations_du_cube()
+    assert r.shape == (24, 3, 3)
+    assert np.allclose([np.linalg.det(m) for m in r], 1)
+    assert len({m.tobytes() for m in r}) == 24
+
+
+def test_etiquetage_par_piece_la_plus_proche_reponse_connue():
+    a, b, union = _deux_boites()
+    pieces = [trimesh.sample.sample_surface(m, 3000, seed=0)[0] for m in (a, b)]
+    r = gp.etiqueter_faces(union.vertices, union.faces, pieces, union.face_adjacency, union.area_faces)
+    assert r["ok"]
+    e = r["mesures"]["etiquettes"]
+    assert (e[:12] == 0).all() and (e[12:] == 1).all()
+    assert r["mesures"]["paires_frontiere"] == 0.0
+    assert r["mesures"]["composantes"][0] == {"composantes": 1, "part_plus_grande": 1.0}
+    assert r["mesures"]["marge_quantiles"]["99"] < 0.5          # loin de l'ambiguïté (marge 1)
+    assert r["mesures"]["aire_par_piece"][0] == pytest.approx(0.5)
+
+
+def test_etiquetage_frontiere_mesuree_sur_une_surface_partagee():
+    plan = trimesh.creation.box(extents=(4, 1, 0.01)).subdivide().subdivide()
+    gauche = np.array([[x, 0, 0] for x in np.linspace(-2, -0.05, 50)])
+    droite = np.array([[x, 0, 0] for x in np.linspace(0.05, 2, 50)])
+    r = gp.etiqueter_faces(plan.vertices, plan.faces, [gauche, droite], plan.face_adjacency, plan.area_faces)
+    m = r["mesures"]
+    assert 0 < m["paires_frontiere"] < 0.2
+    assert set(np.unique(m["etiquettes"])) == {0, 1}
+    assert m["aire_par_piece"][0] == pytest.approx(0.5, abs=0.1)
+
+
+def test_etiquetage_panne_dite():
+    assert not gp.etiqueter_faces(np.zeros((3, 3)), np.array([[0, 1, 2]]), [])["ok"]
+    assert not gp.etiqueter_faces(np.zeros((3, 3)), np.zeros((0, 3), int), [np.zeros((4, 3))])["ok"]
+
+
+def test_recalage_retrouve_une_similitude_connue():
+    rng = np.random.default_rng(3)
+    nuage = rng.normal(size=(1500, 3)) * [1.0, 2.0, 0.5]          # anisotrope : pas de symétrie ambiguë
+    nuage[:, 0] += np.abs(nuage[:, 1]) ** 2 * 0.3                 # et sans plan de symétrie
+    r0 = gp.rotations_du_cube()[7]
+    fixe = (nuage @ r0.T) * 2.5 + [10, -3, 4]
+    r = gp.recaler(nuage, fixe)
+    assert r["ok"] and r["mesures"]["ecart"] < 2e-3
+    pose = gp._appliquer(np.array(r["mesures"]["matrice"]), nuage)
+    assert np.abs(pose - fixe).max() < 1e-2 * np.linalg.norm(np.ptp(fixe, 0))
+
+
+def test_recalage_panne_dite():
+    assert not gp.recaler(np.zeros((2, 3)), np.ones((10, 3)))["ok"]
+
+
+def test_ecart_surfaces_dans_les_deux_sens():
+    a = np.zeros((10, 3))
+    b = np.vstack([np.zeros((10, 3)), [[1.0, 0, 0]]])
+    e = gp.ecart_surfaces(a, b, 1.0)
+    assert e["a_vers_b"]["moyen"] == 0.0
+    assert e["b_vers_a"]["moyen"] == pytest.approx(1 / 11)
+
+
+def test_mesure_piece_fermee_et_ouverte():
+    fermee = gp.mesurer_piece(_boite((0, 0, 0)))
+    assert fermee["fermee"] and fermee["aretes_bord"] == 0 and fermee["volume"] == pytest.approx(1.0)
+    ouverte = _boite((0, 0, 0))
+    ouverte.update_faces(np.arange(10))
+    m = gp.mesurer_piece(ouverte)
+    assert not m["fermee"] and m["aretes_bord"] > 0 and m["volume"] is None
+
+
+def test_penetrations_mesurees_ou_dites_non_mesurables():
+    a, dedans = _boite((0, 0, 0), 2.0), _boite((0, 0, 0), 1.0)
+    p = gp.penetrations([a, dedans], taille=1.0, n=400)
+    assert p["1->0"]["mesurable"] and p["1->0"]["part_dedans"] == pytest.approx(1.0)
+    assert p["0->1"]["part_dedans"] == 0.0
+    ouverte = _boite((0, 0, 0))
+    ouverte.update_faces(np.arange(10))
+    q = gp.penetrations([a, ouverte], taille=1.0, n=100)
+    assert q["0->1"] == {"mesurable": False}
+
+
+def test_mesurer_pieces_contrat_et_fidelite_visible():
+    a, b, _ = _deux_boites()
+    r = gp.mesurer_pieces([a, b], patchs=[a, b])
+    assert r["ok"] and set(r) == {"schema", "ok", "mesures", "motif"}
+    # le nuage dense de la pièce borne l'erreur à son espacement (√(aire / points))
+    espacement = np.sqrt(a.area / gp.MESURE_POINTS) / r["mesures"]["taille"]
+    assert r["mesures"]["fidelite_visible"][0]["p95"] < espacement
+    assert not gp.mesurer_pieces([])["ok"]
+
+
+def test_entree_holopart_une_geometrie_par_etiquette(tmp_path):
+    a, b, union = _deux_boites()
+    etiquettes = np.array([0] * 12 + [1] * 12)
+    r = gp.preparer_entree_holopart(union, etiquettes, tmp_path / "entree.glb")
+    assert r["ok"] and r["mesures"]["pieces"] == ["piece_00", "piece_01"]
+    relue = trimesh.load(tmp_path / "entree.glb")
+    assert sorted(len(g.faces) for g in relue.geometry.values()) == [12, 12]
+    assert not gp.preparer_entree_holopart(union, etiquettes[:5], tmp_path / "x.glb")["ok"]
+
+
+def _faux_python(tmp_path):
+    p = tmp_path / "python"
+    p.write_text("")
+    return p
+
+
+def test_moteur_rapport_lu(tmp_path):
+    def faux(commande, **_):
+        sortie = Path(commande[commande.index("--sortie") + 1])
+        (sortie / "rapport_moteur.json").write_text(json.dumps(gp._rapport(True, {"essais": {}}, "rendu")))
+        return SimpleNamespace(returncode=0)
+    r = gp.generer_pieces("image.png", tmp_path / "s", [3, 5], python=_faux_python(tmp_path), executer=faux)
+    assert r["ok"] and "duree_totale_s" in r["mesures"]
+
+
+def test_moteur_muet_est_une_panne(tmp_path):
+    r = gp.generer_pieces("image.png", tmp_path / "s", [3], python=_faux_python(tmp_path),
+                          executer=lambda *a, **k: SimpleNamespace(returncode=0))
+    assert not r["ok"] and "aucun rapport" in r["motif"]
+
+
+def test_code_de_sortie_contredit_le_rapport(tmp_path):
+    def faux(commande, **_):
+        sortie = Path(commande[commande.index("--sortie") + 1])
+        (sortie / "rapport_moteur.json").write_text(json.dumps(gp._rapport(True, {}, "rendu")))
+        return SimpleNamespace(returncode=3)
+    r = gp.completer_pieces("scene.glb", tmp_path / "s", python=_faux_python(tmp_path), executer=faux)
+    assert not r["ok"] and "code de sortie 3" in r["motif"]
+
+
+def test_ancien_rapport_jamais_relu(tmp_path):
+    dossier = tmp_path / "s"
+    dossier.mkdir()
+    (dossier / "rapport_moteur.json").write_text(json.dumps(gp._rapport(True, {}, "ancien")))
+    r = gp.generer_pieces("i.png", dossier, [3], python=_faux_python(tmp_path),
+                          executer=lambda *a, **k: SimpleNamespace(returncode=1))
+    assert not r["ok"]
+
+
+def test_environnement_absent_et_bornes_dites(tmp_path):
+    assert not gp.generer_pieces("i.png", tmp_path, [3], python=tmp_path / "absent")["ok"]
+    r = gp.generer_pieces("i.png", tmp_path, [0, 17], python=_faux_python(tmp_path))
+    assert not r["ok"] and "[1, 16]" in r["motif"]
+
+
+def test_image_sans_detourage_refusee(tmp_path):
+    from PIL import Image
+    Image.new("RGB", (32, 32), (10, 20, 30)).save(tmp_path / "plein.png")
+    with pytest.raises(ValueError):
+        gp.preparer_image(tmp_path / "plein.png")
+    im = Image.new("RGBA", (40, 20), (0, 0, 0, 0))
+    im.paste((255, 0, 0, 255), (10, 5, 30, 15))
+    im.save(tmp_path / "detoure.png")
+    sortie = gp.preparer_image(tmp_path / "detoure.png")
+    assert sortie.size[0] == sortie.size[1] == 24                  # 20 px de sujet + 10 % de chaque côté
+
+
+def test_couleurs_reportees_depuis_les_sommets():
+    source = _boite((0, 0, 0))
+    source.visual.vertex_colors = np.tile([200, 10, 10, 255], (len(source.vertices), 1))
+    cible = _boite((0, 0, 0), 0.98)
+    r = gp.reporter_couleurs(cible, source)
+    assert r["ok"] and r["mesures"]["voie"] == "sommets"
+    assert (r["mesures"]["couleurs"][:, 0] == 200).all()
+    nue = trimesh.Trimesh(source.vertices, source.faces, process=False)
+    assert not gp.reporter_couleurs(cible, nue)["ok"]
