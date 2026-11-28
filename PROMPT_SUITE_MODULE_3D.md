@@ -123,7 +123,14 @@ carnets `application/output/3d/juge/vague_20261128/*.md`.
 
 - Tri de visibilité : un vrai tirage du générateur sur les deux branches de l'export décide de passer
   `AURORA_TRI_VISIBILITE` à 1 par défaut (rejeu mesuré : envers visible 1,83 % → 0,015 %).
-- Tests rouges connus : `test_pipeline_cablage_3d_contre.py` D5 et D5_bis (borner les paliers de repli de
+- Carte des tests 3D du 28/11 au soir (110 fichiers, commit 250d5f6, plafond de 10 Go par fichier ; détail dans
+  `application/output/3d/juge/etat_tests/20261128_soir/`) : 102 verts, 8 non verts —
+  `test_mouvement_transfert_contre.py` (12 échecs), `test_orientation_apres_export_contre.py` (3),
+  `test_juge_3d_cablage.py` (1), `test_juge_3d_cablage_contre.py` (1), `test_physique_secondaire.py` (1),
+  `test_solide_imprimable.py` (1), `test_cli_doctor_resources.py` (1), et `test_visage_articule.py` tué pour avoir
+  dépassé 10 Go de mémoire. Les tests D5/D5_bis et celui de la verticale, cités ci-dessous, passaient ce soir-là :
+  revérifie avant d'y toucher.
+- Tests rouges connus auparavant : `test_pipeline_cablage_3d_contre.py` D5 et D5_bis (borner les paliers de repli de
   `_raw_glb_ladder` et le plancher multi-entités par la cible quand elle vient d'un usage, dans
   `aurora_hunyuan/aurora_trellis_wrapper.py`) ; `test_juge_3d_rendu_fidelite_contre.py` (verticale du format).
 - Chantiers interrompus : normales cuites depuis la surface décodée ; visage articulé ; physique secondaire (cape,
