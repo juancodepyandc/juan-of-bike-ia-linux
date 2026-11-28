@@ -2879,7 +2879,13 @@ def _try_blender_rigify_rig_only(
     target_glb: Path,
     metarig: str,
     reference_static_glb: Path,
+    tentatives: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, dict[str, Any] | None, str]:
+    """Essaie MIA (Mixamo, famille humaine) puis Rigify. Chaque tentative laisse son moteur et sa raison dans
+    `tentatives` (si fourni), dans l'ordre ; en cas d'échec, la note rendue les donne TOUTES (« moteur : raison »
+    séparés par « | »), et non la seule dernière : la raison de MIA était perdue derrière celle de Rigify."""
+    if tentatives is None:
+        tentatives = []
     try:
         import rigify_autorig  # type: ignore
 
@@ -2887,11 +2893,13 @@ def _try_blender_rigify_rig_only(
     except Exception:
         blender_bin = None
     if not blender_bin:
+        tentatives.append({"moteur": "blender", "raison": "blender unavailable"})
         return False, None, "blender unavailable"
 
     _log_dcc_usage_best_effort("blender", "rig_only", details={"metarig": metarig, "source": str(source_glb)}, binary_path=str(blender_bin))
     rigify_script = _HERE / "rigify_autorig.py"
     if not rigify_script.is_file():
+        tentatives.append({"moteur": "blender", "raison": "rigify_autorig.py missing"})
         return False, None, "rigify_autorig.py missing"
 
     base_cmd = [
@@ -2910,7 +2918,9 @@ def _try_blender_rigify_rig_only(
         attempts.append(("mia_mixamo_blender", base_cmd + ["--use-mia", "--mia-rest-pose", "No"]))
     attempts.append(("blender_rigify", base_cmd))
 
-    last_reason = "rigify_autorig not attempted"
+    def _echec(engine_tag: str, raison: str) -> None:
+        tentatives.append({"moteur": engine_tag, "raison": raison})
+
     run_env = os.environ.copy()
     run_env["MIA_KEEP_ORIGIN"] = "1"
 
@@ -2923,11 +2933,11 @@ def _try_blender_rigify_rig_only(
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False, env=run_env)
         except Exception as exc:
-            last_reason = f"{engine_tag} exception: {exc}"
+            _echec(engine_tag, f"{engine_tag} exception: {exc}")
             continue
 
         if proc.returncode != 0 or not target_glb.is_file():
-            last_reason = f"{engine_tag} failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-300:]}"
+            _echec(engine_tag, f"{engine_tag} failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-300:]}")
             continue
 
         if engine_tag == "mia_mixamo_blender":
@@ -3022,15 +3032,19 @@ def _try_blender_rigify_rig_only(
             }
             glb_io.save(target_glb, d, b)
         except Exception as exc:
-            last_reason = f"post-{engine_tag} GLB sanitize failed: {exc}"
+            _echec(engine_tag, f"post-{engine_tag} GLB sanitize failed: {exc}")
             continue
 
         v_rep = verify_gltf_rig(target_glb, reference_static_glb=reference_static_glb)
         if v_rep.get("ok") and int(v_rep.get("animations_count", 0)) == 0:
+            tentatives.append({"moteur": engine_tag, "raison": None})
             return True, v_rep, engine_tag
-        last_reason = f"{engine_tag} anatomical verification failed: {v_rep.get('errors')}"
+        _echec(engine_tag, f"{engine_tag} anatomical verification failed: {v_rep.get('errors')}")
 
-    return False, None, last_reason
+    echecs = [t for t in tentatives if t.get("raison")]
+    if not echecs:
+        return False, None, "rigify_autorig not attempted"
+    return False, None, " | ".join(str(t["raison"]) for t in echecs)
 
 
 def rig_glb_universally(
@@ -3101,10 +3115,12 @@ def rig_glb_universally(
 
         # 3. Blender Rigify attempt for humanoid/quadruped when requested and available
         blender_fallback_note = ""
+        blender_attempts: list[dict[str, Any]] = []
         if prefer_blender and family in {"biped_humanoid", "quadruped_creature"}:
             metarig_arg = "quadruped" if family == "quadruped_creature" else "human"
             blender_out = td / "blender_rigged.glb"
-            ok_bl, bl_verif, bl_note = _try_blender_rigify_rig_only(work_src, blender_out, metarig_arg, ref_path)
+            ok_bl, bl_verif, bl_note = _try_blender_rigify_rig_only(work_src, blender_out, metarig_arg, ref_path,
+                                                                    tentatives=blender_attempts)
             if ok_bl and bl_verif is not None:
                 shutil.copy2(blender_out, out_path)
                 final_verif = verify_gltf_rig(out_path, reference_static_glb=ref_path)
@@ -3125,6 +3141,7 @@ def rig_glb_universally(
                         "engine": eng_used,
                         "decompressed": was_decompressed,
                         "detection_basis": blueprint["detection_basis"],
+                        "blender_attempts": blender_attempts,
                         "user_message_fr": msg,
                         **final_verif,
                     }
@@ -3150,6 +3167,7 @@ def rig_glb_universally(
             "label_fr": label_fr,
             "engine": "pure_geometric_universal",
             "blender_fallback_note": blender_fallback_note or None,
+            "blender_attempts": blender_attempts,
             "decompressed": was_decompressed,
             "detection_basis": blueprint["detection_basis"],
             "joint_names": [j["name"] for j in blueprint["joints_spec"]],

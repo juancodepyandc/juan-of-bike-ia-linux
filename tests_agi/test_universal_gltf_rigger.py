@@ -906,3 +906,39 @@ def test_no_false_positive_cape_on_tailless_or_round_back_biped(tmp_path: Path) 
     assert float(head_w_eye.mean()) >= 0.65, f"Eyes not predominantly weighted by Head: mean={head_w_eye.mean():.3f}"
 
 
+
+
+def test_la_raison_de_chaque_tentative_blender_est_gardee(tmp_path, monkeypatch):
+    """Banc de nuit du 28/11/2026 (`personnage_invente_rig`) : MIA puis Rigify échouent, et seule la raison du
+    DERNIER échec (Rigify) restait dans le rapport ; celle de MIA, le moteur qui donne clavicules et doigts, était
+    perdue. Chaque tentative doit laisser son moteur et sa raison, dans l'ordre, jusque dans le rapport du rigger.
+    Aucun Blender ni réseau n'est lancé : le sous-processus est simulé en échec, avec une sortie propre à chacun."""
+    import rigify_autorig
+
+    monkeypatch.setenv("AURORA_DISABLE_MIA_RIG", "0")
+    monkeypatch.setattr(rigify_autorig, "find_blender", lambda: "/simule/blender")
+    lances: list[list[str]] = []
+
+    def echec(cmd, **_kw):
+        lances.append(list(cmd))
+        moteur = "MIA_SORTIE_SIMULEE" if "--use-mia" in cmd else "RIGIFY_SORTIE_SIMULEE"
+        return subprocess.CompletedProcess(cmd, 3, stdout="", stderr=moteur)
+
+    monkeypatch.setattr(ugr.subprocess, "run", echec)
+    biped = _build_biped_glb(tmp_path / "biped.glb", with_tail=False)
+
+    tentatives: list[dict] = []
+    ok, verif, note = ugr._try_blender_rigify_rig_only(biped, tmp_path / "sortie.glb", "human", biped,
+                                                       tentatives=tentatives)
+    assert ok is False and verif is None
+    assert [t["moteur"] for t in tentatives] == ["mia_mixamo_blender", "blender_rigify"]
+    assert "MIA_SORTIE_SIMULEE" in tentatives[0]["raison"] and "RIGIFY_SORTIE_SIMULEE" in tentatives[1]["raison"]
+    assert "MIA_SORTIE_SIMULEE" in note and "RIGIFY_SORTIE_SIMULEE" in note
+    assert sum("--use-mia" in c for c in lances) == 1
+
+    res = ugr.rig_glb_universally(biped, tmp_path / "rig.glb", prompt="un personnage", subject_kind="humanoid",
+                                  rig_only=True, prefer_blender=True)
+    assert res["engine"] == "pure_geometric_universal"
+    assert [t["moteur"] for t in res["blender_attempts"]] == ["mia_mixamo_blender", "blender_rigify"]
+    assert "MIA_SORTIE_SIMULEE" in res["blender_fallback_note"]
+    assert "RIGIFY_SORTIE_SIMULEE" in res["blender_fallback_note"]

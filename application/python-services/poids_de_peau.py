@@ -84,9 +84,17 @@ La réparation est exacte : seuls les accesseurs JOINTS_0 et WEIGHTS_0 changent 
 type et leur vue le permettent, sinon dans une vue ajoutée en fin de tampon). Positions, coordonnées de
 texture, textures, squelette, matrices de liaison, animations et extensions restent octet pour octet. Écriture
 à côté puis remplacement ; le rig est mesuré (`juge_3d.rig`) avant et après, et jugé sur les contrôles de
-l'exigence `rig_complet` du verdict avec leurs seuils en vigueur. « Meilleure » se lit dans cet ordre : moins de
-contrôles en échec, puis moins de dépassement total des seuils, puis une somme plus basse des rapports au seuil.
-Si la mesure d'après n'est pas meilleure, le fichier d'origine est gardé et le rapport le dit.
+l'exigence `rig_complet` du verdict avec leurs seuils en vigueur. « Meilleure » se lit ainsi (`_meilleur`) : aucun
+contrôle ne grandit au-delà de max(1, son rapport au seuil d'origine), puis le vecteur des rapports au seuil, trié
+du plus grand au plus petit, est plus petit dans l'ordre lexicographique. Si la mesure d'après n'est pas meilleure,
+le fichier d'origine est gardé et le rapport le dit.
+
+Bande harmonique (`_bande_harmonique`, 28/11/2026), essayée APRÈS les lois sur le jeu qu'elles livrent (le meilleur
+candidat admis, sinon l'origine) : aux frontières entre os non contigus (ni le même, ni parent-enfant dans l'arbre
+déformant), une bande de demi-largeur ETENDUE_DE_LA_TRANSITION × distance au squelette reçoit la solution harmonique
+qui raccorde ses bords ; le reste de la surface garde ses poids. C'est une composition par région : seule la bande
+change. Elle n'est gardée que si la même mesure l'admet contre l'origine et la préfère au tenant (`rapport
+["bande_harmonique"]`, `loi_retenue["bande_harmonique"]`).
 
 Méthodes essayées et écartées par la mesure (21/11/2026, personnage livré et rigs professionnels) : largeur de
 transition fixée par l'épaisseur de chaque articulation, ou proportionnelle à la distance au centre de
@@ -119,7 +127,8 @@ SCHEMA = "aurora.poids-de-peau.v1"
 INFLUENCES = 4                    # un jeu JOINTS_0 / WEIGHTS_0 porte quatre influences
 LARGEUR_RELATIVE = 1.0            # κ : largeur d'une transition rapportée à la distance au squelette (définition)
 CANDIDATS = (("relative", LARGEUR_RELATIVE), ("conforme", None), ("conforme_territoires", None),
-             ("conforme_regions", None), ("conforme_corrigee", None), ("conforme_rattachee", None))  # lois
+             ("conforme_regions", None), ("conforme_corrigee", None), ("conforme_rattachee", None),
+             ("conforme_capsules", None))  # lois
                                   # essayées sur chaque fichier, départagées par la mesure du juge
 ETENDUE_DE_LA_TRANSITION = 2.0    # loi conforme : surface laissée libre autour d'une articulation, en épaisseurs du
                                   # membre à son centre (définition : une épaisseur de part et d'autre de l'anneau)
@@ -387,6 +396,7 @@ def _preparer(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarray, paren
     arbre = cKDTree(sommets)
     attache_morceau = np.zeros(int(morceau.max()) + 1, dtype=bool)
     appuis_valides = np.zeros(nb, dtype=np.int64)
+    rayon_interieur = np.zeros(nb, dtype=np.float64)
     appuis: list[np.ndarray] = []
     for k, b in enumerate(os_):
         points = []
@@ -397,8 +407,12 @@ def _preparer(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarray, paren
         bons = np.unique(proches[etiquette[proches] == k])
         appuis.append(bons)
         appuis_valides[k] = len(bons)
+        rayon_interieur[k] = float(euclide[k, bons].max()) if len(bons) else 0.0
         attache_morceau[morceau[bons]] = True
     graine = attache_morceau[morceau]
+    # Capsule de chaque os : les points à moins de ETENDUE_DE_LA_TRANSITION fois son rayon intérieur (la plus grande
+    # distance de son segment à la surface qu'il porte, lue sur ses attaches). Un os sans attache n'a pas de capsule.
+    dans_capsule = euclide <= (ETENDUE_DE_LA_TRANSITION * rayon_interieur)[:, None].astype(np.float32)
 
     a_l_os = euclide[etiquette, np.arange(nw)].astype(np.float64)
 
@@ -433,7 +447,8 @@ def _preparer(sommets: np.ndarray, faces: np.ndarray, centres: np.ndarray, paren
             "diag": diag, "centres": centres, "parent": parent, "os": os_, "etiquette": etiquette,
             "distance": distance, "d_min": d_min, "atteint": np.isfinite(d_min), "appuis_valides": appuis_valides,
             "territoire": territoire, "graine": graine, "articulation_proche": articulation_proche, "a_l_os": a_l_os,
-            "region": region, "region_atteinte": region_atteinte}
+            "region": region, "region_atteinte": region_atteinte, "rayon_interieur": rayon_interieur,
+            "dans_capsule": dans_capsule}
 
 
 def _region_le_long_de_la_surface(sommets: np.ndarray, aretes: np.ndarray, longueur: np.ndarray,
@@ -733,6 +748,71 @@ def _rattachement_des_morceaux_captes(prep: dict[str, Any], os_sommet: np.ndarra
     return masque, np.maximum(etiquette, 0)
 
 
+def _rattachement_hors_capsule(prep: dict[str, Any], os_sommet: np.ndarray, poids: np.ndarray
+                               ) -> tuple[np.ndarray, np.ndarray]:
+    """Morceaux dominés par un os HORS de sa capsule (`_preparer` : ETENDUE_DE_LA_TRANSITION rayons intérieurs
+    autour de son segment), et l'os auquel rattacher chacun d'un seul tenant : parmi les os qui dominent la surface
+    qu'il touche (un voisin immédiat), le moins profond dans l'arbre déformant ; égalité : la plus grande aire touchée.
+    Pourquoi : sous une rotation d'angle θ d'un os, un sommet à la distance r de son centre se déplace de
+    2 r sin(θ/2) ; un sommet loin de la capsule d'un os qui le domine (un pan de cape fondu au bras, pendu jusqu'aux
+    pieds) y est tourné avec un bras de levier de plusieurs fois l'épaisseur du membre, contre des voisins qui ne le
+    suivent pas : la marche est sans borne (mesuré le 28/11/2026, personnage animé du banc de nuit : p99 66,8 au
+    bras gauche, 17 arêtes à 0,09 de la hauteur pesées bras 1,0 contre épaule/bras/torse au tiers). La partition le
+    long de la surface ne le voit pas : elle suit la cape depuis l'épaule. Un morceau qui ne touche aucune surface
+    dominée dans une capsule (une pièce isolée) est laissé tel quel. Rend le masque des sommets rattachés et, par
+    sommet, le rang de l'os choisi."""
+    from juge_3d import rig
+
+    aretes, aire, os_ = prep["aretes"], prep["aire"], prep["os"]
+    nb, nw = len(os_), len(prep["sommets"])
+    position = np.full(int(max(os_.max(), os_sommet.max())) + 1, -1, dtype=np.int64)
+    position[os_] = np.arange(nb)
+    dominant = position[os_sommet[np.arange(nw), np.argmax(poids, axis=1)]]
+    hors = (dominant >= 0) & (poids.max(axis=1) > 0)
+    hors[hors] = ~prep["dans_capsule"][dominant[hors], np.flatnonzero(hors)]
+    etiquette = np.zeros(nw, dtype=np.int64)
+    if not hors.any():
+        return hors, etiquette
+    interne = hors[aretes[:, 0]] & hors[aretes[:, 1]]
+    morceau = rig._composantes(nw, aretes[interne])
+    profondeur = _profondeurs(_arbre_deformant(os_, prep["parent"]))
+    m_c, o_c, a_c = [], [], []
+    for a, b in ((0, 1), (1, 0)):
+        bord = hors[aretes[:, a]] & ~hors[aretes[:, b]] & (dominant[aretes[:, b]] >= 0)
+        m_c.append(morceau[aretes[bord, a]])
+        o_c.append(dominant[aretes[bord, b]])
+        a_c.append(aire[aretes[bord, b]])
+    m_c, o_c, a_c = np.concatenate(m_c), np.concatenate(o_c), np.concatenate(a_c)
+    choix = np.full(int(morceau.max()) + 1, -1, dtype=np.int64)
+    if len(m_c):
+        valeurs, rangs = np.unique(m_c * nb + o_c, return_inverse=True)
+        surface = np.bincount(rangs, weights=a_c)
+        m_v, o_v = valeurs // nb, valeurs % nb
+        ordre = np.lexsort((-surface, profondeur[o_v], m_v))
+        premier = np.unique(m_v[ordre], return_index=True)[1]
+        choix[m_v[ordre][premier]] = o_v[ordre][premier]
+    rattache = np.where(hors, choix[morceau], -1)
+    masque = hors & (rattache >= 0)
+    return masque, np.maximum(rattache, 0)
+
+
+def _transition_conforme_capsules(prep: dict[str, Any], _parametre: float | None = None
+                                  ) -> tuple[np.ndarray, np.ndarray]:
+    """Loi « conforme_rattachee », puis une passe de plus : chaque morceau que le résultat fait dominer par un os
+    hors de sa capsule (`_rattachement_hors_capsule`) est contraint d'un seul tenant à l'os choisi, en plus des
+    morceaux captés déjà rattachés ; les transitions sont recalculées par la loi conforme avec ces contraintes."""
+    os_sommet, poids = _transition_conforme(prep)
+    masque_c, etiquette_c = _rattachement_des_morceaux_captes(prep, os_sommet, poids)
+    if masque_c.any():
+        os_sommet, poids = _transition_conforme(prep, ajout=(masque_c, etiquette_c))
+    masque_h, etiquette_h = _rattachement_hors_capsule(prep, os_sommet, poids)
+    if not masque_h.any():
+        return os_sommet, poids
+    masque = masque_c | masque_h
+    etiquette = np.where(masque_h, etiquette_h, etiquette_c)
+    return _transition_conforme(prep, ajout=(masque, etiquette))
+
+
 def _transition_conforme_corrigee(prep: dict[str, Any], _parametre: float | None = None
                                   ) -> tuple[np.ndarray, np.ndarray]:
     """Loi conforme en deux passes : la première (contraintes : attaches visibles) laisse libre une surface dont la
@@ -813,10 +893,94 @@ def _transition_chaleur(prep: dict[str, Any], _parametre: float | None = None) -
     return _quatre_influences(phi, os_, prep["atteint"])
 
 
+def _dense(prep: dict[str, Any], os_sommet: np.ndarray, poids: np.ndarray) -> np.ndarray:
+    """Poids (nw, nb) sur les os déformants (colonnes dans l'ordre de `prep["os"]`), normalisés à 1 ; un os qui ne
+    déforme pas est ignoré."""
+    nj = len(prep["centres"])
+    rang = np.full(nj + 1, -1, dtype=np.int64)
+    rang[prep["os"]] = np.arange(len(prep["os"]))
+    dense = np.zeros((len(os_sommet), len(prep["os"])))
+    for k in range(os_sommet.shape[1]):
+        colonne = rang[np.where((os_sommet[:, k] >= 0) & (os_sommet[:, k] < nj), os_sommet[:, k], nj)]
+        ok = (poids[:, k] > 0) & (colonne >= 0)
+        np.add.at(dense, (np.flatnonzero(ok), colonne[ok]), poids[ok, k])
+    somme = dense.sum(axis=1, keepdims=True)
+    return np.where(somme > 0, dense / np.where(somme > 0, somme, 1.0), 0.0)
+
+
+def _bande_harmonique(prep: dict[str, Any], dense: np.ndarray) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """Passe « bande harmonique » : aux frontières entre os NON CONTIGUS (os dominants de part et d'autre d'une arête,
+    ni le même ni parent-enfant dans l'arbre déformant : une main fondue à la cuisse, un avant-bras fondu au torse),
+    le saut de poids se fait en une ou deux arêtes, loin du centre de toute articulation (localisé le 28/11/2026 sur
+    le personnage animé du banc : queue de LeftShoulder, 91 arêtes LeftForeArm | Spine1, cause 100 % « poids »,
+    pente 9,5 contre 0,40 permise par la géométrie). Autour de ces frontières, une bande de demi-largeur
+    ETENDUE_DE_LA_TRANSITION × distance au squelette le long de la surface (la définition de la loi conforme) reçoit
+    la solution harmonique du Laplacien aux longueurs d'arête (poids 1/|e|) qui prend les poids donnés au bord de la
+    bande : la transition la plus douce qui raccorde les deux côtés, positive et de somme 1 (principe du maximum).
+    Rend (poids (nw, nb), info), ou (None, info) s'il n'y a aucune frontière non contiguë."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    from scipy.sparse.linalg import splu
+
+    aretes = prep["aretes"]
+    longueur = np.maximum(prep["longueur"], 1e-12 * prep["diag"])
+    nw, nb = dense.shape
+    pere = _arbre_deformant(prep["os"], prep["parent"])
+    dominant = np.argmax(dense, axis=1)
+    a, b = dominant[aretes[:, 0]], dominant[aretes[:, 1]]
+    porte = dense.sum(axis=1) > 0
+    contigu = (a == b) | (pere[a] == b) | (pere[b] == a) | ~porte[aretes[:, 0]] | ~porte[aretes[:, 1]]
+    frontiere = np.unique(aretes[~contigu].reshape(-1))
+    info: dict[str, Any] = {"aretes_non_contigues": int((~contigu).sum()), "sommets_frontiere": int(len(frontiere))}
+    if not len(frontiere):
+        return None, info
+    graphe = coo_matrix((np.concatenate([longueur, longueur]),
+                         (np.concatenate([aretes[:, 0], aretes[:, 1]]), np.concatenate([aretes[:, 1], aretes[:, 0]]))),
+                        shape=(nw, nw)).tocsr()
+    rayon = ETENDUE_DE_LA_TRANSITION * np.maximum(prep["a_l_os"], prep["pas"])
+    distance, _, depart = dijkstra(graphe, directed=False, indices=frontiere, min_only=True, return_predecessors=True,
+                                   limit=float(rayon[frontiere].max()) * (1.0 + 1e-6))
+    bande = np.isfinite(distance) & (distance < rayon[np.maximum(depart, 0)]) & porte
+    bande[frontiere] = True
+    inconnues = np.flatnonzero(bande)
+    rang = np.full(nw, -1, dtype=np.int64)
+    rang[inconnues] = np.arange(len(inconnues))
+    w = 1.0 / longueur
+    diagonale = np.zeros(len(inconnues))
+    second = np.zeros((len(inconnues), nb))
+    lignes, colonnes, valeurs = [], [], []
+    for p, q in ((aretes[:, 0], aretes[:, 1]), (aretes[:, 1], aretes[:, 0])):
+        dans = bande[p]
+        np.add.at(diagonale, rang[p[dans]], w[dans])
+        libre = dans & bande[q]
+        lignes.append(rang[p[libre]])
+        colonnes.append(rang[q[libre]])
+        valeurs.append(-w[libre])
+        fixe = dans & ~bande[q]                      # bord de la bande : poids donnés passés au second membre
+        np.add.at(second, rang[p[fixe]], w[fixe, None] * dense[q[fixe]])
+    # Ancrage infime sur les poids donnés : une composante de la bande sans bord (pièce entière dans la bande) garde
+    # les siens, et le système est toujours régulier ; ailleurs il ne change rien à la précision du calcul.
+    ancrage = 1e-9 * float(diagonale.mean())
+    lignes.append(np.arange(len(inconnues)))
+    colonnes.append(np.arange(len(inconnues)))
+    valeurs.append(diagonale + ancrage)
+    second += ancrage * dense[inconnues]
+    laplacien = coo_matrix((np.concatenate(valeurs), (np.concatenate(lignes), np.concatenate(colonnes))),
+                           shape=(len(inconnues), len(inconnues))).tocsc()
+    utiles = np.flatnonzero((second != 0).any(axis=0) | (dense[inconnues] != 0).any(axis=0))
+    solution = splu(laplacien).solve(np.ascontiguousarray(second[:, utiles]))
+    nouveau = dense.copy()
+    nouveau[np.ix_(inconnues, utiles)] = np.maximum(solution, 0.0)
+    somme = nouveau[inconnues].sum(axis=1, keepdims=True)
+    nouveau[inconnues] = np.where(somme > 0, nouveau[inconnues] / np.where(somme > 0, somme, 1.0), dense[inconnues])
+    info.update({"sommets_bande": int(len(inconnues)), "part_bande": round(len(inconnues) / nw, 4)})
+    return nouveau, info
+
+
 LOIS = {"relative": _transition_relative, "conforme": _transition_conforme,
         "conforme_territoires": _transition_conforme_territoires, "conforme_regions": _transition_conforme_regions,
         "conforme_corrigee": _transition_conforme_corrigee, "conforme_rattachee": _transition_conforme_rattachee,
-        "chaleur": _transition_chaleur}
+        "conforme_capsules": _transition_conforme_capsules, "chaleur": _transition_chaleur}
 
 
 def _distance_de_contact(prep: dict[str, Any]) -> float:
@@ -1191,11 +1355,71 @@ def _bilan(rapport: dict[str, Any]) -> dict[str, Any]:
             "controles": lignes}
 
 
+def _pire_en_echec(bilan: dict[str, Any]) -> float:
+    """Le plus grand rapport au seuil parmi les contrôles en échec (0 si tout tient ; infini si un contrôle en échec
+    n'a pas pu être mesuré) : le pire défaut que le fichier livrerait."""
+    pire = 0.0
+    for l in bilan["controles"]:
+        if not l["respecte"]:
+            r = l["rapport_au_seuil"]
+            pire = max(pire, float("inf") if r is None else float(r))
+    return pire
+
+
+def _rapports(bilan: dict[str, Any]) -> dict[str, float]:
+    """{contrôle: rapport au seuil} d'un bilan ; un contrôle non mesurable vaut l'infini."""
+    return {l["controle"]: float("inf") if l["rapport_au_seuil"] is None else float(l["rapport_au_seuil"])
+            for l in bilan["controles"]}
+
+
+def _egaux(a: float, b: float) -> bool:
+    return a == b or (bool(np.isfinite(a) and np.isfinite(b))
+                      and abs(a - b) <= TOLERANCE_COMPARAISON * max(1.0, abs(a)))
+
+
+def _reculs(avant: dict[str, Any], apres: dict[str, Any]) -> list[tuple[str, float, float]]:
+    """Garde par contrôle : (contrôle, rapport d'avant, rapport d'après) de chaque contrôle que `apres` fait grandir
+    au-delà de max(1, son rapport d'avant). Un contrôle qui tenait peut s'approcher de son seuil, jamais le passer ;
+    un contrôle déjà en échec ne grandit pas. Non mesurable avant : aucun plafond ; non mesurable après alors qu'il
+    l'était : un recul."""
+    a_par = _rapports(avant)
+    sortie = []
+    for c, b in _rapports(apres).items():
+        a = a_par.get(c)
+        if a is None:
+            continue
+        plafond = max(1.0, a)
+        if b > plafond and not _egaux(b, plafond):
+            sortie.append((c, a, b))
+    return sortie
+
+
+def _vecteur(bilan: dict[str, Any]) -> list[float]:
+    """Rapports au seuil de tous les contrôles, triés du plus grand au plus petit."""
+    return sorted(_rapports(bilan).values(), reverse=True)
+
+
+def _plus_petit(a: list[float], b: list[float]) -> bool | None:
+    """Ordre lexicographique de deux vecteurs triés (`_vecteur`) : True si `b` est plus petit, False s'il est plus
+    grand, None s'ils sont égaux à la tolérance près."""
+    for x, y in zip(a, b):
+        if not _egaux(x, y):
+            return y < x
+    return None
+
+
 def _meilleur(avant: dict[str, Any], apres: dict[str, Any]) -> bool:
-    """`apres` remplace-t-il `avant` ? Ordre lexicographique : moins d'échecs, puis moins de dépassement total des
-    seuils, puis une somme plus basse des rapports au seuil (la marge d'ensemble). Un fichier qui tient déjà tous
-    ses contrôles (un rig professionnel) n'est remplacé que si AUCUN contrôle ne recule : la marge gagnée sur l'un
-    ne paie jamais une marge perdue sur un autre."""
+    """`apres` remplace-t-il `avant` ? Deux lois, mesurées le 28/11/2026 sur 12 morphologies construites et trois
+    livraisons du banc :
+    1. une GARDE PAR CONTRÔLE (`_reculs`) : aucun contrôle ne grandit au-delà de max(1, son rapport d'origine). Un
+       veto sur le seul pire contrôle laissait grandir un contrôle déjà en échec tant qu'un plus grand reculait
+       (jupe et cheveux sur un trapu : retournés 2,79 → 6,23 fois le seuil) ; un comptage des échecs laissait un
+       défaut devenir pire que tout l'origine (un bras qui coule dans une cape, p99 21 → 67, accepté parce que trois
+       autres contrôles passaient).
+    2. puis le VECTEUR des rapports au seuil trié du plus grand au plus petit (`_vecteur`), plus petit dans l'ordre
+       lexicographique : le pire défaut d'abord, puis le suivant, puis les marges des contrôles qui tiennent.
+    Un fichier qui tient déjà tous ses contrôles (un rig professionnel) n'est remplacé que si AUCUN contrôle ne
+    recule : la marge gagnée sur l'un ne paie jamais une marge perdue sur un autre."""
     if int(avant["echecs"]) == 0:
         if int(apres["echecs"]) != 0:
             return False
@@ -1208,23 +1432,28 @@ def _meilleur(avant: dict[str, Any], apres: dict[str, Any]) -> bool:
                 continue
             if b > a + TOLERANCE_COMPARAISON * max(1.0, abs(a)):
                 return False
-    for cle in ("echecs", "depassement_total", "somme_des_rapports"):
-        a, b = float(avant[cle]), float(apres[cle])
-        if abs(a - b) > TOLERANCE_COMPARAISON * max(1.0, abs(a)):
-            return b < a
-    return False
+    if _reculs(avant, apres):
+        return False
+    return _plus_petit(_vecteur(avant), _vecteur(apres)) is True
+
+
+def _motif_de_refus(avant: dict[str, Any], apres: dict[str, Any]) -> str:
+    """Pourquoi `apres` ne remplace pas `avant`, dans les termes de `_meilleur`."""
+    reculs = _reculs(avant, apres)
+    if reculs:
+        return "contrôle(s) au-delà de max(1, rapport d'origine) : " + ", ".join(
+            "%s %.4g → %.4g" % r for r in reculs)
+    return ("vecteur des rapports au seuil non plus petit (du plus grand au plus petit : %s → %s)"
+            % ("/".join("%.4g" % x for x in _vecteur(avant)), "/".join("%.4g" % x for x in _vecteur(apres))))
 
 
 def _prefere(origine: dict[str, Any], tenant: dict[str, Any], candidat: dict[str, Any]) -> bool:
-    """Entre deux candidats : celui qui peut remplacer l'origine d'abord, puis le meilleur des deux."""
+    """Entre deux candidats : celui qui peut remplacer l'origine d'abord (`_meilleur`), puis le plus petit vecteur
+    trié des rapports au seuil ; à égalité, le tenant reste."""
     admis_t, admis_c = _meilleur(origine, tenant), _meilleur(origine, candidat)
     if admis_t != admis_c:
         return admis_c
-    for cle in ("echecs", "depassement_total", "somme_des_rapports"):
-        a, b = float(tenant[cle]), float(candidat[cle])
-        if abs(a - b) > TOLERANCE_COMPARAISON * max(1.0, abs(a)):
-            return b < a
-    return False
+    return _plus_petit(_vecteur(tenant), _vecteur(candidat)) is True
 
 
 def resume(rapport: dict[str, Any]) -> dict[str, Any]:
@@ -1335,16 +1564,13 @@ def recalculer(source: str | Path, sortie: str | Path | None = None,
     essais: list[dict[str, Any]] = []
     meilleur: dict[str, Any] | None = None
     cible.parent.mkdir(parents=True, exist_ok=True)
-    for loi, parametre in candidats:
-        essai: dict[str, Any] = {"loi": loi, "parametre": parametre}
-        essais.append(essai)
+    def ecrire_et_mesurer(essai: dict[str, Any], calcul: dict[str, Any], suffixe: str | None) -> str | None:
+        """Écrit les poids soudés `calcul` dans une copie du document, la mesure ; rend le fichier provisoire s'il
+        est mesurable (`essai["bilan"]`), sinon l'efface et rend None. `suffixe` : copie de diagnostic."""
         descripteur, provisoire = tempfile.mkstemp(dir=str(cible.parent), prefix=cible.stem + ".",
                                                    suffix=".provisoire.glb")
         os.close(descripteur)
-        garde = False
         try:
-            t0 = time.monotonic()
-            calcul = _finir(prep, *LOIS[loi](prep, parametre))
             os_brut, poids_brut = calcul["os"][compact[inverse]], calcul["poids"][compact[inverse]]
             # Chaque candidat écrit dans sa propre copie du document : l'origine lue reste intacte pour le suivant.
             copie = dict(lu, gltf=copy.deepcopy(lu["gltf"]), binaire=bytearray(lu["binaire"]),
@@ -1362,50 +1588,125 @@ def recalculer(source: str | Path, sortie: str | Path | None = None,
                 "part_sommets_atteints_par_la_surface": round(float(calcul["atteint"].mean()), 6),
                 "sommets_d_ilots_emportes_rattaches": calcul["sommets_d_ilots_emportes"],
                 "largeur_relative": LARGEUR_RELATIVE, "influences": INFLUENCES,
-                "duree_s": round(time.monotonic() - t0 + duree_preparation, 2), **ecrit}
+                "duree_s": round(time.monotonic() - essai.pop("_t0") + duree_preparation, 2), **ecrit}
             animation_gltf._ecrire(Path(provisoire), copie["gltf"], copie["binaire"])
-            del copie, calcul
-            if dossier_candidats:
+            del copie
+            if dossier_candidats and suffixe:
                 Path(dossier_candidats).mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(provisoire, Path(dossier_candidats) / ("%s.%s.glb" % (source.stem, loi)))
+                shutil.copyfile(provisoire, Path(dossier_candidats) / ("%s.%s.glb" % (source.stem, suffixe)))
             apres = rig.mesurer(provisoire)
             essai["apres"] = resume(apres)
             if not apres.get("mesurable"):
                 essai["motif"] = "rig non mesurable après réparation : %s" % apres.get("motif")
             else:
                 essai["bilan"] = _bilan(apres)
-                if meilleur is None or _prefere(bilan_avant, meilleur["bilan"], essai["bilan"]):
-                    if meilleur is not None and os.path.exists(meilleur["provisoire"]):
-                        os.unlink(meilleur["provisoire"])
-                    meilleur = dict(essai, provisoire=provisoire)
-                    garde = True
+                return provisoire
+        except Exception:
+            if os.path.exists(provisoire):
+                os.unlink(provisoire)
+            raise
+        os.unlink(provisoire)
+        return None
+
+    for loi, parametre in candidats:
+        essai: dict[str, Any] = {"loi": loi, "parametre": parametre}
+        essais.append(essai)
+        provisoire = None
+        garde = False
+        try:
+            essai["_t0"] = time.monotonic()
+            calcul = _finir(prep, *LOIS[loi](prep, parametre))
+            provisoire = ecrire_et_mesurer(essai, calcul, loi)
+            if provisoire is not None and (meilleur is None
+                                           or _prefere(bilan_avant, meilleur["bilan"], essai["bilan"])):
+                if meilleur is not None and os.path.exists(meilleur["provisoire"]):
+                    os.unlink(meilleur["provisoire"])
+                meilleur = dict(essai, provisoire=provisoire, soudes=(calcul["os"], calcul["poids"]))
+                garde = True
+            del calcul
         except Exception as erreur:  # noqa: BLE001 - un candidat qui échoue est rapporté, les autres continuent
             essai["motif"] = "candidat interrompu : %s: %s" % (type(erreur).__name__, erreur)
         finally:
-            if not garde and os.path.exists(provisoire):
+            essai.pop("_t0", None)
+            if not garde and provisoire is not None and os.path.exists(provisoire):
                 os.unlink(provisoire)
+    # Bande harmonique (`_bande_harmonique`), essayée APRÈS les lois sur le jeu qu'elles livrent (le meilleur candidat
+    # s'il est admis contre l'origine, sinon l'origine) : elle ne réécrit que les bandes autour des frontières entre
+    # os non contigus, et n'est gardée que si la même mesure l'admet contre l'origine et la préfère au tenant.
+    admis_lois = meilleur is not None and _meilleur(bilan_avant, meilleur["bilan"])
+    essai_bande: dict[str, Any] = {"loi": "bande_harmonique", "base": meilleur["loi"] if admis_lois else "origine",
+                                   "retenue": False}
+    provisoire_bande = None
+    try:
+        essai_bande["_t0"] = time.monotonic()
+        if admis_lois:
+            base = _dense(prep, *meilleur["soudes"])
+        else:
+            representant = premier[utilise]
+            base = _dense(prep, j_origine[representant], w_origine[representant])
+        poids_bande, info = _bande_harmonique(prep, base)
+        del base
+        essai_bande.update(info)
+        if poids_bande is None:
+            essai_bande["motif"] = "aucune frontière entre os non contigus"
+        else:
+            calcul = _finir(prep, *_quatre_influences(poids_bande, prep["os"], np.ones(len(poids_bande), dtype=bool)))
+            del poids_bande
+            provisoire_bande = ecrire_et_mesurer(essai_bande, calcul, None)
+            del calcul
+            if provisoire_bande is not None:
+                essai_bande["admis"] = _meilleur(bilan_avant, essai_bande["bilan"])
+                if essai_bande["admis"] and (not admis_lois
+                                             or _prefere(bilan_avant, meilleur["bilan"], essai_bande["bilan"])):
+                    essai_bande["retenue"] = True
+                elif not essai_bande["admis"]:
+                    essai_bande["motif"] = _motif_de_refus(bilan_avant, essai_bande["bilan"])
+                else:
+                    essai_bande["motif"] = "admise, mais le vecteur des rapports du tenant est plus petit"
+    except Exception as erreur:  # noqa: BLE001 - la passe qui échoue est rapportée, le tenant reste
+        essai_bande["motif"] = "bande interrompue : %s: %s" % (type(erreur).__name__, erreur)
+    finally:
+        essai_bande.pop("_t0", None)
+    if meilleur is not None:
+        meilleur.pop("soudes", None)
+    if essai_bande["retenue"]:
+        if meilleur is not None and os.path.exists(meilleur["provisoire"]):
+            os.unlink(meilleur["provisoire"])
+        meilleur = dict(essai_bande, loi=essai_bande["base"] if admis_lois else "origine",
+                        parametre=meilleur["parametre"] if admis_lois else None, provisoire=provisoire_bande)
+    elif provisoire_bande is not None and os.path.exists(provisoire_bande):
+        os.unlink(provisoire_bande)
+    rapport["bande_harmonique"] = {k: v for k, v in essai_bande.items() if k not in ("bilan", "calcul")}
+    if "bilan" in essai_bande:
+        rapport["bande_harmonique"]["rapports_au_seuil"] = {l["controle"]: l["rapport_au_seuil"]
+                                                            for l in essai_bande["bilan"]["controles"]}
     rapport["candidats"] = [{"loi": e["loi"], "parametre": e["parametre"], "motif": e.get("motif"),
                              "echecs": e["bilan"]["echecs"] if "bilan" in e else None,
                              "depassement_total": round(e["bilan"]["depassement_total"], 6) if "bilan" in e else None,
                              "somme_des_rapports": round(e["bilan"]["somme_des_rapports"], 6) if "bilan" in e else None,
                              "manques": [l["controle"] for l in e["bilan"]["controles"] if not l["respecte"]]
                              if "bilan" in e else None,
+                             "rapports_au_seuil": {l["controle"]: l["rapport_au_seuil"]
+                                                   for l in e["bilan"]["controles"]} if "bilan" in e else None,
+                             "admis": _meilleur(bilan_avant, e["bilan"]) if "bilan" in e else None,
                              "apres": e.get("apres")} for e in essais]
     try:
         if meilleur is None:
             rapport["motif"] = "aucun candidat mesurable : fichier d'origine gardé (%s)" % "; ".join(
                 str(e.get("motif")) for e in essais)
         else:
-            rapport.update({"loi_retenue": {"loi": meilleur["loi"], "parametre": meilleur["parametre"]},
+            loi_retenue = {"loi": meilleur["loi"], "parametre": meilleur["parametre"]}
+            if meilleur.get("retenue"):
+                loi_retenue["bande_harmonique"] = True
+            rapport.update({"loi_retenue": loi_retenue,
                             "calcul": meilleur["calcul"], "apres": meilleur["apres"],
                             "controles": {"avant": bilan_avant, "apres": meilleur["bilan"]}})
             if not _meilleur(bilan_avant, meilleur["bilan"]):
                 b = meilleur["bilan"]
-                rapport["motif"] = ("mesure d'après non meilleure (échecs %d → %d, dépassement %.4g → %.4g, somme des "
-                                    "rapports au seuil %.4g → %.4g) : fichier d'origine gardé"
-                                    % (bilan_avant["echecs"], b["echecs"], bilan_avant["depassement_total"],
-                                       b["depassement_total"], bilan_avant["somme_des_rapports"],
-                                       b["somme_des_rapports"]))
+                rapport["motif"] = ("mesure d'après non meilleure (%s ; pire contrôle en échec %.4g → %.4g fois son "
+                                    "seuil, échecs %d → %d) : fichier d'origine gardé"
+                                    % (_motif_de_refus(bilan_avant, b), _pire_en_echec(bilan_avant),
+                                       _pire_en_echec(b), bilan_avant["echecs"], b["echecs"]))
                 if bilan_avant["echecs"] == 0:
                     avant_par = {l["controle"]: l["rapport_au_seuil"] for l in bilan_avant["controles"]}
                     reculs = ["%s %.4g → %.4g" % (l["controle"], avant_par[l["controle"]], l["rapport_au_seuil"])

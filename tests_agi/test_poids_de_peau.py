@@ -423,6 +423,107 @@ def test_un_rig_qui_tient_ses_controles_n_est_remplace_que_si_aucun_ne_recule():
     assert poids_de_peau._prefere(bon, bilan({"a": 0.1, "b": 0.6}), bilan({"a": 0.45, "b": 0.5}))
 
 
+def _bilan_ecrit(rapports):
+    """Bilan de `poids_de_peau._bilan` écrit à la main : `None` = contrôle non mesurable (rapport infini)."""
+    lignes = [{"controle": c, "rapport_au_seuil": r, "respecte": r is not None and r <= 1.0}
+              for c, r in rapports.items()]
+    finis = [l["rapport_au_seuil"] if l["rapport_au_seuil"] is not None else 1e12 for l in lignes]
+    return {"echecs": sum(not l["respecte"] for l in lignes),
+            "depassement_total": sum(max(0.0, r - 1.0) for r in finis),
+            "somme_des_rapports": sum(finis), "controles": lignes}
+
+
+# Rapports au seuil des contrôles du rig avant / après le remplacement des poids, lus dans l'audit de trois
+# livraisons réelles du banc de nuit du 28/11/2026 (`application/output/3d/banc/20261128_nuit/<créneau>_t0/journal/
+# audit.json`, étape `poids_de_peau`) et rapportés aux seuils en vigueur par la vraie `_bilan` :
+# `application/output/3d/juge/rig_chaine/20261128/<créneau>_t0_meilleur_rejoue.json`. Seuls les contrôles qui
+# diffèrent d'un côté à l'autre sont gardés (les autres valent 0 ou 1 des deux côtés et ne décident de rien).
+_LIVRAISONS = {
+    # personnage animé : le nombre d'échecs passe de 4 à 1, mais le p99 de l'épreuve passe de 21,28 à 66,77
+    "personnage_anime_mouvement": (
+        {"etirement": 4.256933, "etirement_median": 1.617904, "retournes": 0.54351, "effondres": 0.07275,
+         "parasite": 0.9153, "deplacement_parasite": 7.411533, "captation": 1.7977},
+        {"etirement": 13.354808, "etirement_median": 0.748824, "retournes": 0.98698, "effondres": 0.45395,
+         "parasite": 0.0, "deplacement_parasite": 0.0, "captation": 0.3134}),
+    "quadrupede_locomotion": (
+        {"etirement": 1.766663, "etirement_median": 2.901177, "retournes": 0.42014, "effondres": 0.0876,
+         "parasite": 0.758133, "deplacement_parasite": 1.315833, "captation": 0.0441},
+        {"etirement": 0.903726, "etirement_median": 1.693899, "retournes": 0.95901, "effondres": 0.27145,
+         "parasite": 0.0, "deplacement_parasite": 0.0, "captation": 0.00755}),
+    "personnage_invente_rig": (
+        {"etirement": 2.251357, "etirement_median": 9.277664, "retournes": 0.50195, "effondres": 0.0374,
+         "parasite": 0.334233, "deplacement_parasite": 3.0577, "captation": 6.02565},
+        {"etirement": 1.916161, "etirement_median": 1.579351, "retournes": 0.89812, "effondres": 0.2598,
+         "parasite": 0.0, "deplacement_parasite": 0.0, "captation": 0.7375}),
+}
+
+
+@pytest.mark.parametrize("creneau, remplace", [("personnage_anime_mouvement", False),
+                                                ("quadrupede_locomotion", True),
+                                                ("personnage_invente_rig", True)])
+def test_un_remplacement_qui_aggrave_le_pire_controle_en_echec_est_refuse(creneau, remplace):
+    """Moins d'échecs ne paie jamais un recul du pire : le personnage animé du banc a reçu des poids dont le pire
+    contrôle en échec passe de 7,41 à 13,35 fois son seuil (épreuve de pose : le bras coule dans la cape), parce
+    que le nombre d'échecs passait de 4 à 1. Les deux autres livraisons, où le pire recule, restent remplacées."""
+    avant, apres = (_bilan_ecrit(r) for r in _LIVRAISONS[creneau])
+    assert poids_de_peau._meilleur(avant, apres) is remplace
+
+
+def test_le_pire_controle_en_echec_decide_avant_le_nombre_d_echecs():
+    """Réponse connue, bilans écrits à la main, origine en échec (pire rapport 3)."""
+    origine = _bilan_ecrit({"a": 3.0, "b": 2.0, "c": 1.5})
+    assert not poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 3.5, "b": 0.5, "c": 0.5}))  # 1 échec, pire 3,5
+    assert poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 2.9, "b": 2.0, "c": 1.5}))      # pire 3 → 2,9
+    # le pire recule mais le dépassement total grandit (3,5 → 3,9) : le minimax est un veto, pas une décision
+    assert not poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 2.9, "b": 2.5, "c": 1.5}))
+    assert not poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 0.5, "b": None, "c": 0.5}))  # b non mesurable
+    # pire égal : l'ordre lexicographique départage (un échec de moins)
+    assert poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 3.0, "b": 0.9, "c": 1.5}))
+    # Entre deux candidats admis, le plus petit pire en échec l'emporte, même avec un échec de plus.
+    un_echec = _bilan_ecrit({"a": 2.8, "b": 0.5, "c": 0.5})
+    deux_echecs = _bilan_ecrit({"a": 1.2, "b": 1.1, "c": 0.5})
+    assert poids_de_peau._prefere(origine, un_echec, deux_echecs)
+    assert not poids_de_peau._prefere(origine, deux_echecs, un_echec)
+    # Sans échec, le pire en échec vaut 0 : un candidat qui tient tout passe devant tous les autres.
+    assert poids_de_peau._prefere(origine, deux_echecs, _bilan_ecrit({"a": 0.99, "b": 0.99, "c": 0.99}))
+
+
+def test_aucun_controle_ne_grandit_au_dela_du_plus_grand_de_un_et_de_son_rapport_d_origine():
+    """Garde par contrôle (28/11/2026, tour 2) : le veto sur le seul pire laissait grandir un contrôle déjà en échec
+    tant qu'un plus grand reculait (jupe et cheveux sur un trapu : retournés 2,79 → 6,23 fois le seuil), et rien
+    n'empêchait un contrôle qui tenait de se mettre à échouer. Réponse connue, bilans écrits à la main."""
+    origine = _bilan_ecrit({"a": 3.0, "b": 0.5, "c": 2.0})
+    # le pire recule (3 → 1,5), le dépassement total aussi (3 → 0,7), mais b, qui tenait, passe à 1,2 : refusé
+    assert not poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 1.5, "b": 1.2, "c": 0.5}))
+    # c, déjà en échec, grandit (2 → 2,5) pendant que le pire recule : refusé
+    assert not poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 1.0, "b": 0.1, "c": 2.5}))
+    # b peut monter jusqu'au seuil (max(1, 0,5) = 1), c jusqu'à son origine : admis, et meilleur
+    assert poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 2.0, "b": 1.0, "c": 2.0}))
+    # un contrôle non mesurable alors qu'il l'était : refusé ; non mesurable à l'origine : plafond infini
+    assert not poids_de_peau._meilleur(origine, _bilan_ecrit({"a": 0.5, "b": None, "c": 0.5}))
+    assert poids_de_peau._meilleur(_bilan_ecrit({"a": None, "b": 0.5}), _bilan_ecrit({"a": 4.0, "b": 0.5}))
+    # le motif nomme le contrôle qui grandit, avec ses deux rapports
+    motif = poids_de_peau._motif_de_refus(origine, _bilan_ecrit({"a": 1.0, "b": 0.1, "c": 2.5}))
+    assert "c" in motif and "2 → 2.5" in motif
+
+
+def test_entre_candidats_admis_le_vecteur_des_rapports_trie_decide_et_non_le_nombre_d_echecs():
+    """Parmi les remplacements admis, l'ordre se lit sur le vecteur des rapports au seuil trié du plus grand au plus
+    petit (comparaison lexicographique) : deux contrôles à 1,01 fois leur seuil valent mieux qu'un à 1,9, même avec un
+    échec de plus. Réponse connue, bilans écrits à la main."""
+    origine = _bilan_ecrit({"a": 2.5, "b": 2.0, "c": 2.0})
+    pres_du_seuil = _bilan_ecrit({"a": 2.0, "b": 1.01, "c": 1.01})        # 3 échecs, vecteur (2 ; 1,01 ; 1,01)
+    un_grand_ecart = _bilan_ecrit({"a": 2.0, "b": 1.9, "c": 0.1})         # 2 échecs, vecteur (2 ; 1,9 ; 0,1)
+    assert poids_de_peau._meilleur(origine, pres_du_seuil) and poids_de_peau._meilleur(origine, un_grand_ecart)
+    assert poids_de_peau._prefere(origine, un_grand_ecart, pres_du_seuil)
+    assert not poids_de_peau._prefere(origine, pres_du_seuil, un_grand_ecart)
+    # à vecteur égal à la tolérance près, le tenant reste
+    assert not poids_de_peau._prefere(origine, pres_du_seuil, _bilan_ecrit({"a": 1.01, "b": 2.0, "c": 1.01}))
+    # un candidat admis passe toujours devant un candidat refusé, quel que soit son vecteur
+    refuse = _bilan_ecrit({"a": 0.1, "b": 0.1, "c": 2.1})
+    assert poids_de_peau._prefere(origine, refuse, pres_du_seuil)
+
+
 # --------------------------------------------------------------------------- pièces séparées
 
 def _anneau(x0, x1, rayon, pas=0.05, tours=24):
@@ -720,3 +821,136 @@ def test_la_pose_livree_tordue_retourne_la_zone_rigide_quels_que_soient_les_poid
     impose = loc["pose_livree"]["ce_que_la_pose_impose"]
     assert impose["part_retournee_parmi_les_faces_portees_rigidement"] == pytest.approx(0.273, abs=0.012)
     assert impose["part_aire_portee_rigidement_par_un_seul_os"] == pytest.approx(0.273 + 0.045 + 0.318, abs=0.02)
+
+
+# --------------------------------------------------------------------------- pan fondu hors de la capsule d'un os
+
+CAPE_ARTICULATIONS = [("racine", -1, (0.0, 0.0, 0.0)), ("torse", 0, (0.0, 0.5, 0.0)),
+                      ("bras", 1, (0.15, 0.9, 0.0)), ("coude", 2, (0.55, 0.9, 0.0))]
+
+
+def _torse_bras_cape():
+    """Torse (tube vertical, rayon 0,15), bras (tube horizontal, rayon 0,06) et une cape d'un seul feuillet dont le
+    bord haut est COUSU (sommets partagés) au dos du torse et à l'arrière du bras, pendue jusqu'à 0,1 du sol : la
+    situation mesurée sur le personnage animé du banc (cape fondue au corps et au bras)."""
+    tours = 24
+    torse, f_torse = _tube(np.linspace((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 41), 0.15, tours)
+    bras, f_bras = _tube(np.linspace((0.1, 0.9, 0.0), (0.9, 0.9, 0.0), 33), 0.06, tours)
+    n_t = len(torse)
+    # Dos (φ = π) : anneau j = 12. Torse : anneau 36 (y = 0,9) ; bras : anneaux 4 à 20 (x = 0,2 à 0,6) : la couture
+    # au bras est plus longue que celle du dos, comme la frontière bras|torse du personnage du banc.
+    haut_torse = 36 * tours + 12
+    haut_bras = [n_t + i * tours + 12 for i in range(4, 21)]
+    sommets = [torse, bras]
+    p_torse = torse[haut_torse]
+    p_bras = bras[[i - n_t for i in haut_bras]]
+    entre = [p_torse + (p_bras[0] - p_torse) * t for t in np.linspace(0, 1, 9)[1:-1]]
+    n0 = n_t + len(bras)
+    haut = [haut_torse] + list(range(n0, n0 + len(entre))) + haut_bras
+    sommets.append(np.asarray(entre))
+    position_haut = np.concatenate([p_torse[None], np.asarray(entre), p_bras])
+    rangs = [haut]
+    suivant = n0 + len(entre)
+    for y in np.linspace(0.875, 0.1, 32):
+        ligne = position_haut.copy()
+        ligne[:, 1] = y
+        ligne[:, 2] -= 0.02 + 0.1 * (0.9 - y)          # la cape s'écarte du corps en descendant
+        sommets.append(ligne)
+        rangs.append(list(range(suivant, suivant + len(ligne))))
+        suivant += len(ligne)
+    f_cape = []
+    for r0, r1 in zip(rangs[:-1], rangs[1:]):
+        for a, b, c, d in zip(r0[:-1], r0[1:], r1[:-1], r1[1:]):
+            f_cape += [(a, c, b), (b, c, d)]
+    sommets = np.concatenate(sommets)
+    faces = np.concatenate([f_torse, f_bras + n_t, np.asarray(f_cape)])
+    cape = np.zeros(len(sommets), dtype=bool)
+    cape[sorted({i for r in rangs[1:] for i in r} | set(haut[1:1 + len(entre)]))] = True
+    return sommets, faces, cape
+
+
+def _poids_les_plus_proches(sommets, articulations):
+    """Poids de départ : l'os le plus proche (segment tête → tête de l'enfant), un seul par sommet."""
+    centres = np.asarray([p for _, _, p in articulations], float)
+    distances = []
+    for k, (_, _, p) in enumerate(articulations):
+        enfants = [i for i, (_, par, _) in enumerate(articulations) if par == k]
+        b = centres[enfants[0]] if enfants else centres[k] + (centres[k] - centres[articulations[k][1]]) * 0.5
+        distances.append(poids_de_peau._distance_segment(sommets, centres[k], b))
+    proche = np.argmin(np.asarray(distances), axis=0)
+    joints = np.column_stack([proche, np.zeros((len(sommets), 3), int)])
+    poids = np.column_stack([np.ones(len(sommets)), np.zeros((len(sommets), 3))])
+    return joints, poids
+
+
+def _bras_de(r):
+    return next(a for a in r["epreuve_de_pose"]["par_articulation"] if a["articulation"] == "bras")
+
+
+def test_un_pan_fondu_au_bras_hors_de_sa_capsule_suit_le_moins_profond_de_ce_qu_il_touche(tmp_path):
+    """Loi des capsules : un pan cousu au dos et au bras, qui pend loin de la capsule du bras (ETENDUE fois son
+    rayon intérieur), ne doit plus être dominé par le bras ; il suit d'un seul tenant le moins profond des os qu'il
+    touche (le torse), et l'étirement sous la rotation du bras baisse par rapport à la loi « conforme_rattachee »."""
+    sommets, faces, cape = _torse_bras_cape()
+    joints, poids = _poids_les_plus_proches(sommets, CAPE_ARTICULATIONS)
+    source = _ecrire_glb(tmp_path / "cape.glb", sommets, faces, joints, poids, CAPE_ARTICULATIONS)
+    mesures = {}
+    for loi in ("conforme_rattachee", "conforme_capsules"):
+        # Les poids de la LOI sont lus dans le dossier des candidats, que le remplacement soit accepté ou non : la
+        # garde par contrôle (tour 2) refuse la rattachée ici (effondrés 0,02 → 3,07 fois le seuil), et ce test
+        # porte sur ce que chaque loi calcule, pas sur l'acceptation.
+        dossier = tmp_path / ("candidats_" + loi)
+        rapport = poids_de_peau.recalculer(source, tmp_path / ("cape.%s.glb" % loi), candidats=((loi, None),),
+                                           dossier_candidats=dossier)
+        sortie = dossier / ("cape.%s.glb" % loi)
+        assert sortie.exists(), rapport.get("motif")
+        j, w = _poids_lus(sortie)
+        dominant = j[np.arange(len(j)), np.argmax(w, axis=1)]
+        bras = _bras_de(rig.mesurer(sortie))
+        mesures[loi] = {"p99": bras["etirement"]["p99"], "retournes": bras["part_triangles_retournes"],
+                        "dominant": dominant}
+    a_distance = cape & (poids_de_peau._distance_segment(sommets, np.array(CAPE_ARTICULATIONS[2][2]),
+                                                         np.array(CAPE_ARTICULATIONS[3][2])) > 0.3)
+    # Avant : la loi rattachée laisse une part du pan lointain au bras (ou à son enfant), loin de sa capsule.
+    assert np.isin(mesures["conforme_rattachee"]["dominant"][a_distance], [2, 3]).mean() > 0.1
+    # Après : tout le pan lointain suit le torse, le moins profond des os qu'il touche.
+    assert (mesures["conforme_capsules"]["dominant"][a_distance] == 1).all()
+    assert mesures["conforme_capsules"]["p99"] < mesures["conforme_rattachee"]["p99"]
+    assert mesures["conforme_capsules"]["retournes"] < 0.5 * mesures["conforme_rattachee"]["retournes"]
+
+
+def test_la_bande_harmonique_adoucit_un_saut_entre_os_non_contigus_et_ne_touche_rien_d_autre():
+    """Réponse connue sur le tube : deux os frères (ni le même, ni parent-enfant) se partagent le tube en marche
+    franche à x = 1. La bande de demi-largeur ETENDUE_DE_LA_TRANSITION × distance au squelette (≈ 2 × 0,2) autour de
+    la frontière reçoit la solution harmonique qui raccorde ses deux bords : plus de marche, des poids positifs de
+    somme 1, et rien ne bouge hors de la bande (x < 0,5 et x > 1,5). Un saut entre un os et son enfant (contigus)
+    n'est pas une frontière : la loi ne fait rien."""
+    s, f = _bras()
+    s = np.asarray(s, float)
+    centres = np.array([(0.0, 0.0, 0.0), (0.5, 0.0, 0.0), (1.5, 0.0, 0.0)])
+    parent = np.array([-1, 0, 0])
+    prep = poids_de_peau._preparer(s, np.asarray(f), centres, parent, np.ones(3, bool), np.arange(3))
+    ordre = list(prep["os"])
+    x = s[:, 0]
+    marche = np.zeros((len(s), len(ordre)))
+    marche[x < 1.0, ordre.index(1)] = 1.0
+    marche[x >= 1.0, ordre.index(2)] = 1.0
+    nouveau, info = poids_de_peau._bande_harmonique(prep, marche)
+    assert nouveau is not None and info["aretes_non_contigues"] > 0
+    assert (nouveau >= 0).all() and np.allclose(nouveau.sum(axis=1), 1.0)
+    loin = (x < 0.5) | (x > 1.5)
+    assert np.array_equal(nouveau[loin], marche[loin])
+    a, b = prep["aretes"][:, 0], prep["aretes"][:, 1]
+    assert np.abs(marche[a] - marche[b]).max() == 1.0
+    assert np.abs(nouveau[a] - nouveau[b]).max() < 0.25
+    # Le long du tube, le poids du second frère croît avec x (la solution harmonique est monotone entre ses bords).
+    anneau = np.abs(np.linalg.norm(s[:, 1:], axis=1) - RAYON) < 1e-6
+    xs, w2 = x[anneau], nouveau[anneau, ordre.index(2)]
+    rang = np.argsort(xs, kind="stable")
+    assert (np.diff(w2[rang]) >= -1e-9).all()
+    # Os et enfant (contigus) : aucune frontière, rien à faire.
+    contigu = np.zeros_like(marche)
+    contigu[x < 1.0, ordre.index(0)] = 1.0
+    contigu[x >= 1.0, ordre.index(1)] = 1.0
+    rien, info = poids_de_peau._bande_harmonique(prep, contigu)
+    assert rien is None and info["aretes_non_contigues"] == 0
