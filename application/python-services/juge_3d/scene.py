@@ -12,7 +12,8 @@ regroupement, ou deux composantes d'un maillage fusionné) ne forment un seul ob
 justifie, selon trois lois :
 
 - *portée ensemble* : une pièce qui repose sur plusieurs pièces, en équilibre sur leur réunion mais sur aucune
-  d'elles seule, fait corps avec elles (un plateau sur quatre pieds) ;
+  d'elles seule ni sur aucun autre de ses supports seul (le sol compris), fait corps avec elles (un plateau sur
+  quatre pieds) ;
 - *accrochée* : une pièce qui touche une autre pièce et qui ne tient pas seule — rien ne la porte par-dessous,
   ou son centre de masse sort de ce qui la porte — tient par ce contact quand il passe par ses flancs plutôt que
   par son dessous (une mèche qui pend, un cadre au mur, un montant emboîté dans une douille). Une pièce posée
@@ -82,8 +83,19 @@ l'objet le plus grand, part du volume de la boîte de la scène occupée par la 
 neuf chiffres significatifs, jamais à un nombre fixe de décimales : un fichier en kilomètres ou en microns garde
 toute sa précision.
 
-**Budget.** Les 64 plus grandes pièces sont examinées en détail ; les objets restants sont comptés et nommés dans
-`appui.non_examines` : `sans_appui` ne parle que des objets examinés.
+**Coque tournée vers l'intérieur.** La parité ne lit pas l'orientation des faces : une surface fermée est un plein.
+Quand une surface sans arête libre, orientée de façon cohérente (chaque arête parcourue une fois dans chaque sens),
+a un volume signé négatif — toutes ses faces regardent vers l'intérieur, comme une pièce d'habitation modelée en
+creux pour être vue du dedans — et qu'un autre objet a de sa matière dedans, la géométrie ne tranche pas entre un
+plein retourné et une cavité : la mesure reste celle du plein, et la réserve est écrite sur la paire et dans
+« limites ».
+
+**Budget.** Les 64 plus grandes pièces sont examinées en détail. Au-delà, aucune pièce n'est rattachée sans examen :
+une petite pièce qui touche (distance mesurée jusqu'aux triangles, à la tolérance de contact) une pièce examinée autre
+que le sol, ou une autre petite pièce, passe par les mêmes trois lois, de proche en proche, dans la limite d'un
+budget de calcul ; toute autre est un objet, compté et nommé dans `appui.non_examines`. Le sol ne réunit jamais rien :
+cent objets posés sur lui restent cent objets. Quand un budget de calcul est atteint, le nombre d'objets est un
+majorant (les lois ne font que réunir) et le rapport le dit. `sans_appui` ne parle que des objets examinés.
 
 Le module mesure ; il ne juge pas : c'est le verdict, qui connaît la demande, qui dit si un objet devait flotter
 (un oiseau en vol) ou s'il fallait deux sujets plutôt qu'un. Toutes les parts suivent l'aire ou l'emprise, jamais
@@ -135,6 +147,12 @@ PLAN_RELATIF = 1e-6                                 # épaisseur d'une géométr
 SOL_EPAISSEUR_SUR_LARGEUR = solidite.PLAQUE_EPAISSEUR_SUR_LARGEUR
 SOL_COUVRE = 0.5                                    # le sol est sous la majorité de l'emprise des autres pièces
 PIECES_ANALYSEES = 64                               # pièces soumises aux lois de regroupement (les plus grandes)
+# Au-delà, une petite pièce ne rejoint un objet que par les mêmes lois : celles qui touchent, d'un contact mesuré, une
+# pièce examinée autre que le sol (ou une autre petite pièce) y passent, au plus PIECES_AU_CONTACT de plus, et au
+# plus MESURES_DE_CONTACT distances exactes sont prises pour le savoir. Budgets de calcul : quand l'un est atteint, le
+# nombre d'objets est un majorant (les lois ne font que réunir) et le rapport le dit.
+PIECES_AU_CONTACT = 256
+MESURES_DE_CONTACT = 1024
 RESOLUTION_FORME_PIECE = 128                        # rayons par côté pour la forme d'une pièce pendant la découpe
 PAIRES_PAR_LOT = 4_000_000                          # couples point × triangle examinés d'un coup
 CELLULES_MAX = 20_000_000                           # couples triangle × cellule d'une grille de recherche
@@ -816,13 +834,15 @@ class _Bloc:
         sommets = a.reshape(-1, 3)
         self.bas, self.haut = sommets.min(axis=0), sommets.max(axis=0)
         self.diagonale = float(np.linalg.norm(self.haut - self.bas)) or 1e-12
-        extremites = np.sort(np.concatenate([scene.faces[faces][:, [0, 1]], scene.faces[faces][:, [1, 2]],
-                                             scene.faces[faces][:, [2, 0]]]), axis=1)
-        _, compte = np.unique(extremites[:, 0] * np.int64(len(scene.sommets) + 1) + extremites[:, 1],
-                              return_counts=True)
+        indices = scene.faces[faces]
+        self._indices, self._base = indices, np.int64(len(scene.sommets) + 1)
+        extremites = np.sort(np.concatenate([indices[:, [0, 1]], indices[:, [1, 2]], indices[:, [2, 0]]]), axis=1)
+        _, compte = np.unique(extremites[:, 0] * self._base + extremites[:, 1], return_counts=True)
         self.aretes_libres = int((compte == 1).sum())
+        self._deux_faces_par_arete = bool(np.all(compte == 2))
         self.ferme = self.aretes_libres == 0
         self.ferme_exact = self.ferme
+        self._volume_signe: float | None = None
         self._points: tuple[np.ndarray, np.ndarray] | None = None
         self._arbre = None
         self._masse: tuple[np.ndarray, float | None] | None = None
@@ -870,12 +890,28 @@ class _Bloc:
             a, b, c = t[:, 0] - reference, t[:, 1] - reference, t[:, 2] - reference
             v = np.einsum("ij,ij->i", a, np.cross(b, c)) / 6.0
             volume = float(v.sum())
+            self._volume_signe = volume
             if self.ferme and abs(volume) > 1e-12 * self.diagonale ** 3:
                 self._masse = (reference + (v[:, None] * (a + b + c)).sum(axis=0) / (4.0 * volume), abs(volume))
             else:
                 centres = t.mean(axis=1)
                 self._masse = ((self.aires[:, None] * centres).sum(axis=0) / max(self.aire, 1e-300), None)
         return self._masse
+
+    def tournee_vers_l_interieur(self) -> bool:
+        """Surface sans arête libre dont chaque arête est bordée par deux faces qui la parcourent en sens contraires
+        (orientation cohérente, donc lisible), et de volume signé négatif : toutes ses faces regardent vers
+        l'intérieur. Faux dès que l'orientation ne se lit pas (arête libre, partagée par plus de deux faces, ou
+        parcourue deux fois dans le même sens)."""
+        if not (self.ferme_exact and self._deux_faces_par_arete):
+            return False
+        i = self._indices
+        dirigees = np.concatenate([i[:, 0] * self._base + i[:, 1], i[:, 1] * self._base + i[:, 2],
+                                   i[:, 2] * self._base + i[:, 0]])
+        if len(np.unique(dirigees)) != len(dirigees):
+            return False
+        self.masse()
+        return self._volume_signe is not None and self._volume_signe < -1e-12 * self.diagonale ** 3
 
 
 def _erreur_de_parite(bloc: _Bloc, fiche: dict[str, Any]) -> float:
@@ -906,6 +942,35 @@ def _distance_orientee(a: _Bloc, b: _Bloc) -> float:
 def _distance(a: _Bloc, b: _Bloc) -> float:
     """Distance entre les deux surfaces : les points tirés les plus proches, affinés jusqu'aux triangles."""
     return min(_distance_orientee(a, b), _distance_orientee(b, a))
+
+
+def _touche_oriente(a: _Bloc, b: _Bloc, tolerance: float) -> bool:
+    points = a.echantillon[1]
+    faces_b, points_b = b.echantillon
+    if len(points) == 0 or len(points_b) == 0:
+        return False
+    portee = tolerance + 2.0 * math.sqrt(b.aire / len(points_b))
+    dans = np.flatnonzero(np.all((points >= b.bas - portee) & (points <= b.haut + portee), axis=1))
+    if not len(dans):
+        return False
+    d, _ = b.arbre.query(points[dans], k=1, distance_upper_bound=float(np.nextafter(portee, np.inf)))
+    garde = np.isfinite(d)
+    if not garde.any():
+        return False
+    p = points[dans[garde][np.argsort(d[garde], kind="stable")[:CANDIDATS_DISTANCE]]]
+    k = min(VOISINS_DISTANCE, len(points_b))
+    _, voisins = b.arbre.query(p, k=k)
+    t = b.triangles[faces_b[np.asarray(voisins).reshape(len(p), k)].reshape(-1)]
+    return bool(_distance_point_triangle(np.repeat(p, k, axis=0), t[:, 0], t[:, 1], t[:, 2]).min() <= tolerance)
+
+
+def _touche(a: _Bloc, b: _Bloc, tolerance: float) -> bool:
+    """La décision `_distance(a, b) <= tolerance`, sans calculer la distance. Un point tiré plus loin de tout point
+    tiré de l'autre surface que la tolérance et deux espacements du tirage n'est pas à moins de la tolérance de cette
+    surface (convention de `_sur_la_surface`) : seuls les points plus proches, cherchés dans la boîte de l'autre
+    surface élargie d'autant, sont affinés jusqu'aux triangles. Un éclat contre un grand corps ne fait plus chercher
+    tout le corps dans l'éclat."""
+    return _touche_oriente(a, b, tolerance) or _touche_oriente(b, a, tolerance)
 
 
 def _sur_la_surface(points: np.ndarray, b: _Bloc, tolerance: float) -> np.ndarray:
@@ -971,6 +1036,10 @@ def _appui(cible: _Bloc, autres: list[tuple[Any, _Bloc]], sol_y: float, sol_bloc
         # plus bas qu'elle.
         enferme = bool(np.all(b.bas >= cible.bas - tol) and np.all(b.haut <= cible.haut + tol))
         if b is not sol_bloc and not b.ferme and enferme and b.bas[1] > cible.bas[1] + tol:
+            continue
+        if (b.haut[0] < centre[0] - rayon or b.bas[0] > centre[0] + rayon or b.haut[2] < centre[2] - rayon
+                or b.bas[2] > centre[2] + rayon):
+            # Hors du carré, aucun de ses triangles ne l'est : le même résultat sans les parcourir.
             continue
         t, boite = b.triangles, b.boites_xz
         dans_le_carre = ((boite[:, 1] >= centre[0] - rayon) & (boite[:, 0] <= centre[0] + rayon)
@@ -1199,9 +1268,14 @@ def _regrouper(pieces: list[_Bloc], groupe: list[int], majeures: list[int], sol:
                 appui = {"mesurable": False, "part_portee": 0.0, "_porteur": np.zeros(0, object),
                          "_porte": np.zeros(0, bool)}
             meme_groupe = set(membres) - {a}
-            porteurs = sorted({q for q, ok in zip(appui["_porteur"], appui["_porte"]) if ok and q in meme_groupe})
+            portee_par = {q for q, ok in zip(appui["_porteur"], appui["_porte"]) if ok}
+            porteurs = sorted(q for q in portee_par if q in meme_groupe)
             if len(porteurs) >= 2:
-                seuls = [_equilibre(pieces[a], appui, {q}) for q in porteurs]
+                # « Sur aucune d'elles seule » : ni sur une pièce du groupe, ni sur ce qui la porte hors du groupe (le
+                # sol, une pièce d'un autre sous-arbre). Un cube posé sur le sol que deux autres traversent par ses
+                # flancs tient sur le sol : il n'est pas porté ensemble par eux. La réunion des petites pièces non
+                # examinées n'est pas un support seul.
+                seuls = [_equilibre(pieces[a], appui, {q}) for q in sorted(portee_par - {"petites pièces"}, key=str)]
                 ensemble = _equilibre(pieces[a], appui, set(porteurs))
                 if ensemble and ensemble["dedans"] and not any(s and s["dedans"] for s in seuls):
                     for q in porteurs:
@@ -1211,7 +1285,7 @@ def _regrouper(pieces: list[_Bloc], groupe: list[int], majeures: list[int], sol:
             touchees = []
             for q in sorted(meme_groupe):
                 tol = CONTACT_RELATIF * min(pieces[a].diagonale, pieces[q].diagonale)
-                if _ecart_des_boites(pieces[a], pieces[q]) <= tol and _distance(pieces[a], pieces[q]) <= tol:
+                if _ecart_des_boites(pieces[a], pieces[q]) <= tol and _touche(pieces[a], pieces[q], tol):
                     touchees.append(q)
             if not touchees:
                 continue
@@ -1260,6 +1334,113 @@ def _regrouper(pieces: list[_Bloc], groupe: list[int], majeures: list[int], sol:
                 union.unir(a, q)
                 motifs.append({"loi": "surface sans volume propre (%s)" % forme, "piece": a, "avec": [q]})
     return union, motifs
+
+
+def _petites_au_contact(pieces: list[_Bloc], groupe: list[int], majeures: list[int], mineures: list[int],
+                        piece_sol: int | None) -> tuple[list[int], dict[str, int]]:
+    """Petites pièces (au-delà du budget) qui touchent, d'un contact mesuré, une pièce examinée autre que le sol ou
+    une autre petite pièce du même sous-arbre : elles passeront par les trois lois de la découpe.
+
+    Le contact est celui des grandes pièces : distance entre surfaces, affinée jusqu'aux triangles, à moins de la
+    tolérance de contact du plus petit des deux. Les sommets ne servent qu'à écarter sans calcul ce qui ne peut pas
+    toucher : un point de la surface d'une pièce est à moins de sa plus longue arête d'un de ses sommets, et un point
+    d'une autre surface à moins de deux espacements du tirage d'un de ses points tirés (la convention de
+    `_sur_la_surface`). Le sol ne compte pas : il porte les objets, il ne les contient pas."""
+    compte = {"retenues": 0, "distances_mesurees": 0, "au_contact_au_dela_du_budget": 0,
+              "candidates_non_mesurees": 0, "couples_non_enumeres": 0}
+    if not mineures:
+        return [], compte
+    rangs = np.asarray(mineures)
+    bas = np.array([pieces[k].bas for k in mineures])
+    haut = np.array([pieces[k].haut for k in mineures])
+    diagonale = np.array([pieces[k].diagonale for k in mineures])
+    aire = np.array([pieces[k].aire for k in mineures])
+    groupe_m = np.array([groupe[k] for k in mineures])
+    arete = np.array([float(np.linalg.norm(pieces[k].triangles - np.roll(pieces[k].triangles, 1, axis=1),
+                                           axis=2).max()) for k in mineures])
+    libre = np.ones(len(mineures), dtype=bool)
+    retenues: list[int] = []
+
+    def au_contact(a: _Bloc, b: _Bloc) -> bool | None:
+        """Contact mesuré, ou None quand le budget de mesures est épuisé."""
+        if compte["distances_mesurees"] >= MESURES_DE_CONTACT:
+            return None
+        compte["distances_mesurees"] += 1
+        return _touche(a, b, CONTACT_RELATIF * min(a.diagonale, b.diagonale))
+
+    def retenir(r: int) -> bool:
+        libre[r] = False
+        if len(retenues) >= PIECES_AU_CONTACT:
+            compte["au_contact_au_dela_du_budget"] += 1
+            return False
+        retenues.append(int(rangs[r]))
+        return True
+
+    def candidates(q: int) -> np.ndarray:
+        """Rangs des petites pièces encore libres qui peuvent toucher la pièce q, les plus grandes d'abord."""
+        b = pieces[q]
+        ecart = np.linalg.norm(np.maximum(0.0, np.maximum(bas - b.haut, b.bas - haut)), axis=1)
+        tolerance = CONTACT_RELATIF * np.minimum(diagonale, b.diagonale)
+        proches = np.flatnonzero(libre & (groupe_m == groupe[q]) & (ecart <= tolerance))
+        if not len(proches):
+            return proches
+        sommets = [pieces[int(rangs[r])].triangles.reshape(-1, 3) for r in proches]
+        d, _ = b.arbre.query(np.concatenate(sommets), k=1)
+        plus_pres = np.full(len(proches), np.inf)
+        np.minimum.at(plus_pres, np.repeat(np.arange(len(proches)), [len(s) for s in sommets]), d)
+        espacement = math.sqrt(b.aire / max(len(b.echantillon[1]), 1))
+        proches = proches[plus_pres <= tolerance[proches] + arete[proches] + 2.0 * espacement]
+        return proches[np.argsort(-aire[proches], kind="stable")]
+
+    # De proche en proche, depuis les pièces examinées autres que le sol.
+    file = [k for k in majeures if k != piece_sol]
+    while file:
+        q = file.pop(0)
+        for r in candidates(q):
+            if not libre[r]:
+                continue
+            touche = au_contact(pieces[int(rangs[r])], pieces[q])
+            if touche is None:
+                # Budget de mesures épuisé : la pièce reste un objet, comptée une fois comme non mesurée.
+                libre[r] = False
+                compte["candidates_non_mesurees"] += 1
+            elif touche and retenir(int(r)):
+                file.append(int(rangs[r]))
+
+    # Les petites pièces qui ne touchent que des petites pièces (un tabouret fait de pièces sous le budget, posé sur le
+    # sol) : couples dont les boîtes se touchent, balayés le long de x, les plus grands d'abord.
+    reste = np.flatnonzero(libre)
+    if len(reste) >= 2:
+        ordre = reste[np.argsort(bas[reste, 0], kind="stable")]
+        marge = CONTACT_RELATIF * float(diagonale[reste].max())
+        fin = np.searchsorted(bas[ordre, 0], haut[ordre, 0] + marge, side="right")
+        nombre = np.maximum(fin - np.arange(len(ordre)) - 1, 0)
+        total = int(nombre.sum())
+        if total > 16 * MESURES_DE_CONTACT:
+            # Trop de boîtes qui se chevauchent le long de x pour les énumérer (une soupe d'îlots) : aucun couple
+            # n'est mesuré.
+            compte["couples_non_enumeres"] = total
+        elif total:
+            i = np.repeat(np.arange(len(ordre)), nombre)
+            j = i + 1 + (np.arange(total) - np.repeat(np.cumsum(nombre) - nombre, nombre))
+            a, c = ordre[i], ordre[j]
+            tolerance = CONTACT_RELATIF * np.minimum(diagonale[a], diagonale[c])
+            ecart = np.linalg.norm(np.maximum(0.0, np.maximum(bas[a] - haut[c], bas[c] - haut[a])), axis=1)
+            garde = np.flatnonzero((ecart <= tolerance) & (groupe_m[a] == groupe_m[c]))
+            garde = garde[np.argsort(-(aire[a[garde]] + aire[c[garde]]), kind="stable")]
+            for a_, c_ in zip(a[garde].tolist(), c[garde].tolist()):
+                # Une pièce déjà retenue reste à mesurer contre celles qui sont encore libres.
+                if not (libre[a_] or libre[c_]):
+                    continue
+                touche = au_contact(pieces[int(rangs[a_])], pieces[int(rangs[c_])])
+                if touche is None:
+                    compte["candidates_non_mesurees"] += 1
+                elif touche:
+                    for r in (a_, c_):
+                        if libre[r]:
+                            retenir(r)
+    compte["retenues"] = len(retenues)
+    return sorted(retenues), compte
 
 
 def _pieces(soude: lecture.Maillage, scene: _Scene) -> tuple[np.ndarray, list[int], str]:
@@ -1357,32 +1538,19 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION_
     sol = _sol(vue, pieces, majeures, float(lo[1]), CONTACT_RELATIF * diagonale_scene)
 
     # --- regroupement des pièces en objets
+    # Au-delà du budget, une petite pièce ne rejoint un objet que par les trois lois, et seulement si elle touche,
+    # d'un contact mesuré, autre chose que le sol : sinon elle est un objet à part, non examiné.
+    au_contact, budget_contact = _petites_au_contact(pieces, groupe, majeures, mineures, sol.get("piece"))
+    hors_lois = sorted(set(mineures) - set(au_contact))
     petites = None
-    if mineures:
-        petites = _Bloc(soude, np.concatenate([pieces[k].faces for k in mineures]), [])
+    if hors_lois:
+        petites = _Bloc(soude, np.concatenate([pieces[k].faces for k in hors_lois]), [])
         petites.ferme = False
-    union, motifs = _regrouper(pieces, groupe, majeures, sol, resolution, petites, mode)
-    rattachees = 0
-    if mineures and mode == "composantes":
-        # Au-delà du budget, une petite composante qui touche une grande pièce lui est rattachée sans examen.
-        from scipy.spatial import cKDTree
-        points = np.concatenate([pieces[k].echantillon[1] for k in majeures])
-        proprietaire = np.concatenate([np.full(len(pieces[k].echantillon[1]), k) for k in majeures])
-        pas = {k: math.sqrt(pieces[k].aire / max(len(pieces[k].echantillon[1]), 1)) for k in majeures}
-        arbre = cKDTree(points)
-        # Une seule interrogation pour tous les sommets des petites pièces : une soupe de dizaines de milliers
-        # d'îlots se lit alors en une fois au lieu d'une interrogation par îlot.
-        sommets_petits = [pieces[k].triangles.reshape(-1, 3) for k in mineures]
-        rang = np.repeat(np.arange(len(mineures)), [len(s) for s in sommets_petits])
-        d, i = arbre.query(np.concatenate(sommets_petits), k=1)
-        ordre = np.lexsort((d, rang))
-        plus_proche = ordre[np.searchsorted(rang[ordre], np.arange(len(mineures)))]
-        for r, k in enumerate(mineures):
-            j = plus_proche[r]
-            q = int(proprietaire[i[j]])
-            if d[j] <= 2.0 * pas[q] + CONTACT_RELATIF * pieces[k].diagonale:
-                union.unir(q, k)
-                rattachees += 1
+    union, motifs = _regrouper(pieces, groupe, sorted(majeures + au_contact), sol, resolution, petites, mode)
+    racines_majeures = {union.trouver(q) for q in majeures}
+    rattachees = sum(1 for k in au_contact if union.trouver(k) in racines_majeures)
+    majore = bool(budget_contact["au_contact_au_dela_du_budget"] or budget_contact["candidates_non_mesurees"]
+                  or budget_contact["couples_non_enumeres"])
     racines: dict[int, list[int]] = {}
     for k in range(len(pieces)):
         racines.setdefault(union.trouver(k), []).append(k)
@@ -1437,6 +1605,7 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION_
     paires = []
     distances: dict[tuple[int, int], float] = {}
     inclus_dans: dict[int, int] = {}
+    coques_creuses: set[tuple[int, int]] = set()            # (coque tournée vers l'intérieur, objet qu'elle contient)
     for i in range(len(objets)):
         for j in range(i + 1, len(objets)):
             a, b = objets[i], objets[j]
@@ -1480,6 +1649,16 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION_
             else:
                 entree["relation"] = "séparés"
             entree["mesurable"] = all(p is not None for p in parts)
+            # Une surface fermée dont toutes les faces regardent vers l'intérieur peut être une cavité modelée en creux
+            # (une pièce d'habitation vue du dedans) aussi bien qu'un plein retourné : la parité ne tranche pas.
+            creuses = [(k, l) for (k, l), p in (((i, j), parts[0]), ((j, i), parts[1]))
+                       if p and objets[l].tournee_vers_l_interieur()]
+            if creuses:
+                entree["reserve"] = ["l'objet %d est une surface fermée aux faces tournées vers l'intérieur (volume "
+                                     "signé négatif, orientation cohérente) : lue comme un plein ; si c'est une cavité "
+                                     "modelée en creux, l'objet %d y est contenu, pas enfoncé" % (l, k)
+                                     for k, l in creuses]
+                coques_creuses.update((l, k) for k, l in creuses)
             paires.append(entree)
 
     # --- appui et équilibre
@@ -1630,6 +1809,8 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION_
                     "composantes connexes d'un maillage unique, regroupées par statique",
                     "mode": mode, "instances": len(scene.instances), "pieces": len(pieces),
                     "pieces_analysees": len(majeures), "rattachees_sans_examen": rattachees,
+                    "petites_pieces_au_contact": budget_contact,
+                    "nombre_d_objets_majore": majore,
                     "objets": len(objets) + len(mineurs), "inclus_dans_un_autre": len(inclus_dans),
                     "regroupements": motifs},
         "sol": {**{k: v for k, v in sol.items() if k != "piece"}, "objet": indice_sol,
@@ -1671,12 +1852,24 @@ def mesurer(source: str | Path | lecture.Maillage, resolution: int = RESOLUTION_
                                "devient un détail (une assiette rangée dans le maillage de la table rejoint la table)"
                                if mode == "composantes" else ""))
     if mineures:
-        lim.append("%d pièces au-delà des %d plus grandes : %s ; %d objets non examinés, nommés dans "
+        lim.append("%d pièces au-delà des %d plus grandes : %d touchent (contact mesuré) autre chose que le sol et "
+                   "passent par les lois de la découpe, dont %d rejoignent un objet examiné ; aucune n'est rattachée "
+                   "sans contact mesuré, le sol ne réunit rien ; %d objets non examinés, nommés dans "
                    "appui.non_examines (sans_appui ne parle que des %d objets examinés)" % (
-                       len(mineures), PIECES_ANALYSEES,
-                       "rattachées sans examen à la pièce qu'elles touchent (%d), les autres comptées sans détail"
-                       % rattachees if mode == "composantes" else "comptées chacune comme un objet, sans détail",
-                       len(mineurs), len(objets)))
+                       len(mineures), PIECES_ANALYSEES, len(au_contact), rattachees, len(mineurs), len(objets)))
+    if majore:
+        lim.append("nombre d'objets majoré : %d petites pièces au contact au-delà du budget de %d, %d contacts "
+                   "candidats non mesurés au-delà de %d distances, %d couples de boîtes non énumérés ; ces pièces sont "
+                   "comptées chacune comme un objet, alors que les lois auraient pu les réunir" % (
+                       budget_contact["au_contact_au_dela_du_budget"], PIECES_AU_CONTACT,
+                       budget_contact["candidates_non_mesurees"], MESURES_DE_CONTACT,
+                       budget_contact["couples_non_enumeres"]))
+    for coque in sorted({c for c, _ in coques_creuses}):
+        contenus = sorted(k for c, k in coques_creuses if c == coque)
+        lim.append("objet %d : surface fermée aux faces tournées vers l'intérieur (orientation cohérente, volume signé "
+                   "négatif) qui contient de la matière des objets %s ; la parité le lit comme un plein, la géométrie ne "
+                   "tranche pas entre un plein retourné et une cavité modelée en creux (une pièce vue du dedans) : "
+                   "leur interpénétration, leur inclusion et leur appui sur lui valent pour un plein" % (coque, contenus))
     ouverts = [i for i, o in enumerate(objets) if not o.ferme]
     if ouverts:
         lim.append("objets ouverts %s : la part d'un autre objet dans leur volume et leur équilibre ne sont pas "

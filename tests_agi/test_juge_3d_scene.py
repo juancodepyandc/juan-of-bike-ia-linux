@@ -410,6 +410,65 @@ def test_au_dela_du_budget_les_petites_pieces_qui_touchent_sont_rattachees_et_di
     assert any("au-delà des 2 plus grandes" in limite for limite in r["limites"])
 
 
+def _tabouret(x, z):
+    """Assise de 0,4 × 0,04 × 0,4 sur trois pieds de 0,45 qui la touchent par-dessous."""
+    parties = [("assise", *_pave(0.4, 0.04, 0.4, (x, 0.47, z)))]
+    for a in (0.0, 2.1, 4.2):
+        parties.append(("pied", *_pave(0.04, 0.45, 0.04, (x + 0.15 * np.cos(a), 0.225, z + 0.15 * np.sin(a)))))
+    return parties
+
+
+@pytest.mark.parametrize("budget", [64, 4, 1])
+def test_le_nombre_d_objets_ne_depend_pas_du_budget_de_pieces_examinees(tmp_path, monkeypatch, budget):
+    """Au-delà du budget, une petite pièce passe par les mêmes lois que les grandes : un cube posé sur une table reste
+    un objet, les pieds rejoignent la table qu'ils portent ensemble, les pièces d'un tabouret dont aucune n'est examinée
+    font un objet, et le sol ne réunit rien de ce qui est posé sur lui."""
+    parties = ([("sol", *_pave(20, 0.02, 20, (0.0, -0.01, 0.0)))] + _table_et_cube() + _tabouret(-3.0, -2.0)
+               + [("pose", *_pave(0.3, 0.3, 0.3, (4.0, 0.15, 3.0))), ("vole", *_pave(0.3, 0.3, 0.3, (-4.0, 0.45, 3.0)))])
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", budget)
+    r = _mesurer(_fusionne(tmp_path / "s.glb", parties))
+    d = r["decoupe"]
+    # sol, table, cube, tabouret, cube posé sur le sol, cube en l'air
+    assert d["objets"] == 6 and d["nombre_d_objets_majore"] is False, d
+    sol = next(o for o in r["objets"] if o["est_le_sol"])
+    assert sol["pieces"] == 1, [(o["nom"], o["pieces"]) for o in r["objets"]]
+    assert all(m["loi"] == "portée ensemble" for m in d["regroupements"]), d["regroupements"]
+
+
+def test_un_cube_pose_sur_le_sol_que_deux_autres_traversent_n_est_pas_porte_ensemble_par_eux(tmp_path):
+    """« Portée ensemble » : en équilibre sur la réunion de ses supports et sur aucun seul. Le sol est un de ses supports :
+    un cube qui tient sur le sol reste un objet, même quand deux autres cubes posés sur le sol le traversent par ses
+    flancs (ils le « portent » là où son point le plus bas est dans leur matière)."""
+    parties = [("sol", *_pave(10, 0.02, 10, (0.0, -0.01, 0.0))), ("a", *_pave(0.4, 0.4, 0.4, (0.0, 0.2, 0.0))),
+               ("b", *_pave(0.3, 0.3, 0.3, (0.3, 0.15, 0.0))), ("c", *_pave(0.3, 0.3, 0.3, (-0.3, 0.15, 0.0)))]
+    r = _mesurer(_fusionne(tmp_path / "s.glb", parties))
+    assert r["decoupe"]["objets"] == 4 and r["decoupe"]["regroupements"] == [], r["decoupe"]
+
+
+def test_un_budget_de_contacts_atteint_rend_le_nombre_d_objets_majore_et_le_dit(tmp_path, monkeypatch):
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", 1)
+    monkeypatch.setattr(scene, "PIECES_AU_CONTACT", 1)
+    r = _mesurer(_fusionne(tmp_path / "s.glb", _table_et_cube()))
+    d = r["decoupe"]
+    assert d["nombre_d_objets_majore"] is True and d["objets"] > 2, d
+    assert any("nombre d'objets majoré" in limite for limite in r["limites"]), r["limites"]
+
+
+def test_une_coque_fermee_tournee_vers_l_interieur_qui_contient_un_objet_est_une_reserve_ecrite(tmp_path):
+    """Une pièce d'habitation modelée en creux (surface fermée, faces vers l'intérieur) et une chaise dedans : la mesure
+    reste celle d'un plein, et la réserve est écrite ; la même coque aux faces vers l'extérieur n'en porte aucune, ni
+    une coque dont l'orientation ne se lit pas (une face retournée)."""
+    sommets, faces = _pave(6, 3, 6, (0.0, 1.5, 0.0))
+    chaise = _pave(0.5, 0.9, 0.5, (0.0, 0.45, 0.0))
+    melangee = faces.copy()
+    melangee[0] = melangee[0, ::-1]
+    for f, attendu in ((faces[:, ::-1], True), (faces, False), (melangee, False)):
+        r = _mesurer(_en_noeuds(tmp_path / "p.glb", [("piece", sommets, f), ("chaise", *chaise)]))
+        reserve = [p.get("reserve") for p in r["interpenetration"]["paires"]]
+        assert bool(reserve[0]) is attendu, reserve
+        assert any("tournées vers l'intérieur" in limite for limite in r["limites"]) is attendu, r["limites"]
+
+
 def test_un_maillage_deja_lu_se_mesure_comme_un_fichier():
     from juge_3d import maillage as lecture
 

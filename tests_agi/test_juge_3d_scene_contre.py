@@ -338,6 +338,143 @@ def test_beaucoup_de_pieces_la_scene_ne_dit_pas_sans_appui_vide_quand_des_objets
         "l'objet en l'air n'est ni examiné ni listé : sans_appui=%s" % r["appui"]["sans_appui"]
 
 
+# --------------------------------------------------------------------------- vérification de la réparation (28/11/2026)
+# Contre-exemples construits après la réparation : le budget de pièces examinées (64) ne doit pas changer ce que la
+# scène dit des objets qu'il n'examine pas. Budget abaissé à 2 pour garder le test court : la loi est la même.
+
+def _sol_un_grand_et_un_petit(petit):
+    return [("sol", *pave(20, 0.02, 20, (0, -0.01, 0))), ("grand", *pave(2, 2, 2, (6, 1, 6))), ("petit", *petit)]
+
+
+def test_au_dela_du_budget_une_piece_posee_sur_le_sol_n_est_pas_absorbee_par_le_sol(tmp_path, monkeypatch):
+    """100 cubes posés sur un sol, dans un seul maillage : le décompte tombe à 64 objets et le sol en absorbe 36 (mesure :
+    scene_preuves/verif_budget_20261128.txt ; ici un seul cube : cube
+    sur le sol, au-delà du budget, rattaché « sans examen » à la plus proche des grandes pièces, le sol compris). Un sol
+    est la pièce sous les autres : il ne les contient pas."""
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", 2)
+    r = scene.mesurer(fusionne(tmp_path / "s.glb", _sol_un_grand_et_un_petit(pave(0.3, 0.3, 0.3, (-3, 0.15, -2)))))
+    sol = next(o for o in r["objets"] if o["est_le_sol"])
+    assert sol["pieces"] == 1, [(o["nom"], o["pieces"]) for o in r["objets"]]
+    assert r["decoupe"]["objets"] == 3, r["decoupe"]
+
+
+def test_au_dela_du_budget_une_piece_en_l_air_n_est_pas_rattachee_a_ce_qu_elle_ne_touche_pas(tmp_path, monkeypatch):
+    """La distance de rattachement est un multiple du pas d'échantillonnage de la grande pièce : sous un sol de 20 m
+    (pas de 22 cm), un cube à 30 cm au-dessus est « rattaché » alors qu'il ne touche rien. Avec le budget par défaut
+    ce même cube est examiné et dit en l'air (écart relatif 1)."""
+    en_l_air = pave(0.3, 0.3, 0.3, (-3, 0.45, -2))
+    chemin = fusionne(tmp_path / "s.glb", _sol_un_grand_et_un_petit(en_l_air))
+    examine = scene.mesurer(chemin)
+    assert examine["appui"]["sans_appui"], "le cube en l'air doit être vu en l'air quand il est examiné"
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", 2)
+    r = scene.mesurer(chemin)
+    assert r["decoupe"]["rattachees_sans_examen"] == 0, r["decoupe"]
+    assert r["decoupe"]["objets"] == examine["decoupe"]["objets"] == 3, r["decoupe"]
+
+
+def test_un_objet_dans_une_coque_fermee_modelee_en_creux_n_est_pas_dit_enfonce_sans_reserve(tmp_path):
+    """Une pièce de 6 × 3 × 6 faite d'une seule surface fermée aux normales rentrantes, une chaise sur son plancher :
+    la mesure ne lit pas l'orientation (voulu : un maillage généré est souvent retourné), donc la chaise sort enfoncée de
+    3,3 hauteurs, à 99,9 % dans un volume de 108 m³, sans qu'aucune limite ne le dise. Le cas que la géométrie ne
+    tranche pas doit être écrit dans « limites » (contrat du module) ou ne pas être rendu comme une interpénétration."""
+    s, f = pave(6, 3, 6, (0, 1.5, 0))
+    r = scene.mesurer(noeuds(tmp_path / "p.glb", [("piece", s, f[:, ::-1]), ("chaise", *pave(0.5, 0.9, 0.5, (0, 0.45, 0)))]))
+    relations = [p["relation"] for p in r["interpenetration"]["paires"]]
+    dit = " ".join(r["limites"]).lower()
+    assert relations != ["interpénétration"] or any(mot in dit for mot in ("creux", "cavité", "rentrant", "orientation")), \
+        (relations, r["limites"])
+
+
+# --------------------------------------------------------------------------- seconde vérification (28/11/2026)
+# Contre-exemples de la réparation du budget : aux bornes du budget, par arête et par coin, en l'air à des écarts variés
+# de supports de tailles variées, coque creuse avec plusieurs objets dedans et un dehors. Preuves de la même séance :
+# scene_preuves/verif2_*_20261128.txt (budget réel de 64 pièces, 500 pièces, lanterne).
+
+def _sol_et_cubes_espaces(n, pas=1.0, taille=0.3):
+    parties = [("sol", *pave(60, 0.02, 60, (0, -0.01, 0)))]
+    cote = int(np.ceil(np.sqrt(max(n, 1))))
+    for k in range(n):
+        i, j = divmod(k, cote)
+        parties.append(("c%d" % k, *pave(taille, taille, taille, (i * pas - 5, taille / 2, j * pas - 5))))
+    return parties
+
+
+@pytest.mark.parametrize("total", [3, 4, 5, 6, 12])
+def test_aux_bornes_du_budget_le_nombre_d_objets_est_le_nombre_de_pieces(tmp_path, monkeypatch, total):
+    """Juste sous, sur et au-dessus du budget (4 ici, la loi est la même qu'à 64) : des cubes espacés sur un sol restent
+    autant d'objets, le sol compris, et le cube posé sur un autre (en contact, un seul support) aussi."""
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", 4)
+    r = scene.mesurer(fusionne(tmp_path / "s.glb", _sol_et_cubes_espaces(total - 1)))
+    assert r["decoupe"]["objets"] == total and r["decoupe"]["nombre_d_objets_majore"] is False, r["decoupe"]
+    empile = _sol_et_cubes_espaces(total - 2) + [("dessus", *pave(0.2, 0.2, 0.2, (-5, 0.4, -5)))]
+    r = scene.mesurer(fusionne(tmp_path / "e.glb", empile))
+    assert r["decoupe"]["objets"] == total and r["decoupe"]["nombre_d_objets_majore"] is False, r["decoupe"]
+
+
+@pytest.mark.parametrize("contact", ["arete", "face"])
+def test_des_cubes_poses_sur_le_sol_qui_se_touchent_restent_des_objets_au_dela_du_budget(tmp_path, monkeypatch, contact):
+    """Chacun repose seul sur le sol : le contact par une arête verticale ou une face (à 0,2 mm, sous la tolérance, sans
+    sommets confondus) ne les réunit pas, au budget par défaut comme au-delà du budget."""
+    pas = 0.3002
+    decalages = {"arete": [(k, k) for k in range(5)], "face": [(k, 0) for k in range(5)]}[contact]
+    parties = [("sol", *pave(20, 0.02, 20, (0, -0.01, 0)))] + [
+        ("c%d" % k, *pave(0.3, 0.3, 0.3, (i * pas, 0.15, j * pas))) for k, (i, j) in enumerate(decalages)]
+    chemin = fusionne(tmp_path / "s.glb", parties)
+    complet = scene.mesurer(chemin)["decoupe"]["objets"]
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", 2)
+    r = scene.mesurer(chemin)
+    assert complet == r["decoupe"]["objets"] == 6, (complet, r["decoupe"])
+    assert r["decoupe"]["nombre_d_objets_majore"] is False, r["decoupe"]
+
+
+@pytest.mark.parametrize("support", [1.0, 20.0, 200.0])
+@pytest.mark.parametrize("facteur", [0.0, 0.4, 3.0, 20.0])
+def test_un_cube_pres_d_un_support_de_toute_taille_donne_le_meme_decompte_au_dela_du_budget(tmp_path, monkeypatch,
+                                                                                          support, facteur):
+    """Un cube de 0,3 à des écarts variés (0 à 20 tolérances) au-dessus d'un support de 1 à 200 : le décompte au budget
+    abaissé est celui du budget par défaut, et le cube n'est jamais réuni à un support qu'il ne touche pas."""
+    tolerance = scene.CONTACT_RELATIF * float(np.linalg.norm([0.3, 0.3, 0.3]))
+    haut = 0.1 * support
+    parties = [("sol", *pave(2 * support, 0.02, 2 * support, (0, -0.01, 0))),
+               ("socle", *pave(support, haut, support, (0, haut / 2, 0))),
+               ("autre", *pave(support, haut, support, (1.6 * support, haut / 2, 0))),
+               ("cube", *pave(0.3, 0.3, 0.3, (0.0, haut + 0.15 + facteur * tolerance, 0.0)))]
+    chemin = fusionne(tmp_path / "s.glb", parties)
+    complet = scene.mesurer(chemin)["decoupe"]
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", 3)
+    r = scene.mesurer(chemin)["decoupe"]
+    assert complet["objets"] == r["objets"] == 4, (complet, r)
+    assert r["rattachees_sans_examen"] == 0, r
+
+
+def test_une_coque_creuse_a_plusieurs_objets_dedans_et_un_dehors_ne_porte_la_reserve_que_pour_ceux_du_dedans(tmp_path):
+    s, f = pave(6, 3, 6, (0.0, 1.5, 0.0))
+    dedans = [("lit", *pave(1.0, 0.5, 2.0, (-1.5, 0.25, 0.0))), ("table", *pave(1.0, 0.7, 1.0, (1.5, 0.35, 1.5))),
+              ("chaise", *pave(0.5, 0.9, 0.5, (1.0, 0.45, -1.5)))]
+    dehors = ("arbre", *pave(0.5, 3.0, 0.5, (8.0, 1.5, 0.0)))
+    cheval = ("seuil", *pave(1.0, 0.5, 1.0, (3.0, 0.25, 0.0)))
+    r = scene.mesurer(noeuds(tmp_path / "p.glb", [("piece", s, f[:, ::-1])] + dedans + [dehors, cheval]))
+    noms = [o["nom"] for o in r["objets"]]
+    avec_reserve = {noms[p["objets"][0]] if noms[p["objets"][0]] != "piece" else noms[p["objets"][1]]
+                    for p in r["interpenetration"]["paires"] if p.get("reserve")}
+    assert avec_reserve == {"lit", "table", "chaise", "seuil"}, avec_reserve
+    assert sum("tournées vers l'intérieur" in limite for limite in r["limites"]) == 1, r["limites"]
+
+
+@pytest.mark.xfail(strict=True, reason="défaut prouvé (verif2_sonde_sol_hors_budget_20261128.txt) : le sol est cherché parmi "
+                   "les pièces examinées ; hors budget il n'est pas reconnu et une pièce examinée qu'il touche l'absorbe "
+                   "(loi « surface sans volume propre »). Le budget par défaut ne l'atteint qu'avec 64 pièces d'aire "
+                   "supérieure à celle du sol ; abaissé à 2, deux murs plus grands que le sol suffisent")
+def test_un_sol_hors_du_budget_n_est_pas_absorbe_par_une_piece_qu_il_touche(tmp_path, monkeypatch):
+    parties = [("sol", *pave(4, 0.02, 4, (0, -0.01, 0))), ("m1", *pave(6, 4, 0.4, (0, 2, 1.4))),
+               ("m2", *pave(6, 4, 0.4, (0, 2, -1.4))), ("cube", *pave(0.3, 0.3, 0.3, (0, 0.15, 0)))]
+    chemin = fusionne(tmp_path / "s.glb", parties)
+    assert scene.mesurer(chemin)["decoupe"]["objets"] == 4
+    monkeypatch.setattr(scene, "PIECES_ANALYSEES", 2)
+    r = scene.mesurer(chemin)
+    assert r["decoupe"]["objets"] == 4 and any(o["est_le_sol"] for o in r["objets"]), r["decoupe"]
+
+
 # --------------------------------------------------------------------------- entrées dégénérées
 
 def _un_rapport_non_mesurable(r):
