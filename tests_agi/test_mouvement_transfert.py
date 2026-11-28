@@ -213,8 +213,20 @@ def test_appariement_prolongement_et_hierarchie():
     cib, p_cib = ["Hips", "LeftFoot", "Head", "LeftToeBase"], [-1, 0, 0, 2]
     assert (2, 3) in tm.apparier(src, cib)
     assert (2, 3) not in tm.apparier(src, cib, parents_source=p_src, parents_cible=p_cib)
-    assert (2, 3) in tm.apparier(src, ["Hips", "LeftFoot", "Head", "LeftToeBase"], parents_source=p_src,
-                                 parents_cible=[-1, 0, 0, 1])
+    # Même endroit des deux chaînes : le prolongement sans numéro n'est gardé que confirmé par la longueur du segment
+    # qui y mène, à l'échelle des segments appariés par nom exact (réparation du 28/11/2026 : sans positions, la
+    # hiérarchie seule ne distingue pas LeftToe/LeftToeBase de LeftHand/LeftHandIndex, et il est refusé).
+    src2, p_src2 = ["Hips", "Spine", "LeftUpLeg", "LeftFoot", "LeftToe"], [-1, 0, 0, 2, 3]
+    cib2, p_cib2 = ["Hips", "Spine", "LeftUpLeg", "LeftFoot", "Head", "LeftToeBase"], [-1, 0, 0, 2, 1, 3]
+    pos_s2 = np.array([[0, 1, 0], [0, 1.1, 0], [0.1, 0.95, 0], [0.1, 0.13, 0], [0.1, 0.05, 0.12]], dtype=float)
+    pos_c2 = 1.2 * np.array([[0, 1, 0], [0, 1.1, 0], [0.1, 0.95, 0], [0.1, 0.13, 0], [0, 1.6, 0], [0.1, 0.05, 0.12]])
+    assert (4, 5) not in tm.apparier(src2, cib2, parents_source=p_src2, parents_cible=p_cib2)
+    assert (4, 5) in tm.apparier(src2, cib2, parents_source=p_src2, parents_cible=p_cib2, positions_source=pos_s2,
+                                 positions_cible=pos_c2)
+    loin = pos_c2.copy()
+    loin[5] = pos_c2[3] + 1.4 * (pos_c2[5] - pos_c2[3])        # un os plus loin d'un segment entier : un autre os
+    assert (4, 5) not in tm.apparier(src2, cib2, parents_source=p_src2, parents_cible=p_cib2, positions_source=pos_s2,
+                                     positions_cible=loin)
 
 
 def test_instrument_redresse_une_source_dont_la_verticale_est_z(tmp_path):
@@ -672,3 +684,150 @@ def test_bout_en_bout_source_dont_la_verticale_est_z(fichiers):
     assert etapes["racine"]["translation"] == "gardée"
     assert etapes["racine"]["etirement_avec_translation"]["mesurable"]
     assert not etapes["racine"]["etirement_avec_translation"]["etire"], etapes["racine"]
+
+
+# --------------------------------------------------------------------------- 2e réparation (28/11/2026) : côtés, motifs, temps
+
+def _echanger_gauche_droite(noms: list[str]) -> list[str]:
+    """Les mêmes os, gauche et droite échangées dans les NOMS seulement (la géométrie ne bouge pas) : le fichier livré
+    par un transfert aux membres échangés, vu par un instrument qui apparie par les noms."""
+    return [n.replace("Left", "\0").replace("Right", "Left").replace("\0", "Right") for n in noms]
+
+
+def test_lateralite_voit_des_membres_echanges_et_la_geometrie_les_remet(fichiers):
+    """Jumeaux reconnus par la hiérarchie (jambes sous le bassin, épaules sous la poitrine) : un appariement exact est
+    rangé du même côté (cos = 1) ; le même aux bras échangés est vu inversé, et corriger_la_lateralite le remet par la
+    seule géométrie (sans lire un nom)."""
+    f = fichiers
+    src = tm.lire_bvh(f["bvh"])
+    repos = tm.cinematique_bvh(src)["positions_repos"]
+    paires = tm.apparier(src["noms"], f["noms"], parents_source=src["parents"], parents_cible=f["parents"],
+                         positions_source=repos, positions_cible=f["pos"])
+    assert len(paires) == len(SOURCE)
+    juste = tm.lateralite(repos, src["parents"], f["pos"], f["parents"], paires, (0.0, 1.0, 0.0))
+    assert juste["mesurable"] and not juste["inversee"]
+    assert len(juste["couples"]) == 2 and all(c["cos_median"] > 0.99 for c in juste["couples"]), juste
+    noms = [n for n, _, _ in SOURCE]
+    gauche = [noms.index(n) for n in ("LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand")]
+    droite = [noms.index(n) for n in ("RightShoulder", "RightArm", "RightForeArm", "RightHand")]
+    croisees = list(paires)
+    for g_, d_ in zip(gauche, droite):
+        croisees[g_], croisees[d_] = (d_, paires[g_][1]), (g_, paires[d_][1])
+    faux = tm.lateralite(repos, src["parents"], f["pos"], f["parents"], croisees, (0.0, 1.0, 0.0))
+    assert faux["inversee"] and min(c["cos_median"] for c in faux["couples"]) < -0.99, faux
+    remises, rapport = tm.corriger_la_lateralite(repos, src["parents"], f["pos"], f["parents"], croisees,
+                                                 (0.0, 1.0, 0.0))
+    assert sorted(remises) == sorted(paires) and len(rapport["echanges"]) == 1 and not rapport["inversee"], rapport
+
+
+def test_instrument_dit_une_lateralite_inversee(fichiers):
+    """Le transfert exact, livré avec gauche et droite échangées (noms échangés : chaque nom gauche porte l'os et le
+    mouvement de droite) : l'instrument le dit dans ses limites et dans « lateralite », sur tout le clip."""
+    f = fichiers
+    glb = f["dir"] / "echange.glb"
+    _ecrire_glb(glb, _echanger_gauche_droite(f["noms"]), f["parents"], f["pos"], f["rot"], f["t"], f["w"],
+                f["racine"])
+    r = tm.mesurer_fidelite(f["bvh"], glb)
+    assert r["mesurable"], r["motif"]
+    assert r["par_le_temps"]["lateralite"]["inversee"], r["par_le_temps"]["lateralite"]
+    assert any("latéralité inversée" in l for l in r["limites"]), r["limites"]
+    exact = f["dir"] / "exact_cote.glb"
+    _ecrire_glb(exact, f["noms"], f["parents"], f["pos"], f["rot"], f["t"], f["w"], f["racine"])
+    r2 = tm.mesurer_fidelite(f["bvh"], exact)
+    assert not r2["par_le_temps"]["lateralite"]["inversee"] and r2["par_le_temps"]["lateralite"]["mesurable"]
+    assert not any("latéralité" in l for l in r2["limites"]), r2["limites"]
+
+
+@pytest.mark.skipif(_blender() is None, reason="Blender introuvable")
+def test_bout_en_bout_cible_aux_noms_sans_rapport_et_roulis_quelconques(fichiers):
+    """Une cible dont aucun os ne porte un nom du BVH (« os_00 »…), aux roulis quelconques : l'appariement est celui que
+    l'outil de transfert reconnaît par la structure (direction des os fixée par le squelette, pas par la queue devinée à
+    l'import : avant la réparation, « Top of spine os_04 has 0 children »), ses côtés vérifiés par la géométrie au
+    repos puis sur le clip. Le mouvement livré suit la source (mesuré avec l'appariement donné à l'instrument), côtés
+    compris."""
+    import json
+
+    import rigify_autorig
+
+    f = fichiers
+    noms = ["os_%02d" % k for k in range(len(f["noms"]))]
+    entree = f["dir"] / "cible_anonyme.glb"
+    _ecrire_glb(entree, noms, f["parents"], f["pos"], f["rot"])
+    sortie = f["dir"] / "cible_anonyme_animee.glb"
+    ok, journal = rigify_autorig._retarget_bvh_on_mia(str(entree), str(f["bvh"]), str(sortie), nom_du_clip="salut")
+    assert ok, journal.strip().splitlines()[-1]
+    appariement = {n: noms[k] for k, (n, _, _) in enumerate(SOURCE)}
+    r = tm.mesurer_fidelite(f["bvh"], sortie, appariement=appariement)
+    assert r["mesurable"], r["motif"]
+    assert not r["par_le_temps"]["lateralite"]["inversee"], r["par_le_temps"]["lateralite"]
+    assert r["par_le_temps"]["global"]["direction_os_a_un_enfant_deg"]["p95"] < 1.0, r["par_le_temps"]["global"]
+    assert r["par_le_temps"]["racine"]["orientation_deg"]["max"] < 1.0, r["par_le_temps"]["racine"]
+    etapes = json.loads(sortie.with_suffix(".transfert.json").read_text(encoding="utf-8"))["steps"]
+    assert etapes["transfert"]["appariement"]["source"] == "module externe"
+    assert etapes["lateralite_apres_transfert"]["mesurable"] and not etapes["lateralite_apres_transfert"]["inversee"]
+
+
+@pytest.mark.skipif(_blender() is None, reason="Blender introuvable")
+def test_bout_en_bout_le_refus_porte_le_message_du_module_externe(fichiers, tmp_path):
+    """Un BVH dont le bassin n'a qu'un enfant (ni jambes ni colonne reconnaissables) : l'outil de transfert s'arrête.
+    Le refus porte SON message (et non « loi jamais appliquée »), en dernière ligne du journal rendu entier."""
+    import rigify_autorig
+
+    f = fichiers
+    bvh = tmp_path / "sans_jambes.bvh"
+    lignes = ["HIERARCHY", "ROOT Hips", "{", "\tOFFSET 0 0 0",
+              "\tCHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation",
+              "\tJOINT Spine", "\t{", "\t\tOFFSET 0 0.1 0", "\t\tCHANNELS 3 Zrotation Yrotation Xrotation",
+              "\t\tEnd Site", "\t\t{", "\t\t\tOFFSET 0 0.1 0", "\t\t}", "\t}", "}",
+              "MOTION", "Frames: %d" % IMAGES, "Frame Time: %.6f" % PAS]
+    lignes += ["0 0.93 %.6f 0 %.6f 0 0 0 %.6f" % (0.3 * k / IMAGES, 10.0 * k / IMAGES, 5.0 * k / IMAGES)
+               for k in range(IMAGES)]
+    bvh.write_text("\n".join(lignes) + "\n", encoding="utf-8")
+    entree = f["dir"] / "cible_riggee.glb"
+    _ecrire_glb(entree, f["noms"], f["parents"], f["pos"], f["rot"])
+    ok, journal = rigify_autorig._retarget_bvh_on_mia(str(entree), str(bvh), str(tmp_path / "x.glb"),
+                                                      nom_du_clip="essai")
+    assert not ok
+    motif = journal.strip().splitlines()[-1]
+    assert motif.startswith("MOTIF:") and "retarget_bvh" in motif, motif
+    assert "jamais appliquée" not in motif and "aucun message" not in motif, motif
+    assert len(journal) > 400
+
+
+@pytest.mark.skipif(_blender() is None, reason="Blender introuvable")
+def test_bout_en_bout_voie_hy_motion_temps_du_mouvement(fichiers, tmp_path):
+    """Voie HY-Motion (matrices SO(3) à côté du BVH, `<bvh>.smplx_data.npz` construit ici : le squelette du BVH du test
+    aux indices SMPL-X, phalanges près de la main, rotations nulles, bassin qui avance) : le clip a la cadence du BVH
+    (20 images/s ici, plus 30 en dur) et autant d'images que le mouvement (plus de clé de première pose en double à
+    l'image 0)."""
+    import rigify_autorig
+
+    f = fichiers
+    smpl = ["Hips", "LeftUpLeg", "RightUpLeg", "Spine", "LeftLeg", "RightLeg", "Spine1", "LeftFoot", "RightFoot",
+            "Spine2", "LeftToe", "RightToe", "Neck", "LeftShoulder", "RightShoulder", "Head", "LeftArm", "RightArm",
+            "LeftForeArm", "RightForeArm", "LeftHand", "RightHand"]
+    repos = tm.cinematique_bvh(tm.lire_bvh(f["bvh"]))["positions_repos"]
+    noms = [n for n, _, _ in SOURCE]
+    j = np.zeros((52, 3))
+    for i, n in enumerate(smpl):
+        j[i] = repos[noms.index(n)]
+    for i in range(22, 52):                              # phalanges : 2 cm au-delà de la main de leur côté
+        main = j[20] if i < 37 else j[21]
+        j[i] = main + np.array([0.02 * np.sign(main[0]), 0.0, 0.0]) * (1 + (i - 22) % 3)
+    rot = np.tile(np.eye(3), (IMAGES, 52, 1, 1))
+    monde = np.tile(j, (IMAGES, 1, 1)) + np.linspace(0.0, 0.3, IMAGES)[:, None, None] * np.array([0.0, 0.0, 1.0])
+    bvh = tmp_path / "hy.bvh"
+    shutil.copy(f["bvh"], bvh)
+    np.savez(str(bvh) + ".smplx_data.npz", global_rot_mats=rot, joints_world=monde, j_template=j)
+    entree = tmp_path / "cible_riggee.glb"
+    _ecrire_glb(entree, f["noms"], f["parents"], f["pos"], f["rot"])
+    sortie = tmp_path / "hy_anime.glb"
+    ok, journal = rigify_autorig._retarget_bvh_on_mia(str(entree), str(bvh), str(sortie), nom_du_clip="salut")
+    assert ok, journal[-3000:]
+    assert "smplx_so3_52bones" in journal
+    r = tm.mesurer_fidelite(bvh, sortie)
+    assert r["mesurable"], r["motif"]
+    t = r["temps"]
+    assert t["images_cible"] == IMAGES and t["images_en_trop"] == 0, t
+    assert t["rapport_des_durees"] == pytest.approx(1.0, abs=1e-3), t
+    assert abs(t["debut_du_clip_s"]) < 1e-6, t

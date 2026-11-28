@@ -1626,7 +1626,16 @@ def _retarget_bvh_on_mia(mia_glb: str, bvh: str, out_glb: str, nom_du_clip: str 
         return False, f"retarget subprocess exception: {e}"
     log = (p.stdout or "") + (p.stderr or "")
     ok = "MIA_MOCAP_OK" in log and os.path.isfile(out_glb)
-    return ok, log[-400:]
+    if not ok:
+        # Le journal est rendu ENTIER (il n'est plus coupé aux 400 derniers caractères, qui perdaient le message du
+        # module de transfert) ; le motif du refus (lignes MIA_MOCAP_FAIL, ou à défaut l'erreur Python) est redit
+        # en dernière ligne pour l'appelant.
+        motifs = [ln.strip() for ln in log.splitlines() if "MIA_MOCAP_FAIL" in ln]
+        if not motifs:
+            motifs = [ln.strip() for ln in log.splitlines() if "Error" in ln or "Erreur" in ln][-1:]
+        log += "\nMOTIF: " + (" | ".join(motifs) if motifs else
+                               "aucune ligne MIA_MOCAP_OK ni MIA_MOCAP_FAIL (code de sortie %s)" % p.returncode)
+    return ok, log
 
 
 def _apply_mia_motion(mia_glb: str, out_glb: str, motion_text: str):
@@ -1796,7 +1805,8 @@ def main() -> int:
                 _mocap_pret = os.path.abspath(args.mocap_bvh) if getattr(args, "mocap_bvh", "") else ""
                 if not args.rig_only and _mocap_pret and os.path.isfile(_mocap_pret):
                     animated = os.path.join(os.path.dirname(output_abs), "mia_work", "mia_mocap.glb")
-                    ok_m, mlog = _retarget_bvh_on_mia(produced, _mocap_pret, animated)
+                    # Le clip porte le nom du mouvement demandé ; à défaut run_mocap_bake prend celui du BVH fourni.
+                    ok_m, mlog = _retarget_bvh_on_mia(produced, _mocap_pret, animated, nom_du_clip=motion_text)
                     if ok_m:
                         final_src = animated
                         walk_note = " + BVH genere (HY-Motion) retargete sur Mixamo"

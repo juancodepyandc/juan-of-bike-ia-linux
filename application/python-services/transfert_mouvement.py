@@ -369,7 +369,8 @@ def alignement_bvh_squelette(bvh: dict[str, Any], noms_cible: list[str], parents
     """`alignement_des_mondes` entre un BVH lu (`lire_bvh`) et un squelette cible (têtes d'os à la liaison, monde
     +Y vertical), appariés par leurs noms (`apparier`)."""
     fk = cinematique_bvh(bvh)
-    paires = apparier(bvh["noms"], noms_cible, parents_source=bvh["parents"], parents_cible=parents_cible)
+    paires = apparier(bvh["noms"], noms_cible, parents_source=bvh["parents"], parents_cible=parents_cible,
+                      positions_source=fk["positions_repos"], positions_cible=positions_cible)
     if len(paires) < APPARIEMENT_MINIMAL:
         al = alignement_des_mondes(np.zeros((0, 3)), np.zeros((0, 3)))
         al["motif"] = "os non appariés par leurs noms (%d paire(s)) : convention d'axes non estimée" % len(paires)
@@ -766,14 +767,49 @@ def _ancetre_apparie(i: int, parents: list[int], pris: dict[int, int]) -> int:
     return pris[p] if p >= 0 else -1
 
 
+# Longueurs de segments lues en simple précision (≈ 1e-7 relatif, fichiers glTF) : 1e-5 en logarithme est l'arrondi
+# ×100, définition numérique et non tolérance de qualité.
+PROPORTION_NUMERIQUE = 1e-5
+
+
+def _log_proportions(paires: list[tuple[int, int]], parents_s: list[int], parents_c: list[int],
+                     pos_s: np.ndarray, pos_c: np.ndarray) -> list[float]:
+    """log(|segment cible| / |segment source|) des segments (ancêtre apparié → os) dont les deux ancêtres sont appariés
+    ensemble : l'échelle de la cible et l'écart de ses proportions, mesurés sur les os appariés."""
+    s_vers_c = dict(paires)
+    pris_c = {c: c for c in s_vers_c.values()}
+    out = []
+    for s, c in paires:
+        a_c = _ancetre_apparie(s, parents_s, s_vers_c)
+        if a_c < 0 or a_c != _ancetre_apparie(c, parents_c, pris_c):
+            continue
+        a_s = parents_s[s]
+        while a_s >= 0 and a_s not in s_vers_c:
+            a_s = parents_s[a_s]
+        ls, lc = float(np.linalg.norm(pos_s[s] - pos_s[a_s])), float(np.linalg.norm(pos_c[c] - pos_c[a_c]))
+        if ls > EPS_DIRECTION and lc > EPS_DIRECTION:
+            out.append(math.log(lc / ls))
+    return out
+
+
 def apparier(noms_source: list[str], noms_cible: list[str],
              appariement: dict[str, str] | None = None, parents_source: list[int] | None = None,
-             parents_cible: list[int] | None = None) -> list[tuple[int, int]]:
+             parents_cible: list[int] | None = None, positions_source: np.ndarray | None = None,
+             positions_cible: np.ndarray | None = None) -> list[tuple[int, int]]:
     """Paires (indice source, indice cible). Un appariement donné (nom source → nom cible) l'emporte ; sinon les
-    noms normalisés identiques, puis un nom qui prolonge l'autre quand un seul candidat reste et que le prolongement
-    désigne le même os (`_prolongement_meme_os` : LeftToe ↔ LeftToeBase, jamais LeftHand ↔ LeftHandIndex1).
-    Quand les deux hiérarchies sont données, une paire par prolongement n'est gardée que si les ancêtres appariés
-    les plus proches des deux os sont eux-mêmes appariés ensemble (l'os est au même endroit des deux chaînes)."""
+    noms normalisés identiques, puis un nom qui prolonge l'autre quand un seul candidat reste (`_prolongement_meme_os`
+    : jamais un prolongement numéroté, LeftHand ↔ LeftHandIndex1).
+
+    Un prolongement SANS numéro est ambigu par le nom seul : LeftToe ↔ LeftToeBase désigne le même os, LeftHand ↔
+    LeftHandIndex la première phalange d'une cible qui n'a pas de main (contre-preuve du 28/11/2026). Les noms ne
+    tranchent pas ; la hiérarchie non plus (les deux os sont sous le même ancêtre apparié). Quand les deux hiérarchies
+    sont données, la paire n'est gardée que si (1) les ancêtres appariés les plus proches des deux os sont appariés
+    ensemble (même endroit des deux chaînes) et (2) la longueur du segment qui y mène suit l'échelle des os appariés
+    par nom exact : |log(l_cible / l_source) − m| ≤ e + PROPORTION_NUMERIQUE, m et e étant la médiane et l'écart
+    maximal à la médiane de ces mêmes logarithmes sur les segments exacts (les proportions de CES deux squelettes,
+    mesurées, pas un seuil réglé). Un doigt pris pour la main est plus loin que la main d'une paume entière. Sans
+    positions (ou sans deux segments exacts pour mesurer l'échelle), le prolongement n'est pas confirmé : il est
+    refusé. Sans hiérarchie, la règle de nom seule s'applique (appariement non vérifié)."""
     if appariement:
         rs = {n: i for i, n in enumerate(noms_source)}
         rc = {n: i for i, n in enumerate(noms_cible)}
@@ -791,21 +827,38 @@ def apparier(noms_source: list[str], noms_cible: list[str],
             pris_s.add(i)
             pris_c.add(cands[0])
     hierarchie = parents_source is not None and parents_cible is not None
+    mesure = None
+    if hierarchie and positions_source is not None and positions_cible is not None:
+        ps = np.asarray(positions_source, dtype=np.float64).reshape(-1, 3)
+        pc = np.asarray(positions_cible, dtype=np.float64).reshape(-1, 3)
+        logs = _log_proportions(paires, parents_source, parents_cible, ps, pc)
+        if len(logs) >= APPARIEMENT_MINIMAL:
+            m = float(np.median(logs))
+            mesure = (ps, pc, m, float(np.max(np.abs(np.asarray(logs) - m))))
     for i, n in enumerate(ns):
         if i in pris_s or not n:
             continue
-        cands = [k for k, m in enumerate(nc) if k not in pris_c and m
-                 and (_prolongement_meme_os(n, m) or _prolongement_meme_os(m, n))]
+        cands = [k for k, m_ in enumerate(nc) if k not in pris_c and m_
+                 and (_prolongement_meme_os(n, m_) or _prolongement_meme_os(m_, n))]
         if len(cands) != 1:
             continue
-        # Les deux ancêtres comparés dans le squelette cible : celui de la source par son appariement, celui du
-        # candidat tel quel.
-        if hierarchie and (_ancetre_apparie(i, parents_source, dict(paires))
-                           != _ancetre_apparie(cands[0], parents_cible, {c: c for c in pris_c})):
-            continue
-        paires.append((i, cands[0]))
+        k = cands[0]
+        if hierarchie:
+            # Les deux ancêtres comparés dans le squelette cible : celui de la source par son appariement, celui du
+            # candidat tel quel.
+            a_c = _ancetre_apparie(i, parents_source, dict(paires))
+            if a_c != _ancetre_apparie(k, parents_cible, {c: c for c in pris_c}) or a_c < 0 or mesure is None:
+                continue
+            ps, pc, m, e = mesure
+            a_s = parents_source[i]
+            while a_s >= 0 and a_s not in pris_s:
+                a_s = parents_source[a_s]
+            ls, lc = float(np.linalg.norm(ps[i] - ps[a_s])), float(np.linalg.norm(pc[k] - pc[a_c]))
+            if not (ls > EPS_DIRECTION and lc > EPS_DIRECTION) or abs(math.log(lc / ls) - m) > e + PROPORTION_NUMERIQUE:
+                continue
+        paires.append((i, k))
         pris_s.add(i)
-        pris_c.add(cands[0])
+        pris_c.add(k)
     return sorted(paires)
 
 
@@ -856,6 +909,114 @@ def _structure(paires: list[tuple[int, int]], parents_s: list[int], parents_c: l
     return parents, enfants, ecarts
 
 
+def _couples_de_jumeaux(paires: list[tuple[int, int]], parents_source: list[int], parents_cible: list[int]
+                        ) -> list[tuple[int, list[int], list[int]]]:
+    """Couples de membres jumeaux : deux enfants appariés d'un même os apparié dont les sous-arbres appariés ont la
+    même forme (nombre d'os et profondeur). Rend (paire parente, sous-arbre a, sous-arbre b), sous-arbres en indices
+    de paires, parcourus en profondeur (l'os d'abord, puis ses enfants dans l'ordre des paires), du haut vers le bas."""
+    parents, enfants, _ = _structure(paires, parents_source, parents_cible)
+    n = len(paires)
+    desc: list[list[int]] = [[] for _ in range(n)]
+    forme: list[tuple[int, int]] = [(0, 0)] * n
+    ordre = ordre_parent_d_abord(parents)
+    for k in reversed(ordre):
+        desc[k] = [k] + [d for e in enfants[k] for d in desc[e]]
+        forme[k] = (len(desc[k]), 1 + max((forme[e][1] for e in enfants[k]), default=0))
+    out = []
+    for k in ordre:
+        for x in range(len(enfants[k])):
+            for y in range(x + 1, len(enfants[k])):
+                a, b = enfants[k][x], enfants[k][y]
+                if forme[a] == forme[b]:
+                    out.append((k, desc[a], desc[b]))
+    return out
+
+
+def lateralite(pos_source: np.ndarray, parents_source: list[int], pos_cible: np.ndarray, parents_cible: list[int],
+               paires: list[tuple[int, int]], haut) -> dict[str, Any]:
+    """Les membres jumeaux sont-ils rangés du même côté dans les deux squelettes ?
+
+    Jumeaux (`_couples_de_jumeaux`) : les deux jambes sous le bassin, les deux épaules sous la poitrine, reconnues
+    par la hiérarchie et la forme de leurs sous-arbres, quels que soient les noms. Pour chaque couple (a, b) et chaque
+    instant, u = centre(sous-arbre a) − centre(sous-arbre b), projeté sur le plan horizontal (perpendiculaire à
+    `haut`, vecteur du monde commun aux deux squelettes) ; cos(u_source, u_cible). Des membres échangés (gauche de la
+    source portée par la droite de la cible), ou un corps livré dos à la source, rangent les jumeaux à l'opposé : le
+    cosinus médian sur le temps est négatif. Le signe est la mesure (définition : moitié opposée de l'espace), aucun
+    seuil. `pos_*` : (T, J, 3) ou (J, 3), monde commun ; rend les couples mesurés et `inversee` ; sans couple de
+    jumeaux mesurable, `mesurable` est faux et le motif le dit."""
+    ps = np.asarray(pos_source, dtype=np.float64)
+    pc = np.asarray(pos_cible, dtype=np.float64)
+    ps, pc = (ps[None] if ps.ndim == 2 else ps), (pc[None] if pc.ndim == 2 else pc)
+    if len(ps) != len(pc):
+        raise ValueError("lateralite : %d instants source pour %d instants cible" % (len(ps), len(pc)))
+    h = _unitaire(np.asarray(haut, dtype=np.float64))
+
+    def horizontal(u: np.ndarray) -> np.ndarray:
+        return u - np.einsum("ti,i->t", u, h)[:, None] * h[None]
+
+    couples = []
+    for k, da, db in _couples_de_jumeaux(paires, parents_source, parents_cible):
+        us = horizontal(ps[:, [paires[d][0] for d in da]].mean(1) - ps[:, [paires[d][0] for d in db]].mean(1))
+        uc = horizontal(pc[:, [paires[d][1] for d in da]].mean(1) - pc[:, [paires[d][1] for d in db]].mean(1))
+        ns_, nc_ = np.linalg.norm(us, axis=1), np.linalg.norm(uc, axis=1)
+        ok = (ns_ > EPS_DIRECTION) & (nc_ > EPS_DIRECTION)
+        if not ok.any():
+            continue
+        cos = np.einsum("ti,ti->t", us[ok], uc[ok]) / (ns_[ok] * nc_[ok])
+        couples.append({"parent": paires[k][1], "jumeaux_cible": [paires[da[0]][1], paires[db[0]][1]],
+                        "jumeaux_source": [paires[da[0]][0], paires[db[0]][0]], "instants": int(ok.sum()),
+                        "cos_median": round(float(np.median(cos)), 5), "cos_min": round(float(cos.min()), 5)})
+    if not couples:
+        return {"mesurable": False, "inversee": False, "couples": [],
+                "motif": "aucun couple de membres jumeaux apparié (gauche/droite non vérifiable)"}
+    return {"mesurable": True, "inversee": any(c["cos_median"] < 0.0 for c in couples), "couples": couples,
+            "motif": None}
+
+
+def corriger_la_lateralite(pos_source: np.ndarray, parents_source: list[int], pos_cible: np.ndarray,
+                           parents_cible: list[int], paires: list[tuple[int, int]], haut
+                           ) -> tuple[list[tuple[int, int]], dict[str, Any]]:
+    """Gauche et droite décidées par la géométrie : un couple de jumeaux rangé à l'opposé (`lateralite`, au repos, dans
+    un monde où les deux squelettes regardent du même côté) est échangé — chaque os cible du sous-arbre a reçoit l'os
+    source qu'avait l'os de même rang (parcours en profondeur) du sous-arbre b, et réciproquement. L'échange n'est
+    gardé que s'il range ce couple du même côté sans ajouter d'incohérence de hiérarchie (`_structure`) ; du haut
+    vers le bas, un couple à la fois. Rend les paires (cible inchangée, source décidée) et ce qui a été fait ; ce qui
+    reste inversé est dit (`inversee`), jamais caché."""
+    paires = [tuple(p) for p in paires]
+    echanges, refus = [], []
+    essais = set()
+    for _ in range(len(paires)):
+        mes = lateralite(pos_source, parents_source, pos_cible, parents_cible, paires, haut)
+        jumeaux = {(paires[da[0]][1], paires[db[0]][1]): (da, db)
+                   for _, da, db in _couples_de_jumeaux(paires, parents_source, parents_cible)}
+        a_faire = [c for c in mes["couples"] if c["cos_median"] < 0.0
+                   and tuple(c["jumeaux_cible"]) not in essais and tuple(c["jumeaux_cible"]) in jumeaux]
+        if not a_faire:
+            break
+        c = a_faire[0]
+        cle = tuple(c["jumeaux_cible"])
+        essais.add(cle)
+        da, db = jumeaux[cle]
+        nouvelles = list(paires)
+        for x, y in zip(da, db):
+            nouvelles[x] = (paires[y][0], paires[x][1])
+            nouvelles[y] = (paires[x][0], paires[y][1])
+        ecarts_avant = len(_structure(paires, parents_source, parents_cible)[2])
+        ecarts_apres = len(_structure(nouvelles, parents_source, parents_cible)[2])
+        apres = lateralite(pos_source, parents_source, pos_cible, parents_cible, nouvelles, haut)
+        ce_couple = [k for k in apres["couples"] if tuple(k["jumeaux_cible"]) == cle]
+        if ecarts_apres <= ecarts_avant and ce_couple and ce_couple[0]["cos_median"] >= 0.0:
+            paires = nouvelles
+            echanges.append({"jumeaux_cible": list(cle), "cos_median_avant": c["cos_median"],
+                             "cos_median_apres": ce_couple[0]["cos_median"]})
+        else:
+            refus.append({"jumeaux_cible": list(cle), "cos_median": c["cos_median"],
+                          "motif": "l'échange ne range pas ce couple du même côté ou casse la hiérarchie"})
+    final = lateralite(pos_source, parents_source, pos_cible, parents_cible, paires, haut)
+    return paires, {"echanges": echanges, "refus": refus, "inversee": final["inversee"],
+                    "mesurable": final["mesurable"], "motif": final["motif"], "couples": final["couples"]}
+
+
 def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
                      appariement: dict[str, str] | None = None, comparer_lois: bool = False) -> dict[str, Any]:
     """Écart entre le mouvement livré (GLB) et le mouvement source (BVH). Voir la docstring du module."""
@@ -880,7 +1041,8 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
         rapport["limites"].append(src["ecart_images"] + " : la source mesurée est ce qui est lu ; un écart d'images "
                                   "avec le clip vient d'abord du fichier source, pas du transfert")
     paires = apparier(src["noms"], cib["noms"], appariement, parents_source=src["parents"],
-                      parents_cible=cib["parents"])
+                      parents_cible=cib["parents"], positions_source=fk["positions_repos"],
+                      positions_cible=cib["liaison"][:, :3, 3])
     rapport["appariement"] = {
         "paires": [[src["noms"][s], cib["noms"][c]] for s, c in paires],
         "non_apparies_source": [n for i, n in enumerate(src["noms"]) if i not in {s for s, _ in paires}],
@@ -967,6 +1129,9 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
 
     def mesurer(w_c_monde: np.ndarray, idx_src: np.ndarray) -> dict[str, Any]:
         """Écarts à la source pour des repères cible (T, J, 4, 4) mis en face des images source `idx_src`."""
+        # Latéralité (monde commun +Y vertical) : jumeaux gauche/droite rangés du même côté que la source.
+        cote = lateralite(fk["positions"][idx_src], src["parents"], w_c_monde[:, :, :3, 3], cib["parents"], paires,
+                          (0.0, 1.0, 0.0))
         ws = fk["rotations"][idx_src][:, js]
         pos_s = fk["positions"][idx_src][:, js]
         w_c_monde = w_c_monde[:, jc]
@@ -1047,7 +1212,7 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
         # Image 0 : les os à un enfant (ceux de plusieurs enfants portent un résidu de proportions constant).
         image0 = {"direction_deg_max": round(float(np.degrees(max((a[0] for a in exacts), default=0.0))), 3),
                   "rotation_deg_max": round(float(np.degrees(max((a[0] for a in tous_rot), default=0.0))), 3)}
-        return {"instants": int(len(idx_src)),
+        return {"instants": int(len(idx_src)), "lateralite": cote,
                 "global": {"direction_deg": _stats_deg(concat(tous_dir)),
                            "direction_os_a_un_enfant_deg": _stats_deg(concat(exacts)),
                            "direction_os_a_plusieurs_enfants_hors_residu_deg": _stats_deg(concat(residus)),
@@ -1087,6 +1252,14 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
             "ecart_au_repere_source_deg": _stats_deg(ecart[:, simples]),
             "par_os": {cib["noms"][paires[k][1]]: _stats_deg(ecart[:, k]) for k in simples}}
 
+    cote = rapport["par_le_temps"]["lateralite"]
+    if cote["inversee"]:
+        rapport["limites"].append(
+            "latéralité inversée : %s — membres jumeaux de la cible rangés à l'opposé de ceux de la source (gauche et "
+            "droite échangées, ou corps livré dos à la source)" % "; ".join(
+                "%s/%s sous %s (cos médian %.3f)" % (cib["noms"][c["jumeaux_cible"][0]], cib["noms"][c["jumeaux_cible"][1]],
+                                                    cib["noms"][c["parent"]], c["cos_median"])
+                for c in cote["couples"] if c["cos_median"] < 0.0))
     g = rapport["par_le_temps"]["global"]
     o = rapport["par_le_temps"]["racine"]["orientation_deg"]
     t = rapport["temps"]

@@ -785,7 +785,9 @@ def _retarget_smplx_so3(rig, so3_data: dict, ground_z: float) -> dict:
     if not rig.animation_data:
         rig.animation_data_create()
     rig.animation_data.action = act
-    bpy.context.scene.frame_start = 0
+    # Image t du mouvement = image t + 1 de la scène, une clé chacune : le clip a T images (l'ancienne clé en double de
+    # la première pose, à l'image 0, ajoutait une image et décalait tout le mouvement d'un pas à l'export).
+    bpy.context.scene.frame_start = 1
     bpy.context.scene.frame_end = T
 
     p0_pelvis = Vector(posed_j_B[0, 0].tolist())
@@ -941,11 +943,10 @@ def _retarget_smplx_so3(rig, so3_data: dict, ground_z: float) -> dict:
                 prev_quats[bname] = q.copy()
                 pb.rotation_quaternion = q
 
-        for kf in ((0, 1) if t == 0 else (frame,)):
-            pb_hips.keyframe_insert(data_path="location", frame=kf)
-            for _, bname, _ in BONE_TABLE:
-                if bname in rig.pose.bones:
-                    rig.pose.bones[bname].keyframe_insert(data_path="rotation_quaternion", frame=kf)
+        pb_hips.keyframe_insert(data_path="location", frame=frame)
+        for _, bname, _ in BONE_TABLE:
+            if bname in rig.pose.bones:
+                rig.pose.bones[bname].keyframe_insert(data_path="rotation_quaternion", frame=frame)
 
     return {"ok": True, "steps": {"smplx_so3_52bones": T}}
 
@@ -965,22 +966,35 @@ def _get_action_fcurves(action):
 
 
 _used_smplx_so3 = False
+_attendu = None          # (images, pas en secondes) que le fichier livré doit porter : vérifié après l'export
 try:
-    bpy.context.scene.render.fps = 30
-    bpy.context.scene.render.fps_base = 1.0
+    import mocap_bake_bpy as mb
+    import transfert_mouvement as _tm0
+
     _so3_data = _load_smplx_so3_data(BVH)
     if _so3_data is not None:
+        # Cadence du mouvement : celle du BVH écrit à côté des matrices (hymotion_to_bvh.py y écrit « Frame Time »
+        # = 1/fps), jamais supposée ; posée par la même loi que la voie BVH (fps · fps_base de l'export glTF).
+        try:
+            _pas_so3 = float(_tm0.lire_bvh(BVH)["pas_s"])
+        except (OSError, ValueError) as _ce:
+            print("MIA_MOCAP_FAIL: cadence du mouvement inconnue (BVH %s illisible : %s)" % (BVH, _ce), flush=True)
+            sys.exit(4)
+        _cadence_so3 = mb._poser_la_cadence_de_la_source(_pas_so3)
         rep = _retarget_smplx_so3(rig, _so3_data, ground_z)
+        rep.setdefault("steps", {})["cadence"] = _cadence_so3
+        _attendu = (int(np.asarray(_so3_data["global_rot_mats"]).shape[0]), _pas_so3)
         _used_smplx_so3 = True
         print("MIA_MOCAP_STEPS", list(rep.get("steps", {}).keys()), flush=True)
     else:
-        import mocap_bake_bpy as mb
         rep = mb.run_mocap_bake(
             rig, BVH, [m.name for m in meshes], ground_z,
             mesh_fallback=meshes[0] if meshes else None,
             nom_du_clip=NOM_DU_CLIP,
         )
         print("MIA_MOCAP_STEPS", list(rep.get("steps", {}).keys()), flush=True)
+        _fr = rep.get("frame_range") or [1, 1]
+        _attendu = (int(_fr[1]) - int(_fr[0]) + 1, float(rep["steps"]["cadence"]["pas_s"]))
         import json as _json
         print("MIA_MOCAP_RAPPORT " + _json.dumps(rep, ensure_ascii=False, default=str), flush=True)
         # Le rapport du transfert accompagne le fichier (preuve de la loi appliquée et des retouches écartées).
@@ -989,7 +1003,7 @@ try:
 except Exception as e:  # noqa: BLE001
     import traceback
     traceback.print_exc()
-    print("MIA_MOCAP_FAIL: retarget exception: %s" % e, flush=True)
+    print("MIA_MOCAP_FAIL: retarget exception: %s" % " ".join(str(e).split()), flush=True)
     sys.exit(4)
 
 act = rig.animation_data.action if rig.animation_data else None
@@ -1045,5 +1059,28 @@ try:
 except Exception as _ge:
     print("MIA_MOCAP_FAIL: pose des noeuds non rangee en liaison (%r)" % (_ge,), flush=True)
     sys.exit(7)
+
+# Le fichier livré porte-t-il le temps du mouvement ? Mesuré dans le fichier exporté (instants des clés), pas
+# supposé de la scène : autant de clés que d'images du mouvement, et (images − 1) · pas secondes. Les instants sont
+# en flottants simple précision (≈ 6e-8 relatif) ; 1e-4 relatif est cet arrondi ×1000, une définition numérique.
+DUREE_RELATIVE_NUMERIQUE = 1e-4
+try:
+    import transfert_mouvement as _tm1
+
+    _cles = np.asarray(_tm1.lire_squelette_glb(OUT_GLB, instants=np.zeros(1))["cles"], dtype=np.float64)
+except Exception as _le:  # noqa: BLE001
+    print("MIA_MOCAP_FAIL: temps du fichier livré illisible (%r)" % (_le,), flush=True)
+    sys.exit(8)
+if _attendu is not None:
+    _n, _pas = _attendu
+    _duree = float(_cles[-1] - _cles[0]) if len(_cles) > 1 else 0.0
+    _voulue = (_n - 1) * _pas
+    if len(_cles) != _n or (_voulue > 0 and abs(_duree / _voulue - 1.0) > DUREE_RELATIVE_NUMERIQUE):
+        print("MIA_MOCAP_FAIL: temps du fichier livré faux : %d clé(s) sur %.6f s pour %d image(s) sur %.6f s "
+              "(pas %.6f s) — l'export n'a pas écrit la cadence du mouvement" % (len(_cles), _duree, _n, _voulue, _pas),
+              flush=True)
+        sys.exit(8)
+    print("MIA_MOCAP_INFO: temps du fichier livré mesuré : %d clés, %.6f s (attendu %.6f s)" % (len(_cles), _duree,
+                                                                                                 _voulue), flush=True)
 print("MIA_MOCAP_OK glb=%s frames=%d" % (OUT_GLB, nf), flush=True)
 

@@ -27,9 +27,16 @@ le retrait de la translation racine seulement si les os de déformation s'étire
 (``_etirement_des_os``) et si ce retrait les étire moins, et le relèvement d'un pied IK sous le sol (pénétration
 mesurée image par image).
 
-Monde commun : la convention d'axes du BVH (+Y vertical pour la plupart, +Z pour d'autres) est mesurée sur les deux
-squelettes avant l'import et lui est donnée (``_convention_d_axes_du_bvh``) ; une source restée d'une autre
-convention après l'import est refusée en le disant (garde de ``put_in_t_poses``), jamais livrée couchée.
+Monde commun : la convention d'axes du BVH (verticale +Y ou +Z, regard vers ±X, ±Y ou ±Z) est mesurée sur les deux
+squelettes avant l'import (``_convention_d_axes_du_bvh``) : l'import reçoit la rotation complète qui fait regarder la
+source comme la cible dans son repère d'armature (l'addon y range gauche et droite par la position x), et le lacet
+ainsi retiré est rendu à l'os racine après coup (restitution ``Y``) ; une source restée d'une autre verticale après
+l'import est refusée en le disant (garde de ``put_in_t_poses``), jamais livrée couchée.
+
+Gauche et droite : l'os source de chaque os cible est décidé par les noms et la hiérarchie (apparier), puis vérifié
+par la géométrie au repos (membres jumeaux rangés du même côté, ``_decider_l_appariement``) ; après transfert, la même
+mesure sur le clip entier refuse une livraison aux membres échangés (``_lateralite_apres_transfert``). Un arrêt du
+module externe est remonté avec son propre message.
 
 Entrée publique : ``run_mocap_bake(rig, bvh_path, orig_mesh_names, ground_z, mesh_fallback, ...)``.
 """
@@ -217,27 +224,69 @@ def _np3(m) -> "np.ndarray":
     return tm.orthonormer(np.array([[m[i][j] for j in range(3)] for i in range(3)], dtype=np.float64))
 
 
-def _installer_loi_de_correspondance(rapport: dict):
+def _installer_loi_de_correspondance(rapport: dict, contexte: dict | None = None):
     """Pose la loi du transfert dans le module externe, le temps d'un appel ; rend la fonction qui le rétablit.
 
-    - ``retarget.CAnimation.putInTPoses`` : la pose de correspondance (transfert_mouvement.correspondance) est
-      calculée sur les têtes d'os au repos de la source (le BVH à rotations nulles) et à la liaison de la cible,
-      dans le monde ; la matrice de passage de chaque paire d'os vaut repos_source⁻¹ · correspondance_cible, si
-      bien que l'addon écrit W_cible(t) = W_source(t) · W_source(repos)⁻¹ · S · W_cible(liaison).
+    Tout est calculé dans les repères d'ARMATURE (têtes ``head_local``) : la formule du module externe compose
+    l'espace d'armature de la source et celui de la cible (trg(t) = src(t) · A, ``CBoneAnim.retarget``), l'orientation
+    des deux objets dans le monde n'y entre pas. ``contexte`` (``_convention_d_axes_du_bvh``) porte :
+      * ``Y`` : la restitution du lacet (repère d'armature de la cible). La source est importée tournée pour regarder
+        comme la cible (l'addon range ses côtés par x) ; ``Y`` la remet là où elle regarde dans le monde. Elle entre
+        dans la correspondance (S amène les os de la cible sur Y·source) et dans la matrice de passage de l'os racine
+        (``bMatrix`` = liaison⁻¹ · Y) : la cible livrée suit W(t) = Y·src(t)·src(repos)⁻¹·Yᵀ·S·cible(liaison), la loi
+        d'origine exprimée dans le monde, avec la gauche et la droite que la source a.
+      * ``bvh`` (lire_bvh) et ``haut_local`` (la verticale du monde dans le repère de la cible) : appariement par noms
+        et hiérarchie, latéralité vérifiée au repos.
+
+    - ``retarget.CAnimation.putInTPoses`` : appariement décidé (``_decider_l_appariement``), puis pose de
+      correspondance (transfert_mouvement.correspondance) sur les têtes d'os au repos de la source (le BVH à rotations
+      nulles) et à la liaison de la cible : A = repos_source⁻¹ · Yᵀ · S · liaison_cible.
+    - ``load.renameBones`` : chaque os source garde son nom BVH d'origine (propriété ``aurora_nom_source``) avant que
+      l'addon ne le renomme.
     - ``t_pose.setKeys`` : aucune mise en pose (source ou cible) ne devient une clé du clip.
+    - ``armature.getHeadTailDir`` (reconnaissance automatique d'un squelette : côtés rangés par la queue des os
+      terminaux) : la direction d'un os est celle que fixe le squelette (vers le centre des têtes de ses enfants ; pour
+      un os terminal, dans le prolongement de son parent), pas la queue que l'importeur a devinée. Avec des roulis
+      quelconques, la queue d'un os terminal glTF pointe n'importe où : la cible « os_00… » était refusée (« Top of
+      spine … has 0 children ») ou rangée bras échangés (contre-preuve du 28/11/2026).
     """
     import numpy as np
     import mathutils as _mu
     import transfert_mouvement as tm
+    from retarget_bvh import armature as _am  # type: ignore
+    from retarget_bvh import load as _ld  # type: ignore
     from retarget_bvh import retarget as _rt  # type: ignore
     from retarget_bvh import t_pose as _tp  # type: ignore
 
+    contexte = contexte or {}
+    restitution = np.asarray(contexte.get("Y") if contexte.get("Y") is not None else np.eye(3), dtype=np.float64)
     ancien_put = _rt.CAnimation.putInTPoses
     ancien_cles = _tp.setKeys
+    ancien_noms = _ld.renameBones
+    ancien_tqd = _am.getHeadTailDir
     rapport.setdefault("cles_de_mise_en_pose_evitees", 0)
+
+    def tete_queue_par_la_structure(pb):
+        head = _mu.Vector(pb.matrix.col[3][:3])
+        enfants = list(pb.children)
+        if enfants:
+            vec = sum((_mu.Vector(c.matrix.col[3][:3]) for c in enfants), _mu.Vector()) / len(enfants) - head
+        elif pb.parent is not None:
+            vec = head - _mu.Vector(pb.parent.matrix.col[3][:3])
+        else:
+            vec = _mu.Vector(pb.matrix.col[1][:3])
+        if vec.length <= tm.EPS_DIRECTION:          # enfants sur la tête : la direction de l'os lui-même
+            vec = _mu.Vector(pb.matrix.col[1][:3])
+        vec = vec.normalized()
+        return head, head + pb.bone.length * vec, vec
 
     def sans_cle(pb):  # noqa: ARG001 - signature du module externe
         rapport["cles_de_mise_en_pose_evitees"] += 1
+
+    def renommer(srcRig, context):
+        for bone in srcRig.data.bones:
+            bone["aurora_nom_source"] = bone.name
+        return ancien_noms(srcRig, context)
 
     def put_in_t_poses(self, context):
         # L'addon attrape les exceptions de ses opérateurs, les imprime et termine : un refus de la loi doit
@@ -250,73 +299,155 @@ def _installer_loi_de_correspondance(rapport: dict):
 
     def poser_la_correspondance(self, context):
         bpy.context.view_layer.update()
+        rapport["appariement"] = _decider_l_appariement(self, contexte)
         anims = list(self.boneAnims.values())
         rang = {id(b): k for k, b in enumerate(anims)}
         parents = [rang.get(id(b.parent), -1) if b.parent is not None else -1 for b in anims]
-        ms, mt = _np3(self.srcRig.matrix_world), _np3(self.trgRig.matrix_world)
-        # La formule de l'addon (trg = src(t) · A) compose les deux espaces d'armature : elle n'est juste que si
-        # les deux armatures ont la même orientation dans le monde. Sinon l'étape le dit et s'arrête.
-        ecart = float(np.degrees(tm.angle_de_rotation(ms.T @ mt)))
-        rapport["ecart_des_reperes_d_armature_deg"] = round(ecart, 4)
-        if ecart > 1e-3:
-            raise RuntimeError("armatures source et cible d'orientations différentes (%.3f°) : transfert non "
-                               "défini par la formule du module externe" % ecart)
 
-        def tete(pb, m):
-            return m @ np.array(pb.bone.head_local, dtype=np.float64)
+        def tete(pb):
+            return np.array(pb.bone.head_local, dtype=np.float64)
 
-        dirs_c = [[tete(c.trgBone, mt) - tete(b.trgBone, mt) for c in anims if c.parent is b] for b in anims]
-        dirs_s = [[tete(c.srcBone, ms) - tete(b.srcBone, ms) for c in anims if c.parent is b] for b in anims]
-        # Loi 0 (monde commun), vérifiée après l'import sur les os que l'addon a appariés : la pose de
-        # correspondance ne doit jamais absorber un changement de convention d'axes (elle coucherait le personnage :
-        # source +Z vertical, contre-preuve du 21/11/2026). L'import a reçu la convention mesurée avant lui
-        # (_convention_d_axes_du_bvh) ; s'il reste un quart ou un demi-tour d'axes, l'étape le dit et s'arrête.
-        seg_s = np.array([tete(b.srcBone, ms) - tete(anims[parents[k]].srcBone, ms)
+        dirs_c = [[tete(c.trgBone) - tete(b.trgBone) for c in anims if c.parent is b] for b in anims]
+        dirs_s = [[restitution @ (tete(c.srcBone) - tete(b.srcBone)) for c in anims if c.parent is b] for b in anims]
+        # Loi 0 (monde commun), vérifiée après l'import sur les os appariés : la pose de correspondance ne doit jamais
+        # absorber un changement de verticale (elle coucherait le personnage : source +Z vertical, contre-preuve du
+        # 21/11/2026). L'import a reçu la convention mesurée avant lui (_convention_d_axes_du_bvh) ; s'il reste un
+        # quart ou un demi-tour de verticale, l'étape le dit et s'arrête.
+        seg_s = np.array([restitution @ (tete(b.srcBone) - tete(anims[parents[k]].srcBone))
                           for k, b in enumerate(anims) if parents[k] >= 0]).reshape(-1, 3)
-        seg_c = np.array([tete(b.trgBone, mt) - tete(anims[parents[k]].trgBone, mt)
+        seg_c = np.array([tete(b.trgBone) - tete(anims[parents[k]].trgBone)
                           for k, b in enumerate(anims) if parents[k] >= 0]).reshape(-1, 3)
         al = tm.alignement_des_mondes(seg_s, seg_c)
         rapport["monde_apres_import"] = dict({k: v for k, v in al.items() if k != "G"},
                                              G=np.asarray(al["G"]).round(6).tolist())
-        # Seule une verticale différente est refusée : un lacet (la cible regarde ailleurs que la source) est un
-        # écart de pose que la correspondance porte, comme avant (redresser_la_verticale). G est une rotation du
-        # cube : zᵀ·G·z vaut exactement 1 (même verticale), 0 (couchée) ou −1 (à l'envers).
-        haut = np.array([0.0, 0.0, 1.0])
+        # Seule une verticale différente est refusée : un lacet restant (la source regarde ailleurs que la cible) est
+        # un écart de pose que la correspondance porte. G est une rotation du cube : hᵀ·G·h vaut 1, 0 ou −1.
+        haut = tm._unitaire(np.asarray(contexte.get("haut_local", (0.0, 0.0, 1.0)), dtype=np.float64))
         if al["estime"] and not al["ambigu"] and float(haut @ np.asarray(al["G"]) @ haut) < 0.5:
-            _, vers = tm.axes_d_import(al["G"])     # direction (monde de Blender) que G amène sur la verticale +Z
             raise RuntimeError(
-                "verticale de la source différente de celle de la cible après import (la verticale de la source "
-                "est l'axe %s du monde, celle de la cible +Z ; rotation d'axes de %.0f°) : la pose de "
-                "correspondance absorberait ce tour et coucherait le personnage — transfert refusé (axes donnés à "
-                "l'import : %s)" % (vers, al["rotation_deg"], rapport.get("axes_d_import", "par défaut")))
+                "verticale de la source différente de celle de la cible après import (rotation d'axes de %.0f°) : la "
+                "pose de correspondance absorberait ce tour et coucherait le personnage — transfert refusé (axes "
+                "donnés à l'import : %s)" % (al["rotation_deg"], rapport.get("axes_d_import", "par défaut")))
         s, regles = tm.correspondance(parents, dirs_c, dirs_s)
+        y4 = _mu.Matrix(restitution.tolist()).to_4x4()
         for k, b in enumerate(anims):
-            sa = mt.T @ s[k] @ mt
             r_t = _np3(b.trgBone.bone.matrix_local)
             r_s = _np3(b.srcBone.bone.matrix_local)
-            b.aMatrix = _mu.Matrix((r_s.T @ (sa @ r_t)).tolist()).to_4x4()
+            b.aMatrix = _mu.Matrix((r_s.T @ (restitution.T @ s[k] @ r_t)).tolist()).to_4x4()
+            if b.parent is None:
+                # Os racine : sa clé est liaison⁻¹ · Y · trg(t) (le lacet de la source lui est rendu ; les enfants,
+                # posés par rapport à leur parent, en héritent).
+                b.bMatrix = b.trgBone.bone.matrix_local.inverted() @ y4
         rapport["loi"] = "correspondance_minimale_repere_rigide"
-        rapport["os"] = {b.trgBone.name: {"source": b.srcBone.name, "regle": regles[k],
+        rapport["restitution_du_lacet_deg"] = round(float(np.degrees(tm.angle_de_rotation(restitution))), 3)
+        rapport["os"] = {b.trgBone.name: {"source": _nom_source(b.srcBone), "regle": regles[k],
                                           "rotation_deg": round(float(np.degrees(tm.angle_de_rotation(s[k]))), 3)}
                          for k, b in enumerate(anims)}
+        rapport["paires_finales"] = [[_nom_source(b.srcBone), b.trgBone.name] for b in anims]
 
     _rt.CAnimation.putInTPoses = put_in_t_poses
     _tp.setKeys = sans_cle
+    _ld.renameBones = renommer
+    _am.getHeadTailDir = tete_queue_par_la_structure
 
     def retablir():
         _rt.CAnimation.putInTPoses = ancien_put
         _tp.setKeys = ancien_cles
+        _ld.renameBones = ancien_noms
+        _am.getHeadTailDir = ancien_tqd
 
     return retablir
 
 
+def _nom_source(pb) -> str:
+    """Nom BVH d'origine d'un os de l'armature source (avant le renommage de l'addon)."""
+    try:
+        return str(pb.bone.get("aurora_nom_source") or pb.name)
+    except Exception:  # noqa: BLE001
+        return pb.name
+
+
+def _decider_l_appariement(anim, contexte: dict) -> dict:
+    """Quel os source anime chaque os cible que l'addon a retenu : décidé par les noms et la hiérarchie, puis la
+    géométrie ; l'auto-détection de l'addon n'est qu'une proposition.
+
+    1. Noms et hiérarchie (transfert_mouvement.apparier, sur les noms BVH d'origine et ceux de la cible) : s'ils
+       couvrent TOUS les os cible retenus, ils remplacent les paires de l'addon (qui range gauche et droite par la
+       position x de la queue des os terminaux : avec des roulis quelconques, une cible aux noms non Mixamo était
+       livrée bras échangés, contre-preuve du 28/11/2026). Sinon (rig de contrôle aux noms sans rapport avec le BVH,
+       Rigify), les paires de l'addon restent la proposition.
+    2. Latéralité au repos (transfert_mouvement.corriger_la_lateralite), dans les repères d'armature (la source est
+       importée pour regarder comme la cible) : un couple de membres jumeaux rangé à l'opposé est échangé ; ce qui
+       reste inversé est un refus dit (RuntimeError), jamais une livraison.
+    Les os cible restent ceux de l'addon (ses os de contrôle) ; seul l'os source de chacun est décidé ici."""
+    import numpy as np
+    import transfert_mouvement as tm
+
+    anims = list(anim.boneAnims.values())
+    src_rig, trg_rig = anim.srcRig, anim.trgRig
+    sortie: dict = {"os_cible": len(anims), "source": "module externe", "changes": []}
+    par_nom = {_nom_source(pb): pb for pb in src_rig.pose.bones}
+    bvh = contexte.get("bvh")
+    if bvh is not None:
+        os_c = list(trg_rig.data.bones)
+        rang_c = {b.name: k for k, b in enumerate(os_c)}
+        parents_c = [rang_c[b.parent.name] if b.parent is not None else -1 for b in os_c]
+        tetes_c = np.array([list(b.head_local) for b in os_c], dtype=np.float64).reshape(-1, 3)
+        paires = tm.apparier(bvh["noms"], [b.name for b in os_c], parents_source=bvh["parents"],
+                             parents_cible=parents_c, positions_source=tm.cinematique_bvh(bvh)["positions_repos"],
+                             positions_cible=tetes_c)
+        c_vers_s = {os_c[c].name: bvh["noms"][s_] for s_, c in paires}
+        couvre = all(c_vers_s.get(b.trgBone.name) in par_nom for b in anims)
+        sortie["noms_et_hierarchie"] = {"paires": len(paires), "couvrent_les_os_de_l_addon": bool(couvre)}
+        if couvre:
+            sortie["source"] = "noms et hiérarchie"
+            for b in anims:
+                nouveau = par_nom[c_vers_s[b.trgBone.name]]
+                if nouveau.name != b.srcBone.name:
+                    sortie["changes"].append([b.trgBone.name, _nom_source(b.srcBone), _nom_source(nouveau)])
+                    b.srcBone = nouveau
+                    b.name = nouveau.name
+    # Latéralité au repos, repères d'armature.
+    os_s, os_c = list(src_rig.data.bones), list(trg_rig.data.bones)
+    rang_s = {b.name: k for k, b in enumerate(os_s)}
+    rang_c = {b.name: k for k, b in enumerate(os_c)}
+    parents_s = [rang_s[b.parent.name] if b.parent is not None else -1 for b in os_s]
+    parents_c = [rang_c[b.parent.name] if b.parent is not None else -1 for b in os_c]
+    pos_s = np.array([list(b.head_local) for b in os_s], dtype=np.float64).reshape(-1, 3)
+    pos_c = np.array([list(b.head_local) for b in os_c], dtype=np.float64).reshape(-1, 3)
+    paires = [(rang_s[b.srcBone.name], rang_c[b.trgBone.name]) for b in anims]
+    corrigees, cote = tm.corriger_la_lateralite(pos_s, parents_s, pos_c, parents_c, paires,
+                                                contexte.get("haut_local", (0.0, 0.0, 1.0)))
+    sortie["lateralite_au_repos"] = {k: v for k, v in cote.items() if k != "couples"}
+    for b, (s_, _) in zip(anims, corrigees):
+        if os_s[s_].name != b.srcBone.name:
+            nouveau = src_rig.pose.bones[os_s[s_].name]
+            sortie["changes"].append([b.trgBone.name, _nom_source(b.srcBone), _nom_source(nouveau)])
+            b.srcBone = nouveau
+            b.name = nouveau.name
+    if cote["inversee"]:
+        raise RuntimeError(
+            "latéralité contraire à la géométrie au repos : les membres jumeaux %s de la cible restent appariés à des "
+            "os source rangés de l'autre côté (cos médian %s) — transfert refusé (appariement : %s)" % (
+                ", ".join("%s/%s" % (os_c[c["jumeaux_cible"][0]].name, os_c[c["jumeaux_cible"][1]].name)
+                          for c in cote["couples"] if c["cos_median"] < 0.0),
+                ", ".join("%.3f" % c["cos_median"] for c in cote["couples"] if c["cos_median"] < 0.0),
+                sortie["source"]))
+    return sortie
+
+
 def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
                        target_rig: str = "", rapport: dict | None = None,
-                       axes: tuple[str, str] | None = None) -> None:
+                       axes: tuple[str, str] | None = None, contexte: dict | None = None) -> None:
     """mcp.load_and_retarget sous la loi de correspondance (voir _installer_loi_de_correspondance).
 
-    `axes` : (axis_forward, axis_up) du BVH mesurés par _convention_d_axes_du_bvh, passés à l'import (orientation
-    « Manual » de l'addon) ; sans eux l'import suppose un BVH +Y vertical, et la garde de put_in_t_poses vérifie."""
+    `axes` : (axis_forward, axis_up) du BVH mesurés par _convention_d_axes_du_bvh (rotation complète : la source
+    importée regarde comme la cible dans son repère d'armature), passés à l'import (orientation « Manual » de
+    l'addon) ; sans eux l'import suppose un BVH +Y vertical, et la garde de put_in_t_poses vérifie. `contexte` :
+    restitution du lacet, BVH lu, verticale (voir _installer_loi_de_correspondance).
+
+    Un arrêt du module externe (MocapError : il l'imprime et termine sans lever) est remonté avec SON message
+    (``retarget_bvh.utils.getErrorMessage``), jamais remplacé par un motif générique."""
     from retarget_bvh.bsettings import mcpRna  # type: ignore
 
     rapport = {} if rapport is None else rapport
@@ -351,7 +482,9 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
                   % (target_rig, _te))
             mcpRna(scn).TargetRig = "Automatic"
 
-    retablir = _installer_loi_de_correspondance(rapport)
+    from retarget_bvh import utils as _ut  # type: ignore
+
+    retablir = _installer_loi_de_correspondance(rapport, contexte)
     try:
         # retarget_bvh raises MocapMessage("...retargeted") as a soft signal on
         # success in older builds; wrap so the caller doesn't crash on it.
@@ -366,11 +499,15 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
             raise
     finally:
         retablir()
+    message_externe = " ".join(str(_ut.getErrorMessage() or "").split())
+    rapport["message_du_module_externe"] = message_externe
     if rapport.get("refus"):
         raise RuntimeError(rapport["refus"])
     if rapport.get("loi") is None:
-        # La loi n'a pas été appelée : l'addon a pris un autre chemin que CAnimation, le transfert n'est pas défini.
-        raise RuntimeError("loi de correspondance jamais appliquée par le module externe : transfert non défini")
+        # La loi n'a pas été appelée : l'addon s'est arrêté avant (son message dit pourquoi) ou a pris un autre chemin
+        # que CAnimation ; le transfert n'est pas défini.
+        raise RuntimeError("le module externe retarget_bvh s'est arrêté avant la loi de correspondance : %s" % (
+            message_externe or "aucun message du module (chemin hors CAnimation) — transfert non défini"))
     # Piege verifie: sur echec d'auto-detection l'addon imprime «*** BVH
     # Retargeter Error ***» et TERMINE sans lever — l'echec passait pour un
     # succes et on cuisait 1 frame de pose de repos (statue livree). Le
@@ -401,13 +538,23 @@ def _retirer_cles_hors_source(rig, premiere: int, derniere: int) -> int:
 
 
 def _poser_la_cadence_de_la_source(pas_s: float) -> dict:
-    """Une image du BVH = une image de la scène (import sans mise à l'échelle) : la scène prend donc la cadence du
-    BVH, et l'export en secondes rend la durée de la source."""
+    """Une image du BVH = une image de la scène (import sans mise à l'échelle) ; la scène reçoit la cadence que le
+    FICHIER LIVRÉ doit porter.
+
+    Le fichier livré est l'export glTF, et l'exportateur de Blender convertit une image en secondes par
+    image / (fps · fps_base) (Blender 5.1, io_scene_gltf2/blender/exp/animation/keyframes.py, ligne 13, et les
+    échantillonneurs de exp/animation/sampled/), alors que Blender lui-même joue à fps / fps_base. Pour que chaque image
+    du BVH tombe à k · pas secondes dans le fichier : fps · fps_base = 1 / pas, soit fps = l'entier le plus proche de
+    1 / pas et fps_base = 1 / (fps · pas). Les deux conventions coïncident pour une cadence entière (fps_base = 1) ;
+    pour une cadence non entière, la lecture dans Blender diffère de la source de (1 − fps_base²), rapportée ici
+    (``cadence_lue_par_blender``) ; la durée du fichier livré est vérifiée après l'export (mia_mocap_retarget)."""
     scn = bpy.context.scene
     fps = max(1, int(round(1.0 / pas_s)))
     scn.render.fps = fps
-    scn.render.fps_base = fps * pas_s
-    return {"pas_s": pas_s, "fps": fps, "fps_base": scn.render.fps_base}
+    scn.render.fps_base = 1.0 / (fps * pas_s)
+    return {"pas_s": pas_s, "fps": fps, "fps_base": scn.render.fps_base,
+            "cadence_du_fichier_livre": round(scn.render.fps * scn.render.fps_base, 9),
+            "cadence_lue_par_blender": round(scn.render.fps / scn.render.fps_base, 9)}
 
 
 def _mesurer_retouches_ecartees(rig) -> dict:
@@ -532,13 +679,23 @@ def _etirement_des_os(rig, f0: int, f1: int) -> dict:
 
 
 def _convention_d_axes_du_bvh(rig, bvh: dict) -> dict:
-    """Convention d'axes du BVH (loi 0 de transfert_mouvement), mesurée AVANT l'import.
+    """Convention d'axes du BVH (loi 0 de transfert_mouvement), mesurée AVANT l'import, et restitution du lacet.
 
-    La rotation de Wahba qui amène les segments du BVH au repos (monde du fichier) sur ceux de la cible à la
-    liaison (monde de Blender), arrondie à la rotation du cube la plus proche (alignement_des_mondes), est celle que
-    l'import doit appliquer ; ses antécédents de l'avant (+Y) et du haut (+Z) de Blender sont les ``axis_forward``
-    et ``axis_up`` de l'import (axes_d_import). Os appariés par leurs noms et leurs hiérarchies (apparier) ; sans
-    appariement, rien n'est estimé (motif), l'import garde sa convention +Y et put_in_t_poses vérifie après lui."""
+    Deux rotations de Wahba arrondies à la rotation du cube la plus proche (alignement_des_mondes), des segments du
+    BVH au repos (monde du fichier) sur ceux de la cible à la liaison, os appariés par noms, hiérarchies et longueurs
+    (apparier) :
+      * ``C`` contre le repère d'ARMATURE de la cible (têtes ``head_local``) : c'est la rotation donnée à l'import
+        (``axis_forward``/``axis_up`` = axes_d_import(C)). La source importée regarde alors comme la cible dans son
+        repère d'armature : l'addon, qui range .L et .R par la position x de chaque squelette dans ce repère, nomme les
+        côtés de la source comme ceux de la cible, et un BVH qui regarde vers ±X n'est plus refusé (« Top of spine …
+        has 0 children ») ni livré gauche et droite échangées (−Z, +Y vertical ; +Y, +Z vertical : contre-preuve
+        du 28/11/2026, 6 conventions sur 8). L'ancienne mesure contre le monde (matrix_world) tournait la source
+        d'un demi-tour sous une armature elle-même tournée d'un demi-tour (« hand.L » sur la main droite du BVH).
+      * ``V`` contre le MONDE (matrix_world appliquée), verticale seule (redresser_la_verticale) : le mouvement
+        livré dans le monde, la source regardant où elle regarde.
+    ``Y`` = Pᵀ·V·Cᵀ (P : rotation de l'armature cible dans le monde) rend à la source, dans le repère d'armature de la
+    cible, le lacet que l'import lui a retiré ; _installer_loi_de_correspondance l'applique. Sans appariement, rien
+    n'est estimé (motif), l'import garde sa convention +Y, ``Y`` = identité et put_in_t_poses vérifie la verticale."""
     import numpy as np
     import transfert_mouvement as tm
 
@@ -546,28 +703,85 @@ def _convention_d_axes_du_bvh(rig, bvh: dict) -> dict:
     rang = {b.name: k for k, b in enumerate(os_)}
     parents = [rang[b.parent.name] if b.parent is not None else -1 for b in os_]
     mw = rig.matrix_world
-    tetes = np.array([list(mw @ b.head_local) for b in os_], dtype=np.float64).reshape(-1, 3)
-    paires = tm.apparier(bvh["noms"], [b.name for b in os_], parents_source=bvh["parents"], parents_cible=parents)
+    p_monde = _np3(mw)
+    tetes_l = np.array([list(b.head_local) for b in os_], dtype=np.float64).reshape(-1, 3)
+    tetes_m = np.array([list(mw @ b.head_local) for b in os_], dtype=np.float64).reshape(-1, 3)
+    repos = tm.cinematique_bvh(bvh)["positions_repos"]
+    haut_local = p_monde.T @ np.array([0.0, 0.0, 1.0])
+    paires = tm.apparier(bvh["noms"], [b.name for b in os_], parents_source=bvh["parents"], parents_cible=parents,
+                         positions_source=repos, positions_cible=tetes_l)
+    sortie: dict = {"paires": len(paires), "haut_local": haut_local.round(6).tolist()}
     if len(paires) < tm.APPARIEMENT_MINIMAL:
-        return {"estime": False, "paires": len(paires),
-                "motif": "os du BVH et du squelette non appariés par leurs noms (%d paire(s)) : convention d'axes "
-                         "non estimée avant l'import" % len(paires)}
-    seg_s, seg_c = tm.segments_apparies(paires, tm.cinematique_bvh(bvh)["positions_repos"], bvh["parents"], tetes,
-                                        parents)
-    al = tm.alignement_des_mondes(seg_s, seg_c)
+        sortie.update({"estime": False, "motif": "os du BVH et du squelette non appariés par leurs noms (%d paire(s)) "
+                                                 ": convention d'axes non estimée avant l'import" % len(paires)})
+        return sortie
+    seg_s, seg_l = tm.segments_apparies(paires, repos, bvh["parents"], tetes_l, parents)
+    _, seg_m = tm.segments_apparies(paires, repos, bvh["parents"], tetes_m, parents)
+    al_l, al_m = tm.alignement_des_mondes(seg_s, seg_l), tm.alignement_des_mondes(seg_s, seg_m)
     # axe_vertical_source / axe_avant_source d'alignement_des_mondes supposent une cible +Y vertical (glTF) : ici la
     # cible est dans le monde de Blender (+Z), ce sont axis_up / axis_forward qui les disent.
-    sortie = dict({k: v for k, v in al.items() if k not in ("G", "axe_vertical_source", "axe_avant_source")},
-                  G=np.asarray(al["G"]).round(6).tolist(), paires=len(paires))
-    if al["estime"] and not al["ambigu"]:
-        # Verticale seule (redresser_la_verticale), à partir de la conversion par défaut de l'import (−Z, Y) : un
-        # lacet donné à l'import échangeait la gauche et la droite de la source dans l'outil de transfert.
-        conversion = tm.redresser_la_verticale(al["G"], (0.0, 0.0, 1.0), tm.rotation_d_import("-Z", "Y"))
-        sortie["axis_forward"], sortie["axis_up"] = tm.axes_d_import(conversion)
-        sortie["lacet_laisse_a_la_correspondance_deg"] = round(
-            float(np.degrees(tm.angle_de_rotation(conversion.T @ np.asarray(al["G"])))), 3)
+    sortie.update({k: v for k, v in al_l.items() if k not in ("G", "axe_vertical_source", "axe_avant_source")})
+    sortie["G_armature"] = np.asarray(al_l["G"]).round(6).tolist()
+    sortie["G_monde"] = np.asarray(al_m["G"]).round(6).tolist()
+    if not (al_l["estime"] and not al_l["ambigu"] and al_m["estime"] and not al_m["ambigu"]):
+        sortie["estime"] = False
+        sortie["motif"] = sortie.get("motif") or "convention d'axes ambiguë (écart de Wahba %s° / %s°)" % (
+            al_l.get("residu_deg"), al_m.get("residu_deg"))
+        return sortie
+    c = np.asarray(al_l["G"], dtype=np.float64)
+    v = tm.redresser_la_verticale(al_m["G"], (0.0, 0.0, 1.0), tm.rotation_d_import("-Z", "Y"))
+    y = p_monde.T @ v @ c.T
+    sortie["axis_forward"], sortie["axis_up"] = tm.axes_d_import(c)
+    sortie["Y"] = y.round(9).tolist()
+    sortie["restitution_du_lacet_deg"] = round(float(np.degrees(tm.angle_de_rotation(y))), 3)
     return sortie
 
+
+def _lateralite_apres_transfert(rig, bvh: dict, paires_noms, contexte: dict, axes_import, f0: int, f1: int) -> dict:
+    """Latéralité mesurée sur le clip transféré (transfert_mouvement.lateralite), image par image : les têtes des os
+    de la cible posés (repère d'armature, images f0..f1) contre les articulations du BVH (cinématique numpy du fichier
+    source, image k ↔ image f0 + k) amenées dans le même repère par la rotation d'import et la restitution du lacet
+    (Y · C : le monde de la cible, la source regardant où elle regarde). Les paires sont celles que la loi a
+    réellement employées (``paires_finales`` : nom BVH d'origine, os cible), quels que soient les noms. Les maillages
+    sont masqués le temps de la mesure (seul le squelette est évalué) puis rétablis."""
+    import numpy as np
+    import transfert_mouvement as tm
+
+    fk = tm.cinematique_bvh(bvh)
+    rang_s = {n: i for i, n in enumerate(bvh["noms"])}
+    os_ = list(rig.data.bones)
+    rang_c = {b.name: k for k, b in enumerate(os_)}
+    parents_c = [rang_c[b.parent.name] if b.parent is not None else -1 for b in os_]
+    paires = [(rang_s[s_], rang_c[c]) for s_, c in paires_noms if s_ in rang_s and c in rang_c]
+    n = min(f1 - f0 + 1, len(fk["positions"]))
+    if len(paires) < tm.APPARIEMENT_MINIMAL or n < 1:
+        return {"mesurable": False, "inversee": False, "couples": [],
+                "motif": "paires de la loi inconnues ou clip vide (%d paire(s), %d image(s))" % (len(paires), n)}
+    y = np.asarray(contexte.get("Y") if contexte.get("Y") is not None else np.eye(3), dtype=np.float64)
+    m = y @ tm.rotation_d_import(axes_import[0], axes_import[1])
+    pos_s = fk["positions"][:n] @ m.T
+    pos_c = np.zeros((n, len(os_), 3))
+    scn = bpy.context.scene
+    courant = scn.frame_current
+    masques = [o for o in scn.objects if o.type == "MESH" and not o.hide_viewport]
+    try:
+        for o in masques:
+            o.hide_viewport = True
+        for i in range(n):
+            scn.frame_set(f0 + i)
+            for k, b in enumerate(os_):
+                pos_c[i, k] = tuple(rig.pose.bones[b.name].head)
+    finally:
+        for o in masques:
+            o.hide_viewport = False
+        scn.frame_set(courant)
+    r = tm.lateralite(pos_s, bvh["parents"], pos_c, parents_c, paires, contexte.get("haut_local", (0.0, 0.0, 1.0)))
+    for c in r["couples"]:
+        c["jumeaux_cible"] = [os_[k].name for k in c["jumeaux_cible"]]
+        c["jumeaux_source"] = [bvh["noms"][k] for k in c["jumeaux_source"]]
+        c["parent"] = os_[c["parent"]].name
+    r["images"] = n
+    return r
 
 
 def run_mocap_bake(
@@ -605,8 +819,13 @@ def run_mocap_bake(
     axes = (convention["axis_forward"], convention["axis_up"]) if convention.get("axis_up") else None
     print("MOCAP_INFO: convention d'axes du BVH %s (%s)" % (
         "avant %s, haut %s" % axes if axes else "non estimée",
-        convention.get("motif") or "rotation d'axes %s°, écart de Wahba %s°" % (
-            convention.get("rotation_deg"), convention.get("residu_deg"))), flush=True)
+        convention.get("motif") or "rotation d'axes %s°, écart de Wahba %s°, lacet rendu à la racine %s°" % (
+            convention.get("rotation_deg"), convention.get("residu_deg"),
+            convention.get("restitution_du_lacet_deg"))), flush=True)
+    import numpy as _np
+
+    contexte = {"Y": _np.asarray(convention["Y"]) if convention.get("Y") is not None else None, "bvh": _bvh,
+                "haut_local": convention.get("haut_local", (0.0, 0.0, 1.0))}
 
     _is_mixamo = any("mixamo" in b.name.lower() for b in rig.data.bones)
     cible_connue = "Mixamo" if _is_mixamo else ""
@@ -614,7 +833,8 @@ def run_mocap_bake(
 
     def transferer(chemin: str) -> dict:
         rapport_transfert: dict = {}
-        _load_and_retarget(rig, chemin, use_nla=False, target_rig=cible_connue, rapport=rapport_transfert, axes=axes)
+        _load_and_retarget(rig, chemin, use_nla=False, target_rig=cible_connue, rapport=rapport_transfert, axes=axes,
+                           contexte=contexte)
         rapport_transfert["cles_hors_source_retirees"] = _retirer_cles_hors_source(rig, f0, f1)
         return rapport_transfert
 
@@ -692,5 +912,17 @@ def run_mocap_bake(
         except Exception as exc:
             report["steps"]["foot_lock_per_frame_error"] = str(exc)
 
+    # Garde après transfert, sur le clip tel qu'il sera exporté : gauche et droite de la source (voir
+    # _lateralite_apres_transfert). Une latéralité inversée est un refus avec son motif, jamais une livraison « OK ».
+    axes_import = axes or ("-Z", "Y")
+    cote = _lateralite_apres_transfert(rig, _bvh, transfert.get("paires_finales") or [], contexte, axes_import, f0, f1)
+    report["steps"]["lateralite_apres_transfert"] = cote
+    if cote.get("inversee"):
+        _to_object_mode()
+        raise RuntimeError(
+            "latéralité inversée après transfert : %s rangés à l'opposé de la source (cos médian %s) — membres "
+            "échangés ou corps livré dos à la source ; livraison refusée" % (
+                ", ".join("/".join(c["jumeaux_cible"]) for c in cote["couples"] if c["cos_median"] < 0.0),
+                ", ".join("%.3f" % c["cos_median"] for c in cote["couples"] if c["cos_median"] < 0.0)))
     _to_object_mode()
     return report
