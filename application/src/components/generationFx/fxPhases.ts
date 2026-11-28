@@ -103,7 +103,7 @@ export function resolvePhaseIndex(module: FxModule, phases: string[], s: PhaseSi
  * de la livraison, suivis de l'animation et de la finalisation de ModelView) : journalisées, sans déplacer
  * l'étape. La Finalisation vient de l'étape « Finalisation » de ModelView. */
 export const THREE_D_CONTROL_STAGES = [
-  'qualite', 'geometrie', 'validate', 'cleanup',
+  'qualite', 'geometrie', 'validate', 'cleanup', 'juge',
   'post_start', 'post_warn', 'post_done', 'decimate', 'symmetry', 'symmetry_skip', 'volume_restore', 'target_dimension', 'floaters',
   'export', 'export_fallback', 'perfection', 'livraison', 'finalisation',
 ]

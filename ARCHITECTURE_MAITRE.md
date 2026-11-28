@@ -1531,6 +1531,24 @@ Les anciens plans Pronote/ENT décrivent collecte du DOM, authentification utili
 <a id="priorites"></a>
 ## 5. Constats et priorités d’amélioration
 
+### Fiabilité des diagnostics et du suivi 3D
+
+`/api/services/status` conserve ses trois indicateurs et exige désormais une réponse HTTP 2xx de chaque moteur. Une redirection, un refus explicite et un délai dépassé donnent un état indisponible pour le moteur concerné. Le test du contrat utilise le blueprint Flask et substitue les deux réponses amont. La sonde indique l’accessibilité HTTP, et la capacité de produire un résultat relève d’un essai distinct.
+
+L’événement 3D `juge` appartient aux étapes de contrôle journalisées. Il ne déplace pas la phase de génération et le verdict de livraison conserve son traitement terminal. Le test de synchronisation vérifie le classement de cet événement sans lancer de génération.
+
+Le lot associé dans `aurora-remote-cli` transmet les références explicites au runtime local, y compris après repli avant admission distante. L’archive locale attache le chemin relatif, la taille et le SHA-256 de chaque référence dans le workspace et refuse une reprise si ces preuves changent. Les transferts et sauvegardes de révision sont sérialisés par fichier, et l’appairage sauvegarde l’adresse et le jeton ensemble. `jobia doctor --share` produit un diagnostic JSON versionné limité aux métadonnées partageables, hors ligne par défaut. L’installeur du renderer retente le téléchargement lorsqu’un cache appartient à une autre version et conserve le binaire précédent tant que le remplaçant n’a pas passé sa vérification.
+
+Après une interruption de téléchargement, le client calcule l’empreinte sur le fichier partiel complet avant de remplacer la destination. Le test simule une réponse initiale HTTP 200 interrompue, puis une reprise HTTP 206 à la position exacte avec `Range` et `If-Range`.
+
+`jobia mission "demande" --plan` produit le contrat JSON `jobia.mission-preview.v1` avant admission. Il décrit les voies possibles, le trajet et la taille des références, les permissions demandées, le budget de contexte demandé et le dossier client. En mode automatique, la disponibilité du bridge reste à observer au lancement. Le test interdit l’ouverture du bridge et vérifie l’absence de checkpoint ou d’historique créé par cet aperçu.
+
+`jobia missions export-evidence ID LIVRABLE_JSON CONTRAT_JSON` écrit sur stdout un dossier `jobia.json-evidence-bundle.v1` avec les octets UTF-8 du livrable, les reçus complets explicitement cités dans `bindings` et les éventuelles `expressions`. Le parcours local lit le checkpoint et le parcours distant utilise les reçus retenus du bridge. `jobia missions verify-evidence DOSSIER [--artifact LIVRABLE_JSON]` recalcule les empreintes et les correspondances hors ligne, et contrôle avec cette option les octets d'un fichier externe. La taille du dossier est bornée. Les preuves exportées peuvent contenir des données de mission. Les empreintes détectent une modification et la vérification ne fournit ni signature du producteur ni preuve de vérité externe. Ce contrat concerne les livrables JSON.
+
+`jobia verify-3d MODELE.glb --export-proof DOSSIER` exporte les preuves enregistrées d'un GLB attribué à un checkpoint JOBIA valide. Le dossier réunit les références, les vues, la planche et le rapport, avec des chemins relatifs et des empreintes contrôlées après copie. `jobia verify-3d MODELE.glb --proof DOSSIER` vérifie hors ligne le fichier original et le dossier, même déplacés ou renommés. L'export ne produit pas de nouveau GLB. Il reste lié à la version du contrat visuel et porte sur les observations enregistrées. Le test utilise des fixtures, vérifie le déplacement du dossier et rejette une vue modifiée.
+
+`jobia missions compare-evidence LOCAL_JSON DISTANT_JSON` revérifie deux dossiers de preuves appariés explicitement et compare les champs couverts, les relations déclarées, les expressions, les valeurs JSON et les octets d'origine. Le rapport indique les chemins JSON vérifiés qui divergent, sans recopier leurs valeurs. Une divergence de contenu ou de couverture donne un code non nul. La comparaison ne déclenche aucune mission et ne permet pas de déduire le temps d'exécution, l'identité du moteur ou l'équivalence des requêtes et des modèles.
+
 Les travaux ci-dessous sont des **propositions**, pas des correctifs exécutés par cette consolidation. Les priorités reflètent l’impact ; elles ne constituent pas une note de qualité globale.
 
 | ID | Priorité | Constat et preuve locale | Amélioration et critère d’acceptation |
