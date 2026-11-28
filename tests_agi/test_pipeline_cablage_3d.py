@@ -437,6 +437,32 @@ def test_momask_ne_declare_sa_source_qu_apres_retarget(tmp_path, monkeypatch, re
     assert source == (str(bvh) if retarget_reussi else None)
 
 
+def test_la_selection_mesuree_remet_un_bvh_existant_et_le_rapport(tmp_path, monkeypatch):
+    import mouvement_source
+
+    lecture = {"mouvement": "un geste dérivé"}
+    monkeypatch.setitem(pipeline._LECTURES_DEMANDE, "run", lecture)
+    bvh = tmp_path / "choisi.bvh"
+    bvh.write_text("clip", encoding="utf-8")
+
+    def selection(demande, dossier, *, lecture, vision):
+        assert demande == "geste demandé"
+        assert vision is mouvement_source.vision_par_defaut
+        assert lecture == {"mouvement": "geste demandé"}
+        dossier.mkdir(exist_ok=True)
+        (dossier / "choix.json").write_text("{}", encoding="utf-8")
+        return {"meilleur": {"bvh": str(bvh)}, "choix": {"phrase_verifiee": False}}
+
+    monkeypatch.setattr(mouvement_source, "choisir_la_source", selection)
+    source, rapport = pipeline._selectionner_source_mouvement("geste demandé", "run", tmp_path, motion_derive=False)
+    assert source == str(bvh)
+    assert Path(rapport["rapport"]).is_file()
+    assert rapport["phrase_verifiee"] is False
+    bvh.unlink()
+    source, rapport = pipeline._selectionner_source_mouvement("geste demandé", "run", tmp_path, motion_derive=False)
+    assert source is None and rapport["ok"] is False
+
+
 # ── pièce de scène : marque propre, jamais lue dans allow_scene=False (réparation du 27/11/2026) ─────────────────
 
 def test_l_orchestrateur_du_pipeline_marque_ses_pieces_puis_retire_la_marque(monkeypatch):

@@ -1291,6 +1291,14 @@ def mesurer_candidats(candidats: list[dict[str, Any]], dossier: str | Path, *, r
     return out
 
 
+def _tenter_generation(generer: Callable[..., dict], *arguments: Any) -> dict:
+    """Une panne d'un moteur ne retire pas les autres candidats au classement."""
+    try:
+        return generer(*arguments)
+    except Exception as erreur:  # le rapport conserve le motif fourni par le moteur
+        return {"ok": False, "motif": f"{type(erreur).__name__}: {erreur}", "candidats": []}
+
+
 def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str], dict] | None = None,
                       interroger_texte: Callable[[str], str] | None = None,
                       vision: Callable[[list[str], str], Any] | None = None,
@@ -1326,7 +1334,7 @@ def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str]
         if not ok:
             continue
         for graine in graines:
-            r = g.generer(texte, graine, tirages, dossier / g.nom / "phrase")
+            r = _tenter_generation(g.generer, texte, graine, tirages, dossier / g.nom / "phrase")
             rapport["generateurs"][g.nom]["appels"].append({k: r.get(k) for k in ("ok", "motif", "duree_s")})
             for c in r.get("candidats", []):
                 c["voie"] = "phrase"
@@ -1335,7 +1343,7 @@ def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str]
         if segments and len(actions.get("actions") or []) > 1:
             par_action = []
             for k, a in enumerate(actions["actions"]):
-                r = g.generer(a, graines[0], 1, dossier / g.nom / ("action_%d" % (k + 1)))
+                r = _tenter_generation(g.generer, a, graines[0], 1, dossier / g.nom / ("action_%d" % (k + 1)))
                 rapport["generateurs"][g.nom]["appels"].append({k2: r.get(k2) for k2 in ("ok", "motif", "duree_s")})
                 cs = [c for c in r.get("candidats", []) if c["variante"] in ("rotations", "ik")]
                 par_action.append(cs[0]["bvh"] if cs else None)
@@ -1352,7 +1360,7 @@ def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str]
                                             "motif": "une action n'a pas été générée"})
             if hasattr(g, "generer_suite"):
                 for graine in graines:
-                    r = g.generer_suite(actions["actions"], graine, dossier / g.nom / "suite")
+                    r = _tenter_generation(g.generer_suite, actions["actions"], graine, dossier / g.nom / "suite")
                     rapport["generateurs"][g.nom]["appels"].append({k: r.get(k) for k in ("ok", "motif", "duree_s")})
                     for c in r.get("candidats", []):
                         c["voie"] = "suite_latente"

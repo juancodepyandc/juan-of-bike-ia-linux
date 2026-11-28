@@ -1238,6 +1238,23 @@ def _ollama_reachable(timeout_s: float = 3.0) -> bool:
         return False
 
 
+def _selectionner_source_mouvement(motion_prompt: str, run_id: str, output_dir: Path, *,
+                                  motion_derive: bool) -> tuple[str | None, dict]:
+    """Sélectionne une source humanoïde et conserve la preuve du choix pour le rig."""
+    from mouvement_source import choisir_la_source, vision_par_defaut
+
+    lecture = _LECTURES_DEMANDE.get(run_id) if motion_derive else {"mouvement": motion_prompt}
+    dossier = output_dir / f"{run_id}_sources_mouvement"
+    rapport = choisir_la_source(motion_prompt, dossier, lecture=lecture, vision=vision_par_defaut)
+    source = (rapport.get("meilleur") or {}).get("bvh")
+    chemin = str(dossier / "choix.json")
+    if not isinstance(source, str) or not Path(source).is_file():
+        return None, {"ok": False, "motif": rapport.get("motif") or "BVH sélectionné introuvable",
+                      "rapport": chemin}
+    return source, {"ok": True, "bvh": source, "rapport": chemin, "motif": rapport.get("motif"),
+                    "phrase_verifiee": (rapport.get("choix") or {}).get("phrase_verifiee") is True}
+
+
 def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
                     output_dir: Path, subject_kind: str = "", prompt: str = "",
                     _motion_derive: bool = False) -> dict:
@@ -1501,6 +1518,15 @@ def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
             except Exception as _vle:  # noqa: BLE001
                 audit.append({"stage": "video_learn", "ok": False,
                               "error": repr(_vle)})
+        if (not hymotion_bvh and _a_un_geste and str(subject_kind).lower() in {"human", "humanoid", "character"}
+                and os.environ.get("AURORA_SELECTION_SOURCE_MOUVEMENT") == "1"):
+            print("PROGRESS:animation:comparaison mesurée des sources de mouvement...", flush=True)
+            try:
+                hymotion_bvh, selection = _selectionner_source_mouvement(
+                    motion_prompt, run_id, output_dir, motion_derive=_motion_derive)
+            except Exception as erreur:  # le repli historique reste disponible
+                selection = {"ok": False, "motif": f"{type(erreur).__name__}: {erreur}"}
+            audit.append({"stage": "selection_source_mouvement", **selection})
         if ((_est_vivant and _a_un_geste) or _trend_desc) \
                 and not hymotion_bvh \
                 and os.environ.get("AURORA_HYMOTION", "1") == "1":

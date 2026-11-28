@@ -243,6 +243,21 @@ def test_chaine_complete_avec_faux_modeles(tmp_path):
     assert r["segments"] and any(s["fait"] for s in r["segments"])
 
 
+def test_chaine_conserve_les_candidats_si_un_moteur_echoue(tmp_path):
+    def panne(*args):
+        raise RuntimeError("moteur indisponible")
+
+    a = _FauxGenerateur("a", panne)
+    b = _FauxGenerateur("b", lambda *args: mouvement_lisse())
+    rapport = ms.choisir_la_source(
+        "x", tmp_path, lecture=LECTURE,
+        interroger_texte=lambda texte: {"actions": ["a person salutes"], "deplacement": False},
+        generateurs=[a, b], graines=(1,), tirages=1,
+    )
+    assert rapport["meilleur"]["generateur"] == "b"
+    assert rapport["generateurs"]["a"]["appels"][0]["motif"] == "RuntimeError: moteur indisponible"
+
+
 def test_chaine_sans_vision_ne_passe_jamais_pour_un_succes(tmp_path):
     b = _FauxGenerateur("b", lambda texte, g, t: mouvement_lisse())
     r = ms.choisir_la_source("x", tmp_path, lire=lambda d: LECTURE,
