@@ -4342,7 +4342,7 @@ export default function ModelView() {
       if (info && info.status === 'done') {
         setIsGenerating(false)
         setPhaseSnapshot({ label: '', percent: 0 })
-        completeThreeDMission()
+        emitGenerationFx('3d', { active: false })
         unlistenRef.current?.()
         unlistenRef.current = null
         if (autoRecoveredJobIdRef.current !== info.jobId && recovererResultatRef.current) {
@@ -5078,12 +5078,19 @@ export default function ModelView() {
       const { getBridgeUrl: _gb } = await import('../utils/runtime')
       const bridge = _gb()
       const resp = await fetch(`${bridge}/api/python/job/${jobId}`)
+      if (!resp.ok) throw new Error(`Bridge HTTP ${resp.status}`)
       const job = await resp.json()
-      const resultat = parsePythonResult<Record<string, unknown>>(String(job?.output || ''))
-      if (!resultat) { setError('Resultat introuvable dans le job — voir le dossier du run.'); return }
-      const delivery = resultat.livraison as Record<string, string> | undefined
-      const mesh = String(delivery?.mouvement_couleurs || delivery?.scene_couleurs || delivery?.modele_couleurs || resultat.final_mesh || resultat.path || resultat.rigged_mesh || '')
-      if (mesh && await fsExists(mesh)) {
+      if (job?.status !== 'done') return
+      const resultat = parsePythonResult<{
+        ok?: boolean; error?: string; livraison?: Record<string, string>
+        final_mesh?: string; path?: string; rigged_mesh?: string
+      }>(String(job.output || ''))
+      const delivery = resultat?.livraison
+      const mesh = delivery?.mouvement_couleurs || delivery?.scene_couleurs || delivery?.modele_couleurs
+        || resultat?.final_mesh || resultat?.path || resultat?.rigged_mesh
+      const availableMesh = typeof mesh === 'string' && mesh && await fsExists(mesh) ? mesh : null
+      if (job.exitCode === 0 && resultat?.ok === true && availableMesh) {
+        const mesh = availableMesh
         const root = mesh.replaceAll(String.fromCharCode(92), '/').match(/^(.*\/juan_bike_\d+)\//)?.[1]
         const { fsReadText } = await import('../hooks/useTauri.ts')
         let manifest: { session_id?: string } | null = null
@@ -5102,13 +5109,32 @@ export default function ModelView() {
         setModelUrl(resolvedUrl)
         completeThreeDMission({ meshUrl: resolvedUrl })
         setViewerWebUrl(null)
+        setWalkUrl(null)
         setViewerFullscreen(true)
-        const label = resultat.ok === false ? `Maillage retrouvé, validation échouée : ${String(resultat.error || 'voir le journal')}` : 'Modèle retrouvé après reconnexion ; conformité visuelle à vérifier.'
+        const label = 'Modèle retrouvé après reconnexion. La conformité visuelle reste à vérifier.'
+        setError(null)
         setProgress(label)
-        if (resultat.ok === false) setError(label)
         pushMessage('3d', { role: 'assistant', content: label, images: [mesh] })
       } else {
-        setError(`La génération s'est terminée sans fichier récupérable : ${String(resultat.error || 'voir le dossier du run').slice(0, 200)}`)
+        const reason = resultat?.error || job.error || (availableMesh ? 'succès du pipeline non confirmé' : 'aucun fichier récupérable')
+        const label = availableMesh
+          ? `Aperçu du maillage non validé. ${String(reason).slice(0, 400)}`
+          : `La reprise de la livraison a échoué. ${String(reason).slice(0, 400)}`
+        const mission = readPersistedThreeDMission()
+        if (mission) {
+          startOrUpdateThreeDMission({
+            rawPrompt: mission.rawPrompt, status: 'error', phaseLabel: label, resultUrl: null, viewerUrl: null,
+          })
+        }
+        if (availableMesh) {
+          lastMeshPathRef.current = availableMesh
+          setModelUrl(toAssetUrl(availableMesh))
+          setViewerWebUrl(null)
+          setWalkUrl(null)
+          setViewerFullscreen(false)
+        }
+        setProgress('')
+        setError(label)
       }
       clearResumableJob('model')
       clearResumableJob('model_ia')
@@ -7489,7 +7515,7 @@ export default function ModelView() {
             type="button"
             onClick={() => void recovererResultat(pendingJobBanner.jobId)}
             className="mt-1 rounded-lg border border-emerald-300/40 px-3 py-1.5 text-xs hover:bg-emerald-400/10"
-          >Afficher le resultat (viewer + telechargement)</button>
+          >Vérifier le résultat</button>
         </div>
       )}
       {pendingJobBanner && pendingJobBanner.status !== 'done' && (
