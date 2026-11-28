@@ -62,9 +62,13 @@ class _Glb:
         return len(self.accesseurs) - 1
 
     def texture(self) -> int:
+        """Damier saturé de 8 × 8 (cases de 2 texels) : un motif dans les deux sens, qui se voit défiler dans toute
+        direction. Une image unie ne montrerait rien bouger (contre-preuve D1 du 21/11/2026)."""
         from PIL import Image
         tampon = io.BytesIO()
-        Image.new("RGB", (8, 8), (40, 90, 200)).save(tampon, format="PNG")
+        case = ((np.arange(8)[:, None] // 2 + np.arange(8)[None, :] // 2) % 2).astype(bool)
+        pixels = np.where(case[..., None], np.array([40, 90, 200]), np.array([30, 160, 220])).astype(np.uint8)
+        Image.fromarray(pixels, "RGB").save(tampon, format="PNG")
         self.images.append({"bufferView": self.octets(tampon.getvalue()), "mimeType": "image/png"})
         self.textures.append({"source": len(self.images) - 1})
         return len(self.textures) - 1
@@ -446,3 +450,105 @@ def test_soudure_econome_egale_la_soudure_du_rig():
     a = matiere._souder(points, 1e-5)
     b = rig._souder(points, 1e-5)
     assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+
+
+# --------------------------------------------------------------------------- 7. ce qui se voit bouger (réparation du 28/11/2026)
+
+def _paroi_deux_phases(chemin: Path, pixels: np.ndarray) -> Path:
+    """Paroi verticale à défilement en deux phases (masque de saturation actif) sur l'image donnée."""
+    from PIL import Image
+    glb = _Glb()
+    sommets, faces = _grille(4)
+    sommets, faces = sommets[:, [0, 2, 1]], faces[:, [0, 2, 1]]
+    uv = np.stack([sommets[:, 0], 1.0 - sommets[:, 1]], axis=1)
+    tampon = io.BytesIO()
+    Image.fromarray(pixels.astype(np.uint8), "RGB").save(tampon, format="PNG")
+    glb.images.append({"bufferView": glb.octets(tampon.getvalue()), "mimeType": "image/png"})
+    glb.textures.append({"source": 0})
+    m = glb.materiau(name="paroi", pbrMetallicRoughness={"baseColorTexture": {"index": 0}},
+                     extras={"aurora_flow": {"schema": matiere.SCHEMA_ECOULEMENT, "direction": [0.0, -1.0],
+                                             "vitesse": 1.0, "defilement": "deux_phases"}})
+    glb.noeud(mesh=glb.maillage(sommets, faces, materiau=m, uv=uv))
+    return glb.ecrire(chemin)
+
+
+def _bandes(couleur_a, couleur_b, n: int = 64) -> np.ndarray:
+    """Bandes de 2 texels qui varient avec v (les rangées) : un motif le long d'un défilement vertical."""
+    pixels = np.zeros((n, n, 3))
+    pixels[...] = couleur_a
+    pixels[(np.arange(n) // 2) % 2 == 0] = couleur_b
+    return pixels
+
+
+def test_deux_phases_sur_un_motif_sature_se_voit_defiler(tmp_path):
+    r = _mesurer(_paroi_deux_phases(tmp_path / "sature.glb", _bandes((40, 90, 200), (220, 60, 30))))
+    e = r["formes"]["ecoulements"][0]
+    assert e["contraste_le_long_du_defilement"]["mesurable"] is True
+    assert e["part_qui_defile"] == pytest.approx(1.0)
+    assert r["synthese"]["matiere_animee"] is True
+
+
+def test_deux_phases_sur_une_pierre_grise_ne_defile_pas(tmp_path):
+    """Le masque de saturation du visualiseur fige la pierre (gris, saturation nulle) : aucun écoulement vu."""
+    r = _mesurer(_paroi_deux_phases(tmp_path / "gris.glb", _bandes((90, 90, 90), (160, 160, 160))))
+    assert r["formes"]["ecoulements"][0]["fige"] is True
+    assert r["synthese"]["matiere_animee"] is False
+
+
+@pytest.mark.parametrize("facteur,anime", [(0.5, False), (2.0, True)])
+def test_seuil_de_vitesse_perceptible_au_cadrage_du_visualiseur(tmp_path, facteur, anime):
+    """Le seuil est 1 arcmin/s à la distance où ModelView cadre la scène : sa moitié ne se voit pas, son double si."""
+    diagonale = math.sqrt(2.0)                                   # paroi de 1 m × 1 m
+    seuil = matiere.VITESSE_PERCEPTIBLE_RELATIVE * diagonale     # m/s, 1 m par unité de texture
+    r = _mesurer(_paroi(tmp_path / "lent.glb", _flux((0.0, -1.0), facteur * seuil)))
+    e = r["formes"]["ecoulements"][0]
+    assert e["vitesse_perceptible_min_m_s"] == pytest.approx(seuil, rel=1e-4)
+    assert e["vitesse_m_s"]["p50"] == pytest.approx(facteur * seuil, rel=1e-4)
+    assert r["synthese"]["matiere_animee"] is anime
+
+
+def test_retournements_d_un_vol_libre_et_d_un_va_et_vient():
+    t = np.linspace(0.0, 1.0, 61)
+    vol = np.stack([0.6 * t, 3.0 * t - 0.5 * G * t ** 2, np.zeros_like(t)], axis=1)   # une seule culmination
+    va_et_vient = np.stack([np.zeros_like(t), 0.1 * np.sin(4 * math.pi * t), np.zeros_like(t)], axis=1)
+    bruit = vol + np.random.default_rng(0).normal(0.0, 1e-5, vol.shape)               # sous la tolérance
+    assert matiere._retournements(vol, 0.01) == 1
+    assert matiere._retournements(va_et_vient, 0.01) >= 3
+    assert matiere._retournements(bruit, 0.01) == 1
+
+
+def test_gouttes_transparentes_ne_sont_pas_des_liquides(tmp_path):
+    """Des gouttes d'un matériau qui transmet la lumière, émises à des instants décalés, forment une population : elles
+    ne deviennent pas, une à une, des « liquides déplacés par leur nœud »."""
+    glb = _Glb()
+    sommets, faces = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(sommets, faces, materiau=glb.materiau(name="eau", **TRANSMISSION))
+    instants = np.linspace(0.0, 1.0, 31)
+    canaux = []
+    for k in range(6):
+        angle = 2 * math.pi * k / 6
+        v = np.array([0.6 * math.cos(angle), 3.0, 0.6 * math.sin(angle)])
+        p = v[None, :] * instants[:, None] + 0.5 * GRAVITE_Y[None, :] * (instants ** 2)[:, None]
+        canaux.append((glb.noeud(mesh=m), "translation", instants, p))
+    glb.animation(canaux, nom="emission")
+    r = _mesurer(glb.ecrire(tmp_path / "gouttes_eau.glb"))
+    assert r["formes"]["liquides"] == []
+    assert r["formes"]["particules"][0]["dynamique"]["part_des_vols_balistiques"] == pytest.approx(1.0)
+
+
+GRAVITE_Y = np.array([0.0, -G, 0.0])
+
+
+def test_niveau_qui_monte_est_un_liquide_deplace_en_bloc(tmp_path):
+    glb = _Glb()
+    sommets, faces = _pave(1.0, 0.1, 1.0, centre=(0.0, 0.05, 0.0))
+    n = glb.noeud(mesh=glb.maillage(sommets, faces, materiau=glb.materiau(name="eau", **TRANSMISSION)))
+    instants = np.linspace(0.0, 2.0, 61)
+    y = 0.25 * instants
+    glb.animation([(n, "translation", instants, np.stack([np.zeros_like(y), y, np.zeros_like(y)], axis=1))])
+    liq = _mesurer(glb.ecrire(tmp_path / "niveau.glb"))["formes"]["liquides"][0]
+    assert liq["pilotage"] == "noeud" and liq["mouvement_rigide"] is True
+    clip = liq["clips"][0]
+    assert clip["deplacement_relatif"]["max"] * liq["taille"] == pytest.approx(0.5, rel=1e-3)
+    assert clip["volume"]["variation_absolue_max"] == pytest.approx(0.0, abs=1e-6)     # un bloc garde son volume
+    assert clip["continuite"]["saut"] == pytest.approx(1.0, rel=1e-3)                  # montée régulière

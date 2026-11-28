@@ -22,7 +22,8 @@ bouge vraiment, comme une matière ; il ne lit jamais la demande, ni un nom de n
    croît avec la distance à la source ; une bouffée s'étale dans le temps) ; monte-t-elle (centre de la masse, et
    de la chaleur quand elle est portée, au-dessus de la source) ; d'où part-elle (la source mesurée est le centre
    des cellules les plus denses du champ moyen) et touche-t-elle l'objet qui l'émet.
-3. **Liquide animé en maillage** : surface déformable (cibles de morphing ou peau animées) dont le matériau déclare
+3. **Liquide animé en maillage** : surface déformable (cibles de morphing ou peau animées), ou déplacée en bloc par
+   la piste de son nœud (un niveau qui monte : `mouvement_rigide`), dont le matériau déclare
    une matière qui transmet la lumière (KHR_materials_transmission, KHR_materials_volume) ou un écoulement, ou
    dont le nœud porte `extras.aurora_milieu`. Mesuré en la posant comme `juge_3d.mouvement` : déplacement,
    continuité d'un instant au suivant, raccord de boucle, volume enclos conservé (un liquide est incompressible),
@@ -94,6 +95,22 @@ REGIME_BOUFFEE = 0.25             # une émission dont la première image porte 
 TRI_RESIDU = 3.0                  # un instant dont le résidu dépasse trois fois le résidu médian du vol est hors parabole
 SAUT_VISIBLE = 2.0                # un pas deux fois plus long que celui que la parabole du vol prévoit est un saut
 TRANCHES_PANACHE = 12             # tranches le long de l'axe du panache pour mesurer son élargissement
+# Ce qui se voit bouger (réparation du 28/11/2026, contre-preuve D1 à D3) :
+ECART_COULEUR_PERCEPTIBLE = 2.3   # ΔE*ab : plus petite différence de couleur perceptible (JND en CIELAB, Mahy, Van
+#                                   Eycken et Oosterlinck 1994 ; Sharma 2003) ; un défilement qui ne change aucun
+#                                   texel affiché d'au moins cet écart ne montre rien qui bouge
+SEUIL_MOUVEMENT_RAD_S = math.radians(1.0 / 60.0)   # 1 minute d'arc par seconde : seuil de détection du mouvement
+#                                   en présence de repères fixes (Aubert 1886), le plus sensible : sous lui, nul ne
+#                                   voit bouger le motif
+DECALAGES_MAX = 2048              # décalages lus le long du défilement (un par texel jusqu'à 2048 texels)
+LECTURES_PAR_BLOC = 1 << 20       # lectures de texels par bloc (mémoire bornée)
+# Contrat du visualiseur (ModelView.tsx, lu le 28/11/2026) : caméra de 46° de champ vertical, sphère englobante de
+# la scène cadrée avec une marge de 1,08 (le champ horizontal, à l'aspect 1,4, est plus large).
+VISU_CHAMP_VERTICAL = math.radians(46.0)
+VISU_MARGE_CADRAGE = 1.08
+# Vitesse sur la surface sous laquelle le motif ne se voit pas bouger, rapportée à la diagonale de la scène :
+# à la distance de cadrage d = (diagonale/2)·marge/sin(champ/2), une vitesse transverse v se voit sous v/d rad/s.
+VITESSE_PERCEPTIBLE_RELATIVE = SEUIL_MOUVEMENT_RAD_S * 0.5 * VISU_MARGE_CADRAGE / math.sin(0.5 * VISU_CHAMP_VERTICAL)
 
 # Contrat du visualiseur (ModelView.tsx, lu le 21/11/2026) : ce qu'il fait d'une déclaration aurora.flow.v1.
 VISU_AMPLITUDE_DEUX_PHASES = 0.12
@@ -150,6 +167,62 @@ def _lisse(a: float, b: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
+def _lab(lineaire: np.ndarray) -> np.ndarray:
+    """CIELAB (blanc D65) de couleurs sRGB linéaires (matrice de la norme IEC 61966-2-1)."""
+    m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+    xyz = np.clip(lineaire, 0.0, None) @ m.T / np.array([0.95047, 1.0, 1.08883])
+    e = 216.0 / 24389.0
+    f = np.where(xyz > e, np.cbrt(xyz), (24389.0 / 27.0 * xyz + 16.0) / 116.0)
+    return np.stack([116.0 * f[..., 1] - 16.0, 500.0 * (f[..., 0] - f[..., 1]), 200.0 * (f[..., 1] - f[..., 2])],
+                    axis=-1)
+
+
+def _pas_de_reference(pas: np.ndarray) -> float:
+    """Pas typique d'un mouvement : le pas médian, et au moins le pas moyen.
+
+    Le saut est le plus grand pas rapporté à ce pas typique. Quand plus de la moitié des instants sont immobiles, le
+    pas médian est nul ; le pas moyen est alors celui d'un mouvement qui parcourrait le même chemin régulièrement sur
+    la même durée, et un mouvement fait tout entier en un instant y donne un saut égal au nombre de pas (réparation
+    D4 du 28/11/2026 : un liquide ou un gaz figé puis changé d'un coup n'avait « pas de saut »)."""
+    if not len(pas):
+        return 0.0
+    return max(float(np.median(pas)), float(np.mean(pas)))
+
+
+def _retournements(x: np.ndarray, tolerance: float) -> int:
+    """Plus grand nombre, sur un axe, de changements de sens d'une amplitude supérieure à `tolerance`.
+
+    Sous une accélération constante, chaque composante de la vitesse est affine en temps : elle ne change de signe
+    qu'une fois au plus. Un corps qui fait deux allers-retours visibles (plus grands que lui) n'est pas en vol libre."""
+    pire = 0
+    for c in range(x.shape[1]):
+        v = x[:, c]
+        d = np.diff(v)
+        signes = np.sign(d[np.abs(d) > 0])
+        if len(signes) < 2 or not np.any(signes[1:] != signes[:-1]):
+            continue                                   # monotone sur cet axe : aucun changement de sens
+        sens, extreme, bas, haut, n = 0, float(v[0]), float(v[0]), float(v[0]), 0
+        for y in v[1:].tolist():
+            if sens == 0:
+                bas, haut = min(bas, y), max(haut, y)
+                if y - bas > tolerance:
+                    sens, extreme = 1, y
+                elif haut - y > tolerance:
+                    sens, extreme = -1, y
+            elif sens == 1:
+                if y > extreme:
+                    extreme = y
+                elif extreme - y > tolerance:
+                    sens, extreme, n = -1, y, n + 1
+            else:
+                if y < extreme:
+                    extreme = y
+                elif y - extreme > tolerance:
+                    sens, extreme, n = 1, y, n + 1
+        pire = max(pire, n)
+    return pire
+
+
 # ---------------------------------------------------------------------------------------------- contexte
 
 class _Contexte:
@@ -197,6 +270,7 @@ class _Contexte:
                             if isinstance((m.get("extras") or {}).get("aurora_flow"), dict)}
         self.naissances: list[np.ndarray] = []      # points où naissent les particules (rempli par les populations)
         self.rayon_particule = 0.0
+        self.noeuds_particules: set[int] = set()   # nœuds portés par les corps d'une population (rempli par elles)
         self._geometrie: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._solides: list[dict[str, Any]] | None = None
         boites = [self.boite_prim(k) for k in range(len(self.prims))]
@@ -362,7 +436,7 @@ def _materiau_fluide(m: dict) -> bool:
 
 # ---------------------------------------------------------------------------------------------- 1. écoulement
 
-def _lecture_visualiseur(flux: dict, materiau: dict) -> tuple[bool, list[str], dict[str, Any]]:
+def _lecture_visualiseur(flux: dict, materiau: dict, gltf: dict) -> tuple[bool, list[str], dict[str, Any]]:
     """Ce que `_readFlowMeta` et `_collectFlowBindings` retiennent de la déclaration, et pourquoi ils la rejettent."""
     motifs, rejete = [], False
     schema = flux.get("schema")
@@ -386,6 +460,20 @@ def _lecture_visualiseur(flux: dict, materiau: dict) -> tuple[bool, list[str], d
     if not isinstance(texture, dict):
         motifs.append("aucune texture de couleur de base : le visualiseur n'a rien à faire défiler")
         rejete = True
+    else:
+        # le chargeur glTF ne donne une carte (`material.map`) que si la texture et son image existent
+        indice = texture.get("index")
+        textures = gltf.get("textures") or []
+        if isinstance(indice, bool) or not isinstance(indice, int) or not 0 <= indice < len(textures):
+            motifs.append("la texture de couleur de base %r n'existe pas : le visualiseur n'a pas de carte" % (indice,))
+            rejete = True
+            texture = None
+        elif not textures[indice].get("extensions") and (
+                not isinstance(textures[indice].get("source"), int)
+                or not 0 <= textures[indice]["source"] < len(gltf.get("images") or [])):
+            motifs.append("la texture de couleur de base %d n'a pas d'image : le visualiseur n'a pas de carte" % indice)
+            rejete = True
+            texture = None
     continu = flux.get("defilement") == "continu"
     vitesse_uv = _nombre(flux.get("vitesse_uv"))
     lu = {"vitesse": vitesse, "direction": None if d is None else _vec(d), "continu": continu,
@@ -437,11 +525,48 @@ def _lire_texel(image: np.ndarray, uv: np.ndarray, enveloppes: tuple[int, int]) 
     return image[sortie[1], sortie[0]]
 
 
+def _ecart_affiche(image: np.ndarray, enveloppes: tuple[int, int], facteur: np.ndarray, uv: np.ndarray,
+                   masque: np.ndarray, direction: np.ndarray, continu: bool) -> np.ndarray:
+    """Plus grand écart de couleur (ΔE*ab) que le visualiseur affiche en chaque point pendant le défilement.
+
+    Le visualiseur lit la couleur en uv + s·direction. En défilement continu, s parcourt toute la ligne : le motif
+    finit par passer en entier sous le point, et on lit la ligne sur une traversée de l'image le long de son axe
+    dominant, un décalage par texel. En deux phases, s reste dans ±0,5·amplitude·masque autour de uv, et la couleur
+    affichée est mêlée à la couleur de base dans la proportion du masque (`mix(_afBase, _afFlowed, _afMask)`).
+    Une image sans motif le long de la direction (unie, ou à bandes parallèles au défilement) n'y change rien.
+    """
+    h, w = image.shape[:2]
+    d = direction / (np.linalg.norm(direction) or 1.0)
+    dominant = max(abs(float(d[0])), abs(float(d[1])))
+    if continu:
+        texels = w if abs(float(d[0])) >= abs(float(d[1])) else h
+        k = int(min(DECALAGES_MAX, max(2, texels)))
+        decalages = (np.arange(1, k + 1) / k / max(dominant, 1e-12))[None, :]                 # (1, K) en UV
+    else:
+        k = int(min(DECALAGES_MAX, max(3, math.ceil(VISU_AMPLITUDE_DEUX_PHASES * max(w, h)) + 1)))
+        decalages = np.linspace(-0.5, 0.5, k)[None, :] * VISU_AMPLITUDE_DEUX_PHASES * masque[:, None]   # (P, K)
+    rgb = facteur[None, :3]
+    base = _lire_texel(image, uv, enveloppes)[:, :3] * rgb
+    lab_base = _lab(base)
+    ecart = np.zeros(len(uv))
+    bloc = max(1, LECTURES_PAR_BLOC // k)
+    for a in range(0, len(uv), bloc):
+        b = min(len(uv), a + bloc)
+        dec = decalages if decalages.shape[0] == 1 else decalages[a:b]
+        lus = uv[a:b, None, :] + dec[..., None] * d[None, None, :]
+        couleur = _lire_texel(image, lus.reshape(-1, 2), enveloppes)[:, :3].reshape(b - a, -1, 3) * rgb
+        if not continu:
+            m = masque[a:b, None, None]
+            couleur = (1.0 - m) * base[a:b, None, :] + m * couleur
+        ecart[a:b] = np.linalg.norm(_lab(couleur) - lab_base[a:b, None, :], axis=-1).max(axis=1)
+    return ecart
+
+
 def _ecoulement(ctx: _Contexte, i_mat: int) -> dict[str, Any]:
     materiau = ctx.gltf["materials"][i_mat]
     flux = materiau["extras"]["aurora_flow"]
     sortie: dict[str, Any] = {"materiau": i_mat, "declaration": {k: flux.get(k) for k in sorted(flux)}}
-    lisible, motifs, lu = _lecture_visualiseur(flux, materiau)
+    lisible, motifs, lu = _lecture_visualiseur(flux, materiau, ctx.gltf)
     vt = lu.pop("vitesse_texture")
     sortie["visualiseur"] = {"lisible": lisible, "motifs": motifs, **lu,
                              "vitesse_texture_uv_s": None if vt is None else _vec(vt, 6)}
@@ -497,31 +622,71 @@ def _ecoulement(ctx: _Contexte, i_mat: int) -> dict[str, Any]:
     c2 = (-d1[:, 1] * m[0] + d1[:, 0] * m[1]) / a_
     w = c1[:, None] * e1 + c2[:, None] * e2
     w[degeneree] = 0.0
+    # image de la texture de couleur (valeurs linéaires), lue une fois : masque des deux phases et contraste
+    texels = _texels_lineaires(ctx, lu["texture"]) if lu["texture"] is not None else None
+    if lu["texture"] is not None and texels is None:
+        motifs.append("image de la texture de couleur illisible : ni masque de saturation ni motif mesurés")
     # masque de saturation (deux phases), lu au texel du centre de chaque face
     masque = np.ones(len(t))
-    if not lu["continu"] and not lu["masque_aucun"] and lu["texture"] is not None:
-        texels = _texels_lineaires(ctx, lu["texture"])
-        if texels is None:
-            motifs.append("texture de couleur illisible : masque de saturation non mesuré (pris à 1)")
-        else:
-            image, ws, wt = texels
-            c = _lire_texel(image, uv.mean(axis=1), (ws, wt))[:, :3]
-            mx, mn = c.max(axis=1), c.min(axis=1)
-            sat = np.where(mx > 0.001, (mx - mn) / np.maximum(mx, 1e-12), 0.0)
-            masque = _lisse(VISU_SATURATION[0], VISU_SATURATION[1], sat)
+    if not lu["continu"] and not lu["masque_aucun"] and texels is not None:
+        image, ws, wt = texels
+        c = _lire_texel(image, uv.mean(axis=1), (ws, wt))[:, :3]
+        mx, mn = c.max(axis=1), c.min(axis=1)
+        sat = np.where(mx > 0.001, (mx - mn) / np.maximum(mx, 1e-12), 0.0)
+        masque = _lisse(VISU_SATURATION[0], VISU_SATURATION[1], sat)
     vitesse = np.linalg.norm(w, axis=1) * masque
-    visible = (~degeneree) & (masque > 0) & (vitesse > 0)
-    a_vis = float(aire[visible].sum())
+    geometrique = (~degeneree) & (masque > 0)
+    # 1) le motif avance-t-il assez vite pour qu'on le voie bouger (seuil de détection du mouvement, au cadrage du
+    #    visualiseur) ; 2) change-t-il la couleur affichée (un motif le long du défilement)
+    vitesse_min = VITESSE_PERCEPTIBLE_RELATIVE * ctx.taille
+    rapide = geometrique & (vitesse > 0) & (vitesse >= vitesse_min)
+    part_vue = np.zeros(len(t))                         # part de l'aire de chaque face où la couleur change
+    contraste: dict[str, Any] = {"ecart_perceptible_delta_e": ECART_COULEUR_PERCEPTIBLE}
+    if texels is None:
+        contraste.update({"mesurable": False, "motif": "image de la texture illisible : aucun motif lu, rien n'est "
+                                                       "compté comme défilant"})
+    elif rapide.any() and lu["direction"] is not None:
+        image, ws, wt = texels
+        nombre = mouvement._repartir(np.where(rapide, aire, 0.0), POINTS_ECOULEMENT)
+        face_p, bary = mouvement._barycentres_sur_faces(nombre)
+        uv_p = np.einsum("pk,pkj->pj", bary, uv[face_p])
+        pbr = materiau.get("pbrMetallicRoughness") or {}
+        facteur = np.asarray(pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0]), dtype=np.float64)
+        ecart = _ecart_affiche(image, (ws, wt), facteur, uv_p, masque[face_p], np.asarray(lu["direction"]),
+                               lu["continu"])
+        change = ecart >= ECART_COULEUR_PERCEPTIBLE
+        compte = np.bincount(face_p, minlength=len(t)).astype(np.float64)
+        vus = np.bincount(face_p[change], minlength=len(t)).astype(np.float64)
+        # une face trop petite pour recevoir un point garde la décision de ses voisines : la part moyenne
+        moyenne = float(change.mean()) if len(change) else 0.0
+        part_vue = np.where(compte > 0, vus / np.maximum(compte, 1.0), moyenne) * rapide
+        a_rapide = float(aire[rapide].sum())
+        contraste.update({"mesurable": True, "points": int(len(uv_p)),
+                          "ecart_delta_e_p50": _r_sig(float(np.median(ecart))) if len(ecart) else None,
+                          "part_des_surfaces_rapides_dont_la_couleur_change": _r(
+                              float((aire * part_vue).sum()) / a_rapide) if a_rapide > 0 else None})
+    else:
+        contraste.update({"mesurable": True, "motif": "aucune surface ne défile assez vite pour être vue"})
+    visible = rapide & (part_vue > 0)
+    a_vis = float((aire * part_vue).sum())
+    a_geo = float(aire[geometrique].sum())
     sortie.update({"mesurable": True, "aire": _r_sig(a_tot),
                    "part_illisible": _r((sans_uv + float(aire[degeneree].sum())) / a_tot) if a_tot > 0 else None,
+                   "vitesse_perceptible_min_m_s": _r_sig(vitesse_min),
+                   "part_trop_lente": _r(float(aire[geometrique & ~rapide].sum()) / a_tot) if a_tot > 0 else None,
+                   "contraste_le_long_du_defilement": contraste,
                    "part_qui_defile": _r(a_vis / a_tot) if a_tot > 0 else None})
+    if a_geo > 0:
+        p50, p95 = mouvement._centiles(vitesse[geometrique], aire[geometrique], (50.0, 95.0))
+        sortie["vitesse_m_s"] = {"p50": _r_sig(p50), "p95": _r_sig(p95),
+                                 "max": _r_sig(float(vitesse[geometrique].max()))}
+    else:
+        sortie["vitesse_m_s"] = {"p50": 0.0, "p95": 0.0, "max": 0.0}
     if a_vis <= 0:
-        sortie.update({"vitesse_m_s": {"p50": 0.0, "p95": 0.0, "max": 0.0}, "fige": True,
-                       "direction": {"mesurable": False, "motif": "rien ne défile : pas de direction"}})
+        sortie.update({"fige": True, "direction": {"mesurable": False, "motif": "rien ne se voit défiler : pas de "
+                                                                                 "direction"}})
         return sortie
-    p50, p95 = mouvement._centiles(vitesse[visible], aire[visible], (50.0, 95.0))
     sortie["fige"] = False
-    sortie["vitesse_m_s"] = {"p50": _r_sig(p50), "p95": _r_sig(p95), "max": _r_sig(float(vitesse[visible].max()))}
     if lu["continu"]:
         ws_ = wt_ = None
         if lu["texture"] is not None:
@@ -707,7 +872,7 @@ def _volume(ctx: _Contexte, noeud: int) -> dict[str, Any]:
     Z, Y, X = np.meshgrid(zs, ys, xs, indexing="ij")              # images rangées (nz, ny, nx)
     taille = float(np.linalg.norm(mx - mn))
     i_chaleur = canaux.index("chaleur") if "chaleur" in canaux else None
-    masses, centres, ecarts, changements, sommes2 = [], [], [], [], []
+    masses, centres, ecarts, changements, sommes2, depuis_le_debut = [], [], [], [], [], []
     moyen = np.zeros((nz, ny, nx))
     chaleur_moy = np.zeros((nz, ny, nx)) if i_chaleur is not None else None
     precedent = premier = None
@@ -733,6 +898,7 @@ def _volume(ctx: _Contexte, noeud: int) -> dict[str, Any]:
             ecarts.append(None)
         if precedent is not None:
             changements.append(float(np.abs(rho - precedent).sum()))
+            depuis_le_debut.append(float(np.abs(rho - premier).sum()))
         else:
             premier = rho
         precedent = rho
@@ -748,15 +914,25 @@ def _volume(ctx: _Contexte, noeud: int) -> dict[str, Any]:
     rel = np.asarray(changements) / max(masse_moy, 1e-300)
     sortie["mesurable"] = True
     sortie["vide"] = False
-    sortie["fige"] = bool(n < 2 or not np.any(rel > 0))
+    # Résolution de la grille : un changement total plus petit que la masse d'une cellule moyenne occupée (celles du
+    # champ moyen dont la densité est non nulle) ne déplace même pas une cellule de gaz. Entre deux images, ou
+    # depuis la première (une dérive lente qui s'accumule).
+    occupees = int(np.count_nonzero(moyen > 0))
+    seuil = 1.0 / max(occupees, 1)
+    derive = np.asarray(depuis_le_debut) / max(masse_moy, 1e-300)
+    evolue = bool(n >= 2 and (float(rel.max()) >= seuil or float(derive.max()) >= seuil))
+    sortie["fige"] = not evolue
     mediane = float(np.median(rel)) if len(rel) else 0.0
+    reference = _pas_de_reference(rel)
     sortie["evolution"] = {"changement_median_par_image": _r_sig(mediane),
                            "changement_max_par_image": _r_sig(float(rel.max())) if len(rel) else None,
-                           "saut": _r_sig(float(rel.max()) / mediane) if mediane > 0 else None,
+                           "derive_max_depuis_la_premiere_image": _r_sig(float(derive.max())) if len(derive) else None,
+                           "changement_perceptible_min": _r_sig(seuil), "cellules_occupees": occupees,
+                           "saut": _r_sig(float(rel.max()) / reference) if evolue and reference > 0 else None,
                            "image_du_saut": int(np.argmax(rel)) + 1 if len(rel) else None}
-    if n >= 2 and mediane > 0 and premier is not None:
+    if evolue and reference > 0 and premier is not None:
         raccord = float(np.abs(premier - precedent).sum()) / max(masse_moy, 1e-300)
-        sortie["evolution"]["raccord_de_boucle"] = _r_sig(raccord / mediane)
+        sortie["evolution"]["raccord_de_boucle"] = _r_sig(raccord / reference)
     sortie["regime"] = "bouffee" if masses[0] < REGIME_BOUFFEE * pic else "continu"
     # source : centre de la part la plus dense du champ moyen
     plat = moyen.reshape(-1)
@@ -902,10 +1078,14 @@ def _instants_du_clip(ctx: _Contexte, clip: dict, plafond: int = mouvement.INSTA
 def _liquide(ctx: _Contexte, noeud: int) -> dict[str, Any]:
     i_m = ctx.noeuds[noeud]["mesh"]
     local: list[str] = []
+    pilotage = "peau" if ctx.noeuds[noeud].get("skin") is not None else ("morphing" if noeud in ctx.morph
+                                                                         else "noeud")
     sortie: dict[str, Any] = {"noeud": noeud, "maillage": i_m,
                               "declaration": "aurora_milieu" if noeud in ctx.milieux else "materiau_transparent",
-                              "pilotage": "peau" if ctx.noeuds[noeud].get("skin") is not None else
-                              ("morphing" if noeud in ctx.morph else "noeud")}
+                              "pilotage": pilotage,
+                              # déplacée en bloc par son nœud (un niveau qui monte, un récipient qui bouge), sans
+                              # déformation propre : le verdict, qui connaît la demande, dit si c'est la matière attendue
+                              "mouvement_rigide": pilotage == "noeud"}
     gltf_f = _filtre(ctx.gltf, {i_m})
     scene = mouvement._Scene(gltf_f, local)
     pistes_poids = {p["noeud"] for c in ctx.clips for p in c["pistes"] if p["chemin"] == "weights"}
@@ -951,7 +1131,7 @@ def _liquide(ctx: _Contexte, noeud: int) -> dict[str, Any]:
         ligne["deplacement_relatif"] = {"p50": _r_sig((p50 or 0.0) / taille), "p95": _r_sig((p95 or 0.0) / taille),
                                         "max": _r_sig(float(amplitude.max()) / taille)}
         pas_a = np.asarray(pas)
-        med = float(np.median(pas_a)) if len(pas_a) else 0.0
+        med = _pas_de_reference(pas_a) if not fige else 0.0
         ligne["continuite"] = {"saut": _r_sig(float(pas_a.max()) / med) if med > 0 else None,
                                "instant_du_saut_s": _r(float(instants[int(np.argmax(pas_a)) + 1])) if len(pas_a)
                                else None,
@@ -1044,8 +1224,10 @@ def _corps_rigides(ctx: _Contexte, clip: dict) -> list[dict[str, Any]]:
         coins = []
         pile = [(n, np.eye(4))]
         rigide = True
+        portes: list[int] = []
         while pile:
             i, rel = pile.pop()
+            portes.append(i)
             nd = ctx.noeuds[i]
             if nd.get("skin") is not None:
                 rigide = False
@@ -1071,7 +1253,8 @@ def _corps_rigides(ctx: _Contexte, clip: dict) -> list[dict[str, Any]]:
             continue
         c = np.concatenate(coins)
         lo, hi = c.min(axis=0), c.max(axis=0)
-        corps.append({"noeud": n, "centre": 0.5 * (lo + hi), "rayon": 0.5 * float(np.linalg.norm(hi - lo))})
+        corps.append({"noeud": n, "centre": 0.5 * (lo + hi), "rayon": 0.5 * float(np.linalg.norm(hi - lo)),
+                      "portes": portes})
     return corps
 
 
@@ -1105,6 +1288,7 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
     monde = ctx.scene.monde(clip["pistes"], instants, noeuds_corps)
     segments, en_vol, renouveles, positions_visibles, rayons_visibles = [], 0, 0, [], []
     positions_vol: list[np.ndarray] = []
+    portes_en_vol: list[int] = []
     for c in corps:
         W = monde[c["noeud"]]
         if W.ndim == 2:
@@ -1119,6 +1303,7 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
         if float(pas_v.sum()) < VOL_RELATIF * 2.0 * float(r.max()):
             continue
         en_vol += 1
+        portes_en_vol.extend(c["portes"])
         plages = _segments(visible)
         if any(a > 0 or b < n - 1 for a, b in plages):
             renouveles += 1
@@ -1132,6 +1317,7 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
                               "corps_en_vol": en_vol}
     if en_vol < PARTICULES_MIN:
         return None
+    ctx.noeuds_particules.update(portes_en_vol)        # ces nœuds sont des corps de la population, pas un liquide
     sortie["duree_s"] = _r(duree)
     sortie["instants"] = n
     sortie["part_renouvelee"] = _r(renouveles / en_vol)
@@ -1156,6 +1342,17 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
             "part_qui_retombe": _r(float(np.mean([s["retombe"] for s in ajustes]))),
             "part_qui_monte": _r(float(np.mean([s["monte"] for s in ajustes]))),
             "longueur_mediane_du_vol_m": _r_sig(float(np.median(longueurs)))}
+        # La pesanteur ne se compare qu'à un vol libre : une accélération constante ne change le sens d'une vitesse
+        # qu'une fois. Un corps qui va et vient (piston, oscillation) n'est pas en chute libre, quelle que soit la
+        # pesanteur ; un jet sans pesanteur ou qui tombe vers le haut l'est, et garde tout son écart.
+        balistiques = [s for s in ajustes if s["balistique"]]
+        sortie["dynamique"]["part_des_vols_balistiques"] = _r(len(balistiques) / len(ajustes))
+        if balistiques:
+            a_bal = np.median(np.array([s["acceleration"] for s in balistiques]), axis=0)
+            sortie["dynamique"]["ecart_a_la_gravite_des_vols_balistiques"] = _r_sig(
+                float(np.linalg.norm(a_bal - GRAVITE)) / G)
+        else:
+            sortie["dynamique"]["ecart_a_la_gravite_des_vols_balistiques"] = None
     sauts = [s for s in segments if s.get("saut") is not None]
     if sauts:
         pire = max(sauts, key=lambda s: s["saut"])
@@ -1246,6 +1443,9 @@ def _vol(noeud: int, instants: np.ndarray, p: np.ndarray, r: np.ndarray, a: int,
     vy_fin = coef[1][1] + coef[2][1] * tau[garde][-1]
     s["retombe"] = bool(vy_fin < 0 and xg[garde][:, 1].max() > xg[garde][-1, 1])
     s["monte"] = bool(xg[garde][-1, 1] > xg[garde][0, 1])
+    # vol libre : au plus un changement de sens par axe, d'une amplitude plus grande que le corps affiché
+    s["retournements"] = _retournements(xg[garde], 2.0 * float(rr[ajuste].max()))
+    s["balistique"] = s["retournements"] <= 1
     s["apex"] = float(xg[garde][:, 1].max())
     s["depart"] = xg[garde][0]                         # la naissance : le premier instant du vol ajusté
     s["fin"] = xg[garde][-1]
@@ -1392,7 +1592,10 @@ def mesurer(source: str | Path, cadence: float = CADENCE) -> dict[str, Any]:
         if n in ctx.volumes or ctx.materiere(k) == "solide":
             continue
         deformable = n in ctx.morph or (ctx.noeuds[n].get("skin") is not None and ctx.anime(n))
-        if deformable:
+        # un liquide déplacé par son nœud (un niveau d'eau qui monte, en translation ou en échelle) bouge aussi ; les
+        # corps d'une population (gouttes, particules) sont mesurés comme tels, pas comme un liquide chacun
+        deplace = n in ctx.mobiles and n not in ctx.noeuds_particules
+        if deformable or deplace:
             candidats.add(n)
     for noeud in sorted(candidats):
         garde(formes["liquides"], _liquide, ctx, noeud)
@@ -1470,9 +1673,10 @@ def _synthese(ctx: _Contexte, formes: dict[str, list[dict[str, Any]]]) -> dict[s
     pops = formes["particules"]
     sortie["particules"] = {
         "populations": len(pops),
-        "ecart_a_la_gravite_max": pire([(p.get("dynamique") or {}).get(
-            "ecart_a_la_gravite_de_l_acceleration_mediane") for p in pops if (p.get("dynamique") or {}).get(
-            "acceleration_mediane_m_s2", [0, 1, 0])[1] < 0]),
+        # le pire écart des vols libres, quel que soit le sens de leur accélération (jet sans pesanteur : 1 g ;
+        # qui tombe vers le haut : 2 g) ; les corps qui vont et viennent n'en sont pas
+        "ecart_a_la_gravite_max": pire([(p.get("dynamique") or {}).get("ecart_a_la_gravite_des_vols_balistiques")
+                                        for p in pops]),
         "ecart_a_la_parabole_p95_max": pire([((p.get("dynamique") or {}).get("ecart_a_la_parabole") or {}).get("p95")
                                              for p in pops]),
         "saut_max": pire([(p.get("continuite") or {}).get("saut_max") for p in pops]),
@@ -1493,21 +1697,36 @@ def _definitions() -> dict[str, str]:
                       "−direction·vitesse_uv ; deux phases −direction·%g·clamp(0,2·vitesse ; 0,02 ; 1,5) pondéré "
                       "par smoothstep(%g, %g, saturation linéaire du texel)" % ((VISU_AMPLITUDE_DEUX_PHASES,)
                                                                               + VISU_SATURATION),
+        "ecoulement_vu": "une surface défile si (1) sa vitesse dépasse %.3g × la diagonale de la scène par seconde "
+                         "(1 arcmin/s, seuil de détection du mouvement d'Aubert 1886, à la distance où le "
+                         "visualiseur cadre la scène : champ vertical %g°, marge %g) et (2) la couleur affichée y "
+                         "change d'au moins ΔE*ab = %g (plus petite différence perceptible, Mahy et al. 1994) le "
+                         "long du défilement : toute la ligne en continu, ±0,5·%g·masque en deux phases"
+                         % (VITESSE_PERCEPTIBLE_RELATIVE, math.degrees(VISU_CHAMP_VERTICAL), VISU_MARGE_CADRAGE,
+                            ECART_COULEUR_PERCEPTIBLE, VISU_AMPLITUDE_DEUX_PHASES),
+        "volume_evolue": "le volume évolue si Σ|Δρ| (entre deux images, ou depuis la première) atteint la masse "
+                         "d'une cellule moyenne occupée du champ moyen (1 / cellules occupées de la masse moyenne) : "
+                         "en dessous, la grille ne résout aucun déplacement",
+        "saut": "plus grand pas rapporté au pas de référence = max(pas médian, pas moyen) ; non défini si figé",
+        "vol_balistique": "au plus un changement de sens par axe d'une amplitude supérieure au diamètre affiché du "
+                          "corps (sous une accélération constante, une vitesse change de signe une fois au plus) ; "
+                          "l'écart à la gravité de la synthèse ne lit que ces vols",
         "ilot": "composante connexe des faces d'une primitive par ses indices (un îlot de texture) ; amont et aval : "
                 "les %d %% extrêmes de ses sommets le long du défilement ; plat si moins de la moitié de son aire "
                 "est en paroi raide ; descend si la majorité de ses parois raides descend ; alimenté si son amont "
                 "est à moins de max(rayon de l'amont, %g × taille) d'une autre surface ; sinon incohérent"
                 % (int(100 * BOUT_RELATIF), CONTACT_RELATIF),
         "volume": "densité décodée ρ = (octet/255)², cellules centrées dans la boîte ; changement par image = Σ|ρₜ − "
-                  "ρₜ₋₁| / masse moyenne ; saut = changement maximal / médian ; raccord = changement entre la "
-                  "dernière et la première image / médian ; source = centre de la part la plus dense (%g de la "
+                  "ρₜ₋₁| / masse moyenne ; saut = changement maximal / pas de référence ; raccord = changement entre "
+                  "la dernière et la première image / pas de référence ; source = centre de la part la plus dense (%g de la "
                   "masse) du champ moyen ; élargissement = pente, aux moindres carrés pondérés par la masse, de la "
                   "largeur quadratique moyenne du panache en fonction de la distance à la source, sur %d tranches ; "
                   "montée = hauteur du centre de masse (de chaleur) moins celle de la source, sur la diagonale de "
                   "la boîte ; bouffée si la première image porte moins de %g du pic de masse"
                   % (SOURCE_PART, TRANCHES_PANACHE, REGIME_BOUFFEE),
-        "liquide": "surface déformable posée comme dans juge_3d.mouvement ; saut = plus grand pas d'un sommet entre "
-                   "deux instants / pas médian ; volume enclos des composantes fermées rapporté au repos ; intrusion "
+        "liquide": "surface déformable, ou déplacée en bloc par son nœud (hors corps d'une population), posée comme "
+                   "dans juge_3d.mouvement ; saut = plus grand pas d'un sommet entre deux instants / pas de "
+                   "référence ; volume enclos des composantes fermées rapporté au repos ; intrusion "
                    "= part de l'aire dans un solide immobile fermé (test de parité, contact à %g × taille), "
                    "gain sur le repos au pire de %d instants ; immersion = part de l'aire des corps animés dans le "
                    "liquide fermé" % (CONTACT_RELATIF, INSTANTS_CONTENANT),
