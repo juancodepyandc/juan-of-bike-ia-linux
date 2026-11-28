@@ -120,6 +120,11 @@ test('the 3D phase never moves back on late follow-up lines, except on an explic
   assert.equal(monotonicPhase('conversation', 4, 3), 3, 'a chat refine loop may really go back to verification')
 })
 
+test('a measured 3D verdict is logged without claiming a finished delivery', () => {
+  assert.ok(THREE_D_CONTROL_STAGES.includes('juge'))
+  assert.equal(threeDPhaseForStage('juge'), null)
+})
+
 test('the code screen follows the real labels and percentages of the code pipeline', () => {
   const CODE = ['Intention', 'Architecture', 'Recherche', 'Génération', 'Sandbox', 'Correction', 'Livraison']
   // labels emitted by codeOrchestrator, with the percentage it sends alongside

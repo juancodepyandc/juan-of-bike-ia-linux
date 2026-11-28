@@ -1289,6 +1289,14 @@ Les anciens plans Pronote/ENT décrivent collecte du DOM, authentification utili
 <a id="priorites"></a>
 ## 5. Constats et priorités d’amélioration
 
+### Fiabilité des diagnostics et du suivi 3D
+
+`/api/services/status` conserve ses trois indicateurs et exige désormais une réponse HTTP 2xx de chaque moteur. Une redirection, un refus explicite et un délai dépassé donnent un état indisponible pour le moteur concerné. Le test du contrat utilise le blueprint Flask et substitue les deux réponses amont. La sonde indique l’accessibilité HTTP, et la capacité de produire un résultat relève d’un essai distinct.
+
+L’événement 3D `juge` appartient aux étapes de contrôle journalisées. Il ne déplace pas la phase de génération et le verdict de livraison conserve son traitement terminal. Le test de synchronisation vérifie le classement de cet événement sans lancer de génération.
+
+Le lot associé dans `aurora-remote-cli` transmet les références explicites au runtime local, y compris après repli avant admission distante. L’archive locale attache le chemin relatif, la taille et le SHA-256 de chaque référence dans le workspace et refuse une reprise si ces preuves changent. Les transferts et sauvegardes de révision sont sérialisés par fichier, et l’appairage sauvegarde l’adresse et le jeton ensemble. `jobia doctor --share` produit un diagnostic JSON versionné limité aux métadonnées partageables, hors ligne par défaut. L’installeur du renderer retente le téléchargement lorsqu’un cache appartient à une autre version et conserve le binaire précédent tant que le remplaçant n’a pas passé sa vérification.
+
 Les travaux ci-dessous sont des **propositions**, pas des correctifs exécutés par cette consolidation. Les priorités reflètent l’impact ; elles ne constituent pas une note de qualité globale.
 
 | ID | Priorité | Constat et preuve locale | Amélioration et critère d’acceptation |
