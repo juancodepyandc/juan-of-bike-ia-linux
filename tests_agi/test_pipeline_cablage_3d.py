@@ -309,6 +309,58 @@ def test_les_voies_hors_du_coeur_passent_par_l_echelle_et_le_sol(tmp_path, monke
     assert echelle_reelle._emprise(fichier)[0][1] == pytest.approx(0.0, abs=1e-5)
 
 
+@pytest.mark.parametrize("vide", [False, True])
+def test_une_scene_sans_fichier_ne_peut_pas_etre_livree(tmp_path, monkeypatch, vide):
+    fichier = tmp_path / "scene.glb"
+    if vide:
+        fichier.touch()
+    monkeypatch.setenv("AURORA_JUGE_MESURE", "0")
+    monkeypatch.setattr(pipeline, "_run_pipeline_core", lambda *args, **options: {
+        "ok": True, "is_scene": True, "final_mesh": str(fichier), "audit_trail": [],
+    })
+    resultat = pipeline.run_pipeline("une scène", "scene_absente", output_dir=tmp_path)
+    assert not resultat["ok"] and not resultat["regenerable"]
+    assert "absent ou vide" in resultat["error"]
+    assert any(e["stage"] == "livraison_scene" and not e["ok"] for e in resultat["audit_trail"])
+
+
+@pytest.mark.parametrize("mode,ok", [("decide", False), ("observe", True)])
+def test_panne_du_juge_scene_respecte_le_mode(tmp_path, monkeypatch, mode, ok):
+    import juge_livraison
+
+    fichier = _decentre(tmp_path, "scene.glb")
+    monkeypatch.setenv("AURORA_JUGE_MESURE", mode)
+    monkeypatch.setattr(pipeline, "_run_pipeline_core", lambda *args, **options: {
+        "ok": True, "is_scene": True, "final_mesh": str(fichier), "audit_trail": [],
+    })
+
+    def panne(*args, **kwargs):
+        raise RuntimeError("instrument en panne")
+
+    monkeypatch.setattr(juge_livraison, "juger_la_livraison", panne)
+    resultat = pipeline.run_pipeline("une scène", "scene_juge_panne", output_dir=tmp_path)
+    assert resultat["ok"] is ok
+    audit = next(e for e in resultat["audit_trail"] if e["stage"] == "juge_mesure")
+    assert not audit["ok"] and "instrument en panne" in audit["error"]
+
+
+def test_une_scene_incomplete_dans_le_juge_ne_compte_pas_comme_acceptee(tmp_path, monkeypatch):
+    import juge_livraison
+
+    fichier = _decentre(tmp_path, "scene.glb")
+    monkeypatch.setenv("AURORA_JUGE_MESURE", "decide")
+    monkeypatch.setattr(pipeline, "_run_pipeline_core", lambda *args, **options: {
+        "ok": True, "is_scene": True, "final_mesh": str(fichier), "audit_trail": [],
+    })
+    monkeypatch.setattr(juge_livraison, "juger_la_livraison", lambda *args, **kwargs: {
+        "verdict": "incomplet", "resume": "exigence non jugée",
+    })
+    resultat = pipeline.run_pipeline("une scène", "scene_jugement_incomplet", output_dir=tmp_path)
+    assert resultat["juge"]["verdict"] == "incomplet"
+    audit = next(e for e in resultat["audit_trail"] if e["stage"] == "juge_mesure")
+    assert audit["verdict"] == "incomplet" and not audit["ok"]
+
+
 def test_la_voie_principale_appelle_l_echelle_et_le_sol_avant_le_juge():
     corps = ast.unparse(_fonction("_run_pipeline_core"))
     i_sol = corps.index("_echelle_et_sol(_liv_dict")

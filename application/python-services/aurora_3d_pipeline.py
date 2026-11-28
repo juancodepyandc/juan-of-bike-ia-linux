@@ -4914,6 +4914,17 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
     # Étapes déjà rendues par le cœur : celles qui suivent (échelle, sol, matières, juge des autres voies) sont
     # ajoutées au journal à la fin (contre-preuve D3 : elles manquaient à journal/audit.json).
     _n_audit_coeur = len(result.get("audit_trail") or []) if isinstance(result, dict) else 0
+    if isinstance(result, dict) and result.get("ok") and result.get("is_scene"):
+        fichier_scene = result.get("final_mesh")
+        try:
+            chemin_scene = Path(fichier_scene) if fichier_scene else None
+            disponible = bool(chemin_scene and chemin_scene.is_file() and chemin_scene.stat().st_size)
+        except (OSError, TypeError, ValueError):
+            disponible = False
+        if not disponible:
+            erreur = "fichier final de la scène absent ou vide"
+            result.update(ok=False, error=erreur, regenerable=False)
+            result.setdefault("audit_trail", []).append({"stage": "livraison_scene", "ok": False, "error": erreur})
     # ÉCHELLE ET SOL SUR LES AUTRES VOIES (21/11/2026). La voie principale les applique avant son juge ; une scène,
     # un lieu, un assemblage, une voie procédurale ou photogrammétrique rendaient leur fichier sans l'une ni l'autre,
     # et sans le dire. Ils passent ici, avant les matières et le juge des autres voies.
@@ -5008,16 +5019,18 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
             _juge_av["mode"] = os.environ.get("AURORA_JUGE_MESURE", "decide")
             _juge_av["decide"] = _juge_av["mode"] == "decide"
             result["juge"] = _juge_av
-            result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": _juge_av["verdict"] != "refuse", **{
+            result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": _juge_av["verdict"] == "accepte", **{
                 k: _juge_av.get(k) for k in ("verdict", "resume", "exigences", "etats", "avis", "controles_manques", "mode", "journal")}})
             print("PROGRESS:juge:%s — %s" % (_juge_av["verdict"].upper(), str(_juge_av.get("resume"))[:300]), flush=True)
             if _juge_av["decide"] and _juge_av["verdict"] == "refuse":
                 result["ok"] = False
                 result["error"] = "juge_mesure: %s" % str(_juge_av.get("resume"))[:400]
                 result["regenerable"] = bool(_juge_av.get("regenerable"))
-    except Exception as _exc_jav:  # noqa: BLE001 — une panne du juge est dite, elle ne passe pas pour un refus
-        result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False,
-                                                     "error": "panne du juge mesuré : %r" % (_exc_jav,)})
+    except Exception as _exc_jav:  # noqa: BLE001
+        erreur = "panne du juge mesuré : %r" % (_exc_jav,)
+        result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False, "error": erreur})
+        if result.get("is_scene") and os.environ.get("AURORA_JUGE_MESURE", "decide") == "decide":
+            result.update(ok=False, error=erreur, regenerable=False)
     if isinstance(result, dict):
         _ajouter_au_journal_d_audit(result, _n_audit_coeur, _dossier_de_travail_du_run(
             options.get("output_dir", DEFAULT_OUTPUT_DIR), _strip_internal_ui_diagnostics(prompt), run_id), run_id)
