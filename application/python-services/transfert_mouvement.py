@@ -10,7 +10,14 @@ d'Euler ; le squelette cible (pose de repos en A, roulis propres) porte alors un
 Ce module pose une loi qui ne sait rien du sujet ni du squelette, et l'instrument qui la vérifie.
 
 LOI DU TRANSFERT (loi « repère rigide depuis une correspondance minimale »)
-  Les deux squelettes sont comparés dans un monde commun (+Y vertical, la convention de glTF comme du BVH).
+  0. Monde commun. Les deux squelettes sont comparés dans le monde de la cible (+Y vertical en glTF). Un BVH
+     n'écrit pas sa convention d'axes (+Y vertical pour la plupart, +Z pour d'autres) : elle se lit sur les
+     squelettes (`alignement_des_mondes` : la rotation de Wahba qui aligne tous les segments appariés, arrondie à
+     la rotation du cube la plus proche — une convention d'axes, jamais un écart de pose). Sans elle, la pose de
+     correspondance absorbait le quart de tour d'une source +Z et livrait le personnage couché (contre-preuve du
+     21/11/2026). Seule la verticale en est retenue (`redresser_la_verticale`, arc minimal) : la pesanteur et le
+     sol sont ceux de la cible ; le lacet reste à la pose de correspondance (voir la fonction pour la mesure qui
+     l'a imposé).
   1. Pose de correspondance. Pour chaque articulation appariée, ses directions vers ses enfants appariés (de la
      tête de l'os à la tête de l'enfant : une direction de jointures, indépendante des conventions de roulis des
      deux logiciels) sont connues au repos de la source et à la liaison de la cible. La cible est tournée, os par
@@ -206,6 +213,39 @@ def _ecart_signe(a: np.ndarray) -> np.ndarray:
     return (a + math.pi) % (2.0 * math.pi) - math.pi
 
 
+def matrice_des_canaux(angles_deg: np.ndarray, axes: str) -> np.ndarray:
+    """Rotation (..., 3, 3) de canaux BVH : produit des rotations dans l'ordre des canaux (« ZYX » → Rz·Ry·Rx)."""
+    a = np.radians(np.asarray(angles_deg, dtype=np.float64))
+    r = np.broadcast_to(np.eye(3), a.shape[:-1] + (3, 3)).copy()
+    for k, axe in enumerate(axes.upper()):
+        r = r @ rotation_axe_angle(_AXES[axe], a[..., k])
+    return r
+
+
+def euler_depuis_matrice(r: np.ndarray, axes: str) -> np.ndarray:
+    """Angles (..., 3) en degrés, dans l'ordre des canaux `axes` (trois axes distincts), tels que
+    matrice_des_canaux(angles, axes) == r. Au blocage de cardan (|cos θ₂| nul), θ₃ = 0 et θ₁ porte la rotation.
+
+    Pour r = R_i(θ₁)·R_j(θ₂)·R_k(θ₃), e = +1 si (i, j, k) est une permutation circulaire de (X, Y, Z), −1 sinon :
+    sin θ₂ = e·r[i,k], cos θ₂ = √(r[i,i]² + r[i,j]²) ; θ₁ = atan2(−e·r[j,k], r[k,k]) ; θ₃ = atan2(−e·r[i,j], r[i,i]).
+    cos θ₂ se lit sur les deux termes qui le portent, pas sur √(1 − sin²) : près du blocage, arcsin perdait la
+    moitié des chiffres (1,5·10⁻⁸ d'écart de recomposition, tests_agi/test_mouvement_transfert.py).
+    """
+    axes = axes.upper()
+    if len(axes) != 3 or len(set(axes)) != 3 or set(axes) - set("XYZ"):
+        raise ValueError("ordre de canaux de rotation non géré : %r (trois axes distincts attendus)" % axes)
+    i, j, k = ("XYZ".index(c) for c in axes)
+    e = 1.0 if (i, j, k) in ((0, 1, 2), (1, 2, 0), (2, 0, 1)) else -1.0
+    r = np.asarray(r, dtype=np.float64)
+    s2 = e * r[..., i, k]
+    c2 = np.hypot(r[..., i, i], r[..., i, j])
+    t2 = np.arctan2(s2, c2)
+    bloque = c2 < EPS_DIRECTION
+    t1 = np.where(bloque, np.arctan2(e * r[..., k, j], r[..., j, j]), np.arctan2(-e * r[..., j, k], r[..., k, k]))
+    t3 = np.where(bloque, 0.0, np.arctan2(-e * r[..., i, j], r[..., i, i]))
+    return np.degrees(np.stack([t1, t2, t3], axis=-1))
+
+
 # --------------------------------------------------------------------------- la loi
 
 def ordre_parent_d_abord(parents: list[int]) -> list[int]:
@@ -250,6 +290,153 @@ def correspondance(parents: list[int], directions_cible: list[list[np.ndarray]],
         else:
             regles[j] = "identite"
     return s, regles
+
+
+def rotations_du_cube() -> np.ndarray:
+    """Les 24 rotations propres qui permutent les axes du repère, au signe près (24, 3, 3) : les changements de
+    convention d'axes entre fichiers (+Y vertical en glTF et dans la plupart des BVH, +Z dans d'autres)."""
+    import itertools
+
+    out = []
+    for perm in itertools.permutations(range(3)):
+        for signes in itertools.product((1.0, -1.0), repeat=3):
+            m = np.zeros((3, 3))
+            for ligne, (col, sg) in enumerate(zip(perm, signes)):
+                m[ligne, col] = sg
+            if np.linalg.det(m) > 0:
+                out.append(m)
+    return np.array(out)
+
+
+# Les rotations du cube sont à 90° au moins l'une de l'autre : un alignement plus loin que 45° de la plus proche
+# ne désigne aucune convention d'axes (définition).
+ALIGNEMENT_AMBIGU_DEG = 45.0
+_NOMS_AXES = {(0, 1.0): "X", (0, -1.0): "-X", (1, 1.0): "Y", (1, -1.0): "-Y", (2, 1.0): "Z", (2, -1.0): "-Z"}
+
+
+def _nom_axe(v: np.ndarray) -> str:
+    k = int(np.argmax(np.abs(v)))
+    return _NOMS_AXES[(k, float(np.sign(v[k]) or 1.0))]
+
+
+def alignement_des_mondes(segments_source: np.ndarray, segments_cible: np.ndarray) -> dict[str, Any]:
+    """Changement de convention d'axes qui ramène le monde de la source sur celui de la cible.
+
+    Loi : la rotation de Wahba qui aligne au mieux, ensemble, les segments appariés (parent → enfant) de la source
+    au repos sur ceux de la cible à la liaison, arrondie à la rotation du cube la plus proche. Deux fichiers ne
+    diffèrent que par une convention d'axes (verticale +Y ou +Z, face vers +Z ou −Z) ; ce qui reste (bras en T
+    contre bras en A, proportions) est la différence des poses, laissée à la pose de correspondance. Rend la
+    rotation `G` (source → cible, (3, 3)), son angle, l'écart de Wahba à `G`, l'axe vertical et l'axe avant de la
+    source (ceux que `G` amène sur +Y et −Z de la cible), et `ambigu` quand l'écart dépasse 45°.
+    """
+    a = np.asarray(segments_source, dtype=np.float64).reshape(-1, 3)
+    b = np.asarray(segments_cible, dtype=np.float64).reshape(-1, 3)
+    garde = (np.linalg.norm(a, axis=1) > EPS_DIRECTION) & (np.linalg.norm(b, axis=1) > EPS_DIRECTION)
+    sortie: dict[str, Any] = {"segments": int(garde.sum())}
+    if garde.sum() < 2:
+        sortie.update({"G": np.eye(3), "estime": False, "ambigu": True, "rotation_deg": 0.0, "residu_deg": None,
+                       "axe_vertical_source": "Y", "axe_avant_source": "-Z",
+                       "motif": "moins de deux segments appariés : convention d'axes non estimée"})
+        return sortie
+    w = rotation_de_wahba(a[garde], b[garde])
+    cube = rotations_du_cube()
+    ecarts = angle_de_rotation(np.swapaxes(cube, -1, -2) @ w[None])
+    g = cube[int(np.argmin(ecarts))]
+    residu = float(np.degrees(ecarts.min()))
+    sortie.update({"G": g, "estime": True, "ambigu": residu > ALIGNEMENT_AMBIGU_DEG,
+                   "rotation_deg": round(float(np.degrees(angle_de_rotation(g))), 3),
+                   "wahba_deg": round(float(np.degrees(angle_de_rotation(w))), 3), "residu_deg": round(residu, 3),
+                   "axe_vertical_source": _nom_axe(g.T @ np.array([0.0, 1.0, 0.0])),
+                   "axe_avant_source": _nom_axe(g.T @ np.array([0.0, 0.0, -1.0])), "motif": None})
+    return sortie
+
+
+def segments_apparies(paires: list[tuple[int, int]], pos_source: np.ndarray, parents_source: list[int],
+                      pos_cible: np.ndarray, parents_cible: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Segments (parent apparié → enfant apparié) des deux squelettes, dans le même ordre."""
+    parents, _, _ = _structure(paires, parents_source, parents_cible)
+    seg_s, seg_c = [], []
+    for k, p in enumerate(parents):
+        if p < 0:
+            continue
+        seg_s.append(pos_source[paires[k][0]] - pos_source[paires[p][0]])
+        seg_c.append(pos_cible[paires[k][1]] - pos_cible[paires[p][1]])
+    return np.array(seg_s).reshape(-1, 3), np.array(seg_c).reshape(-1, 3)
+
+
+def alignement_bvh_squelette(bvh: dict[str, Any], noms_cible: list[str], parents_cible: list[int],
+                             positions_cible: np.ndarray) -> dict[str, Any]:
+    """`alignement_des_mondes` entre un BVH lu (`lire_bvh`) et un squelette cible (têtes d'os à la liaison, monde
+    +Y vertical), appariés par leurs noms (`apparier`)."""
+    fk = cinematique_bvh(bvh)
+    paires = apparier(bvh["noms"], noms_cible, parents_source=bvh["parents"], parents_cible=parents_cible)
+    if len(paires) < APPARIEMENT_MINIMAL:
+        al = alignement_des_mondes(np.zeros((0, 3)), np.zeros((0, 3)))
+        al["motif"] = "os non appariés par leurs noms (%d paire(s)) : convention d'axes non estimée" % len(paires)
+        al["paires"] = len(paires)
+        return al
+    seg_s, seg_c = segments_apparies(paires, fk["positions_repos"], bvh["parents"],
+                                     np.asarray(positions_cible, dtype=np.float64), parents_cible)
+    al = alignement_des_mondes(seg_s, seg_c)
+    al["paires"] = len(paires)
+    return al
+
+
+def vecteur_axe(nom: str) -> np.ndarray:
+    """Vecteur unitaire d'un nom d'axe (« X », « -Z », …)."""
+    nom = str(nom).strip().upper()
+    v = np.zeros(3)
+    v["XYZ".index(nom[-1])] = -1.0 if nom.startswith("-") else 1.0
+    return v
+
+
+def rotation_d_import(avant: str, haut: str, avant_arrivee=(0.0, 1.0, 0.0), haut_arrivee=(0.0, 0.0, 1.0)
+                      ) -> np.ndarray:
+    """Rotation (3, 3) qui amène les axes `avant` et `haut` d'un fichier sur l'avant et le haut d'arrivée (par défaut
+    ceux de Blender, +Y et +Z) : la conversion qu'applique un import réglé sur ces axes (inverse d'`axes_d_import`).
+    `rotation_d_import("-Z", "Y")` est la conversion par défaut de l'import BVH de Blender."""
+    a, h = vecteur_axe(avant), vecteur_axe(haut)
+    depart = np.stack([a, h, np.cross(a, h)], axis=1)
+    aa, ha = np.asarray(avant_arrivee, dtype=np.float64), np.asarray(haut_arrivee, dtype=np.float64)
+    arrivee = np.stack([aa, ha, np.cross(aa, ha)], axis=1)
+    return arrivee @ depart.T
+
+
+def redresser_la_verticale(g: np.ndarray, haut_arrivee=(0.0, 1.0, 0.0), defaut: np.ndarray | None = None
+                           ) -> np.ndarray:
+    """Seule la VERTICALE est une convention à aligner (loi 0) : rotation qui amène la verticale de la source sur
+    celle du monde d'arrivée par l'arc minimal, appliqué après la conversion `defaut` (l'import tel qu'il est
+    réglé ; identité par défaut), arrondie à la rotation du cube la plus proche.
+
+    `g` (alignement_des_mondes : source → arrivée, lacet compris) ne sert qu'à lire la verticale de la source :
+    gᵀ·haut. Le lacet (vers où le personnage regarde) n'est pas une convention que l'on peut retirer sans risque :
+    l'outil de transfert reconnaît la gauche et la droite de la source par leur position une fois importée (une
+    source tournée d'un demi-tour à l'import avait ses côtés échangés : banc Blender du 28/11/2026, os « hand.L »
+    posé sur la main droite du BVH). Il reste à la pose de correspondance (le lacet de la racine), comme avant."""
+    h = np.asarray(haut_arrivee, dtype=np.float64)
+    d = np.eye(3) if defaut is None else np.asarray(defaut, dtype=np.float64)
+    u_source = np.asarray(g, dtype=np.float64).T @ h
+    r = arc_minimal(d @ u_source, h) @ d
+    cube = rotations_du_cube()
+    return cube[int(np.argmin(angle_de_rotation(np.swapaxes(cube, -1, -2) @ r[None])))]
+
+
+def axes_d_import(g: np.ndarray, avant_arrivee=(0.0, 1.0, 0.0), haut_arrivee=(0.0, 0.0, 1.0)) -> tuple[str, str]:
+    """Axes (avant, haut) du fichier source que la rotation `g` (fichier → monde d'arrivée) amène sur l'avant et le
+    haut du monde d'arrivée. Par défaut (avant +Y, haut +Z : la convention de `bpy_extras.io_utils.axis_conversion`,
+    dont l'import BVH de Blender se sert), ce sont les `axis_forward` / `axis_up` qui font appliquer exactement `g`
+    par l'import : un BVH +Y vertical rend (−Z, Y), les valeurs par défaut de l'import ; un BVH +Z vertical (Y, Z)."""
+    g = np.asarray(g, dtype=np.float64)
+    return _nom_axe(g.T @ np.asarray(avant_arrivee, dtype=np.float64)), _nom_axe(
+        g.T @ np.asarray(haut_arrivee, dtype=np.float64))
+
+
+def changer_de_monde(fk: dict[str, np.ndarray], g: np.ndarray) -> dict[str, np.ndarray]:
+    """Cinématique exprimée dans un autre monde (rotation `g`) : positions g·p, rotations g·W·gᵀ (le mouvement est
+    le même, seule la convention d'axes change)."""
+    gt = g.T
+    return {"positions": fk["positions"] @ gt, "rotations": g @ fk["rotations"] @ gt,
+            "positions_repos": fk["positions_repos"] @ gt, "rotations_repos": g @ fk["rotations_repos"] @ gt}
 
 
 def transferer_rotations(w_source: np.ndarray, w_source_repos: np.ndarray, s: np.ndarray,
@@ -351,9 +538,16 @@ def lire_bvh(chemin: str | Path) -> dict[str, Any]:
         raise ValueError("BVH : mouvement vide")
     n_lus = len(valeurs) // largeur
     mouvement = valeurs[:n_lus * largeur].reshape(n_lus, largeur)
+    reste = len(valeurs) - n_lus * largeur
+    # Un fichier dont les lignes ne font pas le compte déclaré (« Frames: ») est tronqué ou corrompu : il est lu
+    # tel qu'il est, et l'écart est rendu pour être DIT (jamais attribué au fichier livré).
+    ecart = None
+    if n_lus != n_images or reste:
+        ecart = ("BVH tronqué ou incomplet : %d image(s) lue(s) pour %d déclarée(s) (« Frames: »)%s"
+                 % (n_lus, n_images, ", %d valeur(s) d'une ligne incomplète ignorée(s)" % reste if reste else ""))
     return {"chemin": str(chemin), "noms": noms, "parents": parents, "decalages": np.asarray(decalages),
             "canaux": canaux, "bouts": bouts, "mouvement": mouvement, "images_declarees": n_images,
-            "pas_s": pas}
+            "images_lues": n_lus, "ecart_images": ecart, "pas_s": pas}
 
 
 _AXES = {"X": np.array([1.0, 0.0, 0.0]), "Y": np.array([0.0, 1.0, 0.0]), "Z": np.array([0.0, 0.0, 1.0])}
@@ -460,12 +654,18 @@ def lire_squelette_glb(chemin: str | Path, animation: int = 0, instants: np.ndar
 
 
 def _trs_depuis_matrice(m: np.ndarray) -> tuple[list[float], list[float], list[float]]:
-    t = m[:3, 3]
-    a = m[:3, :3]
+    """(translation, rotation (x, y, z, w), échelle) avec T·R·S = m (sans cisaillement).
+
+    Déterminant négatif (articulation liée en miroir) : le miroir est porté par l'échelle X (s₀ < 0) et la rotation
+    est celle de m·diag(−1, 1, 1), propre ; prendre la rotation propre la plus proche de m elle-même retournait
+    une colonne arbitraire (contre-preuve du 21/11/2026 : écart de recomposition jusqu'à 1,98)."""
+    t = np.asarray(m, dtype=np.float64)[:3, 3]
+    a = np.asarray(m, dtype=np.float64)[:3, :3].copy()
     s = np.linalg.norm(a, axis=0)
-    r = orthonormer(a / np.where(s > 0, s, 1.0))
     if np.linalg.det(a) < 0:
+        a[:, 0] = -a[:, 0]
         s[0] = -s[0]
+    r = orthonormer(a / np.where(np.abs(s) > 0, np.abs(s), 1.0))
     w, x, y, z = quaternion(r)
     return [float(v) for v in t], [float(x), float(y), float(z), float(w)], [float(v) for v in s]
 
@@ -550,11 +750,30 @@ def normaliser_nom(nom: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(nom).split(":")[-1].split("|")[-1].lower())
 
 
+def _prolongement_meme_os(court: str, long: str) -> bool:
+    """`long` prolonge `court` (noms normalisés) en désignant le même os. Un prolongement qui porte un numéro
+    désigne un autre maillon d'une chaîne numérotée (Spine → Spine1, Spine2 ; LeftHand → LeftHandIndex1, première
+    phalange de l'index), jamais le même os : il est refusé. Un prolongement sans numéro (LeftToe ↔ LeftToeBase)
+    est une autre écriture du même os."""
+    return long != court and long.startswith(court) and not re.search(r"\d", long[len(court):])
+
+
+def _ancetre_apparie(i: int, parents: list[int], pris: dict[int, int]) -> int:
+    """Indice (dans l'autre squelette) de l'ancêtre apparié le plus proche de l'os i, −1 s'il n'y en a pas."""
+    p = parents[i] if 0 <= i < len(parents) else -1
+    while p >= 0 and p not in pris:
+        p = parents[p]
+    return pris[p] if p >= 0 else -1
+
+
 def apparier(noms_source: list[str], noms_cible: list[str],
-             appariement: dict[str, str] | None = None) -> list[tuple[int, int]]:
+             appariement: dict[str, str] | None = None, parents_source: list[int] | None = None,
+             parents_cible: list[int] | None = None) -> list[tuple[int, int]]:
     """Paires (indice source, indice cible). Un appariement donné (nom source → nom cible) l'emporte ; sinon les
-    noms normalisés identiques, puis un nom qui prolonge l'autre quand un seul candidat reste (LeftToe ↔
-    LeftToeBase)."""
+    noms normalisés identiques, puis un nom qui prolonge l'autre quand un seul candidat reste et que le prolongement
+    désigne le même os (`_prolongement_meme_os` : LeftToe ↔ LeftToeBase, jamais LeftHand ↔ LeftHandIndex1).
+    Quand les deux hiérarchies sont données, une paire par prolongement n'est gardée que si les ancêtres appariés
+    les plus proches des deux os sont eux-mêmes appariés ensemble (l'os est au même endroit des deux chaînes)."""
     if appariement:
         rs = {n: i for i, n in enumerate(noms_source)}
         rc = {n: i for i, n in enumerate(noms_cible)}
@@ -571,14 +790,22 @@ def apparier(noms_source: list[str], noms_cible: list[str],
             paires.append((i, cands[0]))
             pris_s.add(i)
             pris_c.add(cands[0])
+    hierarchie = parents_source is not None and parents_cible is not None
     for i, n in enumerate(ns):
         if i in pris_s or not n:
             continue
-        cands = [k for k, m in enumerate(nc) if k not in pris_c and m and (m.startswith(n) or n.startswith(m))]
-        if len(cands) == 1:
-            paires.append((i, cands[0]))
-            pris_s.add(i)
-            pris_c.add(cands[0])
+        cands = [k for k, m in enumerate(nc) if k not in pris_c and m
+                 and (_prolongement_meme_os(n, m) or _prolongement_meme_os(m, n))]
+        if len(cands) != 1:
+            continue
+        # Les deux ancêtres comparés dans le squelette cible : celui de la source par son appariement, celui du
+        # candidat tel quel.
+        if hierarchie and (_ancetre_apparie(i, parents_source, dict(paires))
+                           != _ancetre_apparie(cands[0], parents_cible, {c: c for c in pris_c})):
+            continue
+        paires.append((i, cands[0]))
+        pris_s.add(i)
+        pris_c.add(cands[0])
     return sorted(paires)
 
 
@@ -649,7 +876,11 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
         rapport["motif"] = ("clip vide : le fichier ne porte pas d'animation %d (%d animation(s))"
                             % (animation, cib["animations"]))
         return rapport
-    paires = apparier(src["noms"], cib["noms"], appariement)
+    if src.get("ecart_images"):
+        rapport["limites"].append(src["ecart_images"] + " : la source mesurée est ce qui est lu ; un écart d'images "
+                                  "avec le clip vient d'abord du fichier source, pas du transfert")
+    paires = apparier(src["noms"], cib["noms"], appariement, parents_source=src["parents"],
+                      parents_cible=cib["parents"])
     rapport["appariement"] = {
         "paires": [[src["noms"][s], cib["noms"][c]] for s, c in paires],
         "non_apparies_source": [n for i, n in enumerate(src["noms"]) if i not in {s for s, _ in paires}],
@@ -667,6 +898,32 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
     racine = racines[0]
     js = np.array([s for s, _ in paires])
     jc = np.array([c for _, c in paires])
+
+    # Monde commun (loi 0) : la convention d'axes de la source se lit sur les deux squelettes ; elle est ramenée sur
+    # celle de la cible avant toute mesure. Sans elle, la correspondance de l'instrument absorbait le quart de tour
+    # d'une source +Z et concluait « 0° » sur un personnage livré couché (contre-preuve du 21/11/2026).
+    seg_s, seg_c = segments_apparies(paires, fk["positions_repos"], src["parents"], cib["liaison"][:, :3, 3],
+                                     cib["parents"])
+    al = alignement_des_mondes(seg_s, seg_c)
+    rapport["monde"] = dict({k: v for k, v in al.items() if k != "G"}, G=np.asarray(al["G"]).round(6).tolist())
+    if not al["estime"] or al["ambigu"]:
+        rapport["limites"].append(
+            "convention d'axes de la source non identifiable (%s) : mesure faite dans le monde du fichier source, "
+            "verticale supposée commune" % (al["motif"] or "écart de Wahba à %.1f° de la rotation d'axes la plus "
+                                            "proche" % (al["residu_deg"] or 0.0)))
+    else:
+        # Seule la verticale est redressée (redresser_la_verticale) ; un lacet reste à la correspondance, comme dans
+        # le transfert lui-même.
+        g_v = redresser_la_verticale(al["G"], (0.0, 1.0, 0.0))
+        rapport["monde"]["redressement_vertical"] = g_v.round(6).tolist()
+        rapport["monde"]["lacet_laisse_a_la_correspondance_deg"] = round(
+            float(np.degrees(angle_de_rotation(g_v.T @ al["G"]))), 3)
+        if not np.allclose(g_v, np.eye(3)):
+            fk = changer_de_monde(fk, g_v)
+            rapport["limites"].append(
+                "verticale de la source selon %s dans son fichier (convention d'axes, pas un écart de pose) : "
+                "ramenée sur +Y avant la mesure ; un transfert qui l'ignore livre le personnage couché ou à "
+                "l'envers (voir l'orientation de la racine)" % al["axe_vertical_source"])
 
     # Repos de la source, liaison de la cible (monde commun +Y).
     ps_repos = fk["positions_repos"][js]
@@ -690,11 +947,23 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
     t0 = float(cles[0])
     duree_cible = float(cles[-1] - cles[0])
     rapport["temps"] = {
-        "images_source": n_src, "cadence_source": round(1.0 / pas, 6) if pas > 0 else None,
+        "images_source": n_src, "images_declarees_source": int(src["images_declarees"]),
+        "cadence_source": round(1.0 / pas, 6) if pas > 0 else None,
         "duree_source_s": round((n_src - 1) * pas, 6), "images_cible": int(len(cles)),
-        "duree_cible_s": round(duree_cible, 6),
-        "rapport_des_durees": round(duree_cible / ((n_src - 1) * pas), 6) if n_src > 1 and pas > 0 else None,
+        "duree_cible_s": round(duree_cible, 6), "debut_du_clip_s": round(t0, 6),
+        "rapport_des_durees": (round(duree_cible / ((n_src - 1) * pas), 6)
+                               if n_src > 1 and pas > 0 and len(cles) > 1 else None),
         "images_en_trop": int(len(cles)) - n_src, "nom_du_clip": cib["nom_clip"]}
+    if n_src < 2 or len(cles) < 2:
+        rapport["limites"].append(
+            "une seule image (source : %d, clip : %d) : la mesure ne porte que sur une pose, pas sur un mouvement "
+            "(durée et cadence non définies)" % (n_src, len(cles)))
+    # Convention livrée : le clip commence à 0 s. Moins d'une demi-image de la source, c'est la même image
+    # (définition) ; au-delà, l'instrument cale la source sur la première clé et le DIT.
+    if abs(t0) > 0.5 * pas:
+        rapport["limites"].append(
+            "le clip commence à %.3f s et non à 0 s : la source est calée sur sa première clé ; un lecteur qui joue "
+            "le clip depuis 0 s montre %.3f s de pose figée avant le mouvement" % (t0, t0))
 
     def mesurer(w_c_monde: np.ndarray, idx_src: np.ndarray) -> dict[str, Any]:
         """Écarts à la source pour des repères cible (T, J, 4, 4) mis en face des images source `idx_src`."""
@@ -819,15 +1088,19 @@ def mesurer_fidelite(bvh: str | Path, glb: str | Path, animation: int = 0,
             "par_os": {cib["noms"][paires[k][1]]: _stats_deg(ecart[:, k]) for k in simples}}
 
     g = rapport["par_le_temps"]["global"]
+    o = rapport["par_le_temps"]["racine"]["orientation_deg"]
     t = rapport["temps"]
     rapport["mesurable"] = True
     rapport["conclusion"] = (
         "%d os appariés ; au même instant, direction des os à un enfant à %.2f° de la source au 95e centile (max "
-        "%.2f°), repère complet à %.2f° (max %.2f°), écart de torsion %.2f° ; clip de %d images pour %d (durée ×%.3f)"
+        "%.2f°), repère complet à %.2f° (max %.2f°), écart de torsion %.2f°, orientation de la racine à %.2f° (max) ; "
+        "clip de %d images pour %d (%s)"
         % (len(paires), g["direction_os_a_un_enfant_deg"]["p95"] or 0.0, g["direction_os_a_un_enfant_deg"]["max"] or 0.0,
            g["rotation_deg"]["p95"] or 0.0, g["rotation_deg"]["max"] or 0.0,
-           g["ecart_de_torsion_deg"]["p95"] or 0.0, t["images_cible"], t["images_source"],
-           t["rapport_des_durees"] or float("nan")))
+           g["ecart_de_torsion_deg"]["p95"] or 0.0, o["max"] or 0.0, t["images_cible"], t["images_source"],
+           "durée ×%.3f" % t["rapport_des_durees"] if t["rapport_des_durees"] is not None else "durée non définie"))
+    if rapport["limites"]:
+        rapport["conclusion"] += " ; limites : %d (voir « limites »)" % len(rapport["limites"])
     return rapport
 
 

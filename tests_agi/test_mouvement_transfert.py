@@ -159,6 +159,91 @@ def test_nom_du_clip():
     assert tm.nom_du_clip("", "/data/sample0_repeat0_len196_ik.bvh") == "sample0_repeat0_len196_ik"
 
 
+@pytest.mark.parametrize("ordre", ["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"])
+def test_canaux_euler_aller_retour(ordre):
+    """euler_depuis_matrice inverse matrice_des_canaux dans les six ordres de canaux, blocage de cardan compris."""
+    rng = np.random.default_rng(7)
+    angles = rng.uniform(-170.0, 170.0, size=(200, 3))
+    angles[:20, 1] = 90.0                     # blocage de cardan : l'angle du milieu à ±90°
+    angles[20:40, 1] = -90.0
+    r = tm.matrice_des_canaux(angles, ordre)
+    retour = tm.matrice_des_canaux(tm.euler_depuis_matrice(r, ordre), ordre)
+    assert np.abs(retour - r).max() < 1e-9
+
+
+def test_conversions_d_axes_d_import():
+    """axes_d_import et rotation_d_import sont inverses pour les 24 conventions d'axes ; la conversion par défaut de
+    l'import BVH de Blender est (−Z, Y) ; redresser la verticale d'une source +Y laisse l'import par défaut, celle
+    d'une source +Z rend (Y, Z) ; un lacet seul (la cible regarde ailleurs) ne change pas l'import."""
+    for g in tm.rotations_du_cube():
+        assert np.allclose(tm.rotation_d_import(*tm.axes_d_import(g)), g)
+    c0 = tm.rotation_d_import("-Z", "Y")
+    assert tm.axes_d_import(c0) == ("-Z", "Y")
+    assert tm.axes_d_import(tm.redresser_la_verticale(c0, (0.0, 0.0, 1.0), c0)) == ("-Z", "Y")
+    assert tm.axes_d_import(tm.redresser_la_verticale(np.eye(3), (0.0, 0.0, 1.0), c0)) == ("Y", "Z")
+    demi_tour = tm.rotation_axe_angle(np.array([0.0, 0.0, 1.0]), math.pi)
+    assert tm.axes_d_import(tm.redresser_la_verticale(demi_tour @ c0, (0.0, 0.0, 1.0), c0)) == ("-Z", "Y")
+
+
+def test_alignement_des_mondes_retrouve_chaque_convention():
+    """Source en T, cible en A (66°) aux proportions ×1,12 : quelle que soit la rotation du cube appliquée au monde de
+    la source, l'alignement la retrouve exactement ; l'écart de pose (bras) reste dans le résidu, sous 45°."""
+    rng = np.random.default_rng(13)
+    noms, parents, pos, _ = _squelette_cible(rng)
+    rep = np.zeros((len(SOURCE), 3))
+    for j, (_, p, off) in enumerate(SOURCE):
+        rep[j] = (rep[p] if p >= 0 else 0.0) + np.asarray(off)
+    paires = [(j, j) for j in range(len(SOURCE))]
+    for g in tm.rotations_du_cube():
+        seg_s, seg_c = tm.segments_apparies(paires, rep @ g.T, parents, pos, parents)
+        al = tm.alignement_des_mondes(seg_s, seg_c)
+        assert al["estime"] and not al["ambigu"], al
+        assert np.allclose(al["G"], g.T), (al["G"], g.T)
+    assert not tm.alignement_des_mondes(np.zeros((1, 3)), np.zeros((1, 3)))["estime"]
+
+
+def test_appariement_prolongement_et_hierarchie():
+    """Un prolongement de nom sans numéro est le même os (LeftToe ↔ LeftToeBase) ; avec un numéro, c'est un autre
+    maillon (Spine ↔ Spine1, LeftHand ↔ LeftHandIndex1) ; avec les hiérarchies, un prolongement dont l'ancêtre
+    apparié diffère est refusé."""
+    assert tm.apparier(["Hips", "LeftToe"], ["mixamorig:Hips", "mixamorig:LeftToeBase"]) == [(0, 0), (1, 1)]
+    assert tm.apparier(["Hips", "Spine"], ["mixamorig:Hips", "mixamorig:Spine1"]) == [(0, 0)]
+    # LeftToe sous LeftFoot dans la source ; LeftToeBase sous la tête dans la cible : pas le même endroit.
+    src, p_src = ["Hips", "LeftFoot", "LeftToe"], [-1, 0, 1]
+    cib, p_cib = ["Hips", "LeftFoot", "Head", "LeftToeBase"], [-1, 0, 0, 2]
+    assert (2, 3) in tm.apparier(src, cib)
+    assert (2, 3) not in tm.apparier(src, cib, parents_source=p_src, parents_cible=p_cib)
+    assert (2, 3) in tm.apparier(src, ["Hips", "LeftFoot", "Head", "LeftToeBase"], parents_source=p_src,
+                                 parents_cible=[-1, 0, 0, 1])
+
+
+def test_instrument_redresse_une_source_dont_la_verticale_est_z(tmp_path):
+    """Le même salut écrit dans un monde +Z vertical : un transfert qui redresse la verticale est mesuré exact, et
+    l'instrument dit la convention ; un transfert qui ne la redresse pas (personnage couché) est vu par
+    l'orientation de la racine (90°)."""
+    rng = np.random.default_rng(17)
+    noms, parents, pos, rot = _squelette_cible(rng)
+    y_haut = tmp_path / "y_haut.bvh"
+    _ecrire_bvh(y_haut)
+    z_haut = tmp_path / "z_haut.bvh"
+    g = tm.rotation_axe_angle(np.array([1.0, 0.0, 0.0]), math.pi / 2)     # +Y du fichier → +Z
+    _ecrire_bvh_dans_un_monde(z_haut, g)
+    w, racine, _ = _transfert_de_reference(y_haut, noms, parents, pos, rot)     # le transfert redressé
+    juste = tmp_path / "juste.glb"
+    _ecrire_glb(juste, noms, parents, pos, rot, PAS * np.arange(IMAGES), w, racine)
+    r = tm.mesurer_fidelite(z_haut, juste)
+    assert r["mesurable"], r["motif"]
+    assert r["par_le_temps"]["global"]["rotation_deg"]["max"] < 0.05
+    assert r["par_le_temps"]["racine"]["orientation_deg"]["max"] < 0.05
+    assert r["par_le_temps"]["racine"]["deplacement_sur_taille"]["max"] < 1e-3
+    assert any("verticale de la source selon Z" in l for l in r["limites"]), r["limites"]
+    w_couche, _, _ = _transfert_de_reference(z_haut, noms, parents, pos, rot)    # sans redresser
+    couche = tmp_path / "couche.glb"
+    _ecrire_glb(couche, noms, parents, pos, rot, PAS * np.arange(IMAGES), w_couche, np.tile(pos[0], (IMAGES, 1)))
+    r = tm.mesurer_fidelite(z_haut, couche)
+    assert r["par_le_temps"]["racine"]["orientation_deg"]["max"] == pytest.approx(90.0, abs=0.1)
+
+
 # --------------------------------------------------------------------------- fichiers construits par le test
 
 # Squelette source (BVH, mètres, +Y haut, de face vers +Z, gauche du personnage = +X) en pose en T.
@@ -222,6 +307,44 @@ def _ecrire_bvh(chemin: Path) -> None:
             vals += list(a.get(nom, (0.0, 0.0, 0.0)))
             if nom == "Hips":
                 vals[3:6] = list(a["Hips"])
+        lignes.append(" ".join("%.6f" % v for v in vals))
+    chemin.write_text("\n".join(lignes) + "\n", encoding="utf-8")
+
+
+def _ecrire_bvh_dans_un_monde(chemin: Path, g: np.ndarray) -> None:
+    """Le BVH de _ecrire_bvh écrit dans un autre monde (rotation `g` du monde entier, une autre convention d'axes) :
+    décalages g·o, position de la racine g·p, rotation locale de chaque articulation g·L·gᵀ, réécrite dans les
+    mêmes canaux (Zrotation Yrotation Xrotation) par euler_depuis_matrice."""
+    enfants: dict[int, list[int]] = {}
+    for i, (_, p, _) in enumerate(SOURCE):
+        enfants.setdefault(p, []).append(i)
+    lignes = ["HIERARCHY"]
+
+    def ecrire(i: int, niveau: int) -> None:
+        nom, p, off = SOURCE[i]
+        tab = "\t" * niveau
+        o = g @ np.asarray(off, dtype=np.float64)
+        lignes.append("%s%s %s" % (tab, "ROOT" if p < 0 else "JOINT", nom))
+        lignes.append(tab + "{")
+        lignes.append("%s\tOFFSET %.6f %.6f %.6f" % ((tab,) + tuple(o)))
+        lignes.append(tab + ("\tCHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation" if p < 0
+                             else "\tCHANNELS 3 Zrotation Yrotation Xrotation"))
+        for c in enfants.get(i, []):
+            ecrire(c, niveau + 1)
+        if not enfants.get(i):
+            lignes.extend([tab + "\tEnd Site", tab + "\t{", tab + "\t\tOFFSET %.6f %.6f %.6f" % tuple(0.5 * o),
+                           tab + "\t}"])
+        lignes.append(tab + "}")
+
+    ecrire(0, 0)
+    lignes += ["MOTION", "Frames: %d" % IMAGES, "Frame Time: %.6f" % PAS]
+    for k in range(IMAGES):
+        a = _angles_source(k)
+        u = k / (IMAGES - 1)
+        vals = list(g @ np.array([0.0, 0.93 + 0.02 * math.sin(2 * math.pi * u), 0.3 * u]))
+        for nom, _, _ in SOURCE:
+            locale = tm.matrice_des_canaux(np.array(a.get(nom, (0.0, 0.0, 0.0))), "ZYX")
+            vals += list(tm.euler_depuis_matrice(g @ locale @ g.T, "ZYX"))
         lignes.append(" ".join("%.6f" % v for v in vals))
     chemin.write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
@@ -507,3 +630,45 @@ def test_bout_en_bout_par_blender(fichiers):
     ibm = glb_lecture.accesseur(gltf, binaire, peau["inverseBindMatrices"]).reshape(-1, 4, 4)
     ecart = max(float(np.abs(mm[j] @ m.T - np.eye(4)).max()) for j, m in zip(peau["joints"], ibm))
     assert ecart < 1e-4
+
+
+@pytest.mark.skipif(_blender() is None, reason="Blender introuvable")
+def test_bout_en_bout_source_dont_la_verticale_est_z(fichiers):
+    """Voie native, source écrite dans un monde +Z vertical : la convention d'axes est mesurée et donnée à l'import,
+    le personnage est livré debout et le mouvement suit la source ; la translation de la racine est gardée (aucun
+    os ne s'étire, mesuré), et le rapport du transfert le dit."""
+    import json
+
+    import rigify_autorig
+
+    f = fichiers
+    z_haut = f["dir"] / "salut_z_haut.bvh"
+    _ecrire_bvh_dans_un_monde(z_haut, tm.rotation_axe_angle(np.array([1.0, 0.0, 0.0]), math.pi / 2))
+    entree = f["dir"] / "cible_riggee.glb"
+    _ecrire_glb(entree, f["noms"], f["parents"], f["pos"], f["rot"])
+    sortie = f["dir"] / "cible_animee_z.glb"
+    ok, journal = rigify_autorig._retarget_bvh_on_mia(str(entree), str(z_haut), str(sortie), nom_du_clip="salut")
+    assert ok, journal
+    r = tm.mesurer_fidelite(z_haut, sortie)
+    assert r["mesurable"], r["motif"]
+    g = r["par_le_temps"]["global"]
+    assert g["direction_deg"]["p95"] < 1.0 and g["rotation_deg"]["p95"] < 1.0, g
+    assert r["par_le_temps"]["racine"]["orientation_deg"]["max"] < 1.0
+    assert any("verticale de la source selon Z" in l for l in r["limites"]), r["limites"]
+    # Debout : à mi-clip, le bassin → la tête a la direction qu'il a dans le même salut écrit +Y vertical (le buste
+    # s'y incline de 35° : il n'est pas vertical, il est comme la source).
+    c = tm.lire_squelette_glb(sortie)
+    milieu = len(c["monde"]) // 2
+    v = (c["monde"][milieu, c["noms"].index("mixamorig:Head"), :3, 3]
+         - c["monde"][milieu, c["noms"].index("mixamorig:Hips"), :3, 3])
+    fk = tm.cinematique_bvh(tm.lire_bvh(f["bvh"]))
+    noms_source = [n for n, _, _ in SOURCE]
+    attendu = fk["positions"][milieu, noms_source.index("Head")] - fk["positions"][milieu, noms_source.index("Hips")]
+    assert math.degrees(math.acos(float(np.clip(tm._unitaire(v) @ tm._unitaire(attendu), -1, 1)))) < 1.0, (v, attendu)
+    assert v[1] > 0.8 * np.linalg.norm(v), v
+    rapport = json.loads(sortie.with_suffix(".transfert.json").read_text(encoding="utf-8"))
+    etapes = rapport["steps"]
+    assert (etapes["convention_d_axes"]["axis_forward"], etapes["convention_d_axes"]["axis_up"]) == ("Y", "Z")
+    assert etapes["racine"]["translation"] == "gardée"
+    assert etapes["racine"]["etirement_avec_translation"]["mesurable"]
+    assert not etapes["racine"]["etirement_avec_translation"]["etire"], etapes["racine"]

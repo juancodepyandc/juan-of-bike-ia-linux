@@ -20,9 +20,16 @@ Retouches : celles qui éloignaient le mouvement livré du mouvement source sans
 pied IK, doigts courbés) sont archivées dans archives/mouvement_transfert_20261121/. L'option « genoux et coudes
 positifs » du module externe est coupée : elle forçait la composante x du quaternion des avant-bras et des
 jambes à ne jamais passer sous sa valeur de la première image, une règle de repère, pas une limite articulaire ;
-ce qu'elle aurait fait est mesuré et rapporté (``retouches_ecartees``). Restent : la mise à zéro de la translation
-racine sur un rig Rigify (voie Rigify, non mesurée ici) et le relèvement d'un pied IK sous le sol (pénétration
+ce qu'elle aurait fait est mesuré et rapporté (``retouches_ecartees``). La mise à zéro de la translation racine et le
+retrait de la tendance du lacet, appliqués avant à tout rig non Mixamo sans mesure, sont archivés
+(archives/mouvement_transfert_20261121/mocap_bake_bpy_racine_et_lacet.py). Restent, chacune commandée par une mesure :
+le retrait de la translation racine seulement si les os de déformation s'étirent dans le clip transféré
+(``_etirement_des_os``) et si ce retrait les étire moins, et le relèvement d'un pied IK sous le sol (pénétration
 mesurée image par image).
+
+Monde commun : la convention d'axes du BVH (+Y vertical pour la plupart, +Z pour d'autres) est mesurée sur les deux
+squelettes avant l'import et lui est donnée (``_convention_d_axes_du_bvh``) ; une source restée d'une autre
+convention après l'import est refusée en le disant (garde de ``put_in_t_poses``), jamais livrée couchée.
 
 Entrée publique : ``run_mocap_bake(rig, bvh_path, orig_mesh_names, ground_z, mesh_fallback, ...)``.
 """
@@ -148,98 +155,42 @@ def _to_pose_mode(rig):
             bpy.ops.object.mode_set(mode="POSE")
 
 
-def sanitize_bvh_root(src: str, dst: str, lock_yaw: bool = True) -> None:
-    """Zero out ROOT translation channels (and optionally yaw drift).
+def sanitize_bvh_root(src: str, dst: str, lock_yaw: bool = False) -> dict:
+    """Copie du BVH dont la racine ne se déplace plus (marche sur place) : seuls ses canaux de POSITION, lus par
+    leur nom dans l'en-tête (« CHANNELS »), sont mis à zéro ; ses rotations et tout le reste sont recopiés tels quels.
 
-    Retarget_bvh maps the source Hips translation onto Rigify's ``torso``
-    control, and the accumulated 4-5 m of world walk drags the upper-body
-    controls with it — spine/head/arms end up stretched by the same offset
-    while the pose (rotations) walks correctly. Zeroing the translation
-    turns the clip into a WALK-IN-PLACE cycle: the arms still swing, the
-    legs still stride, the pelvis still bobs, but there's no global drift.
-    That's the industry-standard shape for a rig walk cycle and it renders
-    identically under a camera framed on the character.
+    Ce n'est plus une étape par défaut : ``run_mocap_bake`` ne l'emploie que si la mesure d'étirement des os le
+    commande (voir ``_etirement_des_os``). L'ancienne version lisait la position aux colonnes 0 à 2 et « le lacet »
+    à la colonne 4 sans lire les canaux : sur une racine « Yrotation Xrotation Zrotation » elle effaçait une flexion
+    du buste, et sur une racine sans canal de position toute sa rotation (contre-preuve du 21/11/2026).
 
-    ``lock_yaw`` additionally DETRENDS the ROOT Y-rotation channel (yaw): we
-    subtract the linear trend so the character's average heading stays
-    constant across the clip. The MoMask training set contains gentle
-    heading changes; without detrending the previewed character slowly
-    turns from side view into back view over 8 seconds, which reads as
-    "rotating in place" instead of "walking forward". Local pelvis yaw
-    wobble (the natural 5° oscillation each stride) is preserved.
-
-    Confirmed 2026-07-13: with translation kept, frame 100 of ``repeat2``
-    exploded the shirt/head; with translation zeroed, the same clip renders
-    cleanly with a visible arm swing (see /tmp/auroraia/mocap_test/frames_v7_zerot).
+    ``lock_yaw`` (retrait de la tendance du lacet de la racine) est archivé dans
+    archives/mouvement_transfert_20261121/ : il retirait le demi-tour d'un mouvement qui se retourne (90° d'écart
+    mesuré par comparer_bvh), sans raison physique. Le demander est une erreur dite, pas un repli silencieux.
+    Rend ce qui a été fait (canaux de la racine, colonnes mises à zéro, images écrites).
     """
-    lines = open(src, "r", encoding="utf-8", errors="replace").read().splitlines()
-    # First, extract the sequence of root Y-rotations so we can compute the
-    # linear trend to subtract. BVH root channel order is per the header —
-    # standard SMPL export uses ``Xpos Ypos Zpos Zrot Yrot Xrot``.
-    motion = False
-    root_yrots: list[float] = []
-    frame_indices: list[int] = []
-    for i, ln in enumerate(lines):
-        if ln.strip() == "MOTION":
-            motion = True
-            continue
-        if not motion:
-            continue
-        s = ln.strip()
-        if s.startswith("Frames:") or s.startswith("Frame Time:") or s == "":
-            continue
-        toks = ln.split()
-        if len(toks) >= 6:
-            try:
-                root_yrots.append(float(toks[4]))
-                frame_indices.append(i)
-            except ValueError:
-                pass
+    import transfert_mouvement as tm
 
-    yaw_slope = 0.0
-    yaw_intercept = 0.0
-    if lock_yaw and len(root_yrots) > 8:
-        import numpy as _np
+    if lock_yaw:
+        raise ValueError("retrait du lacet de la racine archivé (archives/mouvement_transfert_20261121/) : il "
+                         "efface un demi-tour du mouvement source sans raison physique mesurée")
+    bvh = tm.lire_bvh(src)
+    racine = bvh["parents"].index(-1)
+    debut = sum(len(c) for c in bvh["canaux"][:racine])
+    colonnes = [debut + k for k, c in enumerate(bvh["canaux"][racine]) if c.lower().endswith("position")]
+    mouvement = bvh["mouvement"].copy()
+    mouvement[:, colonnes] = 0.0
+    import re
 
-        y = _np.array(root_yrots, dtype=_np.float64)
-        # Unwrap so a jump from +179 -> -179 doesn't fake a huge trend.
-        y = _np.unwrap(y * _np.pi / 180.0) * 180.0 / _np.pi
-        x = _np.arange(len(y))
-        # linear fit y = slope*x + intercept
-        A = _np.vstack([x, _np.ones_like(x)]).T
-        yaw_slope, yaw_intercept = _np.linalg.lstsq(A, y, rcond=None)[0]
-
-    # Now rewrite the file
-    out = []
-    motion = False
-    kframe = 0
-    for ln in lines:
-        if not motion:
-            out.append(ln)
-            if ln.strip() == "MOTION":
-                motion = True
-            continue
-        s = ln.strip()
-        if s.startswith("Frames:") or s.startswith("Frame Time:") or s == "":
-            out.append(ln)
-            continue
-        toks = ln.split()
-        if len(toks) >= 6:
-            toks[0] = "0.0"
-            toks[1] = "0.0"
-            toks[2] = "0.0"
-            if lock_yaw and root_yrots:
-                # subtract the linear trend from root Y-rotation
-                try:
-                    raw = float(toks[4])
-                    corrected = raw - (yaw_slope * kframe)  # trend only
-                    toks[4] = "%.6f" % corrected
-                except ValueError:
-                    pass
-            kframe += 1
-        out.append("\t".join(toks))
+    texte = open(src, "r", encoding="utf-8", errors="replace").read()
+    m = re.search(r"(?m)^\s*MOTION\b", texte)
+    entete = texte[:m.start() if m else texte.index("MOTION")]
+    lignes = [entete.rstrip("\n"), "MOTION", "Frames: %d" % len(mouvement), "Frame Time: %.9g" % bvh["pas_s"]]
+    lignes += [" ".join("%.6f" % v for v in ligne) for ligne in mouvement]
     with open(dst, "w", encoding="utf-8") as f:
-        f.write("\n".join(out))
+        f.write("\n".join(lignes) + "\n")
+    return {"canaux_racine": list(bvh["canaux"][racine]), "colonnes_mises_a_zero": colonnes,
+            "images": int(len(mouvement)), "ecart_images_source": bvh.get("ecart_images")}
 
 
 def _iter_action_fcurves(action):
@@ -289,6 +240,15 @@ def _installer_loi_de_correspondance(rapport: dict):
         rapport["cles_de_mise_en_pose_evitees"] += 1
 
     def put_in_t_poses(self, context):
+        # L'addon attrape les exceptions de ses opérateurs, les imprime et termine : un refus de la loi doit
+        # remonter avec son motif (lu par _load_and_retarget), pas devenir « loi jamais appliquée ».
+        try:
+            poser_la_correspondance(self, context)
+        except Exception as exc:
+            rapport["refus"] = str(exc)
+            raise
+
+    def poser_la_correspondance(self, context):
         bpy.context.view_layer.update()
         anims = list(self.boneAnims.values())
         rang = {id(b): k for k, b in enumerate(anims)}
@@ -307,6 +267,28 @@ def _installer_loi_de_correspondance(rapport: dict):
 
         dirs_c = [[tete(c.trgBone, mt) - tete(b.trgBone, mt) for c in anims if c.parent is b] for b in anims]
         dirs_s = [[tete(c.srcBone, ms) - tete(b.srcBone, ms) for c in anims if c.parent is b] for b in anims]
+        # Loi 0 (monde commun), vérifiée après l'import sur les os que l'addon a appariés : la pose de
+        # correspondance ne doit jamais absorber un changement de convention d'axes (elle coucherait le personnage :
+        # source +Z vertical, contre-preuve du 21/11/2026). L'import a reçu la convention mesurée avant lui
+        # (_convention_d_axes_du_bvh) ; s'il reste un quart ou un demi-tour d'axes, l'étape le dit et s'arrête.
+        seg_s = np.array([tete(b.srcBone, ms) - tete(anims[parents[k]].srcBone, ms)
+                          for k, b in enumerate(anims) if parents[k] >= 0]).reshape(-1, 3)
+        seg_c = np.array([tete(b.trgBone, mt) - tete(anims[parents[k]].trgBone, mt)
+                          for k, b in enumerate(anims) if parents[k] >= 0]).reshape(-1, 3)
+        al = tm.alignement_des_mondes(seg_s, seg_c)
+        rapport["monde_apres_import"] = dict({k: v for k, v in al.items() if k != "G"},
+                                             G=np.asarray(al["G"]).round(6).tolist())
+        # Seule une verticale différente est refusée : un lacet (la cible regarde ailleurs que la source) est un
+        # écart de pose que la correspondance porte, comme avant (redresser_la_verticale). G est une rotation du
+        # cube : zᵀ·G·z vaut exactement 1 (même verticale), 0 (couchée) ou −1 (à l'envers).
+        haut = np.array([0.0, 0.0, 1.0])
+        if al["estime"] and not al["ambigu"] and float(haut @ np.asarray(al["G"]) @ haut) < 0.5:
+            _, vers = tm.axes_d_import(al["G"])     # direction (monde de Blender) que G amène sur la verticale +Z
+            raise RuntimeError(
+                "verticale de la source différente de celle de la cible après import (la verticale de la source "
+                "est l'axe %s du monde, celle de la cible +Z ; rotation d'axes de %.0f°) : la pose de "
+                "correspondance absorberait ce tour et coucherait le personnage — transfert refusé (axes donnés à "
+                "l'import : %s)" % (vers, al["rotation_deg"], rapport.get("axes_d_import", "par défaut")))
         s, regles = tm.correspondance(parents, dirs_c, dirs_s)
         for k, b in enumerate(anims):
             sa = mt.T @ s[k] @ mt
@@ -329,8 +311,12 @@ def _installer_loi_de_correspondance(rapport: dict):
 
 
 def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
-                       target_rig: str = "", rapport: dict | None = None) -> None:
-    """mcp.load_and_retarget sous la loi de correspondance (voir _installer_loi_de_correspondance)."""
+                       target_rig: str = "", rapport: dict | None = None,
+                       axes: tuple[str, str] | None = None) -> None:
+    """mcp.load_and_retarget sous la loi de correspondance (voir _installer_loi_de_correspondance).
+
+    `axes` : (axis_forward, axis_up) du BVH mesurés par _convention_d_axes_du_bvh, passés à l'import (orientation
+    « Manual » de l'addon) ; sans eux l'import suppose un BVH +Y vertical, et la garde de put_in_t_poses vérifie."""
     from retarget_bvh.bsettings import mcpRna  # type: ignore
 
     rapport = {} if rapport is None else rapport
@@ -345,6 +331,9 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
 
     # useBendPositive=False : voir la docstring du module (règle de repère, pas une limite articulaire).
     kwargs = {"filepath": bvh_path, "useNLA": use_nla, "useBendPositive": False}
+    if axes:
+        kwargs.update({"orientation": "Manual", "axis_forward": axes[0], "axis_up": axes[1]})
+        rapport["axes_d_import"] = {"axis_forward": axes[0], "axis_up": axes[1]}
     if target_rig:
         # Squelette cible CONNU de l'addon (known_rigs/*.json): la devinette
         # automatique se perd sur les rigs Mixamo sans doigts (MIA) — «Top of
@@ -377,6 +366,8 @@ def _load_and_retarget(rig, bvh_path: str, use_nla: bool = False,
             raise
     finally:
         retablir()
+    if rapport.get("refus"):
+        raise RuntimeError(rapport["refus"])
     if rapport.get("loi") is None:
         # La loi n'a pas été appelée : l'addon a pris un autre chemin que CAnimation, le transfert n'est pas défini.
         raise RuntimeError("loi de correspondance jamais appliquée par le module externe : transfert non défini")
@@ -455,16 +446,27 @@ def _mesurer_retouches_ecartees(rig) -> dict:
     return {"mesurable": True, "colonne": colonne, "coudes_genoux_positifs": plies}
 
 
-def _foot_lock_per_frame(rig, ground_z: float, frame_start: int, frame_end: int) -> int:
-    """Sink-proof foot lock across a walk clip.
+# Pénétration du sol : une tête d'os plus basse que le sol au-delà de l'arrondi des positions (simple précision :
+# ≈ 1e-7 m à un mètre de l'origine, ×100) est sous le sol (définition, pas un seuil de qualité). Elle est relevée
+# exactement au sol, sans marge ajoutée.
+PENETRATION_NUMERIQUE_M = 1e-5
 
-    We iterate the action, and for each frame where a foot IK target would go
-    below ``ground_z`` in world Z, we lift it back up and rekey. Runs after
-    the LIMIT_LOCATION constraint so we know the local floor is 0.
+
+def _foot_lock_per_frame(rig, ground_z: float, frame_start: int, frame_end: int) -> int:
+    """Pied IK sous le sol : relevé seulement là où la pénétration est mesurée, image par image.
+
+    Le relèvement est un déplacement vertical du monde (0, 0, dz) (Blender : +Z vertical), ramené dans l'espace
+    local du contrôle par Blender lui-même (``convert_space`` POSE → LOCAL) : aucun axe local n'est supposé
+    vertical (l'ancienne version poussait l'axe local Y de foot_ik, juste pour un seul repère de Rigify).
+    Limite : la tête de l'os est la cheville, pas la semelle ; une semelle sous le sol avec la cheville au-dessus
+    n'est pas vue. Rend le nombre de clés posées.
     """
+    import mathutils as _mu
+
     _to_pose_mode(rig)
     corrections = 0
     depsgraph = bpy.context.evaluated_depsgraph_get()
+    vers_armature = rig.matrix_world.inverted().to_3x3()
     for side in ("L", "R"):
         foot = rig.pose.bones.get(f"foot_ik.{side}") or rig.pose.bones.get(f"foot.{side}")
         if foot is None:
@@ -472,18 +474,99 @@ def _foot_lock_per_frame(rig, ground_z: float, frame_start: int, frame_end: int)
         for f in range(frame_start, frame_end + 1):
             bpy.context.scene.frame_set(f)
             depsgraph.update()
-            world_head = rig.matrix_world @ foot.head
-            if world_head.z < ground_z - 0.005:
-                # lift in world; convert delta to local
-                dz = (ground_z - world_head.z) + 0.002
-                # nudge in local frame — foot_ik local Y is up-ish for Rigify
-                foot.location.y += dz
-                try:
-                    foot.keyframe_insert(data_path="location", frame=f)
-                    corrections += 1
-                except Exception:
-                    pass
+            dz = ground_z - (rig.matrix_world @ foot.head).z
+            if dz <= PENETRATION_NUMERIQUE_M:
+                continue
+            voulu = foot.matrix.copy()
+            voulu.translation = voulu.translation + vers_armature @ _mu.Vector((0.0, 0.0, dz))
+            locale = rig.convert_space(pose_bone=foot, matrix=voulu, from_space="POSE", to_space="LOCAL")
+            foot.location = locale.to_translation()
+            try:
+                foot.keyframe_insert(data_path="location", frame=f)
+                corrections += 1
+            except Exception:  # noqa: BLE001 - un canal verrouillé ne reçoit pas de clé ; compté comme non corrigé
+                pass
     return corrections
+
+
+# Un os de déformation est rigide : posé, il garde sa longueur de liaison. Écart relatif toléré : définition
+# numérique (matrices de pose en simple précision, ≈ 1e-7 relatif ; contraintes de Blender résolues en simple
+# précision), quatre ordres de grandeur au-dessus, très en dessous de tout étirement visible. Mesuré le 28/11/2026
+# sur un transfert réel (escrimeuse, 52 os, 196 images, translation gardée) : 3,6·10⁻⁵ au pire
+# (application/output/3d/juge/mouvement_transfert/20261128/escrimeuse_transfert_20261128.transfert.json).
+ETIREMENT_NUMERIQUE = 1e-3
+
+
+def _etirement_des_os(rig, f0: int, f1: int) -> dict:
+    """Étirement des os de déformation au cours du clip : |longueur posée / longueur de liaison − 1|, maximum sur
+    les os et les images, l'os et l'image où il est atteint, et le nombre d'images où un os s'étire au-delà de
+    ``ETIREMENT_NUMERIQUE``. Un os étiré tire la peau qu'il porte : c'est la raison physique mesurée qui peut seule
+    commander le retrait de la translation racine (voir run_mocap_bake). Les maillages sont masqués le temps de la
+    mesure (seul le squelette est évalué) puis rétablis."""
+    deform = [pb for pb in rig.pose.bones if pb.bone.use_deform and pb.bone.length > 0.0]
+    if not deform:
+        return {"mesurable": False, "motif": "aucun os de déformation"}
+    scn = bpy.context.scene
+    courant = scn.frame_current
+    masques = [o for o in scn.objects if o.type == "MESH" and not o.hide_viewport]
+    pire, os_pire, image_pire, images_etirees = 0.0, None, None, 0
+    try:
+        for o in masques:
+            o.hide_viewport = True
+        for f in range(f0, f1 + 1):
+            scn.frame_set(f)
+            etiree = False
+            for pb in deform:
+                e = abs((pb.tail - pb.head).length / pb.bone.length - 1.0)
+                if e > pire:
+                    pire, os_pire, image_pire = e, pb.name, f
+                etiree = etiree or e > ETIREMENT_NUMERIQUE
+            images_etirees += int(etiree)
+    finally:
+        for o in masques:
+            o.hide_viewport = False
+        scn.frame_set(courant)
+    return {"mesurable": True, "os": len(deform), "images": f1 - f0 + 1, "ecart_relatif_max": round(pire, 6),
+            "os_le_plus_etire": os_pire, "image": image_pire, "images_etirees": images_etirees,
+            "tolerance": ETIREMENT_NUMERIQUE, "etire": pire > ETIREMENT_NUMERIQUE}
+
+
+def _convention_d_axes_du_bvh(rig, bvh: dict) -> dict:
+    """Convention d'axes du BVH (loi 0 de transfert_mouvement), mesurée AVANT l'import.
+
+    La rotation de Wahba qui amène les segments du BVH au repos (monde du fichier) sur ceux de la cible à la
+    liaison (monde de Blender), arrondie à la rotation du cube la plus proche (alignement_des_mondes), est celle que
+    l'import doit appliquer ; ses antécédents de l'avant (+Y) et du haut (+Z) de Blender sont les ``axis_forward``
+    et ``axis_up`` de l'import (axes_d_import). Os appariés par leurs noms et leurs hiérarchies (apparier) ; sans
+    appariement, rien n'est estimé (motif), l'import garde sa convention +Y et put_in_t_poses vérifie après lui."""
+    import numpy as np
+    import transfert_mouvement as tm
+
+    os_ = list(rig.data.bones)
+    rang = {b.name: k for k, b in enumerate(os_)}
+    parents = [rang[b.parent.name] if b.parent is not None else -1 for b in os_]
+    mw = rig.matrix_world
+    tetes = np.array([list(mw @ b.head_local) for b in os_], dtype=np.float64).reshape(-1, 3)
+    paires = tm.apparier(bvh["noms"], [b.name for b in os_], parents_source=bvh["parents"], parents_cible=parents)
+    if len(paires) < tm.APPARIEMENT_MINIMAL:
+        return {"estime": False, "paires": len(paires),
+                "motif": "os du BVH et du squelette non appariés par leurs noms (%d paire(s)) : convention d'axes "
+                         "non estimée avant l'import" % len(paires)}
+    seg_s, seg_c = tm.segments_apparies(paires, tm.cinematique_bvh(bvh)["positions_repos"], bvh["parents"], tetes,
+                                        parents)
+    al = tm.alignement_des_mondes(seg_s, seg_c)
+    # axe_vertical_source / axe_avant_source d'alignement_des_mondes supposent une cible +Y vertical (glTF) : ici la
+    # cible est dans le monde de Blender (+Z), ce sont axis_up / axis_forward qui les disent.
+    sortie = dict({k: v for k, v in al.items() if k not in ("G", "axe_vertical_source", "axe_avant_source")},
+                  G=np.asarray(al["G"]).round(6).tolist(), paires=len(paires))
+    if al["estime"] and not al["ambigu"]:
+        # Verticale seule (redresser_la_verticale), à partir de la conversion par défaut de l'import (−Z, Y) : un
+        # lacet donné à l'import échangeait la gauche et la droite de la source dans l'outil de transfert.
+        conversion = tm.redresser_la_verticale(al["G"], (0.0, 0.0, 1.0), tm.rotation_d_import("-Z", "Y"))
+        sortie["axis_forward"], sortie["axis_up"] = tm.axes_d_import(conversion)
+        sortie["lacet_laisse_a_la_correspondance_deg"] = round(
+            float(np.degrees(tm.angle_de_rotation(conversion.T @ np.asarray(al["G"])))), 3)
+    return sortie
 
 
 
@@ -510,44 +593,83 @@ def run_mocap_bake(
     if images_source < 2 or not pas_source > 0:
         raise RuntimeError("BVH sans mouvement (%d image(s), pas %r)" % (images_source, pas_source))
     report["steps"]["cadence"] = _poser_la_cadence_de_la_source(pas_source)
+    if _bvh.get("ecart_images"):
+        report["steps"]["bvh_incomplet"] = _bvh["ecart_images"]
 
-    # Translation racine. Sur un rig RIGIFY, le canal Hips du BVH pilote le contrôle torso et un chemin de ~5 m
-    # déchirait chemise et cheveux (13/07/2026) : la translation est mise à zéro (marche sur place) — voie Rigify,
-    # non mesurée par l'instrument de fidélité. Sur un rig MIXAMO, Hips est la racine rigide : la translation
-    # déplace le corps entier sans rien déchirer, et la retirer fait glisser le pied d'appui ; elle est gardée.
-    _tmp_bvh_files: list[str] = []
-    _is_mixamo = any("mixamo" in b.name.lower() for b in rig.data.bones)
-    _keep_root = os.environ.get("AURORA_MOCAP_KEEP_ROOT_TRANS", "0") == "1" or _is_mixamo
-    if _keep_root:
-        report["steps"]["sanitize_bvh"] = "root_translation_KEPT (mixamo anti-skate)" if _is_mixamo else "root_translation_kept (env)"
-    if not _keep_root:
-        import tempfile as _tf
-        with _tf.NamedTemporaryFile(suffix="_inplace.bvh", delete=False) as _tfh2:
-            sanitized = _tfh2.name
-        _tmp_bvh_files.append(sanitized)
-        try:
-            lock_yaw = os.environ.get("AURORA_MOCAP_LOCK_YAW", "1") != "0"
-            sanitize_bvh_root(bvh_path, sanitized, lock_yaw=lock_yaw)
-            bvh_path = sanitized
-            report["steps"]["sanitize_bvh"] = (
-                "root_translation_zeroed" + (",yaw_detrended" if lock_yaw else "")
-            )
-        except Exception as exc:
-            report["steps"]["sanitize_bvh_error"] = str(exc)
-
-    transfert: dict = {}
+    # Loi 0 : la convention d'axes du BVH est mesurée sur les deux squelettes et donnée à l'import.
     try:
-        _load_and_retarget(rig, bvh_path, use_nla=False,
-                           target_rig="Mixamo" if _is_mixamo else "", rapport=transfert)
-    finally:
-        for _tmp_bvh in _tmp_bvh_files:
+        convention = _convention_d_axes_du_bvh(rig, _bvh)
+    except Exception as exc:  # noqa: BLE001 - mesure manquée : dite, et la garde de put_in_t_poses vérifie
+        convention = {"estime": False, "motif": "mesure impossible : %r" % (exc,)}
+    report["steps"]["convention_d_axes"] = convention
+    axes = (convention["axis_forward"], convention["axis_up"]) if convention.get("axis_up") else None
+    print("MOCAP_INFO: convention d'axes du BVH %s (%s)" % (
+        "avant %s, haut %s" % axes if axes else "non estimée",
+        convention.get("motif") or "rotation d'axes %s°, écart de Wahba %s°" % (
+            convention.get("rotation_deg"), convention.get("residu_deg"))), flush=True)
+
+    _is_mixamo = any("mixamo" in b.name.lower() for b in rig.data.bones)
+    cible_connue = "Mixamo" if _is_mixamo else ""
+    f0, f1 = 1, images_source        # le BVH est importé à partir de l'image 1 : le clip couvre ses images 1..N
+
+    def transferer(chemin: str) -> dict:
+        rapport_transfert: dict = {}
+        _load_and_retarget(rig, chemin, use_nla=False, target_rig=cible_connue, rapport=rapport_transfert, axes=axes)
+        rapport_transfert["cles_hors_source_retirees"] = _retirer_cles_hors_source(rig, f0, f1)
+        return rapport_transfert
+
+    transfert = transferer(bvh_path)
+    report["steps"]["retarget"] = "ok"
+
+    # Translation racine : c'est le mouvement source, gardée sur tout squelette (la retirer fait glisser le pied
+    # d'appui). Une seule raison physique peut la retirer : des os de déformation qui s'étirent dans le clip
+    # transféré (un squelette est rigide ; un os étiré déchire la peau qu'il porte — cas vu le 13/07/2026 sur un rig
+    # Rigify dont le contrôle torso recevait la translation). Si la mesure le montre, le transfert est refait sans
+    # translation (sanitize_bvh_root) et ce second clip n'est gardé que s'il étire moins ; les deux mesures sont
+    # rapportées. La retouche archivée (translation à zéro et lacet dé-tendancé pour tout rig non Mixamo, sans
+    # mesure) est dans archives/mouvement_transfert_20261121/mocap_bake_bpy_racine_et_lacet.py.
+    racine: dict = {"translation": "gardée"}
+    try:
+        racine["etirement_avec_translation"] = _etirement_des_os(rig, f0, f1)
+    except Exception as exc:  # noqa: BLE001 - une mesure manquée est rapportée ; la translation reste celle de la source
+        racine["etirement_avec_translation"] = {"mesurable": False, "motif": repr(exc)}
+    a_des_positions = any(c.lower().endswith("position") for c in _bvh["canaux"][_bvh["parents"].index(-1)])
+    if racine["etirement_avec_translation"].get("etire") and a_des_positions:
+        import tempfile as _tf
+
+        act_avec = rig.animation_data.action
+        act_avec.use_fake_user = True          # le second transfert remplace l'action active : celle-ci est gardée
+        with _tf.NamedTemporaryFile(suffix="_sur_place.bvh", delete=False) as _fh:
+            sur_place = _fh.name
+        try:
+            racine["sans_translation"] = sanitize_bvh_root(bvh_origine, sur_place)
+            transfert_sur_place = transferer(sur_place)
+            racine["etirement_sans_translation"] = _etirement_des_os(rig, f0, f1)
+            act_sans = rig.animation_data.action
+            if (racine["etirement_sans_translation"]["ecart_relatif_max"]
+                    < racine["etirement_avec_translation"]["ecart_relatif_max"]):
+                racine["translation"] = "retirée : étirement mesuré %.4g → %.4g" % (
+                    racine["etirement_avec_translation"]["ecart_relatif_max"],
+                    racine["etirement_sans_translation"]["ecart_relatif_max"])
+                bpy.data.actions.remove(act_avec)
+                transfert = transfert_sur_place
+            else:
+                racine["translation"] = "gardée : la retirer n'étire pas moins"
+                rig.animation_data.action = act_avec
+                act_avec.use_fake_user = False
+                bpy.data.actions.remove(act_sans)
+        except Exception as exc:  # noqa: BLE001 - le second transfert a échoué : le premier reste, et c'est dit
+            racine["translation"] = "gardée : transfert sans translation impossible (%r)" % (exc,)
+            if bpy.data.actions.get(act_avec.name) is not None:
+                rig.animation_data.action = act_avec
+                act_avec.use_fake_user = False
+        finally:
             try:
-                os.unlink(_tmp_bvh)
+                os.unlink(sur_place)
             except OSError:
                 pass
-    report["steps"]["retarget"] = "ok"
-    # Le BVH est importé à partir de l'image 1 : le clip couvre exactement les images 1..N de la source.
-    transfert["cles_hors_source_retirees"] = _retirer_cles_hors_source(rig, 1, images_source)
+    report["steps"]["racine"] = racine
+
     act = rig.animation_data.action
     act.name = tm.nom_du_clip(nom_du_clip, bvh_origine)
     transfert["nom_du_clip"] = act.name
@@ -558,7 +680,6 @@ def run_mocap_bake(
         report["steps"]["retouches_ecartees"] = {"mesurable": False, "motif": repr(exc)}
 
     scn = bpy.context.scene
-    f0, f1 = 1, images_source
     scn.frame_start = f0
     scn.frame_end = f1
     report["frame_range"] = [f0, f1]
