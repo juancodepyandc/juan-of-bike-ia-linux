@@ -564,8 +564,16 @@ def completer_pieces(scene: str | Path, dossier: str | Path, *, graine: int = 42
                      python: str | Path = PYTHON_PIECES, prefixe: Sequence[str] = (), delai: float | None = None,
                      executer: Callable[..., Any] = subprocess.run) -> dict:
     """HoloPart : chaque géométrie de `scene` complétée en volume fermé, écrite `dossier/complete_XX.glb`."""
-    return _lancer_moteur(["holopart", "--scene", str(scene), "--graine", str(graine)], Path(dossier),
-                          python=python, prefixe=prefixe, delai=delai, executer=executer)
+    dossier = Path(dossier).resolve()
+    scene = Path(scene).resolve()
+    rapport = _lancer_moteur(["holopart", "--scene", str(scene), "--graine", str(graine)], dossier,
+                            python=python, prefixe=prefixe, delai=delai, executer=executer)
+    if rapport["ok"]:
+        verification = verifier_completion(scene, dossier, rapport)
+        rapport["mesures"]["verification"] = verification
+        if not verification["ok"]:
+            rapport.update(ok=False, motif=verification["motif"])
+    return rapport
 
 
 def _patchs_par_nom(chemin: str | Path) -> dict:
@@ -604,6 +612,28 @@ def _mesurer_fichiers(chemins: Sequence[str | Path], reference: str | None,
     if noms:
         rapport["mesures"]["noms_pieces"] = noms
     return rapport
+
+
+def verifier_completion(scene: str | Path, dossier: str | Path, rapport_moteur: dict) -> dict:
+    """Contrôle les fichiers annoncés avant de reconnaître une complétion."""
+    dossier = Path(dossier).resolve()
+    fichiers = (rapport_moteur.get("mesures") or {}).get("fichiers")
+    if not rapport_moteur.get("ok") or not isinstance(fichiers, list) or not fichiers:
+        return _rapport(False, {}, rapport_moteur.get("motif") or "aucun fichier annoncé")
+    chemins = []
+    for fichier in fichiers:
+        if not isinstance(fichier, str):
+            return _rapport(False, {}, "nom de fichier invalide dans le rapport du moteur")
+        chemin = Path(fichier).resolve()
+        if chemin.parent != dossier or chemin.suffix.lower() != ".glb" or not chemin.is_file():
+            return _rapport(False, {}, f"pièce annoncée absente ou hors du dossier : {fichier}")
+        chemins.append(chemin)
+    try:
+        verification = _mesurer_fichiers(chemins, None, str(scene))
+    except (OSError, ValueError, TypeError) as erreur:
+        return _rapport(False, {}, f"complétion illisible : {erreur}")
+    verification["mesures"]["fichiers_verifies"] = [str(chemin) for chemin in chemins]
+    return verification
 
 
 def mesurer_pieces(pieces: Sequence, reference=None, patchs: Sequence | None = None) -> dict:
@@ -862,6 +892,11 @@ def _principal(arguments: list[str] | None = None) -> int:
     mes.add_argument("--reference", default=None, help="maillage dont la diagonale sert de taille")
     mes.add_argument("--sortie", required=True)
     mes.add_argument("--coloree", default=None, help="GLB : une couleur par pièce")
+    ver = sous.add_parser("verifier-completion", help="contrôler les pièces annoncées après une inférence HoloPart")
+    ver.add_argument("--scene", required=True)
+    ver.add_argument("--dossier", required=True)
+    ver.add_argument("--sortie", required=True, help="rapport JSON indépendant de l'inférence")
+    ver.add_argument("--apercus", type=Path, help="dossier des planches à quatre vues f3d")
     args = lecteur.parse_args(arguments)
     sortie = Path(args.sortie)
     if args.commande == "reporter":
@@ -875,6 +910,27 @@ def _principal(arguments: list[str] | None = None) -> int:
             ecrire_scene_coloree(charger_pieces(args.pieces), args.coloree)
         sortie.parent.mkdir(parents=True, exist_ok=True)
         sortie.write_text(json.dumps(_json(r), ensure_ascii=False, indent=1))
+        print(json.dumps(_json(r), ensure_ascii=False, indent=1))
+        return 0 if r["ok"] else 1
+    if args.commande == "verifier-completion":
+        try:
+            moteur = json.loads((Path(args.dossier) / "rapport_moteur.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as erreur:
+            moteur = _rapport(False, {}, f"rapport moteur illisible : {erreur}")
+        if not isinstance(moteur, dict):
+            moteur = _rapport(False, {}, "rapport moteur mal formé")
+        r = verifier_completion(args.scene, args.dossier, moteur)
+        if args.apercus:
+            from banc_3d.lanceur import planche
+
+            args.apercus.mkdir(parents=True, exist_ok=True)
+            rendus = {Path(chemin).stem: planche(Path(chemin), args.apercus / f"{Path(chemin).stem}.png")
+                      for chemin in r["mesures"].get("fichiers_verifies", [])}
+            r["mesures"]["rendus_f3d"] = rendus
+            if r["ok"] and (not rendus or not all(rendu["ok"] for rendu in rendus.values())):
+                r.update(ok=False, motif="rendu f3d incomplet")
+        sortie.parent.mkdir(parents=True, exist_ok=True)
+        sortie.write_text(json.dumps(_json(r), ensure_ascii=False, indent=1), encoding="utf-8")
         print(json.dumps(_json(r), ensure_ascii=False, indent=1))
         return 0 if r["ok"] else 1
     # Le dossier du module ne doit pas masquer les paquets des moteurs (noms génériques comme `src`).

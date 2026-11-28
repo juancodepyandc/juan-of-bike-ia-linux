@@ -230,6 +230,30 @@ def test_code_de_sortie_contredit_le_rapport(tmp_path):
     assert not r["ok"] and "code de sortie 3" in r["motif"]
 
 
+@pytest.mark.parametrize("exporter", [False, True])
+def test_completion_verifie_le_glb_effectivement_annonce(tmp_path, exporter):
+    patchs = tmp_path / "patchs.glb"
+    piece = trimesh.creation.box()
+    gp.preparer_entree_holopart(piece, np.zeros(len(piece.faces), dtype=int), patchs)
+
+    def faux(commande, **_):
+        sortie = Path(commande[commande.index("--sortie") + 1])
+        glb = sortie / "complete_piece_00.glb"
+        if exporter:
+            piece.export(glb)
+        (sortie / "rapport_moteur.json").write_text(json.dumps(gp._rapport(True, {"fichiers": [str(glb)]}, "rendu")))
+        return SimpleNamespace(returncode=0)
+
+    resultat = gp.completer_pieces(patchs, tmp_path / "sortie", python=_faux_python(tmp_path), executer=faux)
+    assert resultat["ok"] is exporter
+    verification = resultat["mesures"]["verification"]
+    if exporter:
+        assert verification["mesures"]["noms_pieces"] == ["piece_00"]
+        assert verification["mesures"]["fidelite_visible"][0]["p95"] < 0.01
+    else:
+        assert "absente" in verification["motif"]
+
+
 def test_ancien_rapport_jamais_relu(tmp_path):
     dossier = tmp_path / "s"
     dossier.mkdir()
