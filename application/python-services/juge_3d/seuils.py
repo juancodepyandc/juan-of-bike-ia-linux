@@ -10,12 +10,15 @@ livraisons acceptées montrent que le système fait durablement mieux que le seu
 niveau prouvé — jamais au-delà de ce qui a été mesuré, jamais en arrière. Le niveau du cliquet compte les
 resserrements réels : il ne monte que si un seuil a effectivement bougé, et chaque mouvement garde sa preuve.
 
-La valeur effective d'un seuil est toujours la plus stricte entre sa base et son état : effacer le fichier d'état
-ne relâche rien en dessous de la base, et un état corrompu ne peut pas assouplir le juge.
+La valeur effective d'un seuil est toujours la plus stricte entre sa base et son état. Une copie de reprise
+conserve le dernier état publié en cas d'interruption ou de corruption d'une des deux copies.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -56,19 +59,78 @@ def _plus_strict(sens: str, a: float, b: float) -> float:
     return min(a, b) if sens == "max" else max(a, b)
 
 
-def lire(chemin: Path | None = None) -> dict[str, Any]:
-    """État du cliquet. Un fichier absent ou illisible vaut un état vide : la base seule s'applique."""
-    chemin = ETAT if chemin is None else Path(chemin)
-    vide = {"schema": SCHEMA, "ratchet_level": 0, "seuils": {}, "echantillons": {}, "historique": []}
+def _copie(chemin: Path) -> Path:
+    return chemin.with_suffix(chemin.suffix + ".reprise")
+
+
+def _nombre(valeur: Any) -> bool:
     try:
-        etat = json.loads(chemin.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return vide
-    if not isinstance(etat, dict):
-        return vide
-    for cle, defaut in vide.items():
-        etat.setdefault(cle, defaut)
+        return type(valeur) in (int, float) and math.isfinite(valeur)
+    except OverflowError:
+        return False
+
+
+def _empreinte(etat: dict[str, Any]) -> str:
+    contenu = {cle: valeur for cle, valeur in etat.items() if cle != "sha256"}
+    serialise = json.dumps(contenu, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(serialise.encode("utf-8")).hexdigest()
+
+
+def _lire_etat(chemin: Path) -> dict[str, Any]:
+    etat = json.loads(chemin.read_text(encoding="utf-8"))
+    if not isinstance(etat, dict) or etat.get("schema") != SCHEMA:
+        raise ValueError("Format d'état du cliquet inconnu")
+    if any(type(etat.get(cle)) is not type_exige for cle, type_exige in (
+        ("ratchet_level", int), ("seuils", dict), ("echantillons", dict), ("historique", list),
+    )):
+        raise ValueError("État du cliquet incomplet")
+    revision = etat.setdefault("revision", 0)
+    if (type(revision) is not int or revision < 0 or etat["ratchet_level"] < 0
+            or not all(_nombre(v) for v in etat["seuils"].values())
+            or not all(isinstance(serie, list) and all(_nombre(v) for v in serie)
+                       for serie in etat["echantillons"].values())):
+        raise ValueError("Valeurs persistées du cliquet invalides")
+    if revision and etat.get("sha256") != _empreinte(etat):
+        raise ValueError("Empreinte du cliquet incorrecte")
     return etat
+
+
+def lire(chemin: Path | None = None) -> dict[str, Any]:
+    """Relit la révision valide la plus récente et conserve les seuils déjà prouvés."""
+    chemin = ETAT if chemin is None else Path(chemin)
+    valides = []
+    invalide = False
+    for source in (chemin, _copie(chemin)):
+        try:
+            valides.append(_lire_etat(source))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, OverflowError, RecursionError):
+            invalide = True
+    if valides:
+        return max(valides, key=lambda etat: (etat["ratchet_level"], etat["revision"]))
+    if invalide:
+        raise ValueError("Aucune copie valide du cliquet 3D ; seuils non réinitialisés")
+    return {"schema": SCHEMA, "ratchet_level": 0, "revision": 0, "seuils": {}, "echantillons": {}, "historique": []}
+
+
+@contextmanager
+def _verrou(chemin: Path):
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    with chemin.with_suffix(chemin.suffix + ".lock").open("a+b") as flux:
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(flux.fileno()).st_size == 0:
+                flux.write(b"\0")
+                flux.flush()
+            flux.seek(0)
+            msvcrt.locking(flux.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(flux.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 def _ecrire(etat: dict[str, Any], chemin: Path) -> None:
@@ -76,11 +138,20 @@ def _ecrire(etat: dict[str, Any], chemin: Path) -> None:
     descripteur, provisoire = tempfile.mkstemp(dir=str(chemin.parent), prefix=chemin.name, suffix=".tmp")
     try:
         with os.fdopen(descripteur, "w", encoding="utf-8") as flux:
-            json.dump(etat, flux, ensure_ascii=False, indent=1)
+            json.dump(etat, flux, ensure_ascii=False, indent=1, allow_nan=False)
+            flux.flush()
+            os.fsync(flux.fileno())
         os.replace(provisoire, chemin)
     finally:
         if os.path.exists(provisoire):
             os.unlink(provisoire)
+
+
+def _publier(etat: dict[str, Any], chemin: Path) -> None:
+    etat["revision"] += 1
+    etat["sha256"] = _empreinte(etat)
+    _ecrire(etat, _copie(chemin))
+    _ecrire(etat, chemin)
 
 
 def valeur(cle: str, etat: dict[str, Any] | None = None) -> float:
@@ -100,16 +171,21 @@ def respecte(cle: str, mesure: float, etat: dict[str, Any] | None = None) -> boo
 def consigner(mesures: dict[str, float], chemin: Path | None = None) -> dict[str, Any]:
     """Consigne les mesures d'UNE livraison acceptée. Seules les clés déclarées et respectées sont gardées."""
     chemin = ETAT if chemin is None else Path(chemin)
+    with _verrou(chemin):
+        return _consigner(mesures, chemin)
+
+
+def _consigner(mesures: dict[str, float], chemin: Path) -> dict[str, Any]:
     etat = lire(chemin)
     for cle, mesure in mesures.items():
-        if cle not in BASE or not isinstance(mesure, (int, float)) or mesure != mesure:
+        if cle not in BASE or not _nombre(mesure):
             continue
         if not respecte(cle, float(mesure), etat):
             continue          # une mesure hors seuil ne vient pas d'une livraison acceptée : elle ne prouve rien
         serie = etat["echantillons"].setdefault(cle, [])
         serie.append(float(mesure))
         del serie[:-ECHANTILLONS_GARDES]
-    _ecrire(etat, chemin)
+    _publier(etat, chemin)
     return etat
 
 
@@ -124,6 +200,11 @@ def _quantile(valeurs: list[float], q: float) -> float:
 def resserrer(chemin: Path | None = None, maintenant: float | None = None) -> list[dict[str, Any]]:
     """Rapproche chaque seuil du niveau que les livraisons acceptées ont prouvé. Rend les mouvements réels."""
     chemin = ETAT if chemin is None else Path(chemin)
+    with _verrou(chemin):
+        return _resserrer(chemin, maintenant)
+
+
+def _resserrer(chemin: Path, maintenant: float | None) -> list[dict[str, Any]]:
     etat = lire(chemin)
     mouvements = []
     for cle, (sens, _, _) in BASE.items():
@@ -144,7 +225,7 @@ def resserrer(chemin: Path | None = None, maintenant: float | None = None) -> li
         etat["historique"].append(mouvement)
     if mouvements:
         etat["ratchet_level"] = int(etat.get("ratchet_level", 0)) + len(mouvements)
-        _ecrire(etat, chemin)
+        _publier(etat, chemin)
     return mouvements
 
 

@@ -1,6 +1,7 @@
 """Cliquet du juge général : il ne monte que sur une mesure prouvée et ne redescend jamais."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sys
 from pathlib import Path
@@ -69,11 +70,12 @@ def test_le_cliquet_ne_redescend_jamais(registre):
         seuils.consigner({"defaut_max": serre}, registre)
     seuils.resserrer(registre)
     assert seuils.valeur("defaut_max", seuils.lire(registre)) <= serre
-    # Un état trafiqué vers le laxisme est ignoré : la base reste la borne.
+    # Une altération de la copie principale n'affaiblit pas les seuils prouvés.
+    attendu = seuils.valeur("defaut_max", seuils.lire(registre))
     etat = json.loads(registre.read_text(encoding="utf-8"))
     etat["seuils"]["defaut_max"] = 5.0
     registre.write_text(json.dumps(etat), encoding="utf-8")
-    assert seuils.valeur("defaut_max", seuils.lire(registre)) == 0.10
+    assert seuils.valeur("defaut_max", seuils.lire(registre)) == attendu
 
 
 def test_une_mesure_hors_seuil_n_est_jamais_une_preuve(registre):
@@ -86,8 +88,45 @@ def test_une_mesure_hors_seuil_n_est_jamais_une_preuve(registre):
 
 def test_un_fichier_d_etat_illisible_ne_relache_rien(registre):
     registre.write_text("{pas du json", encoding="utf-8")
-    assert seuils.valeur("defaut_max", seuils.lire(registre)) == 0.10
-    assert seuils.lire(registre)["ratchet_level"] == 0
+    with pytest.raises(ValueError, match="seuils non réinitialisés"):
+        seuils.consigner({"defaut_max": 0.01}, registre)
+    assert registre.read_text(encoding="utf-8") == "{pas du json"
+
+
+def test_ecrivains_concurrents_et_reprise_apres_ecriture_interrompue(registre, monkeypatch):
+    def consigner(_):
+        seuils.consigner({"defaut_max": 0.02}, registre)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(consigner, range(16)))
+    assert len(seuils.lire(registre)["echantillons"]["defaut_max"]) == 16
+    ecrire = seuils._ecrire
+
+    def interrompre_apres_copie(etat, chemin):
+        if chemin == registre:
+            raise OSError("écriture principale interrompue")
+        ecrire(etat, chemin)
+
+    with monkeypatch.context() as m:
+        m.setattr(seuils, "_ecrire", interrompre_apres_copie)
+        with pytest.raises(OSError, match="interrompue"):
+            seuils.resserrer(registre)
+    assert seuils.lire(registre)["ratchet_level"] == 1
+    assert seuils.valeur("defaut_max", seuils.lire(registre)) == pytest.approx(0.06)
+    seuils.consigner({"defaut_max": 0.02}, registre)
+    assert seuils.lire(registre)["ratchet_level"] == 1
+
+
+def test_une_livraison_de_deux_fichiers_ne_compte_qu_une_fois(registre):
+    from juge_3d.verdict import consigner_livraison_acceptee
+
+    fichiers = {
+        "statique": {"mesures_retenues": {"defaut_max": 0.03, "qualite_min": 0.75}},
+        "anime": {"mesures_retenues": {"defaut_max": 0.04, "qualite_min": 0.9}},
+    }
+    assert not consigner_livraison_acceptee({"verdict": "refuse", "fichiers": fichiers}, registre)
+    assert consigner_livraison_acceptee({"verdict": "accepte", "fichiers": fichiers}, registre)
+    assert seuils.lire(registre)["echantillons"] == {"defaut_max": [0.04], "qualite_min": [0.75]}
 
 
 def test_declarer_deux_fois_un_seuil_avec_une_autre_valeur_est_refuse(registre):

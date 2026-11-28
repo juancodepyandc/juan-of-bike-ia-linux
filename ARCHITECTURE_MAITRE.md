@@ -1232,6 +1232,8 @@ Constats qui corrigent les sections précédentes de ce document :
 <a id="ensemble"></a>
 ### 1.49 Juge mesuré branché sur chaque génération, banc de référence et pannes corrigées à la source — 21 novembre 2026
 
+**Persistance du cliquet mesuré.** L'ajout de preuves et le resserrement verrouillent toute la transaction de lecture et de modification entre processus. Chaque écriture publie une révision empreintée dans la copie de reprise avant de remplacer le fichier principal. Une interruption entre les deux écritures ou une corruption d'une seule copie conserve les seuils prouvés. Si toutes les copies présentes sont invalides, le juge signale l'erreur et ne réinitialise aucun seuil. Les états valides antérieurs sans révision restent lisibles. Une livraison multi-fichiers acceptée fournit une seule mesure par seuil, la moins favorable des mesures retenues. Les tests exercent la concurrence, l'interruption, la corruption et le comptage, sans produire de nouveau GLB.
+
 Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses tests, sauf mention « observé » (mesure sur des fichiers réels) ou « non prouvé de bout en bout » (logique testée, chaîne complète pas encore rejouée sur la carte graphique).
 
 **Banc de référence du 21/11 (observé, avant les corrections de cette section).** `python -m banc_3d.lanceur --sortie application/output/3d/banc/20261121_base --tour 0 --essais 1`. Sur les douze premiers créneaux, six annonçaient un succès et six un refus ; aucun ne tient toutes ses exigences une fois mesuré :

@@ -121,6 +121,21 @@ def consigner_si_accepte(verdict: dict[str, Any], chemin: Path | None = None) ->
     return True
 
 
+def consigner_livraison_acceptee(verdict: dict[str, Any], chemin: Path | None = None) -> bool:
+    """Une livraison compte une fois par seuil, sur la moins bonne mesure de ses fichiers."""
+    if verdict.get("verdict") != "accepte":
+        return False
+    retenues = {}
+    for fichier in verdict["fichiers"].values():
+        for cle, mesure in fichier["mesures_retenues"].items():
+            if cle not in seuils.BASE:
+                continue
+            comparer = max if seuils.BASE[cle][0] == "max" else min
+            retenues[cle] = comparer(retenues.get(cle, mesure), mesure)
+    seuils.consigner(retenues, chemin)
+    return True
+
+
 # Ce qu'une exigence regarde dit sur QUEL fichier d'une livraison animée elle se juge. La fidélité à la
 # référence se lit dans la pose de la référence, donc sur le modèle statique : le fichier animé est livré dans
 # une pose du mouvement. Le rig et le mouvement ne se lisent que dans le fichier animé. Tout le reste (solidité,
@@ -143,6 +158,8 @@ def juger_une_livraison(statique: str | Path | None, anime: str | Path | None, e
     refuse mais que l'un n'a pas tout jugé. Une exigence de mouvement sans fichier animé est manquée.
     """
     sortie: dict[str, Any] = {"schema": SCHEMA, "fichiers": {}}
+    if etat_seuils is None:
+        etat_seuils = seuils.lire()
     parts: list[dict[str, Any]] = []
     if anime is None:
         parts.append(juger(statique, exigences, contexte=contexte, etat_seuils=etat_seuils, dire=dire))

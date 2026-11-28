@@ -191,9 +191,7 @@ def juger_la_livraison(statique: str | Path | None, anime: str | Path | None, ex
                               "non_jugees": complet["non_jugees"], "reparations": reparations,
                               "etats": {nom: {e: b["statut"] for e, b in v["exigences"].items()}
                                         for nom, v in complet["fichiers"].items()}}
-    if complet["verdict"] == "accepte":
-        for v in complet["fichiers"].values():
-            verdict.consigner_si_accepte(v)
+    verdict.consigner_livraison_acceptee(complet)
     fautifs = {str(m.get("cle") or "").partition(".")[0] for m in complet["manques"]}
     sortie["regenerable"] = bool(fautifs) and fautifs <= DEPEND_DU_TIRAGE
     # Nombre de contrôles manqués : ce qui permet de garder le meilleur de plusieurs tirages refusés.
