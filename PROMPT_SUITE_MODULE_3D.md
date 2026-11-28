@@ -93,7 +93,12 @@ carnets `application/output/3d/juge/vague_20261128/*.md`.
 
 1. **Génération par pièces** — PartCrafter (code `~/.local/share/auroraia/external/PartCrafter`, poids dans le cache
    du Hub) tourne sur la carte : 3, 5, 8 pièces en 41 à 105 s, 5,4 Go, toutes fermées, mais elles se chevauchent
-   (jusqu'à 24 %). Preuves : `application/output/3d/juge/pieces/20261128/`. Reste : la cape et les cheveux sont-ils des
+   (jusqu'à 24 %). Preuves : `application/output/3d/juge/pieces/20261128/`. Vu sur le rendu en couleurs par pièce
+   (`partcrafter/apercus/planche_pieces.png`, 28/11) : à 8 pièces les cheveux et la cape sortent bien en pièces
+   distinctes ; à 5 pièces la cape reste mêlée au corps en deux coques superposées ; le corps est coupé de façon
+   arbitraire (une jambe et le torse d'un côté, l'autre jambe de l'autre), des fragments flottent autour du sujet,
+   et le détail (visage, mains) est nettement plus grossier que celui de TRELLIS.2. PartCrafter ne remplace donc
+   pas TRELLIS.2 : la piste à mesurer est de s'en servir comme guide de découpage. Reste : la cape et les cheveux sont-ils des
    pièces distinctes (rendu en couleurs par pièce) ; finesse face à TRELLIS.2 ; si elle est moindre, garder le
    maillage TRELLIS.2, l'étiqueter par la pièce la plus proche et refermer chaque pièce avec HoloPart ; reporter la
    texture ; brancher quand la lecture de la demande annonce des pièces distinctes. Épreuve d'adoption : l'escrimeuse
@@ -116,9 +121,21 @@ carnets `application/output/3d/juge/vague_20261128/*.md`.
 
 ### B. Finir et prouver ce qui est ouvert
 
-- Tri de visibilité : un vrai tirage du générateur sur les deux branches de l'export décide de passer
+- Tri de visibilité — vrai tirage FAIT le 28/11 sur les deux branches (`application/output/3d/juge/paroi/20261128/
+  tirage_reel/`, quatre fichiers natif/tri) : aire non orientable 0 partout ; faces en double 4 468 → 0 sans
+  remaillage et 8 122 → 0 avec ; arêtes libres 3 723 → 613 avec remaillage mais 2 442 → 3 594 sans (trous cachés,
+  donc pas un solide fermé : l'impression passe par `solide_imprimable.py`). L'intérieur visible mesuré par le juge
+  sur ces fichiers est dans le carnet `juge/vague_20261128/orientation.md` (plancher de 0,47 à 0,62 % dû aux nappes
+  ouvertes) : lis-le avant de décider de passer
   `AURORA_TRI_VISIBILITE` à 1 par défaut (rejeu mesuré : envers visible 1,83 % → 0,015 %).
-- Tests rouges connus : `test_pipeline_cablage_3d_contre.py` D5 et D5_bis (borner les paliers de repli de
+- Carte des tests 3D du 28/11 au soir (110 fichiers, commit 250d5f6, plafond de 10 Go par fichier ; détail dans
+  `application/output/3d/juge/etat_tests/20261128_soir/`) : 102 verts, 8 non verts —
+  `test_mouvement_transfert_contre.py` (12 échecs), `test_orientation_apres_export_contre.py` (3),
+  `test_juge_3d_cablage.py` (1), `test_juge_3d_cablage_contre.py` (1), `test_physique_secondaire.py` (1),
+  `test_solide_imprimable.py` (1), `test_cli_doctor_resources.py` (1), et `test_visage_articule.py` tué pour avoir
+  dépassé 10 Go de mémoire. Les tests D5/D5_bis et celui de la verticale, cités ci-dessous, passaient ce soir-là :
+  revérifie avant d'y toucher.
+- Tests rouges connus auparavant : `test_pipeline_cablage_3d_contre.py` D5 et D5_bis (borner les paliers de repli de
   `_raw_glb_ladder` et le plancher multi-entités par la cible quand elle vient d'un usage, dans
   `aurora_hunyuan/aurora_trellis_wrapper.py`) ; `test_juge_3d_rendu_fidelite_contre.py` (verticale du format).
 - Chantiers interrompus : normales cuites depuis la surface décodée ; visage articulé ; physique secondaire (cape,
@@ -127,6 +144,10 @@ carnets `application/output/3d/juge/vague_20261128/*.md`.
 - Contrôles du juge à écrire pour les exigences encore « non jugées » : `scene_coherente`, `style_respecte`,
   `fidelite_identite`, `aucun_voisin`, `matiere_animee`, `mecanisme_juste`, `physique_secondaire`, et le fichier
   d'impression. Chaque seuil s'étalonne sur les livraisons du banc (PC seulement).
+
+- Bancs du 28/11 (`application/output/3d/banc/20261128_{nuit,matin,soir}/`) : les créneaux rejoués sont encore
+  REFUSÉS par le juge (objet multi-matières : fragments séparés ; multi-photos à vérité terrain ; récipient avec
+  liquide). Le module n'est pas au but : chaque refus est un chantier, lis les verdicts.
 
 ### C. « Utilisable par tous »
 
