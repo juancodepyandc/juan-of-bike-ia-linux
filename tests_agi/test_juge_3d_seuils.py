@@ -120,11 +120,18 @@ def test_ecrivains_concurrents_et_reprise_apres_ecriture_interrompue(registre, m
 def test_une_livraison_de_deux_fichiers_ne_compte_qu_une_fois(registre):
     from juge_3d.verdict import consigner_livraison_acceptee
 
+    statique, anime = registre.parent / "statique.glb", registre.parent / "anime.glb"
+    statique.write_bytes(b"statique")
+    anime.write_bytes(b"anime")
     fichiers = {
-        "statique": {"mesures_retenues": {"defaut_max": 0.03, "qualite_min": 0.75}},
-        "anime": {"mesures_retenues": {"defaut_max": 0.04, "qualite_min": 0.9}},
+        "statique": {"fichier": str(statique), "mesures_retenues": {"defaut_max": 0.03, "qualite_min": 0.75}},
+        "anime": {"fichier": str(anime), "mesures_retenues": {"defaut_max": 0.04, "qualite_min": 0.9}},
     }
     assert not consigner_livraison_acceptee({"verdict": "refuse", "fichiers": fichiers}, registre)
+    assert consigner_livraison_acceptee({"verdict": "accepte", "fichiers": fichiers}, registre)
+    copie = anime.with_name("copie.glb")
+    copie.write_bytes(anime.read_bytes())
+    fichiers["anime"]["fichier"] = str(copie)
     assert consigner_livraison_acceptee({"verdict": "accepte", "fichiers": fichiers}, registre)
     assert seuils.lire(registre)["echantillons"] == {"defaut_max": [0.04], "qualite_min": [0.75]}
 
@@ -148,3 +155,27 @@ def test_un_seuil_de_definition_ne_bouge_jamais(registre):
     assert seuils.valeur("contenu_min", etat) == 0.33 and seuils.valeur("fragments_max", etat) == 0.0
     assert seuils.tableau(etat)["seuils"]["contenu_min"]["resserrable"] is False
     assert seuils.tableau(etat)["seuils"]["defaut_max"]["resserrable"] is True
+
+
+def test_les_preuves_identifiees_preservent_tous_leurs_echantillons_sans_rejeu(registre):
+    for _ in range(8):
+        seuils.consigner({"defaut_max": 0.01}, registre)
+    seuils.resserrer(registre)
+    precedent = seuils.valeur("defaut_max", seuils.lire(registre))
+
+    mesures = [0.01] * 7 + [0.05]
+    for i, mesure in enumerate(mesures):
+        seuils.consigner({"defaut_max": mesure}, registre, livraison=str(i))
+        if i < 7:
+            assert seuils.resserrer(registre) == []
+    mouvements = seuils.resserrer(registre)
+    assert len(mouvements) == 1
+    assert mouvements[0]["avant"] == precedent
+    assert mouvements[0]["niveau_prouve"] == 0.05
+    etat = seuils.lire(registre)
+    assert all(seuils.respecte("defaut_max", mesure, etat) for mesure in mesures)
+
+    seuils.consigner({"defaut_max": 0.02}, registre, livraison="0")
+    seuils.consigner({"qualite_min": 0.9}, registre, livraison="autre-controle")
+    assert seuils.resserrer(registre) == []
+    assert seuils.lire(registre)["ratchet_level"] == etat["ratchet_level"]

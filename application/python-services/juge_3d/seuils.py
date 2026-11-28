@@ -30,7 +30,6 @@ RACINE = Path(__file__).resolve().parents[3]
 ETAT = RACINE / "modele" / "renforce" / "juge_3d_cliquet.json"
 
 LIVRAISONS_MINIMALES = 8      # livraisons acceptées avant qu'un seuil puisse bouger
-QUANTILE_PROUVE = 0.9         # niveau tenu par neuf livraisons acceptées sur dix
 PART_DU_CHEMIN = 0.5          # un resserrement parcourt la moitié de l'écart entre le seuil et le niveau prouvé
 ECHANTILLONS_GARDES = 200     # mémoire glissante par seuil
 
@@ -168,33 +167,36 @@ def respecte(cle: str, mesure: float, etat: dict[str, Any] | None = None) -> boo
     return mesure <= seuil if BASE[cle][0] == "max" else mesure >= seuil
 
 
-def consigner(mesures: dict[str, float], chemin: Path | None = None) -> dict[str, Any]:
-    """Consigne les mesures d'UNE livraison acceptée. Seules les clés déclarées et respectées sont gardées."""
+def consigner(mesures: dict[str, float], chemin: Path | None = None, *,
+             livraison: str | None = None) -> dict[str, Any]:
+    """Consigne au plus une observation par empreinte de livraison et par seuil."""
     chemin = ETAT if chemin is None else Path(chemin)
     with _verrou(chemin):
-        return _consigner(mesures, chemin)
-
-
-def _consigner(mesures: dict[str, float], chemin: Path) -> dict[str, Any]:
-    etat = lire(chemin)
-    for cle, mesure in mesures.items():
-        if cle not in BASE or not _nombre(mesure):
-            continue
-        if not respecte(cle, float(mesure), etat):
-            continue          # une mesure hors seuil ne vient pas d'une livraison acceptée : elle ne prouve rien
-        serie = etat["echantillons"].setdefault(cle, [])
-        serie.append(float(mesure))
-        del serie[:-ECHANTILLONS_GARDES]
-    _publier(etat, chemin)
-    return etat
-
-
-def _quantile(valeurs: list[float], q: float) -> float:
-    tri = sorted(valeurs)
-    position = q * (len(tri) - 1)
-    bas = int(position)
-    haut = min(bas + 1, len(tri) - 1)
-    return tri[bas] + (tri[haut] - tri[bas]) * (position - bas)
+        etat = lire(chemin)
+        identites = etat.setdefault("livraisons_identifiees", {})
+        nouvelles = etat.setdefault("nouvelles_mesures", {})
+        modifie = False
+        for cle, mesure in mesures.items():
+            if cle not in BASE or not _nombre(mesure) or not respecte(cle, mesure, etat):
+                continue
+            if livraison is not None:
+                if cle not in identites:
+                    # Les anciennes observations sans empreinte ne prouvent pas des livraisons distinctes.
+                    identites[cle] = []
+                    etat["echantillons"][cle] = []
+                if livraison in identites[cle]:
+                    continue
+                identites[cle].append(livraison)
+            elif cle in identites:
+                continue
+            serie = etat["echantillons"].setdefault(cle, [])
+            serie.append(float(mesure))
+            del serie[:-ECHANTILLONS_GARDES]
+            nouvelles[cle] = True
+            modifie = True
+        if modifie:
+            _publier(etat, chemin)
+        return etat
 
 
 def resserrer(chemin: Path | None = None, maintenant: float | None = None) -> list[dict[str, Any]]:
@@ -207,17 +209,19 @@ def resserrer(chemin: Path | None = None, maintenant: float | None = None) -> li
 def _resserrer(chemin: Path, maintenant: float | None) -> list[dict[str, Any]]:
     etat = lire(chemin)
     mouvements = []
+    nouvelles = etat.get("nouvelles_mesures", {})
     for cle, (sens, _, _) in BASE.items():
         serie = etat["echantillons"].get(cle) or []
-        if cle in FIXES or len(serie) < LIVRAISONS_MINIMALES:
+        if cle in FIXES or not nouvelles.get(cle) or len(serie) < LIVRAISONS_MINIMALES:
             continue
         actuel = valeur(cle, etat)
-        # Niveau tenu par neuf livraisons sur dix : le 90e centile pour un plafond, le 10e pour un plancher.
-        prouve = _quantile(serie, QUANTILE_PROUVE if sens == "max" else 1.0 - QUANTILE_PROUVE)
+        # Toutes les livraisons de la fenêtre doivent encore satisfaire le seuil proposé.
+        prouve = max(serie) if sens == "max" else min(serie)
         candidat = actuel + PART_DU_CHEMIN * (prouve - actuel)
         if _plus_strict(sens, actuel, candidat) == actuel:
             continue          # le niveau prouvé n'est pas plus strict que le seuil : rien à resserrer
         etat["seuils"][cle] = candidat
+        del nouvelles[cle]
         mouvement = {"cle": cle, "sens": sens, "avant": actuel, "apres": candidat, "niveau_prouve": prouve,
                      "livraisons": len(serie),
                      "date": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(maintenant))}

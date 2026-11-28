@@ -23,6 +23,7 @@ contrôles manqués, lisible par une boucle de réparation.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -132,7 +133,19 @@ def consigner_livraison_acceptee(verdict: dict[str, Any], chemin: Path | None = 
                 continue
             comparer = max if seuils.BASE[cle][0] == "max" else min
             retenues[cle] = comparer(retenues.get(cle, mesure), mesure)
-    seuils.consigner(retenues, chemin)
+    if not retenues:
+        return False
+    empreintes = set()
+    for fichier in verdict["fichiers"].values():
+        if not fichier["mesures_retenues"]:
+            continue
+        with Path(fichier["fichier"]).open("rb") as flux:
+            empreinte = hashlib.sha256()
+            for bloc in iter(lambda: flux.read(1024 * 1024), b""):
+                empreinte.update(bloc)
+            empreintes.add(empreinte.digest())
+    livraison = hashlib.sha256(b"".join(sorted(empreintes))).hexdigest()
+    seuils.consigner(retenues, chemin, livraison=livraison)
     return True
 
 

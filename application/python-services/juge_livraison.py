@@ -191,7 +191,17 @@ def juger_la_livraison(statique: str | Path | None, anime: str | Path | None, ex
                               "non_jugees": complet["non_jugees"], "reparations": reparations,
                               "etats": {nom: {e: b["statut"] for e, b in v["exigences"].items()}
                                         for nom, v in complet["fichiers"].items()}}
-    verdict.consigner_livraison_acceptee(complet)
+    if complet["verdict"] == "accepte":
+        from juge_3d import seuils
+
+        try:
+            if verdict.consigner_livraison_acceptee(complet):
+                sortie["resserrements"] = seuils.resserrer()
+        except (OSError, ValueError) as erreur:
+            sortie["resserrements"] = {"mesurable": False, "motif": "%s: %s" % (type(erreur).__name__, erreur)}
+        mouvements = sortie.get("resserrements")
+        if dire and isinstance(mouvements, list) and mouvements:
+            dire("cliquet du juge : %d seuil(s) resserré(s) sur les livraisons acceptées" % len(mouvements))
     fautifs = {str(m.get("cle") or "").partition(".")[0] for m in complet["manques"]}
     sortie["regenerable"] = bool(fautifs) and fautifs <= DEPEND_DU_TIRAGE
     # Nombre de contrôles manqués : ce qui permet de garder le meilleur de plusieurs tirages refusés.
