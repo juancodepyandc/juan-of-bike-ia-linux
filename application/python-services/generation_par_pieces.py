@@ -574,6 +574,9 @@ def mesurer_pieces(pieces: Sequence, reference=None, patchs: Sequence | None = N
     import trimesh
     if not pieces:
         return _rapport(False, {}, "aucune pièce")
+    if patchs is not None and len(patchs) != len(pieces):
+        return _rapport(False, {"pieces_recues": len(pieces), "patchs_attendus": len(patchs)},
+                        "chaque patch doit avoir une pièce complétée")
     union = trimesh.util.concatenate(list(pieces))
     taille = float(np.linalg.norm((reference if reference is not None else union).extents))
     mesures: dict[str, Any] = {"pieces": [mesurer_piece(p) for p in pieces], "taille": taille}
@@ -721,13 +724,10 @@ def _moteur_holopart(args) -> dict:
     import trimesh
     sys.path.insert(0, str(DOSSIER_EXTERNE / "HoloPart"))
     _bouchons_torch()
-    from torch_cluster import nearest
+    from scipy.spatial import cKDTree
     from holopart.pipelines.pipeline_holopart import HoloPartPipeline
     from holopart.inference_utils import hierarchical_extract_geometry
     sortie = Path(args.sortie)
-    debut = time.time()
-    pipe = HoloPartPipeline.from_pretrained(_poids(DEPOT_HOLOPART)).to("cuda", torch.float16)
-    chargement = time.time() - debut
     scene = trimesh.load(args.scene)
     noms = list(scene.geometry.keys())
     # Préparation identique à scripts/inference_holopart.py (prepare_data).
@@ -744,13 +744,19 @@ def _moteur_holopart(args) -> dict:
         ech = (loc[:, :3].abs().max() / (0.95 * HOLOPART_ECHELLE_LOCALE)).item()
         loc[:, :3] /= ech
         pc.append(cond), plc.append(loc), centres.append(centre.numpy()), echelles.append(ech)
-    nuage = torch.FloatTensor(np.concatenate(nuages)).cuda()
+    nuage = np.concatenate(nuages).astype(np.float32)
     entier = scene.dump(concatenate=True)
     wp, wfi = entier.sample(HOLOPART_POINTS, return_index=True)
     wp_t, wn_t = torch.FloatTensor(wp), torch.FloatTensor(entier.face_normals[wfi])
-    proche = nuage[nearest(wp_t.cuda(), nuage[:, :3])][:, 3].cpu()
+    # Les entrées sont des points 3D en coordonnées mondiales. Le plus proche
+    # voisin exact peut être calculé sur CPU avant de charger les poids CUDA.
+    indices = cKDTree(nuage[:, :3]).query(wp_t.numpy())[1]
+    proche = torch.from_numpy(nuage[indices, 3])
     for i in range(len(noms)):
         wc.append(torch.cat([wp_t, wn_t, (proche == i).float()[:, None]], -1))
+    debut = time.time()
+    pipe = HoloPartPipeline.from_pretrained(_poids(DEPOT_HOLOPART)).to("cuda", torch.float16)
+    chargement = time.time() - debut
     torch.cuda.reset_peak_memory_stats()
     debut = time.time()
     latents = []
@@ -759,11 +765,12 @@ def _moteur_holopart(args) -> dict:
                             part_local_surface=plc[i][None].cuda(), num_inference_steps=HOLOPART_PAS,
                             guidance_scale=HOLOPART_GUIDAGE,
                             generator=torch.Generator(device="cuda").manual_seed(args.graine),
-                            output_type="latent").samples)
+                            output_type="latent").samples.cpu())
     diffusion = time.time() - debut
     fichiers, vides = [], []
     b = HOLOPART_BORNES
-    for i, lat in enumerate(latents):
+    for i, lat_cpu in enumerate(latents):
+        lat = lat_cpu.cuda()
         v, f = hierarchical_extract_geometry(lambda x: pipe.vae.decode(lat, sampled_points=x).sample, "cuda",
                                              bounds=(-b, -b, -b, b, b, b), dense_octree_depth=8,
                                              hierarchical_octree_depth=9)

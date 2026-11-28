@@ -162,6 +162,10 @@ def test_mesurer_pieces_contrat_et_fidelite_visible():
     espacement = np.sqrt(a.area / gp.MESURE_POINTS) / r["mesures"]["taille"]
     assert r["mesures"]["fidelite_visible"][0]["p95"] < espacement
     assert not gp.mesurer_pieces([])["ok"]
+    incomplet = gp.mesurer_pieces([a], patchs=[a, b])
+    assert not incomplet["ok"]
+    assert incomplet["mesures"] == {"pieces_recues": 1, "patchs_attendus": 2}
+
 
 
 def test_entree_holopart_une_geometrie_par_etiquette(tmp_path):
