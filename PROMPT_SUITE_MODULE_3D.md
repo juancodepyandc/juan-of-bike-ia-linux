@@ -93,7 +93,12 @@ carnets `application/output/3d/juge/vague_20261128/*.md`.
 
 1. **Génération par pièces** — PartCrafter (code `~/.local/share/auroraia/external/PartCrafter`, poids dans le cache
    du Hub) tourne sur la carte : 3, 5, 8 pièces en 41 à 105 s, 5,4 Go, toutes fermées, mais elles se chevauchent
-   (jusqu'à 24 %). Preuves : `application/output/3d/juge/pieces/20261128/`. Reste : la cape et les cheveux sont-ils des
+   (jusqu'à 24 %). Preuves : `application/output/3d/juge/pieces/20261128/`. Vu sur le rendu en couleurs par pièce
+   (`partcrafter/apercus/planche_pieces.png`, 28/11) : à 8 pièces les cheveux et la cape sortent bien en pièces
+   distinctes ; à 5 pièces la cape reste mêlée au corps en deux coques superposées ; le corps est coupé de façon
+   arbitraire (une jambe et le torse d'un côté, l'autre jambe de l'autre), des fragments flottent autour du sujet,
+   et le détail (visage, mains) est nettement plus grossier que celui de TRELLIS.2. PartCrafter ne remplace donc
+   pas TRELLIS.2 : la piste à mesurer est de s'en servir comme guide de découpage. Reste : la cape et les cheveux sont-ils des
    pièces distinctes (rendu en couleurs par pièce) ; finesse face à TRELLIS.2 ; si elle est moindre, garder le
    maillage TRELLIS.2, l'étiqueter par la pièce la plus proche et refermer chaque pièce avec HoloPart ; reporter la
    texture ; brancher quand la lecture de la demande annonce des pièces distinctes. Épreuve d'adoption : l'escrimeuse
