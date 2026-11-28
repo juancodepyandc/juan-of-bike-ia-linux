@@ -25,6 +25,9 @@ async def validate_mesh_report(agent, report, target, run_id, *, recovered=False
     receipt = {'status':'completed','path':str(file),'sha256':hashlib.sha256(payload).hexdigest(),
                'size_bytes':len(payload),'engine_acceptance':report.get('acceptance'),
                'physical_fit_validated':False,'recovered':recovered}
+    juge = report.get('juge')
+    if isinstance(juge, dict):
+        receipt['juge'] = juge
     return receipt
 
 async def execute_generation(agent,args):
