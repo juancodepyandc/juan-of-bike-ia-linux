@@ -89,48 +89,9 @@ MULTIVIEW_RECOMMENDED_KINDS = {
 }
 
 
-# iter24.fix: Brand visual fidelity table. When the prompt names a
-# product whose identity is anchored on specific visual cues (PCB color,
-# branded heatsinks, OLED placement, AURA RGB zones), we APPEND those
-# cues to the FLUX prompt so the diffusion model has a stronger signal
-# to lock onto. The user's verbatim prompt stays at the front; the cue
-# block is appended after a comma so it reads naturally.
-#
-# Trigger: regex on the user prompt (case-insensitive). One match wins.
-# Multiple brand-keys are OK — they just all append.
-BRAND_VISUAL_CUES = (
-    # ASUS ROG X870E Hero — white PCB Hero series with LiveDash OLED
-    (
-        re.compile(r"\b(x870e\s*hero|rog\s+x870e|asus\s+x870e\s*hero)\b", re.I),
-        ", ASUS ROG Strix X870E Hero motherboard, white PCB with silver heatsinks, "
-        "OLED LiveDash 2-inch screen on left IO heatsink showing CPU temp, RGB AURA "
-        "Sync zones, AM5 socket with ILM, 4 DDR5 DIMM slots, 5 M.2 NVMe heatsinks, "
-        "24-pin ATX connector, 12VHPWR PCIe connector, massive VRM heatsink with "
-        "chrome accents, USB4 type-C IO shield, WiFi 7 antennas, gaming aesthetic, "
-        "professional product photography, isolated white background, top-down "
-        "orthographic view, ultra-detailed components, 8K resolution, sharp focus",
-    ),
-    # ASUS ROG generic motherboard
-    (
-        re.compile(r"\b(asus\s+rog|rog\s+strix|rog\s+crosshair|rog\s+maximus)\b", re.I),
-        ", ASUS ROG motherboard, ROG aesthetic, RGB AURA Sync, branded heatsinks, "
-        "AM5 or LGA1700 socket, multiple M.2 slots, professional product photography, "
-        "isolated white background, top-down orthographic view, ultra-detailed",
-    ),
-    # Generic motherboard fallback — without specific brand
-    (
-        re.compile(r"\b(motherboard|carte\s+m[èe]re|mainboard)\b", re.I),
-        ", PCB motherboard, recognisable layout with CPU socket, DIMM slots, "
-        "M.2 slots, IO ports, VRM heatsinks, professional product photography, "
-        "isolated white background, top-down orthographic view, ultra-detailed",
-    ),
-    # Lian Li Strimer V2 — the canonical RGB cable
-    (
-        re.compile(r"\b(strimer\s*plus|lian\s*li\s*strimer|strimer\s*v2)\b", re.I),
-        ", Lian Li Strimer Plus V2 RGB PSU cable, addressable LEDs along sleeve, "
-        "professional product photography, isolated black background, photorealistic",
-    ),
-)
+# La table de repères visuels par nom de marque (cartes mères, câbles…) ajoutée au prompt de référence par motif
+# est retirée du moteur le 21/11/2026 (archivée dans archives/moteur_prompt_reference_20261121/) : une règle par
+# nom est interdite ; un produit nommé est décrit par le modèle de langage et retrouvé sur de vraies images.
 
 
 _UI_DIAGNOSTIC_SPLIT_RE = re.compile(
@@ -355,24 +316,74 @@ def _identite_du_contrat(lecture) -> dict:
     return {"identite": noms[0] if noms else None}
 
 
+# Interdiction de marquage, commune aux deux voies du prompt de référence.
+_SANS_MARQUAGE = (", no lettering, labels, logos, signatures, watermarks or 3D print branding unless explicitly "
+                  "requested by the user; reference branding is not a user request")
+
+
+def _lecture_pour_reference(lecture: dict | None, style_demande: dict | None) -> dict | None:
+    """Le contrat de lecture qui pilote le prompt de référence, ou None (voie ancienne).
+
+    L'appelant le passe (`lecture=`) ; à défaut, `style_demande` est l'objet `style` d'une lecture rangée dans
+    `_LECTURES_DEMANDE` (le pipeline passe `_lecture.get("style")`, le même objet) : la lecture est retrouvée par
+    identité de cet objet, jamais par ressemblance de texte.
+    """
+    if isinstance(lecture, dict) and lecture.get("source") == "llm":
+        return lecture
+    if isinstance(style_demande, dict):
+        for _lu in list(_LECTURES_DEMANDE.values()):
+            if isinstance(_lu, dict) and _lu.get("source") == "llm" and _lu.get("style") is style_demande:
+                return _lu
+    return None
+
+
+def _prompt_reference_du_contrat(lecture: dict, *, motion_prompt: str | None, framing_type: str | None,
+                                 objet_isole: bool, interroger=None) -> str:
+    """Voie unique du prompt de référence quand la demande a été lue (faithful_scene_prompt.composer_prompt_reference).
+
+    L'audit de la composition est rangé dans la lecture (`lecture["prompt_reference"]`) et une composition de repli
+    (modèle de langage indisponible après reprise) est dite sur la sortie de progression.
+    """
+    from faithful_scene_prompt import composer_prompt_reference
+
+    composition = composer_prompt_reference(
+        lecture, animation_appliquee=bool(str(motion_prompt or "").strip()), repos=REST_POSE_CUES,
+        cadrage=framing_type, objet_isole=objet_isole, interroger=interroger)
+    audit = composition["audit"]
+    lecture["prompt_reference"] = audit
+    description = audit.get("description") or {}
+    if description.get("source") != "llm":
+        print("PROGRESS:reference:description du sujet indisponible (%s) — composition minimale tirée du contrat de "
+              "lecture" % str(description.get("motif"))[:160], flush=True)
+    if audit.get("contradictions"):
+        print("PROGRESS:reference:prompt de référence incohérent — %s" % " ; ".join(audit["contradictions"]), flush=True)
+    return composition["prompt"].rstrip(" .") + _SANS_MARQUAGE
+
+
 def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                         subject_kind: str | None = None,
                         objet_isole: bool = False,
                         corps_articule: bool | None = None,
                         framing_type: str | None = None,
                         style_demande: dict | None = None,
-                        sujets_nommes: list | None = None) -> str:
-    """Build the faithful FLUX prompt for the CLI/tunnel/extension path.
+                        sujets_nommes: list | None = None,
+                        lecture: dict | None = None,
+                        interroger_modele=None) -> str:
+    """Prompt de l'image de référence (voies CLI, tunnel, extension).
 
-    Three layers, keeping the user's verbatim intent at the front:
-      1. Brand-specific visual cues (X870E Hero, ROG, Strimer, ...) — append a
-         stronger signal for recognisable products.
-      2. Faithful-scene MULTI-ELEMENT FIDELITY CONTRACT — for genuinely COMPOUND
-         requests, append one explicit MUST-render line per detected facet.
-      3. Strict isolation guard (`objet_isole=True`) when generating a single
-         entity of a multi-object scene so scene lighting never spawns extra
-         objects in the frame.
+    VOIE UNIQUE QUAND LA DEMANDE A ÉTÉ LUE (21/11/2026). Avec un contrat de lecture valide (`lecture=`, ou retrouvé
+    par `style_demande`), le prompt est composé d'un seul chemin depuis ce contrat : description du sujet par le
+    modèle de langage local, pose (repos de rig si `motion_prompt` annonce une animation, sinon l'action demandée
+    avec ses objets), médium du style DEMANDÉ, cadrage et fond (faithful_scene_prompt.composer_prompt_reference).
+    `interroger_modele(systeme, message, modele) -> texte` remplace l'accès au modèle (tests hors ligne).
+
+    Sans lecture (ancien appelant) : l'ancienne composition par couches demeure — directeur cognitif, repères de
+    corps, garde-fous de style, contrat multi-éléments (compound only), isolement d'un objet de scène.
     """
+    _lecture_ref = _lecture_pour_reference(lecture, style_demande)
+    if _lecture_ref is not None:
+        return _prompt_reference_du_contrat(_lecture_ref, motion_prompt=motion_prompt, framing_type=framing_type,
+                                            objet_isole=objet_isole, interroger=interroger_modele)
     out = _strip_internal_ui_diagnostics(prompt).strip()
     _demande_nue = out          # les mots de la demande, avant tout enrichissement
     # LE STYLE VIENT DE LA DEMANDE, D'UNE SEULE SOURCE (21/11/2026). `style_demande` est le style lu par
@@ -384,29 +395,38 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
     _style_lu = isinstance(style_demande, dict)
     _style_dit = " ".join(str((style_demande or {}).get("texte") or "").split()) if _style_lu else ""
     _aucun_style_demande = _style_lu and not _style_dit and not (style_demande or {}).get("cible")
-    appended = []
-    for pattern, cues in BRAND_VISUAL_CUES:
-        if pattern.search(out):
-            appended.append(cues.lstrip(", "))
-    if appended:
-        # Avoid duplicate appending if the cues already appear in the prompt.
-        # Cheap check: if "isolated white background" is already there, skip.
-        joined = ", ".join(appended)
-        if joined.split(",")[0].strip().lower() not in out.lower():
-            out = out.rstrip(",.") + ", " + joined
-
+    # Style lu mais lecture introuvable (appelant qui copie le dict, tunnel, CLI) : le médium vient quand même du
+    # style DEMANDÉ (universal_style_engine.clause_de_medium), jamais du classeur lancé sur le sujet ni des modes de
+    # rendu du directeur (contre-preuve du 21/11/2026 : « style anime » y recevait « detailed realistic skin » et
+    # « physically based studio photography », le défaut (d) du banc).
+    _medium_lu = None
+    if _style_lu:
+        try:
+            from universal_style_engine import clause_de_medium as _clause_de_medium
+            _medium_lu = _clause_de_medium(style_demande)
+        except Exception as _exc_med:  # noqa: BLE001 — dit ; le classeur reprend la main
+            print("PROGRESS:reference:clause de médium indisponible (%r)" % (_exc_med,), flush=True)
+    _photographique = _medium_lu is None or bool(_medium_lu.get("photographique"))
     _ontology_decision = None
     try:
         if str(REPO_ROOT) not in sys.path:
             sys.path.insert(0, str(REPO_ROOT))
         from agi_core.prompt_intelligence import analyze_and_direct_prompt
         _ontology_decision = analyze_and_direct_prompt(out, target_module="3d")
-    except Exception:
+    except Exception as _exc_dir:  # noqa: BLE001 — la panne est dite, la voie de repli continue
+        print("PROGRESS:reference:directeur du prompt en panne (%r) — gabarits de repli" % (_exc_dir,), flush=True)
         _ontology_decision = None
+    if isinstance(_ontology_decision, dict) and _ontology_decision.get("llm_panne"):
+        print("PROGRESS:reference:modèle de langage indisponible pour le prompt (%s) — gabarit de repli"
+              % str(_ontology_decision["llm_panne"])[:160], flush=True)
 
     if _ontology_decision:
         _eng_subj = (_ontology_decision.get("english_subject") or "").strip()
         _directed_en = (_ontology_decision.get("directed_prompt_en") or "").strip()
+        # Sans modèle de langage, le directeur ne traduit plus (tables archivées le 21/11/2026) : sa description
+        # reprend la demande telle quelle, déjà en tête du prompt ; elle n'y est pas recopiée une seconde fois.
+        if _demande_nue and _demande_nue in _directed_en:
+            _directed_en = _directed_en.replace(_demande_nue, "the subject described above")
         _has_style_or_canon = bool(
             _ontology_decision.get("canonical_character_id")
             or _ontology_decision.get("explicit_stylized_override")
@@ -424,23 +444,23 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
             out = out.rstrip(",.") + ", " + _eng_subj
 
     _kind_l = (subject_kind or "").lower()
-    _creature_re = re.compile(
-        r"\b(personnage|character|creature|animal|renard|fox|dragon|chat|cat|chien|dog|loup|wolf|"
-        r"oiseau|bird|hibou|owl|aigle|eagle|scorpion|robot|humanoid|hero|heros|guerrier|knight|chevalier|monstre|monster|"
-        r"homme|femme|man|woman|personne|person|humain|human|garcon|fille|enfant|child|"
-        r"boy|girl|adulte|soldat|soldier|combattant|combattante|boxeur|boxeuse|ma[îi]tre|"
-        r"samoura[iï]|ninja|athl[èe]te|sportif|sportive|danseur|danseuse|figurine|cartoon)\b", re.I)
-    _animal_re = re.compile(
-        r"\b(animal|renard|fox|dragon|chat|cat|chien|dog|loup|wolf|oiseau|bird|hibou|owl|aigle|eagle|scorpion|creature|"
-        r"monstre|monster|lion|tigre|tiger|ours|bear|cheval|horse|lapin|rabbit)\b", re.I)
-    _non_organic_kinds = {"motherboard", "pc_tower", "computer", "product", "vehicle", "gadget", "architecture"}
-    is_hardware = bool(re.search(r"\b(motherboard|mainboard|carte\s+m[èe]re|x870e|x670e|x670|z890|z790|b850|b650)\b", out, re.I))
-    # La lecture de la demande (lecture_demande.corps_articule) décide quand elle existe ; les motifs
-    # ci-dessus ne servent plus que de repli quand elle manque.
+    # AUCUNE LISTE DE MOTS NE DÉCIDE DU CORPS (contre-preuve du 21/11/2026). Cette voie s'exécute quand la lecture de
+    # la demande manque — le cas même du banc, modèle en panne mémoire — et décidait du corps par des listes de
+    # métiers et d'espèces (« boxeuse », « renard »…) et par des références de modèles de cartes mères :
+    # une règle par sujet, et le défaut de l'escrimeuse (métier absent des listes = objet). Ce qui décide, dans
+    # l'ordre : la lecture (`corps_articule`), le genre que l'appelant a déterminé (`subject_kind`), puis l'ontologie
+    # du directeur cognitif ; sans aucun des trois, le sujet n'est pas déclaré un corps.
+    _kinds_de_corps = {"character", "creature", "humanoid", "quadruped"}
+    # genres d'appelant qui ne sont jamais un corps (énumération des genres du pipeline, `kind`)
+    _kinds_sans_corps = {"motherboard", "pc_tower", "computer", "product", "vehicle", "gadget", "architecture"}
+    _ontologies_de_corps = {"anime_manga_character", "real_human_subject", "game_character_or_asset", "game_3d_character"}
     _est_corps = corps_articule if corps_articule is not None else bool(
-        _kind_l in {"character", "creature", "humanoid", "quadruped"}
-        or (_creature_re.search(out) and _kind_l not in _non_organic_kinds and not is_hardware)
-        or (_ontology_decision and _ontology_decision.get("subject_ontology") in {"anime_manga_character", "real_human_subject", "game_character_or_asset", "game_3d_character"} and not is_hardware))
+        _kind_l in _kinds_de_corps
+        or (_kind_l not in _kinds_sans_corps and _ontology_decision
+            and _ontology_decision.get("subject_ontology") in _ontologies_de_corps))
+    # Revêtement d'un corps (plumes, écailles, chitine, fourrure) : la classe de surface que le directeur a lue, ou
+    # le genre de l'appelant ; jamais une liste d'espèces.
+    _surfaces_animales = {"feathered_avian", "scaled_draconic_reptilian", "chitin_arthropod", "furred_mammal"}
     if _est_corps:
         if motion_prompt and framing_type not in {"bust_portrait", "head_closeup"}:
             # Le mouvement a déjà été retiré du sujet par la lecture de la demande ; une liste de
@@ -460,6 +480,10 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
         _stylized_submode = (_ontology_decision or {}).get("stylized_submode")
         if _aucun_style_demande:
             _render_mode, _stylized_submode = "native_photorealistic", None
+        if _medium_lu is not None and not _photographique and _render_mode in {
+                "native_photorealistic", "hybrid_anime_with_real_textures"}:
+            # le style demandé n'est pas une photographie : aucune peau réelle (les mots du médium suivent plus bas)
+            _render_mode = "style_demande_non_photographique"
         if _render_mode in {"native_anime_stylized", "hybrid_real_to_stylized", "native_game_stylized"}:
             if _stylized_submode in {"cartoon_figurine", "figurine_toy"}:
                 _pose_cues = _base_cues + ", complete full-body head-to-toe 3D collectible cartoon vinyl/chibi figurine with oversized cartoon head (1:2.5 head-to-body ratio), big expressive glossy 3D cartoon eyes, smooth moulded PVC and painted resin toy surfaces without realistic human skin pores, compact sculpted cartoon body holding signature accessory, standing on a circular collector display pedestal base"
@@ -475,7 +499,7 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                 _pose_cues = _base_cues + ", authentic anime cel-shaded styling, clean stylized anime skin without realistic human skin pores, detailed articulated hands"
         elif _render_mode == "hybrid_anime_with_real_textures":
             _pose_cues = _base_cues + ", preserve iconic character silhouette and costume with photorealistic real human skin pores, detailed articulated hands"
-        elif _kind_l in {"creature", "quadruped"} or _animal_re.search(out):
+        elif _kind_l in {"creature", "quadruped"} or _surface_class in _surfaces_animales:
             if _surface_class == "feathered_avian":
                 _pose_cues = _base_cues + ", wings and tail feathers clearly defined, highly detailed natural plumage"
             elif _surface_class == "scaled_draconic_reptilian":
@@ -485,7 +509,9 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
             else:
                 _pose_cues = _base_cues + ", tail fully visible, highly detailed natural fur"
         else:
-            _pose_cues = _base_cues + ", detailed realistic skin, detailed hands"
+            # Le revêtement d'un corps vient de sa description, jamais de cette clause : « detailed realistic skin »
+            # donnait une peau à un robot de métal rouillé (contre-preuve du 21/11/2026).
+            _pose_cues = _base_cues + ", detailed hands"
         if framing_type in {"bust_portrait", "head_closeup"}:
             if _base_cues[:24] not in out:
                 out = out.rstrip(",.") + ", " + _pose_cues
@@ -495,9 +521,12 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
         _mandatory = _ontology_decision.get("mandatory_attributes_en") or []
         if _mandatory:
             out = out.rstrip(",.") + ", mandatory details: " + "; ".join(_mandatory)
-        _excluded = _ontology_decision.get("excluded_items_en") or []
-        if _excluded:
-            out = out.rstrip(",.") + ", strictly exclude: " + ", ".join(_excluded)
+    # LA LISTE DES EXCLUSIONS FERME LES CLAUSES POSITIVES (22/11/2026). Elle s'écrit « strictly exclude: a, b, c » :
+    # toute clause accolée APRÈS elle par une virgule en devenait un élément. Mesure (test_style_sans_anatomie,
+    # exploratrice polaire sans style demandé) : la clause de médium photographique se lisait « strictly exclude:
+    # cartoon style, anime style, high-end photorealistic image… » — le médium demandé était EXCLU. Elle est donc
+    # posée après le médium et les garde-fous de style, qui s'accolent par des virgules.
+    _excluded = (_ontology_decision.get("excluded_items_en") or []) if _ontology_decision else []
 
     # Les garde-fous de style du moteur de styles mêlent le médium (trait, matière, blocs) et, parce qu'ils ont
     # été écrits pour des personnages, la figure (« character », « full body standing », yeux, bouche). Accolées
@@ -505,8 +534,11 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
     # sujet sans corps ne reçoit que les clauses du médium.
     try:
         from universal_style_engine import classify_style as _classify_flux_style, garde_fous_sans_figure
-        # Le classeur lit les mots de la demande, jamais le texte enrichi (dont la liste des exclusions).
-        _s_prof = None if _aucun_style_demande else _classify_flux_style(_demande_nue)
+        # Le classeur lit les mots de la demande, jamais le texte enrichi (dont la liste des exclusions). Un style
+        # lu donne son médium lui-même : le classeur ne sert qu'aux appelants qui ne disent aucun style.
+        _s_prof = None if (_aucun_style_demande or _medium_lu is not None) else _classify_flux_style(_demande_nue)
+        if _medium_lu is not None and _medium_lu.get("texte") and _medium_lu["texte"][:32].lower() not in out.lower():
+            out = out.rstrip(",.") + ", " + _medium_lu["texte"]
         if _s_prof and _s_prof.get("style_id") != "photorealistic_pbr":
             _pos_g = (_s_prof.get("2d_positive_guardrails") or "").strip()
             if not _est_corps:
@@ -515,6 +547,8 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
                 out = out.rstrip(",.") + ", " + _pos_g
     except Exception:  # noqa: BLE001
         pass
+    if _excluded:
+        out = out.rstrip(",.") + ", strictly exclude: " + ", ".join(_excluded)
 
     # Layer 2 — faithful-scene contract (compound prompts only; no-op otherwise).
     # JAMAIS pour un objet SEUL d'une scene. L'orchestrateur genere une entite
@@ -567,7 +601,25 @@ def enhance_flux_prompt(prompt: str, *, motion_prompt: str | None = None,
             "tube, aucun meuble ni accessoire ne doit apparaitre dans le "
             "cadre, et le fond n'est jamais sombre.")
 
-    return out + ", no lettering, labels, logos, signatures, watermarks or 3D print branding unless explicitly requested by the user; reference branding is not a user request"
+    if not _photographique:
+        out = _sans_clauses_photographiques(out, _demande_nue)
+    return out + _SANS_MARQUAGE
+
+
+def _sans_clauses_photographiques(texte: str, demande: str) -> str:
+    """Retire de NOS clauses (jamais des mots de la demande) celles qui disent une photographie ou une peau réelle,
+    quand le style demandé n'en est pas une. Les clauses sont séparées par des virgules ou des points ; la demande,
+    en tête, est gardée telle quelle. Ce qui est retiré est dit sur la sortie de progression."""
+    from faithful_scene_prompt import _mots_de_photographie
+
+    tete, reste = (texte[:len(demande)], texte[len(demande):]) if demande and texte.startswith(demande) else ("", texte)
+    gardees, retirees = [], []
+    for morceau in re.split(r"(?<=[,.;])\s+", reste):
+        (retirees if _mots_de_photographie(morceau, demande) else gardees).append(morceau)
+    if retirees:
+        print("PROGRESS:reference:style demandé non photographique — clauses photographiques retirées : %s"
+              % " | ".join(m.strip(" ,.;") for m in retirees)[:300], flush=True)
+    return (tete + " ".join(gardees)).rstrip(" ,;")
 
 
 
@@ -2551,7 +2603,8 @@ def extract_template_params(prompt: str, template: str, run_id: str = "proc", ou
                 flux_run_id = f"{run_id}_pcb"
                 flux_ref = output_dir / f"{flux_run_id}_reference.png"
                 if not flux_ref.is_file():
-                    _enhanced = enhance_flux_prompt(prompt)
+                    # Le contrat de lecture du run, s'il existe : une seule voie de composition (21/11/2026).
+                    _enhanced = enhance_flux_prompt(prompt, lecture=_LECTURES_DEMANDE.get(run_id))
                     _topdown_prompt = (
                         _enhanced.rstrip(".,") +
                         ", flat top-down orthographic shot, board only, no fans, "
@@ -4366,8 +4419,11 @@ def reference_selon_animation(lecture: dict | None, prompt: str, animation: str,
     pose ou l'action demandée EST le sujet (« un homme qui court » statique = une figure en pleine
     course). `auto` garde la séparation pour les appelants qui ne disent rien (CLI, scènes).
     """
+    from faithful_scene_prompt import mouvement_du_contrat
+
     lue = bool(lecture) and lecture.get("source") == "llm"
-    mouvement_lu = str(lecture.get("mouvement") or "") if lue else ""
+    # le mouvement de tête, sinon celui des sujets (contrat v2) : la même lecture que la composition et la dérivation
+    mouvement_lu = mouvement_du_contrat(lecture) if lue else ""
     corps = bool(lecture.get("corps_articule")) if lue else None
     sujet = str(lecture.get("sujet") or "") if lue else ""
     choix = {"prompt": prompt, "mouvement_reference": None, "corps_articule": corps, "message": ""}
@@ -4388,6 +4444,75 @@ def reference_selon_animation(lecture: dict | None, prompt: str, animation: str,
         if corps is None and (subject_kind_hint or "").lower() in _CORPS_PAR_GENRE:
             choix["corps_articule"] = True
     return choix
+
+
+def mouvement_a_deriver(animation: str | None, motion_prompt: str | None, lecture: dict | None, prompt: str, *,
+                        motion_locale: bool = True, mouvement_demande=None) -> dict:
+    """Le mouvement à animer après la reconstruction : {"motion_prompt", "derive", "audit"}.
+
+    Un mouvement passé par l'appelant est gardé tel quel, sauf animation désactivée. Sinon il est DÉRIVÉ de la demande quand la lecture (seule
+    autorité quand elle existe) dit un mouvement ; sans lecture valide, le détecteur de la porte en décide — SAUF
+    animation désactivée (21/11/2026) : le résultat est alors statique et l'action demandée est sculptée dans la pose
+    de la référence ; rien n'est dérivé, et l'audit le dit. Animation activée sans mouvement à dériver : l'audit le
+    dit aussi. `mouvement_demande(texte) -> bool` est injectable (par défaut mesh_acceptance_gate.motion_requested).
+    """
+    from faithful_scene_prompt import mouvement_du_contrat
+
+    lue = lecture if isinstance(lecture, dict) else {}
+    # Mouvement effectif du contrat : champ de tête, sinon les mouvements des sujets (contre-preuve du 22/11/2026)
+    mouvement_lu = mouvement_du_contrat(lue) if lue.get("source") == "llm" else ""
+    if str(animation or "").strip().lower() == "off":
+        # Le bouton Animation désactivé est la décision de l'utilisateur, même face à un mouvement passé
+        # explicitement : la référence sculpte alors l'action (reference_selon_animation ne réserve aucun
+        # mouvement), donc rien n'est animé — sinon la référence porterait l'action pendant que le rig l'anime
+        # (contre-preuve du 21/11/2026). Le mouvement écarté est dit dans l'audit.
+        action = mouvement_lu
+        audit = {"stage": "motion_derive", "skipped": True,
+                 "reason": "animation désactivée : aucun mouvement n'est dérivé de la demande",
+                 "action_dans_la_pose": action or None}
+        if motion_prompt:
+            audit["mouvement_explicite_ecarte"] = motion_prompt
+            audit["reason"] = ("animation désactivée : le mouvement passé « %s » n'est pas animé, l'action reste "
+                               "sculptée dans la pose" % str(motion_prompt)[:80])
+            print("PROGRESS:animation:" + audit["reason"], flush=True)
+        return {"motion_prompt": None, "derive": False, "audit": audit}
+    if motion_prompt:
+        return {"motion_prompt": motion_prompt, "derive": False, "audit": None}
+    active = str(animation or "").strip().lower() == "on"
+    if not motion_locale or not str(prompt or "").strip():
+        return {"motion_prompt": None, "derive": False, "audit": None}
+    demande = str(lue.get("demande") or prompt)
+    # LE CONTRAT DE LECTURE DÉCIDE QUAND IL EST LU (contre-preuve du 21/11/2026). Le détecteur par expressions
+    # régulières de la porte lisait « volant » (de voiture) comme un verbe de vol et faisait animer un volant alors
+    # que la lecture disait mouvement = « ». Il ne sert plus que de repli quand aucune lecture valide n'existe.
+    lu = lue.get("source") == "llm"
+    if lu:
+        voulu, juge = bool(mouvement_lu), "lecture_demande"
+    else:
+        try:
+            if mouvement_demande is None:
+                from mesh_acceptance_gate import motion_requested as mouvement_demande
+            voulu, juge = bool(mouvement_demande(demande)), "detecteur_de_mouvement"
+        except Exception as exc:  # noqa: BLE001 — le détecteur en panne ne dérive rien, et l'audit le dit
+            return {"motion_prompt": None, "derive": False,
+                    "audit": {"stage": "motion_derive", "ok": False,
+                              "error": "détecteur de mouvement en panne : %r" % (exc,)}}
+    if not voulu:
+        # Animation activée mais rien à animer : la référence a été posée au repos pour le rig
+        # (reference_selon_animation) et aucune animation ne suivra — l'étage le DIT au lieu de se taire.
+        audit = ({"stage": "motion_derive", "skipped": True, "decide_par": juge,
+                  "reason": "animation activée, mais la demande ne décrit aucun mouvement : rien n'est animé"}
+                 if active else None)
+        return {"motion_prompt": None, "derive": False, "audit": audit}
+    if lu:
+        # LE MOUVEMENT DÉRIVÉ EST LE MOUVEMENT LU, pas la demande entière (contre-preuve du 21/11/2026). La phrase
+        # « une escrimeuse aux longs cheveux argentés et à la cape rouge, style anime, qui salue puis se met en
+        # garde » a donné au banc 0 piste corps et une piste tissu (le mot « cape ») : apparence, style et geste
+        # mêlés. Le contrat sépare `mouvement` (mots exacts de la demande) ; la référence le réserve déjà seul
+        # (reference_selon_animation), l'animation dit la même chose. Le sujet reste connu de l'animateur par la
+        # demande (`prompt` de run_motion_bake).
+        return {"motion_prompt": mouvement_lu, "derive": True, "audit": None}
+    return {"motion_prompt": demande, "derive": True, "audit": None}
 
 
 def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
@@ -5713,6 +5838,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                            else None),
             sujets_nommes=([str(_s.get("nom")) for _s in (_lecture.get("sujets") or []) if _s.get("nomme") and _s.get("nom")]
                            if isinstance(_lecture, dict) and _lecture.get("source") == "llm" else None),
+            lecture=(_lecture if isinstance(_lecture, dict) and _lecture.get("source") == "llm" else None),
         )
         if flux_prompt != prompt:
             faithful_analysis = None
@@ -5724,7 +5850,12 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     )["analysis"]
                 except Exception:  # noqa: BLE001
                     faithful_analysis = None
+            # La composition (source de la description, panne du modèle, contradictions) est rapportée avec l'étape
+            # qui la produit : un run qui s'arrête avant le mouvement garde la trace de la panne (contre-preuve du
+            # 21/11/2026).
+            _compo_flux = ((_lecture or {}).get("prompt_reference") if isinstance(_lecture, dict) else None)
             audit.append({"stage": "flux_prompt_enhanced",
+                          "prompt_reference": _compo_flux if isinstance(_compo_flux, dict) else None,
                           "original_chars": len(prompt),
                           "enhanced_chars": len(flux_prompt),
                           "appended_chars": len(flux_prompt) - len(prompt),
@@ -5737,7 +5868,12 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             if str(REPO_ROOT) not in sys.path:
                 sys.path.insert(0, str(REPO_ROOT))
             from agi_core.prompt_intelligence import analyze_and_direct_prompt
-            _dir_3d = analyze_and_direct_prompt(_strip_internal_ui_diagnostics(prompt).strip(), target_module="3d")
+            # Demande lue : la composition n'a plus besoin du modèle de langage du directeur. Ce second appel ne sert
+            # qu'à la référence web vérifiée et au débruitage ; il relançait le 27B (le second « CUDA out of memory »
+            # du banc du 21/11/2026). Sans lecture valide, l'ancien comportement est gardé (None : réglage de l'environnement).
+            _lecture_valide = isinstance(_lecture, dict) and _lecture.get("source") == "llm"
+            _dir_3d = analyze_and_direct_prompt(_strip_internal_ui_diagnostics(prompt).strip(), target_module="3d",
+                                                use_llm=(False if _lecture_valide else None))
             _cand_wref = str((_dir_3d or {}).get("verified_web_reference_path") or "").strip()
             _is_style_override_3d = bool(
                 (_dir_3d or {}).get("effective_render_mode") == "hybrid_real_to_stylized"
@@ -5909,11 +6045,17 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             try:
                 _fp_base = flux_prompt  # voie synth: prompt enrichi deja construit
             except NameError:  # voie recherche web: pas encore de prompt FLUX
+                # Même voie que la référence d'origine (contrat de lecture, style demandé, pose selon l'animation) :
+                # une régénération après refus ne retombe pas sur l'ancienne composition (contre-preuve du 21/11/2026).
+                _lu_regen = _lecture if isinstance(_lecture, dict) and _lecture.get("source") == "llm" else None
                 _fp_base = enhance_flux_prompt(
-                    prompt, motion_prompt=motion_prompt,
+                    prompt, motion_prompt=_mouvement_reference,
                     objet_isole=not allow_scene,
                     subject_kind=subject_kind_hint or kind,
-                    framing_type=_framing_type)
+                    corps_articule=_corps_articule,
+                    framing_type=_framing_type,
+                    style_demande=(_lu_regen or {}).get("style"),
+                    lecture=_lu_regen)
             _fpc = ("%s. %s. EXACTEMENT le sujet demande." % (_fp_base, _fb)
                     if _fb else _fp_base)
             _resc = synth(_fpc, run_id, output_dir=output_dir,
@@ -7611,22 +7753,26 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # derivation locale est au mieux redondante, au pire fausse: elle a
     # route un ENTREPRENEUR vers l'animateur d'eau (27/08). L'appelant qui
     # sait qu'il posera le personnage lui-meme coupe cette passe.
-    _motion_derive = False
+    # ANIMATION DÉSACTIVÉE = AUCUN MOUVEMENT DÉRIVÉ (21/11/2026). Banc du 21/11/2026 : « Asterix qui brandit son
+    # glaive », animation désactivée, a quand même dérivé un mouvement de la phrase et tenté une animation (étape
+    # motion_bake, refusée). Le bouton Animation est la décision de l'utilisateur : désactivé, le résultat est
+    # statique et l'action demandée est SCULPTÉE dans la pose de la référence (reference_selon_animation garde la
+    # phrase entière, le prompt de référence porte la pose de l'action avec ses objets tenus).
     _motion_locale = os.environ.get("AURORA_MOTION_LOCALE", "1") == "1"
     if not _motion_locale and not motion_prompt:
         audit.append({"stage": "motion_locale", "skipped": True,
                       "reason": "la posture est posee par un squelette en aval"})
-    if _motion_locale and not motion_prompt and prompt and prompt.strip():
-        try:
-            from mesh_acceptance_gate import motion_requested
-            _lecture_run = _LECTURES_DEMANDE.get(run_id) or {}
-            _demande_origine = str(_lecture_run.get("demande") or prompt)
-            if (_lecture_run.get("source") == "llm" and _lecture_run.get("mouvement")) or motion_requested(_demande_origine):
-                motion_prompt = _demande_origine
-                _motion_derive = True
-                print(f"PROGRESS:animation:mouvement derive du prompt naturel: '{_demande_origine[:80]}'", flush=True)
-        except Exception:  # noqa: BLE001
-            pass
+    # Composition du prompt de référence (voie du contrat de lecture) : rapportée au journal du run.
+    _compo_ref = (_LECTURES_DEMANDE.get(run_id) or {}).get("prompt_reference")
+    if isinstance(_compo_ref, dict) and not any(e.get("stage") == "prompt_reference" for e in audit):
+        audit.append({"stage": "prompt_reference", **_compo_ref})
+    _derivation = mouvement_a_deriver(animation, motion_prompt, _LECTURES_DEMANDE.get(run_id), prompt,
+                                      motion_locale=_motion_locale)
+    motion_prompt, _motion_derive = _derivation["motion_prompt"], _derivation["derive"]
+    if _derivation["audit"]:
+        audit.append(_derivation["audit"])
+    if _motion_derive:
+        print(f"PROGRESS:animation:mouvement derive du prompt naturel: '{motion_prompt[:80]}'", flush=True)
     rigged_mesh = None
     _rig_only_applied = False
     _rig_only_report: dict | None = None
@@ -8637,7 +8783,10 @@ def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, referen
 
 
 def dry_run_prompt_preview(prompt: str, *, motion_prompt: str | None = None,
-                           subject_kind_hint: str | None = None) -> dict:
+                           subject_kind_hint: str | None = None,
+                           lecture: dict | None = None,
+                           animation: str = "auto",
+                           interroger_modele=None) -> dict:
     """Exercise the REAL CLI prompt-build path without any GPU stage.
 
     Runs the exact Stage 0 (extract_kind) + enhance_flux_prompt the live
@@ -8645,18 +8794,39 @@ def dry_run_prompt_preview(prompt: str, *, motion_prompt: str | None = None,
     analysis. Lets us verify end-to-end that every requested element of a
     compound prompt survives into what FLUX would receive — testable offline,
     aligned with the tunnel/UI behavior.
+
+    Avec `lecture` (contrat de lecture_demande) et `animation` (auto|on|off), le chemin est celui du run réel :
+    `reference_selon_animation` choisit ce que la référence montre, puis la voie du contrat compose le prompt ;
+    `interroger_modele` remplace le modèle de langage (vérification hors ligne).
     """
-    extraction = extract_kind(prompt)
+    _lue = isinstance(lecture, dict) and lecture.get("source") == "llm"
+    choix = (reference_selon_animation(lecture, prompt, str(animation or "auto").lower(), motion_prompt,
+                                       subject_kind_hint) if _lue else None)
+    prompt_ref = choix["prompt"] if choix else prompt
+    mouvement_ref = choix["mouvement_reference"] if choix else motion_prompt
+    extraction = extract_kind(prompt_ref)
     kind = subject_kind_hint or extraction["kind"]
     kind_rescued = False
     if not subject_kind_hint and refine_subject_kind is not None:
-        refine = refine_subject_kind(prompt, kind, motion_prompt)
+        refine = refine_subject_kind(prompt_ref, kind, mouvement_ref)
         if refine.get("changed"):
             kind = refine["kind"]
             kind_rescued = True
     flux_prompt = enhance_flux_prompt(
-        prompt, motion_prompt=motion_prompt, subject_kind=kind,
+        prompt_ref, motion_prompt=mouvement_ref, subject_kind=kind,
+        corps_articule=choix["corps_articule"] if choix else None,
+        style_demande=lecture.get("style") if _lue else None,
+        lecture=lecture if _lue else None, interroger_modele=interroger_modele,
     )
+    if _lue:
+        return {
+            "ok": True, "schema": "aurora.pipeline_dryrun.v1", "mode": "dry_run_prompt",
+            "prompt": prompt, "prompt_reference_montre": prompt_ref, "animation": animation,
+            "kind": kind, "extracted_kind": extraction["kind"], "kind_rescued": kind_rescued,
+            "motion_prompt": mouvement_ref, "flux_prompt": flux_prompt,
+            "flux_prompt_changed": flux_prompt != prompt.strip(),
+            "composition": lecture.get("prompt_reference"),
+        }
     analysis = None
     if compose_faithful_prompt is not None:
         analysis = compose_faithful_prompt(

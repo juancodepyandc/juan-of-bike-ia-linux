@@ -57,47 +57,18 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", _strip_accents(text).lower()).strip()
 
 
-# Signaux d'univers, d'archétypes et d'entités intrinsèquement Animé / Manga / Cartoon / Stylisé
+# Mots de GENRE, de MÉDIUM et de STUDIO qu'une demande emploie pour dire un style dessiné ou animé (« anime »,
+# « manga », « dessin animé », « cel-shading », « style Ghibli »). Ce sont des mots de style que l'utilisateur écrit,
+# jamais des noms de personnages : la table de noms (personnages, franchises) qui décidait l'ontologie d'un sujet
+# est archivée depuis le 21/11/2026 dans archives/moteur_prompt_reference_20261121/
+# prompt_intelligence_noms_de_personnages.py. Sans modèle de langage, elle classait « a power drill » ou « un pain
+# aux raisins » en personnage d'anime (contre-preuve du 21/11/2026) ; l'identité d'un nom propre se résout par la
+# lecture de la demande ou par l'ancrage ouvert (resolve_open_world_entity), jamais par une liste.
 ANIME_UNIVERSE_AND_CHARACTER_PATTERNS = re.compile(
     r"\b("
     r"anime|manga|manhwa|webtoon|shonen|shojo|seinen|isekai|chibi|cel[- ]?shad(?:ed|ing)|"
-    r"ghibli|makoto\s*shinkai|ufotable|mappa|toei|kyoani|studio\s*trigger|pixar|disney|dreamworks|illumination|xilam|looney\s*tunes|tex\s*avery|hanna[- ]?barbera|cartoon|dessin\s*anime|toon|"
-    r"zig\s*et\s*sharko|zig\s*and\s*sharko|zig|sharko|bernie\s*le\s*bernard|oggy|oggy\s*et\s*les\s*cafards|les\s*dalton|joe\s*dalton|averell|"
-    r"asterix|obelix|idefix|panoramix|tintin|milou|capitaine\s*haddock|lucky\s*luke|jolly\s*jumper|rantanplan|marsupilami|gaston\s*lagaffe|spirou|fantasio|schtroumpf|smurf|titeuf|boule\s*et\s*bill|wakfu|dofus|"
-    r"bob\s*l[' ]?eponge|spongebob|patrick\s*star|patrick\s*l[' ]?etoile|squidward|carlo\s*tentacule|mr\s*krabs|plankton|"
-    r"tom\s*et\s*jerry|tom\s*and\s*jerry|bugs\s*bunny|daffy\s*duck|tweety|titi\s*et\s*grosminet|sylvestre|grosminet|bip\s*bip|wile\s*e\s*coyote|taz|"
-    r"mickey\s*mouse|mickey|minnie|donald\s*duck|dingo|goofy|pluto|picsou|scrooge\s*mcduck|stitch|lilo\s*et\s*stitch|simba|timon|pumbaa|aladdin|buzz\s*l[' ]?eclair|buzz\s*lightyear|woody|toy\s*story|wall[- ]?e|baymax|elsa|olaf|vaiana|moana|raiponce|rapunzel|"
-    r"shrek|chat\s*potte|puss\s*in\s*boots|kung\s*fu\s*panda|po\s*panda|minions?|gru|megamind|wallace\s*et\s*gromit|shaun\s*le\s*mouton|"
-    r"homer\s*simpson|bart\s*simpson|lisa\s*simpson|marge\s*simpson|simpsons?|peter\s*griffin|stewie\s*griffin|family\s*guy|bender|futurama|rick\s*et\s*morty|rick\s*and\s*morty|rick\s*sanchez|morty\s*smith|south\s*park|cartman|"
-    r"scooby[- ]?doo|shaggy|sammy\s*rogers|ben\s*10|gumball|darwin\s*watterson|finn\s*the\s*human|jake\s*the\s*dog|adventure\s*time|steven\s*universe|danny\s*phantom|aang|korra|zuko|super\s*nanas|powerpuff\s*girls|samurai\s*jack|garfield|snoopy|charlie\s*brown|popeye|panthere\s*rose|pink\s*panther|inspecteur\s*gadget|inspector\s*gadget|"
-    r"rayman|lapins?\s*cretins?|rabbids?|crash\s*bandicoot|spyro|ratchet|clank|cuphead|mugman|caine|pomni|amazing\s*digital\s*circus|"
-    r"natsu|lucy\s*heartfilia|erza|gray\s*fullbuster|happy\s*exceed|wendy\s*marvell|gajeel|laxus|zeref|acnologia|fairy\s*tail|"
-    r"goku|son\s*goku|san\s*goku|sangoku|kakarot|vegeta|gohan|sangohan|goten|sangoten|trunks|piccolo|satanko|frieza|freezer|cell|majin\s*buu|buu|broly|beerus|whis|jiren|bardock|bulma|krilin|tortue\s*geniale|shenron|saiyan|super\s*saiyan|ssj[1-4b]?|ultra\s*instinct|dbz|dbs|dragon\s*ball|"
-    r"luffy|monkey\s*d|zoro|zorro|roronoa|sanji|nami|robin|chopper|usopp|pipo|brook|franky|jinbe|shanks|ace|sabo|law|kaido|katakuri|doflamingo|mihawk|yamato|barbe\s*blanche|barbe\s*noire|gear\s*[245]|one\s*piece|"
-    r"naruto|sasuke|sakura|kakashi|itachi|madara|obito|hinata|gaara|jiraiya|tsunade|orochimaru|minato|hashirama|pain|nagato|kurama|kyubi|mode\s*ermite|sage\s*mode|akatsuki|sharingan|rinnegan|konoha|"
-    r"ichigo|rukia|ai[z]en|byakuya|kenpachi|ulquiorra|grimmjow|toshiro|yoruichi|urahara|bleach|bankai|shinigami|"
-    r"tanjiro|nezuko|zenitsu|inosuke|rengoku|giyu|muzan|shinobu|mitsuri|tengen|muichiro|kokushibo|akaza|hashira|demon\s*slayer|kimetsu|"
-    r"gojo|satoru\s*gojo|sukuna|ryomen\s*sukuna|yuji\s*itadori|itadori|megumi|nobara|toji|geto|yuta|maki|hakari|choso|nanami|jjk|jujutsu\s*kaisen|"
-    r"eren|mikasa|levi|livai|armin|reiner|erwin|zeke|titan|attaque\s*des\s*titans|attack\s*on\s*titan|shingeki|snk|"
-    r"saitama|genos|tatsumaki|fubuki|garou|boros|one\s*punch|"
-    r"gon|killua|kirua|kurapika|hisoka|meruem|chrollo|kuroro|netero|hxh|hunter\s*x\s*hunter|"
-    r"deku|midoriya|bakugo|todoroki|all\s*might|endeavor|hawks|shigaraki|dabi|toga|mha|my\s*hero\s*academia|boku\s*no\s*hero|"
-    r"asta|yuno|yami|noelle|julius|black\s*clover|"
-    r"denji|makima|power|aki|pochita|reze|chainsaw\s*man|"
-    r"frieren|fern|stark|himmel|"
-    r"anya|yor\s*forger|loid\s*forger|spy\s*x\s*family|"
-    r"sung\s*jin[- ]?woo|jin[- ]?woo|solo\s*leveling|igris|beru|"
-    r"edward\s*elric|alphonse\s*elric|roy\s*mustang|fullmetal|"
-    r"light\s*yagami|ryuk|l\s*lawliet|misa|death\s*note|"
-    r"lelouch|code\s*geass|rem|emilia|subaru|re\s*zero|"
-    r"kirito|asuna|sword\s*art\s*online|rimuru|tensura|ainz|overlord|"
-    r"jotaro|dio\s*brando|giorno|josuke|jolyne|jojo|"
-    r"guts|griffith|casca|berserk|kaneki|tokyo\s*ghoul|baki|yujiro|ippo|"
-    r"seiya|shiryu|hyoga|ikki|saint\s*seiya|chevalier[s]?\s+du\s+zodiaque|goldorak|grendizer|actarus|albator|harlock|nicky\s*larson|ryo\s*saeba|evangelion|asuka|rei\s*ayanami|gundam|totoro|mononoke|chihiro|krokmou|toothless|"
-    r"pikachu|charizard|dracaufeu|salameche|charmander|carapuce|squirtle|tortank|blastoise|bulbizarre|bulbasaur|mewtwo|mew|lucario|eevee|evoli|ectoplasma|gengar|amphinobi|greninja|rayquaza|ronflex|snorlax|gardevoir|pokemon|"
-    r"hatsune\s*miku|vocaloid|genshin|raiden\s*shogun|furina|nahida|zhongli|hu\s*tao|arlecc?hino|neuvillette|honkai|"
-    r"link|zelda|ganondorf|hyrule|mario|luigi|peach|bowser|yoshi|kirby|samus|sonic|miles\s*prower|tails\s*prower|knuckles|shadow\s*the\s*hedgehog|"
-    r"cloud\s*strife|tifa|sephiroth|aerith|final\s*fantasy|2b|nier\s*automata|jinx|vi\s*arcane|ekko|arcane"
+    r"ghibli|makoto\s*shinkai|ufotable|mappa|toei|kyoani|studio\s*trigger|pixar|disney|dreamworks|illumination|xilam|"
+    r"looney\s*tunes|tex\s*avery|hanna[- ]?barbera|cartoon|dessin\s*anime|toon"
     r")\b",
     re.IGNORECASE,
 )
@@ -124,7 +95,7 @@ EXPLICIT_REAL_TEXTURES_OVERRIDE_RE = re.compile(
 EXPLICIT_STYLIZED_OVERRIDE_RE = re.compile(
     r"(?<!pas\s)(?<!non\s)(?<!not\s)\b("
     r"en\s+(?:style\s+|version\s+|mode\s+)?(?:anime|anim[eé]|manga|cartoon|dessin\s+anim[eé]|toon|ghibli|pixar|disney|dreamworks|chibi|kawaii|pixel\s*art|low[- ]?poly|voxel|cubique|cube|cubic|cubiste|blocky|minecraft|roblox|bd|bande\s+dessin[eé]e|comics?|figurine(?:\s+cartoon)?|funko(?:\s*pop)?|pop\s*vinyl|nendoroid|jouet|toy|action\s+figure|peluche|plush(?:ie)?|p[aâ]te\s+[aà]\s+modeler|clay(?:mation)?|stop[- ]?motion|lego|playmobil|caricature|statue(?:tte)?|origami)|"
-    r"(?:style|facon|fa[cç]on|type|genre|rendu|aspect|look|version|esprit|esthetique|esth[eé]tique)\s+(?:anime|anim[eé]|manga|cartoon|dessin\s+anim[eé]|toon|cel[- ]?shad(?:ed|ing)|ghibli|pixar|disney|dreamworks|xilam|looney\s+tunes|zig\s+et\s+sharko|chibi|kawaii|pixel\s*art|low[- ]?poly|voxel|cubique|cube|cubic|cubiste|blocky|minecraft|roblox|bd|bande\s+dessin[eé]e|franco[- ]?belge|comics?|figurine|funko(?:\s*pop)?|nendoroid|jouet|toy|peluche|plush|p[aâ]te\s+[aà]\s+modeler|clay(?:mation)?|stop[- ]?motion|lego|playmobil|caricature|origami)|"
+    r"(?:style|facon|fa[cç]on|type|genre|rendu|aspect|look|version|esprit|esthetique|esth[eé]tique)\s+(?:anime|anim[eé]|manga|cartoon|dessin\s+anim[eé]|toon|cel[- ]?shad(?:ed|ing)|ghibli|pixar|disney|dreamworks|xilam|looney\s+tunes|chibi|kawaii|pixel\s*art|low[- ]?poly|voxel|cubique|cube|cubic|cubiste|blocky|minecraft|roblox|bd|bande\s+dessin[eé]e|franco[- ]?belge|comics?|figurine|funko(?:\s*pop)?|nendoroid|jouet|toy|peluche|plush|p[aâ]te\s+[aà]\s+modeler|clay(?:mation)?|stop[- ]?motion|lego|playmobil|caricature|origami)|"
     r"(?:transform(?:e|er|ee?)|chang(?:e|er|ee?)|converti(?:s|r)?|adapt(?:e|er|ee?)|met(?:s|tre)|pass(?:e|er))\s+(?:[\w'’_-]+\s+){0,6}en\s+(?:style\s+|version\s+)?(?:anime|anim[eé]|manga|cartoon|dessin\s+anim[eé]|toon|ghibli|pixar|disney|chibi|kawaii|figurine|funko(?:\s*pop)?|jouet|toy|peluche|plush|p[aâ]te\s+[aà]\s+modeler|clay(?:mation)?|low[- ]?poly|voxel|cubique|cube|cubic|cubiste|blocky|minecraft|roblox|lego|playmobil|bd|comics?|caricature|statue(?:tte)?|origami)|"
     r"cartoon|dessin\s+anime|toon\s+shader|cel[- ]?shad(?:ed|ing)|figurine(?:\s+cartoon|\s+stylis[eé]e?|\s+3d|\s+pop|\s+chibi)?|cartoon\s+figurine|funko\s*pop|pop\s*vinyl|nendoroid|chibi|kawaii|claymation|pate\s+a\s+modeler|peluche|plush(?:ie)?|playmobil|lego\s+minifig(?:ure)?|cubique|cubic\s+style|voxel\s+style"
     r")\b",
@@ -141,22 +112,17 @@ def detect_requested_stylized_submode(raw_text: str) -> str | None:
         r"\b(figurine|funko|pop\s*vinyl|nendoroid|jouet|toy|action\s*figure|statuette|playmobil|lego|bionicle|bobblehead)\b",
         norm,
     ):
-        if re.search(r"\b(cartoon|dessin\s*anime|pixar|disney|toon|zig|sharko|oggy|simpson|looney)\b", norm):
+        if re.search(r"\b(cartoon|dessin\s*anime|pixar|disney|toon|looney)\b", norm):
             return "cartoon_figurine"
         return "figurine_toy"
-    if re.search(r"\b(pate\s+a\s+modeler|clay|claymation|stop\s*motion|plastiline|wallace|gromit|shaun|peluche|plush|plushie|feutrine|crochet|amigurumi)\b", norm):
+    if re.search(r"\b(pate\s+a\s+modeler|clay|claymation|stop\s*motion|plastiline|peluche|plush|plushie|feutrine|crochet|amigurumi)\b", norm):
         return "clay_or_plush"
     if re.search(r"\b(low[- ]?poly|voxel|cubique|cube|cubic|cubiste|blocky|minecraft|roblox|pixel\s*art|polygonal|isometrique|isometric)\b", norm):
         return "lowpoly_voxel"
     if re.search(
+        # Mots de médium et de studio seulement ; la liste de personnages qui suivait est archivée (21/11/2026,
+        # archives/moteur_prompt_reference_20261121/prompt_intelligence_noms_de_personnages.py).
         r"\b(cartoon|dessin\s*anime|toon|pixar|disney|dreamworks|illumination|xilam|looney\s*tunes|tex\s*avery|hanna\s*barbera|"
-        r"zig|sharko|bernie|oggy|dalton|asterix|obelix|idefix|tintin|milou|haddock|lucky\s*luke|marsupilami|gaston|spirou|schtroumpf|smurf|titeuf|boule\s*et\s*bill|"
-        r"bob\s*l\s*eponge|spongebob|patrick|squidward|carlo|krabs|plankton|tom\s*et\s*jerry|tom\s*and\s*jerry|bugs\s*bunny|daffy|tweety|titi|grosminet|sylvestre|bip\s*bip|coyote|taz|"
-        r"mickey|minnie|donald|dingo|goofy|pluto|picsou|stitch|simba|timon|pumbaa|aladdin|buzz|woody|wall\s*e|baymax|elsa|olaf|vaiana|moana|raiponce|rapunzel|"
-        r"shrek|chat\s*potte|puss\s*in\s*boots|kung\s*fu\s*panda|minion|gru|megamind|"
-        r"homer|bart|lisa|marge|simpson|peter\s*griffin|stewie|family\s*guy|bender|fry|futurama|rick|morty|south\s*park|cartman|"
-        r"scooby|shaggy|sammy|ben\s*10|gumball|darwin|finn|jake|adventure\s*time|steven\s*universe|danny\s*phantom|powerpuff|super\s*nanas|samurai\s*jack|garfield|snoopy|popeye|panthere\s*rose|pink\s*panther|inspecteur\s*gadget|"
-        r"rayman|lapin\s*cretin|rabbid|crash\s*bandicoot|spyro|ratchet|clank|cuphead|mugman|caine|pomni|digital\s*circus|"
         r"bd|bande\s*dessinee|franco[- ]?belge|comics?|caricature)\b",
         norm,
     ):
@@ -220,318 +186,30 @@ GAME_ASSET_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Dictionnaire sémantique FR -> EN enrichi pour traduction naturelle & précise hors-ligne / fallback
-FR_TO_EN_PHRASES: list[tuple[str, str]] = [
-    (r"\b(?:fais[- ]?moi|fait[- ]?moi|cree[- ]?moi|creer|genere[- ]?moi|generer|dessine[- ]?moi|je\s+veux|je\s+voudrais|peux[- ]?tu\s+faire)\b", ""),
-    (r"\bavec\s+des\s+textures?\s+de\s+personne\s+r[eé]elle\b", "with photorealistic real human skin textures and natural pores"),
-    (r"\btextures?\s+de\s+personne\s+r[eé]elle\b", "photorealistic real human skin textures and natural pores"),
-    (r"\btextures?\s+r[eé]elles?\b", "authentic physical real-world textures"),
-    (r"\bpersonne\s+r[eé]elle\b", "real living human person"),
-    (r"\bpersonnage\s+r[eé]el\b", "real-life person"),
-    (r"\bun\s+perso\s+d[' ]?anim[eé]\b", "an authentic anime character"),
-    (r"\bun\s+personnage\s+d[' ]?anim[eé]\b", "an authentic anime character"),
-    (r"\bun\s+perso\s+anim[eé]\b", "an authentic anime character"),
-    (r"\bun\s+personnage\s+anim[eé]\b", "an authentic anime character"),
-    (r"\bun\s+personnage\s+de\s+cartoon\b|\bun\s+perso\s+cartoon\b|\bun\s+personnage\s+cartoon\b", "an expressive 3D cartoon character"),
-    (r"\bun\s+personnage\s+de\s+dessin\s+anim[eé]\b", "an expressive animated cartoon character"),
-    (r"\ben\s+figurine\s+cartoon\b|\ben\s+cartoon\s+figurine\b", "transformed into a stylized 3D cartoon collectible figurine"),
-    (r"\ben\s+figurine\b|\bversion\s+figurine\b|\bstyle\s+figurine\b", "as a stylized collectible 3D figurine"),
-    (r"\ben\s+funko\s*pop\b|\bstyle\s+funko\s*pop\b", "as a stylized vinyl Funko Pop collectible figure with oversized head"),
-    (r"\ben\s+cartoon\b|\bstyle\s+cartoon\b|\bversion\s+cartoon\b|\bfa[cç]on\s+cartoon\b", "in vibrant 3D cartoon style with expressive cartoon proportions"),
-    (r"\ben\s+dessin\s+anim[eé]\b|\bstyle\s+dessin\s+anim[eé]\b|\bfa[cç]on\s+dessin\s+anim[eé]\b", "in expressive animated cartoon style"),
-    (r"\ben\s+pixar\b|\bstyle\s+pixar\b|\bfa[cç]on\s+pixar\b", "in expressive Pixar/Disney 3D animated feature film style"),
-    (r"\ben\s+chibi\b|\bstyle\s+chibi\b|\bversion\s+chibi\b", "in cute super-deformed chibi 3D style"),
-    (r"\ben\s+peluche\b|\bstyle\s+peluche\b|\bfa[cç]on\s+peluche\b", "as a soft stitched 3D plush toy"),
-    (r"\ben\s+jouet\b|\bstyle\s+jouet\b", "as a stylized 3D articulated toy figure"),
-    (r"\ben\s+p[aâ]te\s+[aà]\s+modeler\b|\ben\s+clay(?:mation)?\b|\bstyle\s+clay(?:mation)?\b", "in tactile claymation stop-motion sculpted clay style"),
-    (r"\ben\s+lego\b|\bstyle\s+lego\b", "as a stylized 3D LEGO minifigure"),
-    (r"\ben\s+low[- ]?poly\b|\bstyle\s+low[- ]?poly\b", "in crisp faceted low-poly 3D game art style"),
-    (r"\ben\s+voxel\b|\bstyle\s+voxel\b", "in cubic 3D voxel art style"),
-    (r"\ben\s+(?:style\s+|version\s+)?cubique\b|\bstyle\s+cubique\b|\bversion\s+cubique\b", "in cubic 3D blocky voxel geometry style made of sharp 3D cubes"),
-    (r"\ben\s+bd\b|\ben\s+bande\s+dessin[eé]e\b|\bstyle\s+bd\b", "in expressive Franco-Belgian comic book cartoon style"),
-    (r"\ben\s+caricature\b|\bstyle\s+caricature\b", "in expressive stylized 3D caricature style"),
-    (r"\ben\s+anim[eé]\b|\bstyle\s+anim[eé]\b", "in authentic anime style"),
-    (r"\ben\s+manga\b|\bstyle\s+manga\b", "in authentic manga style"),
-    (r"\bun\s+perso\b", "a character"),
-    (r"\bun\s+personnage\b", "a character"),
-    (r"\bune\s+personne\b", "a real person"),
-    (r"\bdans\s+la\s+main\s+droite\b|\bmain\s+droite\b", "in the right hand"),
-    (r"\bdans\s+la\s+main\s+gauche\b|\bmain\s+gauche\b", "in the left hand"),
-    (r"\bdans\s+chaque\s+main\b", "in each hand"),
-    (r"\ba\s+deux\s+mains\b", "wielded with both hands"),
-    (r"\bsur\s+le\s+dos\b", "mounted on the back"),
-    (r"\bsur\s+l[' ]?epaule\b", "perched on the shoulder"),
-    (r"\bau\s+premier\s+plan\b", "in the foreground"),
-    (r"\ben\s+arriere[- ]?plan\b", "in the background"),
-    (r"\bvue\s+de\s+face\b", "front view"),
-    (r"\bvue\s+de\s+dos\b", "back view"),
-    (r"\bvue\s+de\s+profil\b", "side profile view"),
-    (r"\bcorps\s+entier\b|\ben\s+pied\b", "full-body head-to-toe framing"),
-    (r"\btorse\s+nu\b", "bare-chested with defined upper body musculature"),
-    (r"\bbras\s+croises\b", "with arms crossed"),
-    (r"\bqui\s+marche\b", "walking in a natural balanced stride"),
-    (r"\bqui\s+court\b", "running dynamically with athletic momentum"),
-    (r"\bqui\s+danse\b", "performing an expressive dance pose"),
-    (r"\bqui\s+saute\b", "leaping mid-air in a dynamic jump"),
-    (r"\bqui\s+vole\b", "floating and flying gracefully mid-air"),
-    (r"\bqui\s+se\s+bat\b", "in a dynamic martial combat stance"),
-    (r"\bqui\s+lance\s+du\s+feu\b", "casting swirling incandescent flames from their hands"),
-    (r"\ben\s+feu\b", "wreathed in dynamic glowing flames"),
-    (r"\bde\s+feu\b", "of fire"),
-    (r"\bde\s+glace\b", "of frost and crystalline ice"),
-    (r"\bde\s+foudre\b", "of crackling lightning"),
-    (r"\bd[' ]?ombre\b", "of shadow"),
-    (r"\bchevalier\s+noir\b", "dark armored knight"),
-    (r"\bchevalier\b", "armored knight"),
-    (r"\bguerrier\b", "warrior"),
-    (r"\bguerriere\b", "female warrior"),
-    (r"\bmage\b", "arcane mage"),
-    (r"\bsorcier\b", "sorcerer"),
-    (r"\bsorciere\b", "sorceress"),
-    (r"\bsamourai\b", "samurai"),
-    (r"\bchapeau\s+de\s+paille\b", "iconic straw hat"),
-    (r"\bcheveux\s+roses?\b", "spiky salmon-pink hair"),
-    (r"\bcheveux\s+blonds?\b", "golden blonde hair"),
-    (r"\bcheveux\s+noirs?\b", "jet-black hair"),
-    (r"\bcheveux\s+blancs?\b|\bcheveux\s+argentes?\b", "silver-white hair"),
-    (r"\bcheveux\s+rouges?\b", "crimson red hair"),
-    (r"\bcheveux\s+bleus?\b", "cobalt blue hair"),
-    (r"\byeux\s+bleus?\b", "vivid blue eyes"),
-    (r"\byeux\s+verts?\b", "emerald green eyes"),
-    (r"\byeux\s+rouges?\b", "glowing crimson eyes"),
-    (r"\byeux\s+dores?\b|\byeux\s+jaunes?\b", "golden-amber eyes"),
-    (r"\bveste\s+noire?\b", "tailored black jacket"),
-    (r"\bveste\s+rouge\b", "crimson jacket"),
-    (r"\bmanteau\s+long\b", "long flowing coat"),
-    (r"\barmure\s+complete\b", "full articulated plate armor"),
-    (r"\barmure\b", "ornate armor"),
-    (r"\bepee\b", "sword"),
-    (r"\bkatana\b", "forged katana blade"),
-    (r"\bbouclier\b", "shield"),
-    (r"\barc\b", "bow"),
-    (r"\bbaton\s+magique\b", "arcane staff"),
-    (r"\bdans\s+une\s+foret\b", "in an atmospheric ancient forest"),
-    (r"\bsur\s+une\s+falaise\b", "standing on a dramatic rocky cliffside"),
-    (r"\bdans\s+une\s+ville\b", "in a detailed urban street environment"),
-    (r"\bde\s+nuit\b", "at night under dramatic moonlight"),
-    (r"\bau\s+coucher\s+du\s+soleil\b", "at golden hour sunset"),
-    (r"\bportrait\s+d[' ]?un[e]?\b", "portrait of a"),
-    (r"\bdans\s+son\s+atelier\b", "in his traditional workshop"),
-    (r"\bsans\s+changer\s+le\s+reste\b", "without altering any other aspect of the subject or scene"),
-    (r"\bmodifie\s+la\s+couleur\b", "modify the color"),
-    (r"\bchange\s+la\s+couleur\b", "change the color"),
-    (r"\bbleu\s+nuit\b", "midnight blue"),
-    (r"\bvieil(?:le)?\b|\bvieux\b", "elderly"),
-    (r"\bhorloger\b", "master watchmaker"),
-    (r"\bsuisse\b", "Swiss"),
-    (r"\batelier\b", "artisan workshop"),
-    (r"\bchange\s+sa\b", "change their"),
-    (r"\bchange\s+son\b", "change their"),
-    (r"\bajoute\s+un[e]?\b", "add a"),
-    (r"\benleve\s+le\b", "remove the"),
-    (r"\benleve\s+la\b", "remove the"),
-    (r"\bgarde\s+le\s+meme\b", "preserve the exact same"),
-]
+# Les tables de traduction mot à mot français→anglais et le dictionnaire des personnages nommés (apparence écrite
+# de mémoire pour une liste de noms) ont été retirés du moteur le 21/11/2026 et archivés dans
+# archives/moteur_prompt_reference_20261121/prompt_intelligence_tables_et_noms.py : une règle par nom est
+# interdite (AGENTS.md, règle 10) et la traduction mot à mot changeait le sens (« cheveux argentés » → matière).
 
-FR_STOPWORD_CLEANUP: list[tuple[str, str]] = [
-    (r"\bde\s+sa\b|\bde\s+son\b", "of their"),
-    (r"\bsa\b|\bson\b", "their"),
-    (r"\bd[' ]?un[e]?\b", "of a"),
-    (r"\bavec\b", "with"),
-    (r"\bsans\b", "without"),
-    (r"\bdans\b", "in"),
-    (r"\bsur\b", "on"),
-    (r"\bsous\b", "under"),
-    (r"\bdevant\b", "in front of"),
-    (r"\bderriere\b", "behind"),
-    (r"\bentre\b", "between"),
-    (r"\bpour\b", "for"),
-    (r"\bmais\b", "but"),
-    (r"\bet\b", "and"),
-    (r"\bou\b", "or"),
-    (r"\ben\b", "into"),
-    (r"\btr[eè]s\b", "very"),
-    (r"\bplus\b", "more"),
-    (r"\bmoins\b", "less"),
-    (r"\bgrand[e]?\b", "tall"),
-    (r"\bpetit[e]?\b", "small"),
-    (r"\bbeau\b|\bbelle\b", "striking"),
-    (r"\bsombre\b", "dark"),
-    (r"\blumineux\b|\blumineuse\b", "luminous"),
-    (r"\br[eé]aliste\b", "photorealistic"),
-    (r"\brouge[s]?\b", "crimson red"),
-    (r"\bbleu[e]?s?\b", "deep blue"),
-    (r"\bvert[e]?s?\b", "emerald green"),
-    (r"\bnoir[e]?s?\b", "obsidian black"),
-    (r"\bblanc(?:he)?s?\b", "pure white"),
-    (r"\bdor[eé][e]?s?\b", "burnished gold"),
-    (r"\bargent[eé][e]?s?\b", "polished silver"),
-    (r"\bviolet(?:te)?s?\b", "royal violet"),
-    (r"\bhomme\b", "man"),
-    (r"\bfemme\b", "woman"),
-    (r"\bgarcon\b", "young man"),
-    (r"\bfille\b", "young woman"),
-    (r"\bvisage\b", "face"),
-    (r"\bregard\b", "gaze"),
-    (r"\bsourire\b", "confident smile"),
-    (r"\bmain[s]?\b", "hands"),
-    (r"\bbras\b", "arms"),
-    (r"\bjambes?\b", "legs"),
-    (r"\bcheveux\b", "hair"),
-    (r"\byeux\b", "eyes"),
-    (r"\bpeau\b", "skin"),
-    (r"\btenue\b|\bvetements?\b|\bhabits?\b", "outfit"),
-    (r"\bveste\b", "jacket"),
-    (r"\bmanteau\b", "coat"),
-    (r"\bpantalon\b", "trousers"),
-    (r"\bchaussures?\b", "footwear"),
-    (r"\bchapeau\b", "hat"),
-    (r"\blunettes?\b", "glasses"),
-    (r"\bmontre\b", "mechanical watch"),
-    (r"\bvoiture\b", "car"),
-    (r"\bmoto\b", "motorcycle"),
-    (r"\bvelo\b", "bicycle"),
-    (r"\bmaison\b", "house"),
-    (r"\bchateau\b", "castle"),
-    (r"\bpaysage\b", "landscape"),
-    (r"\bmontagne[s]?\b", "mountains"),
-    (r"\bmer\b|\bocean\b", "ocean"),
-    (r"\bplage\b", "coastal beach"),
-    (r"\bforet\b", "forest"),
-    (r"\bchat\b", "cat"),
-    (r"\bchien\b", "dog"),
-    (r"\bloup\b", "wolf"),
-    (r"\bdragon\b", "dragon"),
-    (r"\boiseau\b", "bird"),
-]
-
-
-# Connaissances visuelles canoniques pour les personnages/univers connus afin que même un prompt
-# ultra-court ("Natsu", "Sangoku", "Luffy") soit développé avec ses vrais attributs visuels en anglais
-CANONICAL_CHARACTER_LORE: dict[str, str] = {
-    "natsu": "Natsu Dragneel from Fairy Tail, athletic young anime fire mage with spiky salmon-pink hair, sharp dark eyes, iconic white-and-black checkered scale scarf around his neck, open black sleeveless waistcoat with gold trim over bare muscular chest, white knee-length trousers, black open-toed sandals, red Fairy Tail guild mark on his right shoulder",
-    "lucy": "Lucy Heartfilia from Fairy Tail, expressive anime celestial spirit mage with golden blonde hair tied in side tails, warm brown eyes, iconic blue-and-white fitted top, pleated skirt, leather belt with golden Celestial Spirit keys and whip",
-    "goku": "Son Goku from Dragon Ball, muscular anime martial artist with iconic wild spiky jet-black hair, determined dark eyes, signature bright orange martial arts gi over a royal blue undershirt, blue wristbands, blue sash belt, and martial arts boots",
-    "sangoku": "Son Goku from Dragon Ball, muscular anime martial artist with iconic wild spiky jet-black hair, determined dark eyes, signature bright orange martial arts gi over a royal blue undershirt, blue wristbands, blue sash belt, and martial arts boots",
-    "kakarot": "Son Goku (Kakarot) from Dragon Ball, muscular anime martial artist with iconic wild spiky jet-black hair, determined dark eyes, signature bright orange martial arts gi over a royal blue undershirt, blue wristbands, and martial arts boots",
-    "vegeta": "Vegeta from Dragon Ball, proud Saiyan prince with tall flame-shaped spiky black hair, sharp widow's peak, intense frowned gaze, royal blue bodysuit under white-and-gold Saiyan battle armor with shoulder pauldrons, white gloves and boots",
-    "gohan": "Son Gohan from Dragon Ball, athletic anime martial artist with spiky black hair, determined gaze, purple or orange martial arts gi, wristbands, and fighting boots",
-    "sangohan": "Son Gohan from Dragon Ball, athletic anime martial artist with spiky black hair, determined gaze, purple or orange martial arts gi, wristbands, and fighting boots",
-    "trunks": "Future Trunks from Dragon Ball, anime warrior with lavender-purple hair parted in the middle, cropped blue Capsule Corp denim jacket, black undershirt, belt with sword sheath strapped across his back",
-    "broly": "Broly from Dragon Ball Super, towering hyper-muscular Saiyan warrior with wild spiky black-and-green hair, scar across his chest and cheek, purple ear pelt around his waist, black leggings and green battle boots",
-    "piccolo": "Piccolo from Dragon Ball, tall Namekian warrior with green skin, pointed ears, two forehead antennae, purple martial arts gi with weighted white cape and turban",
-    "frieza": "Frieza from Dragon Ball, sleek white-and-purple galactic tyrant with glossy purple cranial dome, red eyes, bio-armor shoulders, and long prehensile tail",
-    "freezer": "Frieza from Dragon Ball, sleek white-and-purple galactic tyrant with glossy purple cranial dome, red eyes, bio-armor shoulders, and long prehensile tail",
-    "luffy": "Monkey D. Luffy from One Piece, energetic anime pirate captain wearing his signature woven straw hat with a red ribbon, tousled black hair, small scar under his left eye, open red vest, blue denim shorts, yellow sash, and sandals",
-    "zoro": "Roronoa Zoro from One Piece, muscular anime swordsman with cropped green hair, three gold earrings on his left ear, scar over his left eye, dark green coat, crimson haramaki sash holding three katana swords at his waist",
-    "zorro": "Roronoa Zoro from One Piece, muscular anime swordsman with cropped green hair, three gold earrings on his left ear, scar over his left eye, dark green coat, crimson haramaki sash holding three katana swords at his waist",
-    "sanji": "Vinsmoke Sanji from One Piece, suave anime martial artist chef with blonde hair covering one eye, curled eyebrow, tailored black double-breasted suit, dress shirt and tie",
-    "shanks": "Red-Haired Shanks from One Piece, charismatic anime pirate captain with crimson-red hair, three parallel scars across his left eye, flowing black captain cloak, white shirt and cutlass sword",
-    "ace": "Portgas D. Ace from One Piece, athletic anime fire pirate with freckled face, orange cowboy hat with red beads, bare muscular torso with whitebeard tattoo on his back, black shorts and flame powers",
-    "naruto": "Naruto Uzumaki from Naruto, spirited anime ninja with spiky bright yellow-blond hair, cobalt blue eyes, three whisker marks on each cheek, Konoha metal headband, orange-and-black zip-up ninja jumpsuit, and ninja sandals",
-    "sasuke": "Sasuke Uchiha from Naruto, composed anime ninja with spiky black hair framing his face, dark Sharingan eyes, high-collared Uchiha outfit with rope belt and Kusanagi sword",
-    "kakashi": "Kakashi Hatake from Naruto, elite anime ninja with gravity-defying silver-white spiky hair, dark face mask covering nose and mouth, slanted Konoha headband over his left Sharingan eye, green flak vest over dark blue uniform",
-    "itachi": "Itachi Uchiha from Naruto, calm anime ninja with long dark hair tied in a low ponytail, facial tear-trough lines, glowing red Sharingan eyes, black Akatsuki cloak with red clouds and high collar",
-    "madara": "Madara Uchiha from Naruto, legendary anime warlord with long wild spiky black hair, crimson gunbai war fan, layered crimson plate armor over dark blue tunic, Rinnegan/Sharingan eyes",
-    "gojo": "Satoru Gojo from Jujutsu Kaisen, tall slender anime sorcerer with snow-white spiky hair, luminous sky-blue Six Eyes (or signature black blindfold), dark high-necked Jujutsu High uniform jacket",
-    "sukuna": "Ryomen Sukuna from Jujutsu Kaisen, menacing anime King of Curses with spiky pinkish-salmon hair, symmetrical black cursed tattoo markings across face, chest and arms, extra pair of eyes beneath his main crimson eyes",
-    "tanjiro": "Tanjiro Kamado from Demon Slayer, kind-hearted anime swordsman with burgundy-tipped ruffled black hair, dark red eyes, flame-like scar on his forehead, hanafuda earrings, green-and-black checkered haori coat over a dark Demon Slayer corps uniform, carrying a black Nichirin katana",
-    "nezuko": "Nezuko Kamado from Demon Slayer, anime girl with long black hair fading to flame-orange at the tips, soft pink eyes, bamboo muzzle tied with a red ribbon, pink geometric-patterned kimono with red-and-white checkered obi",
-    "ichigo": "Ichigo Kurosaki from Bleach, tall anime Soul Reaper with spiky bright orange hair, brown eyes, black shihakusho kimono robe with white sash and oversized Zangetsu cleaver sword",
-    "saitama": "Saitama from One Punch Man, anime hero with a smooth bald head, calm deadpan expression, bright yellow one-piece superhero jumpsuit with a white zipper, flowing white cape, red gloves and red boots",
-    "eren": "Eren Yeager from Attack on Titan, intense anime soldier with dark brown hair, striking green eyes, Survey Corps cropped brown leather jacket with Wings of Freedom emblem, white trousers, vertical maneuvering harness and dual blades",
-    "levi": "Levi Ackerman from Attack on Titan, sharp-featured anime captain with undercut black hair, steel-grey eyes, white cravat, Survey Corps jacket, green cloak, and dual ODM gear blades",
-    "livai": "Levi Ackerman from Attack on Titan, sharp-featured anime captain with undercut black hair, steel-grey eyes, white cravat, Survey Corps jacket, green cloak, and dual ODM gear blades",
-    "mikasa": "Mikasa Ackerman from Attack on Titan, agile anime soldier with chin-length black hair, dark eyes, iconic crimson red scarf, Survey Corps leather jacket and ODM gear",
-    "frieren": "Frieren, slender elven anime mage with long silver-white twin-tails, green eyes, pointed elf ears, white-and-gold striped capelet over a white tunic dress, carrying her red-gemmed golden mage staff",
-    "guts": "Guts from Berserk, towering scarred dark-fantasy anime swordsman with cropped black hair with a white forelock, black Berserker plate armor, flowing dark cloak, prosthetic iron left forearm, wielding the massive Dragon Slayer greatsword",
-    "baki": "Baki Hanma from Baki, hyper-defined muscular young anime underground fighter with tousled auburn-brown hair, intense gaze, numerous battle scars across his torso, wearing white martial arts shorts",
-    "killua": "Killua Zoldyck from Hunter x Hunter, agile young anime assassin with spiky silver-white hair, sharp blue cat-like eyes, dark blue long-sleeve turtleneck under a white short-sleeve shirt, and purple shorts",
-    "kirua": "Killua Zoldyck from Hunter x Hunter, agile young anime assassin with spiky silver-white hair, sharp blue cat-like eyes, dark blue long-sleeve turtleneck under a white short-sleeve shirt, and purple shorts",
-    "deku": "Izuku Midoriya (Deku) from My Hero Academia, determined young anime hero with messy dark-green curly hair, freckled cheeks, dark green superhero suit with red armored boots, white gloves and iron soles",
-    "asta": "Asta from Black Clover, muscular compact anime magic knight with unruly ash-blond hair, black headband with red Black Bulls insignia, green eyes, wielding a giant blackened anti-magic greatsword",
-    "denji": "Denji from Chainsaw Man, wild anime devil hunter with scruffy blond hair (or Chainsaw Devil hybrid head with roaring steel chainsaw blade protruding from forehead and both arms), white shirt with black tie",
-    "goldorak": "Goldorak (Grendizer), iconic giant super-robot mecha with horned black-and-red head, yellow crescent chest emblem, blue torso, white-and-red forearms with crimson screw-crusher spikes, and double Harken halberd",
-    "grendizer": "Goldorak (Grendizer), iconic giant super-robot mecha with horned black-and-red head, yellow crescent chest emblem, blue torso, white-and-red forearms with crimson screw-crusher spikes, and double Harken halberd",
-    "pikachu": "Pikachu from Pokemon, vibrant yellow electric mouse creature with long black-tipped ears, red cheek pouches, brown back stripes, and a lightning-bolt-shaped tail",
-    "dracaufeu": "Charizard (Dracaufeu) from Pokemon, powerful orange bipedal dragon creature with cream belly, large bat-like wings with teal inner membranes, and a blazing flame burning at the tip of its long tail",
-    "charizard": "Charizard from Pokemon, powerful orange bipedal dragon creature with cream belly, large bat-like wings with teal inner membranes, and a blazing flame burning at the tip of its long tail",
-    "mewtwo": "Mewtwo from Pokemon, sleek bipedal psychic feline-humanoid creature with pale lavender-grey body, purple tail and abdomen, three-fingered hands with spherical tips, and glowing psychic eyes",
-    "lucario": "Lucario from Pokemon, bipedal jackal-like martial arts creature with blue and black fur, cream chest fur with a central spike, hand-back spikes, and four dreadlock-like aura appendages behind its head",
-    "link": "Link from The Legend of Zelda, agile Hylian hero with pointed ears, blonde hair, Champion's tunic with leather cross-straps, Hylian shield and Master Sword",
-    "sonic": "Sonic the Hedgehog, iconic blue anthropomorphic hedgehog with supersonic quills, emerald-green eyes, white gloves with red cuffs, and red-and-white running shoes",
-    "shadow": "Shadow the Hedgehog, black-and-crimson anthropomorphic hedgehog with swept-back quills, white chest fur, golden inhibitor rings on wrists and ankles, and air shoes",
-    "2b": "YoRHa No.2 Type B (2B) from NieR:Automata, android swordswoman with short silver-white bob hair, black combat visor blindfold, gothic black high-slit dress with feather trim, thigh-high boots, and Virtuous Contract katana",
-    "jinx": "Jinx from Arcane / League of Legends, slender punk gunslinger with two floor-length electric-blue braids, violet-pink eyes, cloud tattoos along her right arm and shoulder, cropped halter top and striped trousers",
-    "zig": "Zig from the Xilam animated cartoon series Zig & Sharko, lanky brown anthropomorphic cartoon hyena standing upright with oversized expressive yellow-and-red eyes, big dark-brown protruding snout with black nose, ragged maroon-brown ears and neck fur, tan belly patch, and mischievous toothy cartoon grin",
-    "sharko": "Sharko from the Xilam animated cartoon series Zig & Sharko, muscular anthropomorphic great white cartoon shark standing upright on two legs with broad athletic shoulders, slate-blue upper skin and dorsal fin, stark white chest and belly, expressive cartoon eyes, and wide shark grin",
-    "bernie zig": "Bernie from Zig & Sharko, tiny clever orange-red cartoon hermit crab with large round glasses/eyes and a spiral conical shell",
-    "oggy": "Oggy from Oggy and the Cockroaches cartoon, chubby light-blue cartoon cat with a big round red nose, wide expressive eyes, grey tummy patch, black-and-white tail, and white paws",
-    "asterix": "Asterix from Asterix & Obelix Franco-Belgian cartoon, short clever Gaulish warrior with a big drooping yellow-blond mustache, winged helmet, black sleeveless vest, red trousers, and green belt with gourd and short sword",
-    "obelix": "Obelix from Asterix & Obelix Franco-Belgian cartoon, giant rotund Gaulish menhir deliveryman with braided red hair and red mustache, bare muscular torso above iconic vertical blue-and-white striped trousers held by a green-and-gold belt",
-    "tintin": "Tintin from The Adventures of Tintin cartoon, young reporter with his iconic ginger-blond quiff hairstyle, round face, blue sweater over a white collared shirt, brown plus-fours trousers, white socks, and brown shoes",
-    "lucky luke": "Lucky Luke from Franco-Belgian cartoon, tall slender lonesome cowboy with black forelock under a white cowboy hat, red neckerchief, yellow shirt under a black vest, blue jeans, and holster",
-    "bob l eponge": "SpongeBob SquarePants (Bob l'eponge), cheerful yellow rectangular cartoon sea sponge with large blue eyes, prominent buck teeth, porous yellow body, white collared shirt, red tie, brown square pants, and black shoes",
-    "spongebob": "SpongeBob SquarePants, cheerful yellow rectangular cartoon sea sponge with large blue eyes, prominent buck teeth, porous yellow body, white collared shirt, red tie, brown square pants, and black shoes",
-    "patrick": "Patrick Star from SpongeBob SquarePants, chubby pink cartoon starfish with thick black eyebrows, round belly, and lime-green floral swim trunks",
-    "bugs bunny": "Bugs Bunny from Looney Tunes cartoon, tall slender grey-and-white anthropomorphic cartoon rabbit with long upright ears, white gloves, buck teeth, and cheerful grin",
-    "daffy duck": "Daffy Duck from Looney Tunes cartoon, sleek black anthropomorphic cartoon duck with bright orange bill and webbed feet and white neck ring",
-    "tom et jerry": "Tom (grey-and-white anthropomorphic cartoon house cat) and Jerry (small brown cartoon mouse with large ears) from Tom and Jerry cartoon",
-    "homer": "Homer Simpson from The Simpsons cartoon, yellow-skinned cartoon father with round belly, two hairs on top of his bald head, brown beard muzzle, white polo shirt, and blue trousers",
-    "bart": "Bart Simpson from The Simpsons cartoon, mischievous yellow-skinned cartoon boy with spiky flat-top hair, orange-red t-shirt, blue shorts, and blue sneakers",
-    "rick": "Rick Sanchez from Rick and Morty cartoon, eccentric tall slender cartoon scientist with spiky light-blue hair, unibrow, white lab coat over a teal shirt, and brown trousers",
-    "morty": "Morty Smith from Rick and Morty cartoon, anxious young cartoon boy with round head, short brown hair, yellow t-shirt, and blue jeans",
-    "shrek": "Shrek, large green cartoon ogre with trumpet-shaped ears, bald round head, cream tunic under a dark-brown laced leather vest, brown trousers and boots",
-    "stitch": "Stitch (Experiment 626) from Disney Lilo & Stitch, compact blue alien cartoon creature with large bat-like ears with pink insides, big black eyes, dark-blue nose, and light-blue chest patch",
-    "mickey": "Mickey Mouse from Disney cartoon, iconic anthropomorphic cartoon mouse with round black ears, cheerful face, red shorts with two white buttons, large yellow shoes, and white four-fingered gloves",
-    "donald": "Donald Duck from Disney cartoon, white anthropomorphic cartoon duck with yellow-orange bill and webbed feet, wearing a blue sailor shirt with yellow trim and blue sailor cap",
-    "dingo": "Goofy (Dingo) from Disney cartoon, tall lanky anthropomorphic cartoon dog with long droopy black ears, buck teeth, green hat, orange turtleneck, black vest, and blue trousers",
-    "goofy": "Goofy from Disney cartoon, tall lanky anthropomorphic cartoon dog with long droopy black ears, buck teeth, green hat, orange turtleneck, black vest, and blue trousers",
-    "minion": "Minion from Illumination 3D cartoon, capsule-shaped yellow cartoon creature wearing silver metallic goggles over large eyes, blue denim overalls, and black gloves and boots",
-    "minions": "Minion from Illumination 3D cartoon, capsule-shaped yellow cartoon creature wearing silver metallic goggles over large eyes, blue denim overalls, and black gloves and boots",
-    "scooby": "Scooby-Doo, large brown Great Dane cartoon dog with black spots and a teal-blue collar with a yellow SD diamond tag",
-    "rayman": "Rayman, iconic cartoon platformer hero with floating limbless hands and feet, blond hair tuft, red hood on a purple torso with a white O-ring emblem, white gloves, and yellow-and-white sneakers",
-    "crash bandicoot": "Crash Bandicoot, energetic orange anthropomorphic cartoon bandicoot with wide grin, brown fingerless gloves, blue denim shorts, and red high-top sneakers",
-}
-
-CANONICAL_TRANSFORMATION_LORE: list[tuple[re.Pattern[str], str]] = [
-    (
-        re.compile(r"\b(super\s*saiyan\s*blue|ssj\s*blue|ssb|super\s*saiyan\s*divin\s*bleu)\b", re.IGNORECASE),
-        "transformed into Super Saiyan Blue (SSB) with upright spiky radiant cyan-blue hair, glowing turquoise-blue eyes, and a shimmering divine azure ki aura",
-    ),
-    (
-        re.compile(r"\b(ultra\s*instinct|instinct\s*ultra|migatte)\b", re.IGNORECASE),
-        "in Mastered Ultra Instinct form with shimmering silver-white hair, piercing silver eyes, and a crystalline cosmic silver-blue heat-haze aura",
-    ),
-    (
-        re.compile(r"\b(super\s*saiyan|ssj[123]?)\b", re.IGNORECASE),
-        "transformed into Super Saiyan with upright spiky golden-yellow hair, emerald-teal eyes, and a blazing golden ki aura",
-    ),
-    (
-        re.compile(r"\b(gear\s*5|gear\s*fifth|nika)\b", re.IGNORECASE),
-        "in Awakened Gear 5 (Sun God Nika) form with glowing white cloud-like hair, floating white steam hagoromo sash around the shoulders, crimson-pink eyes, joyful laughing expression, and all-white outfit",
-    ),
-    (
-        re.compile(r"\b(mode\s*ermite|sage\s*mode)\b", re.IGNORECASE),
-        "in Toad Sage Mode with golden yellow eyes, horizontal toad pupils, and orange-red pigmentation around the eyes",
-    ),
-    (
-        re.compile(r"\b(bankai)\b", re.IGNORECASE),
-        "unleashing Bankai with compressed spiritual pressure aura and transformed Bankai blade",
-    ),
-]
+# Apparence écrite de mémoire pour des transformations nommées (« super saiyan », « mode ermite »…) : retirée du
+# moteur le 21/11/2026 et archivée dans archives/moteur_prompt_reference_20261121/
+# prompt_intelligence_transformations_et_negations.py (une apparence par nom est une règle par sujet ; « un moine zen
+# en mode ermite » recevait des pupilles de crapaud). Les mots de l'utilisateur restent dans le prompt tels quels.
 
 # Règles d'exclusions négatives : retire le mot interdit du prompt positif (pour empêcher FLUX/TRELLIS
-# d'halluciner l'objet par simple présence du token) et le convertit en état affirmatif + negative_prompt
+# d'halluciner l'objet par simple présence du token) et le convertit en état affirmatif + negative_prompt.
+# L'état affirmatif ne dit QUE l'absence de l'objet exclu, jamais une anatomie (cheveux, musculature, dos) : la
+# règle ne lit pas le sujet, et « un robot en bois sans chapeau » recevait « with full hair » (contre-preuve du
+# 21/11/2026 ; affirmations d'origine archivées avec les transformations nommées).
 NEGATIVE_CLAUSE_RULES: list[tuple[re.Pattern[str], str, str]] = [
     (
         re.compile(r"\b(?:sans|pas\s+de|aucun[e]?|without|no)\s+(?:son\s+|sa\s+|ses\s+|le\s+|la\s+|les\s+|un\s+|une\s+)?(?:chapeau(?:\s+de\s+paille)?|casque|capuche|couvre[- ]?chef|couronne|hat|helmet|hood|headgear)\b", re.IGNORECASE),
-        "bareheaded with full hair and head clearly visible",
+        "bareheaded, the head uncovered and clearly visible",
         "hat, straw hat, helmet, hood, headgear, cap, crown",
     ),
     (
         re.compile(r"\b(?:sans|pas\s+de|aucun[e]?|without|no)\s+(?:son\s+|sa\s+|ses\s+|le\s+|la\s+)?(?:haut(?:\s+de\s+kimono)?|t[- ]?shirt|chemise|veste|tunique|armure\s+du\s+haut|shirt|top|upper\s+gi)\b", re.IGNORECASE),
-        "bare-chested with defined upper body musculature",
+        "bare-chested, the upper body uncovered",
         "shirt, jacket, tunic, kimono top, upper garment",
     ),
     (
@@ -541,7 +219,7 @@ NEGATIVE_CLAUSE_RULES: list[tuple[re.Pattern[str], str, str]] = [
     ),
     (
         re.compile(r"\b(?:sans|pas\s+de|aucun[e]?|without|no)\s+(?:sa\s+|la\s+|de\s+)?(?:barbe|moustache|poils?\s+au\s+menton|beard|mustache|facial\s+hair)\b", re.IGNORECASE),
-        "clean-shaven smooth jawline",
+        "clean-shaven",
         "beard, mustache, stubble, facial hair, goatee",
     ),
     (
@@ -561,7 +239,7 @@ NEGATIVE_CLAUSE_RULES: list[tuple[re.Pattern[str], str, str]] = [
     ),
     (
         re.compile(r"\b(?:sans|pas\s+de|aucun[e]?|without|no)\s+(?:ses\s+|les\s+|d[' ]?)?(?:ailes?|wings?)\b", re.IGNORECASE),
-        "wingless back anatomy",
+        "a plain uncluttered back",
         "wings, feathered wings, bat wings",
     ),
 ]
@@ -578,11 +256,12 @@ def classify_creature_surface(text: str) -> str:
     norm = _norm(text)
     if re.search(r"\b(oiseau|bird|hibou|owl|aigle|eagle|faucon|falcon|corbeau|raven|crow|perroquet|parrot|cygne|swan|phenix|phoenix|pigeon|colombe|griffon)\b", norm):
         return "feathered_avian"
-    if re.search(r"\b(dragon|dracaufeu|charizard|serpent|snake|lezard|lizard|reptile|dinosaure|dinosaur|t[- ]?rex|crocodile|alligator|tortue|turtle|wyvern|hydre|hydra|basilic)\b", norm):
+    # Natures d'animaux seulement : les noms de créatures de franchise sont archivés (21/11/2026).
+    if re.search(r"\b(dragon|serpent|snake|lezard|lizard|reptile|dinosaure|dinosaur|t[- ]?rex|crocodile|alligator|tortue|turtle|wyvern|hydre|hydra|basilic)\b", norm):
         return "scaled_draconic_reptilian"
     if re.search(r"\b(scorpion|araignee|spider|insecte|insect|scarabee|beetle|fourmi|ant|mante|mantis|crabe|crab|homard|lobster)\b", norm):
         return "chitin_arthropod"
-    if re.search(r"\b(renard|fox|loup|wolf|chat|cat|chien|dog|lion|tigre|tiger|ours|bear|lapin|rabbit|cheval|horse|cerf|deer|panthere|jaguar|hamster|ecureuil|pikachu|lucario|evoli|eevee)\b", norm):
+    if re.search(r"\b(renard|fox|loup|wolf|chat|cat|chien|dog|lion|tigre|tiger|ours|bear|lapin|rabbit|cheval|horse|cerf|deer|panthere|jaguar|hamster|ecureuil)\b", norm):
         return "furred_mammal"
     return "humanoid_or_generic"
 
@@ -613,17 +292,15 @@ def extract_strict_prompt_constraints(raw_text: str) -> dict[str, Any]:
         phrase = match.group(1).strip()
         if not phrase or re.search(r"\b(fond\s+blanc|white\s+background)\b", phrase, re.I):
             continue
-        for pat, repl in FR_STOPWORD_CLEANUP:
-            phrase = re.sub(pat, repl, _strip_accents(phrase), flags=re.IGNORECASE)
+        # Les mots de l'utilisateur sont gardés tels quels : la table de traduction mot à mot qui les passait en
+        # anglais est archivée (21/11/2026) ; le générateur d'images lit le français.
         phrase = re.sub(r"\b(un|une|le|la|les|du|des|de|son|sa|ses|a|the)\b", "", phrase, flags=re.IGNORECASE).strip()
         if phrase and phrase not in excluded_items_en:
             excluded_items_en.append(phrase)
     cleaned_positive = GENERIC_NEGATIVE_CLAUSE_RE.sub("", cleaned_positive)
 
-    # 3. Transformations canoniques explicites (Super Saiyan, SSB, Gear 5, Mode Ermite...)
-    for pattern, trans_desc in CANONICAL_TRANSFORMATION_LORE:
-        if pattern.search(norm_in):
-            mandatory_attributes_en.append(trans_desc)
+    # 3. Transformations nommées : plus d'apparence écrite de mémoire (archivée le 21/11/2026) ; les mots de
+    #    l'utilisateur restent dans le texte positif.
 
     # 4. Mains / Côtés / Quantités explicites
     if re.search(r"\b(main\s+droite|right\s+hand)\b", norm_in):
@@ -648,63 +325,26 @@ def extract_strict_prompt_constraints(raw_text: str) -> dict[str, Any]:
 
 
 def translate_french_to_english_core(raw_text: str) -> str:
-    """Traduit une requête française (ou bilingue) en anglais fluide tout en injectant
-    les descriptions canoniques et en convertissant les négations pour éviter toute hallucination."""
+    """Cœur de la demande, dans les mots de l'utilisateur, avec les contraintes strictes qu'il énonce.
+
+    N'est plus une traduction (21/11/2026) : la table de traduction mot à mot et le dictionnaire de personnages
+    nommés qu'elle appliquait sont archivés dans archives/moteur_prompt_reference_20261121/. Ils fabriquaient
+    « a escrimeuse aux longs silver-white hair and a the cape crimson red » (banc du 21/11/2026) et une apparence
+    de mémoire pour une liste de noms. Une traduction se demande au modèle de langage (directeur cognitif, ou
+    description du sujet de faithful_scene_prompt) ; sans lui, la demande reste en français, que le générateur
+    d'images lit.
+    """
     text = (raw_text or "").strip()
     if not text:
         return ""
-
     constraints = extract_strict_prompt_constraints(text)
-    norm = _norm(text)
-
-    # Inject canonical lore if a known character is mentioned
-    canonical_matches: list[str] = []
-    seen_lore: set[str] = set()
-    for key, desc in CANONICAL_CHARACTER_LORE.items():
-        if re.search(rf"\b{re.escape(key)}\b", norm) and desc not in seen_lore:
-            # Si une transformation (ex: Super Saiyan Blue) ou une exclusion (ex: sans haut) modifie
-            # la couleur de cheveux ou la tenue de base, adapte la description canonique sans conflit
-            adapted_desc = desc
-            if re.search(r"\b(super\s*saiyan\s*blue|ssj\s*blue|ssb)\b", norm):
-                adapted_desc = adapted_desc.replace("spiky jet-black hair", "spiky radiant cyan-blue Super Saiyan Blue hair").replace("spiky black hair", "spiky radiant cyan-blue Super Saiyan Blue hair")
-            elif re.search(r"\b(ultra\s*instinct|migatte)\b", norm):
-                adapted_desc = adapted_desc.replace("spiky jet-black hair", "shimmering silver-white Ultra Instinct hair").replace("spiky black hair", "shimmering silver-white Ultra Instinct hair")
-            elif re.search(r"\b(super\s*saiyan|ssj)\b", norm):
-                adapted_desc = adapted_desc.replace("spiky jet-black hair", "upright spiky golden-yellow Super Saiyan hair").replace("spiky black hair", "upright spiky golden-yellow Super Saiyan hair")
-            elif re.search(r"\b(gear\s*5|nika)\b", norm):
-                adapted_desc = adapted_desc.replace("tousled black hair", "glowing white cloud-like Awakened Gear 5 hair").replace("open red vest, blue denim shorts", "all-white Awakened Gear 5 outfit with floating white cloud sash")
-            if any("bare-chested" in r for r in constraints["affirmative_replacements_en"]):
-                adapted_desc = re.sub(r"signature bright orange martial arts gi over a royal blue undershirt", "bare muscular torso with orange martial arts trousers", adapted_desc)
-            if any("bareheaded" in r for r in constraints["affirmative_replacements_en"]):
-                adapted_desc = re.sub(r"wearing his signature woven straw hat with a red ribbon,?\s*", "bareheaded with his straw hat removed, ", adapted_desc)
-            canonical_matches.append(adapted_desc)
-            seen_lore.add(desc)
-
-    working = _strip_accents(constraints["cleaned_positive_text"] or text)
-    for pattern, repl in FR_TO_EN_PHRASES:
-        working = re.sub(pattern, repl, working, flags=re.IGNORECASE)
-
-    for pattern, repl in FR_STOPWORD_CLEANUP:
-        working = re.sub(pattern, repl, working, flags=re.IGNORECASE)
-
-    # Clean articles at boundaries when preceded by English words
-    working = re.sub(r"\b(un|une)\b", "a", working, flags=re.IGNORECASE)
-    working = re.sub(r"\b(le|la|les)\b", "the", working, flags=re.IGNORECASE)
-    working = re.sub(r"\b(du|des|de la|de l')\b", "of the", working, flags=re.IGNORECASE)
-    working = re.sub(r"\s+([,.;!?])", r"\1", working)
+    working = re.sub(r"\s+([,.;!?])", r"\1", constraints["cleaned_positive_text"] or text)
     working = re.sub(r"\s{2,}", " ", working).strip(" ,.;:-")
-
     extra_clauses = list(constraints["mandatory_attributes_en"])
     for rep in constraints["affirmative_replacements_en"]:
         if rep.lower() not in working.lower():
             extra_clauses.append(rep)
-
-    if canonical_matches:
-        canon_str = "; ".join(canonical_matches)
-        base_out = canon_str if len(working.split()) <= 3 else f"{canon_str} — {working}"
-    else:
-        base_out = working or text
-
+    base_out = working or text
     if extra_clauses:
         base_out = f"{base_out}. Mandatory visual details: {'; '.join(dict.fromkeys(extra_clauses))}"
     return base_out
@@ -1774,10 +1414,16 @@ def _call_local_ollama_director(
     syntactic_style_clause: dict[str, Any] | None = None,
     visual_web_reference: dict[str, Any] | None = None,
     timeout_s: float = 120.0,
+    pannes: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Raisonneur cognitif LLM local universel (sans liste en dur, avec contournement direct
     du bloc <think> Qwen3 pour une réponse en ~1.5-3s, cache persistant SHA-256 et protection VRAM).
-    Comprend n'importe quel personnage, dessin animé, série, jeu vidéo, personne réelle ou style futur."""
+    Comprend n'importe quel personnage, dessin animé, série, jeu vidéo, personne réelle ou style futur.
+
+    Une panne n'est plus avalée (21/11/2026) : au banc, le modèle 27B a répondu deux fois HTTP 500 « CUDA error:
+    out of memory » (journal d'Ollama, 16:20:36 et 16:20:43) et le gabarit de repli est parti au générateur sans
+    que rien ne le dise. L'appel passe par `memoire_gpu.avec_reprise` (la carte est rendue, le même modèle est
+    rechargé une fois) ; ce qui échoue encore est écrit dans `pannes` pour l'appelant, qui le rapporte."""
     vision_grounding_str = str((visual_web_reference or {}).get("visual_description_en") or "").strip()
     cache_sig = hashlib.sha256(
         json.dumps(
@@ -1813,6 +1459,8 @@ def _call_local_ollama_director(
 
     model_name, use_cpu_only = _select_available_ollama_model()
     if not model_name:
+        if pannes is not None:
+            pannes.append("aucun modèle de langage local joignable (Ollama ne liste aucun modèle)")
         return None
 
     grounding_line = (
@@ -1878,49 +1526,66 @@ def _call_local_ollama_director(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    try:
+    def _demander() -> dict[str, Any]:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            content = "{" + str(data.get("response") or "").strip()
-            content = re.sub(r"<think>[\s\S]*?</think>", "", content).strip()
-            parsed: dict[str, Any] | None = None
-            match = re.search(r"\{[\s\S]*\}", content)
-            if match:
-                try:
-                    parsed = json.loads(match.group(0))
-                except Exception:
-                    parsed = None
-            if parsed is None:
-                # Récupération résiliente si le JSON a été coupé à la fin de reasoning_fr
-                extracted: dict[str, Any] = {}
-                for field in (
-                    "subject_ontology",
-                    "effective_render_mode",
-                    "stylized_submode",
-                    "creature_surface_class",
-                    "english_subject",
-                    "english_expanded_prompt",
-                    "reasoning_fr",
-                ):
-                    m_f = re.search(rf'"{field}"\s*:\s*"((?:[^"\\]|\\.)*)"', content)
-                    if m_f:
-                        extracted[field] = m_f.group(1).replace('\\"', '"').strip()
-                if extracted.get("english_expanded_prompt"):
-                    parsed = extracted
-            if isinstance(parsed, dict) and isinstance(parsed.get("english_expanded_prompt"), str) and len(parsed["english_expanded_prompt"].strip()) > 20:
-                _MEMORY_COGNITIVE_CACHE[cache_sig] = parsed
-                try:
-                    _AURORA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                    disk_cache[cache_sig] = parsed
-                    _COGNITIVE_PROMPT_CACHE_FILE.write_text(
-                        json.dumps(disk_cache, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
-                except Exception:
-                    pass
-                return parsed
-    except Exception:
-        pass
+            return json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+    try:
+        try:
+            _services = Path(__file__).resolve().parents[1] / "application" / "python-services"
+            if str(_services) not in sys.path:
+                sys.path.append(str(_services))
+            import memoire_gpu as _memoire_gpu
+            data = _memoire_gpu.avec_reprise(_demander, dire=lambda m: print("PROGRESS:memoire:%s" % m, flush=True))
+        except ImportError:
+            data = _demander()
+        content = "{" + str(data.get("response") or "").strip()
+        content = re.sub(r"<think>[\s\S]*?</think>", "", content).strip()
+        parsed: dict[str, Any] | None = None
+        match = re.search(r"\{[\s\S]*\}", content)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+            except Exception:
+                parsed = None
+        if parsed is None:
+            # Récupération résiliente si le JSON a été coupé à la fin de reasoning_fr
+            extracted: dict[str, Any] = {}
+            for field in (
+                "subject_ontology",
+                "effective_render_mode",
+                "stylized_submode",
+                "creature_surface_class",
+                "english_subject",
+                "english_expanded_prompt",
+                "reasoning_fr",
+            ):
+                m_f = re.search(rf'"{field}"\s*:\s*"((?:[^"\\]|\\.)*)"', content)
+                if m_f:
+                    extracted[field] = m_f.group(1).replace('\\"', '"').strip()
+            if extracted.get("english_expanded_prompt"):
+                parsed = extracted
+        if isinstance(parsed, dict) and isinstance(parsed.get("english_expanded_prompt"), str) and len(parsed["english_expanded_prompt"].strip()) > 20:
+            _MEMORY_COGNITIVE_CACHE[cache_sig] = parsed
+            try:
+                _AURORA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                disk_cache[cache_sig] = parsed
+                _COGNITIVE_PROMPT_CACHE_FILE.write_text(
+                    json.dumps(disk_cache, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+            return parsed
+        if pannes is not None:
+            pannes.append("réponse du modèle %s hors forme (aucune description anglaise exploitable)" % model_name)
+    except Exception as exc:  # noqa: BLE001 — la panne est rapportée à l'appelant, jamais remplacée en silence
+        if pannes is not None:
+            try:
+                motif = _memoire_gpu.texte_d_une_erreur(exc)  # type: ignore[name-defined]
+            except Exception:  # noqa: BLE001
+                motif = "%s: %s" % (type(exc).__name__, exc)
+            pannes.append("modèle %s indisponible après reprise : %s" % (model_name, motif[:240]))
     return None
 
 
@@ -2006,7 +1671,7 @@ def analyze_and_direct_prompt(
     has_explicit_real_subject_words = bool(
         re.search(
             r"\b(personnage\s+reel|personne\s+reelle|vrai\s+humain|vraie\s+personne|real\s+person|real\s+human|"
-            r"homme|femme|pompier|policier|medecin|boulanger|soldat|footballeur|acteur|actrice|chanteur|president|mbappe|zidane|ronaldo|messi)\b",
+            r"homme|femme|pompier|policier|medecin|boulanger|soldat|footballeur|acteur|actrice|chanteur|president)\b",
             prompt_without_style_override,
         )
     )
@@ -2407,19 +2072,21 @@ def analyze_and_direct_prompt(
                     "Personnage réel détecté : génération 3D photoréaliste physique directe avec proportions et textures réelles."
                 )
             else:
+                # AUCUNE MATIÈRE NI ABSENCE DE CORPS IMPOSÉE (21/11/2026). L'ancien gabarit (archivé dans
+                # archives/moteur_prompt_reference_20261121/) imposait verre, caustiques et calligraphie gravée, et
+                # « no person, no human, no body », à tout sujet que les motifs ne reconnaissaient pas : « une
+                # escrimeuse » est sortie en mannequin de verre gravé (banc du 21/11/2026). Ce gabarit de repli ne
+                # dit plus que le cadrage ; la matière est celle que la demande décrit.
                 english_expanded = (
-                    f"Single isolated physical 3D object reference of {english_core}. Complete standalone 3D volumetric form "
-                    f"with crisp sculptural silhouette, authentic physical material optics (high-refraction optical crystal/glass "
-                    f"transmission, caustics, internal light dispersion, and sharp engraved bas-relief calligraphy if glass/crystal or engraved), "
-                    f"centered three-quarter studio view on a clean white studio background. Strictly isolated object ONLY: "
-                    f"no person, no human, no man, no woman, no hands, no body."
+                    f"Complete standalone 3D reference of {english_core}, with the materials and colours the request "
+                    f"describes and a crisp readable silhouette, centered three-quarter view on a clean white studio "
+                    f"background, nothing else in the frame."
                 )
                 negative_prompt = (
-                    "person, human, man, woman, boy, girl, hands holding object, body, face, legs, feet, "
-                    "opaque plastic balloon, secondary object at feet, cluttered background, watermark"
+                    "secondary object at feet, cropped subject, cluttered background, watermark"
                 )
                 reasoning_fr = (
-                    "Objet physique isolé détecté : génération 3D volumétrique pure de l'objet seul (zéro personne hallucinée) avec physique optique des matériaux."
+                    "Sujet non reconnu comme personnage par les motifs : cadrage seul, matière laissée à la demande."
                 )
 
     else:
@@ -2537,13 +2204,11 @@ def analyze_and_direct_prompt(
     if open_world_entity and open_world_entity.get("inferred_surface_class"):
         creature_surface_class = open_world_entity["inferred_surface_class"]
 
+    # L'identité d'un sujet nommé ne vient plus d'un dictionnaire de noms écrit en dur (archivé le 21/11/2026 dans
+    # archives/moteur_prompt_reference_20261121/) : seule une entité trouvée en monde ouvert la donne ici, et
+    # l'apparence d'un personnage connu est retrouvée sur de vraies images (reference_identite), jamais de mémoire.
     canonical_character_id: str | None = None
-    for key in CANONICAL_CHARACTER_LORE:
-        if re.search(rf"\b{re.escape(key)}\b", norm):
-            canonical_character_id = key
-            break
-
-    if not canonical_character_id and open_world_entity and open_world_entity.get("entity_title"):
+    if open_world_entity and open_world_entity.get("entity_title"):
         canonical_character_id = str(open_world_entity["entity_title"])
         ow_summary = str(open_world_entity.get("summary_extract") or "").strip()
         if ow_summary and ow_summary[:32].lower() not in english_core.lower():
@@ -2591,6 +2256,7 @@ def analyze_and_direct_prompt(
                 conversation_context = (f"{conversation_context} | Visual appearance in base image: {ref_vis_desc}").strip(" |")
 
     llm_used = False
+    pannes_llm: list[str] = []
     if use_llm:
         llm_res = _call_local_ollama_director(
             raw_prompt=clean_raw,
@@ -2603,6 +2269,7 @@ def analyze_and_direct_prompt(
             open_world_entity=open_world_entity,
             syntactic_style_clause=syntactic_style,
             visual_web_reference=visual_web_reference,
+            pannes=pannes_llm,
         )
         if llm_res:
             prev_render_mode = effective_render_mode
@@ -2770,6 +2437,9 @@ def analyze_and_direct_prompt(
         "reasoning_fr": reasoning_fr,
         "llm_used": llm_used,
         "director_model": "qwen3-vl:8b" if llm_used else None,
+        # Ce qui a empêché le modèle de langage de répondre ; None s'il a répondu ou n'a pas été appelé. Sans lui,
+        # `directed_prompt_en` est un gabarit de repli et l'appelant doit le dire.
+        "llm_panne": None if llm_used or not pannes_llm else "; ".join(pannes_llm),
     }
 
 

@@ -1,11 +1,15 @@
 """Prompt contracts, with no GPU or generated-image quality claims."""
 from __future__ import annotations
 
+import ast
 import importlib.util
+import re
+import unicodedata
 import unittest
 from pathlib import Path
 
 SERVICES = Path(__file__).resolve().parents[1] / "application" / "python-services"
+NAME_TABLES_ARCHIVE = Path(__file__).resolve().parents[1] / "archives" / "moteur_prompt_reference_20261121"
 
 
 def load_director():
@@ -13,6 +17,38 @@ def load_director():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _archived_table(file_name: str, table: str) -> ast.expr:
+    tree = ast.parse((NAME_TABLES_ARCHIVE / file_name).read_text(encoding="utf-8"))
+    return next(node.value for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+                and any(isinstance(t, ast.Name) and t.id == table
+                        for t in (node.targets if isinstance(node, ast.Assign) else [node.target])))
+
+
+def appearances_written_from_memory(request: str) -> list[str]:
+    """Clauses that the name tables archived on 21/11/2026 wrote from memory for this request: named characters
+    (CANONICAL_CHARACTER_LORE) and named transformations (CANONICAL_TRANSFORMATION_LORE). A clause is a comma- or
+    semicolon-separated segment of at least three words that the request itself does not contain. The archived
+    code is read through its syntax tree, never imported."""
+    folded = unicodedata.normalize("NFKD", request.lower()).encode("ascii", "ignore").decode("ascii")
+    characters = ast.literal_eval(_archived_table("prompt_intelligence_tables_et_noms.py", "CANONICAL_CHARACTER_LORE"))
+    descriptions = [text for name, text in characters.items() if re.search(r"\b%s\b" % re.escape(name), folded)]
+    for entry in _archived_table("prompt_intelligence_transformations_et_negations.py",
+                                 "CANONICAL_TRANSFORMATION_LORE").elts:
+        pattern, text = entry.elts
+        flags = 0
+        for flag in pattern.args[1:]:
+            flags |= getattr(re, ast.unparse(flag).split(".")[-1])
+        if re.search(pattern.args[0].value, request, flags):
+            descriptions.append(text.value)
+    clauses = []
+    for text in descriptions:
+        for clause in re.split(r"[,;]", text):
+            clause = re.sub(r"^\s*and\s+", "", clause).strip()
+            if len(clause.split()) >= 3 and clause.lower() not in request.lower():
+                clauses.append(clause)
+    return clauses
 
 
 class PromptContractTests(unittest.TestCase):
@@ -94,9 +130,24 @@ class PromptContractTests(unittest.TestCase):
         result = self.director.direct_prompt("Sangoku en Super Saiyan Blue")
         self.assertEqual(result["category"], "stylized_anime_ghibli")
         self.assertIn("Super Saiyan Blue", result["human_prompt"])
-        self.assertIn("cyan-blue", result["human_prompt"])
+        # Réécrit le 22/11/2026 (chantier prompt de référence) : l'assertion d'origine exigeait « cyan-blue », une
+        # couleur de cheveux écrite par une table de transformations par nom (CANONICAL_TRANSFORMATION_LORE, archivée
+        # dans archives/moteur_prompt_reference_20261121/ : aucune règle par nom). La loi : la demande de
+        # l'utilisateur est gardée mot pour mot, la transformation nommée comprise, et aucune apparence canonique
+        # contraire n'est imposée.
+        self.assertIn("Sangoku en Super Saiyan Blue", result["human_prompt"])
         self.assertNotIn("jet-black hair", result["human_prompt"])
         self.assertIn("realistic skin pores", result["negative_prompt"])
+
+    def test_no_appearance_written_from_memory_for_a_name_enters_the_prompt(self):
+        # Added on 28/11/2026: keeping the request verbatim (above) also holds when a name table appends its
+        # appearance, so it proves nothing alone. The discriminating requirement: no clause that the archived
+        # name tables wrote from memory for the names and transformations of the request reaches the prompt.
+        request = "Sangoku en Super Saiyan Blue"
+        clauses = appearances_written_from_memory(request)
+        self.assertTrue(clauses, "the archived tables must describe this request, or the test proves nothing")
+        human_prompt = self.director.direct_prompt(request)["human_prompt"].lower()
+        self.assertEqual([c for c in clauses if c.lower() in human_prompt], [])
 
     def test_explicit_real_textures_override_switches_anime_character_to_hybrid_photoreal(self):
         result = self.director.direct_prompt("Sangoku avec des textures de personne réelle")

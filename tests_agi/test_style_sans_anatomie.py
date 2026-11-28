@@ -106,7 +106,13 @@ def test_sans_mot_de_style_dans_la_demande_le_rendu_est_realiste_quoi_que_disent
                                             style_demande={"texte": "", "cible": None})
     positif = consigne.split("strictly exclude:")[0]
     assert "anime" not in positif.lower() and "cel-shaded" not in positif.lower()
-    assert "detailed realistic skin" in positif
+    # Réécrit le 22/11/2026 (chantier prompt de référence) : l'assertion d'origine exigeait « detailed realistic
+    # skin », clause retirée à la source par une contre-preuve du 21/11/2026 (elle donnait une peau à un robot de
+    # métal rouillé : le revêtement d'un corps vient de sa description). Le rendu réaliste se prouve par la clause de
+    # médium photographique du style demandé (aucun style = photo), dans la partie POSITIVE de la consigne.
+    import universal_style_engine as styles
+
+    assert styles.clause_de_medium(None)["texte"][:40] in positif, positif
     # la liste des exclusions ne fait pas naître un garde-fou de style
     assert "official anime character key visual" not in consigne
     # sans lecture de la demande (ancien appelant), l'ancien comportement demeure

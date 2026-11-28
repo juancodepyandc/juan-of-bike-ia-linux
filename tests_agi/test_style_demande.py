@@ -18,11 +18,31 @@ from universal_style_engine import aligner_sur_cible, classify_style  # noqa: E4
 
 class StyleDemande(unittest.TestCase):
     def test_la_demande_explicite_l_emporte_sur_le_sujet(self):
-        realiste = aligner_sur_cible(classify_style("Zig et Sharko en version réaliste"), "photo")
+        # Réécrit le 22/11/2026 (chantier prompt de référence) : l'assertion d'origine attendait que le NOM « Zig et
+        # Sharko » impose le cartoon Xilam, puis que la demande le remplace. Le déclencheur par nom est archivé
+        # (archives/moteur_prompt_reference_20261121/, règle du projet : aucune règle par nom) : un nom ne décide plus
+        # d'aucun médium, et le style demandé (`style.cible`) l'emporte sur les MOTS du sujet. La loi est prouvée sur
+        # un sujet dont les mots désignent un médium dessiné (« bande dessinée »), sans nom.
+        self.assertEqual(classify_style("Zig et Sharko en version réaliste")["style_id"], "realistic_pbr")
+        realiste = aligner_sur_cible(classify_style("un héros de bande dessinée en version réaliste"), "photo")
         self.assertEqual(realiste["style_id"], "realistic_pbr")
         self.assertEqual(realiste["impose_par_la_demande"]["cible"], "photo")
         anime_3d = aligner_sur_cible(classify_style("Zig et Sharko en animation 3D"), "cgi_3d")
         self.assertNotIn(anime_3d["style_id"], ("cartoon_2d_flat", "realistic_pbr"))
+
+    def test_la_cible_demandee_remplace_le_style_par_defaut_et_le_dit(self):
+        # Rétabli le 28/11/2026 : le scénario du remplacement de style par la demande, perdu avec le nom retiré.
+        # Les MOTS du sujet désignent un dessin animé 2D, la demande dit « en animation 3D » : la cible demandée
+        # remplace le style du sujet et `impose_par_la_demande` dit quelle cible a remplacé quel style.
+        dessin_2d = classify_style("un héros de dessin animé 2d en animation 3D")
+        self.assertEqual(dessin_2d["style_id"], "cartoon_2d_flat")
+        remplace = aligner_sur_cible(dessin_2d, "cgi_3d")
+        self.assertNotIn(remplace["style_id"], ("cartoon_2d_flat", "realistic_pbr"))
+        self.assertEqual(remplace["impose_par_la_demande"], {"cible": "cgi_3d", "remplace": "cartoon_2d_flat"})
+        # Un nom ne fixe aucun médium : le profil d'un sujet nommé est le style par défaut (réaliste), et c'est lui
+        # que la cible demandée remplace (avant, le nom imposait le 2D à plat et la demande remplaçait ce 2D).
+        nomme = aligner_sur_cible(classify_style("Zig et Sharko en animation 3D"), "cgi_3d")
+        self.assertEqual(nomme["impose_par_la_demande"], {"cible": "cgi_3d", "remplace": "realistic_pbr"})
 
     def test_sans_style_demande_le_profil_du_sujet_reste(self):
         profil = classify_style("Zig et Sharko")

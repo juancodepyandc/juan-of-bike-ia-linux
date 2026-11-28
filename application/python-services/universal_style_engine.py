@@ -24,19 +24,61 @@ Décompose toute requête sur 7 axes continus :
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import re
+import sys
 import urllib.request
-from typing import Any
+from typing import Any, Callable, Iterator
+
+
+# ── Lignes d'avancement (PROGRESS:…) de ce moteur (28/11/2026) ──────────────────────────────────────────────
+# LA SORTIE STANDARD APPARTIENT À L'APPELANT. Ce moteur est une bibliothèque : le pipeline 3D l'appelle, mais aussi
+# des serveurs qui PARLENT sur leur sortie standard (application/aurora_native_mcp.py : JSON-RPC 2.0 ligne à ligne,
+# outil classify_and_direct_style → classify_style). Mesuré sur copie propre (tests_agi/
+# test_prompt_reference_coherent.py, test du serveur JSON-RPC) : une panne du modèle de langage y écrivait deux lignes
+# « PROGRESS:memoire:… » et « PROGRESS:style:… » entre les réponses JSON — un client qui lit la sortie comme un flux
+# JSON-RPC reçoit des lignes illisibles. Loi : ce moteur n'écrit jamais lui-même sur la sortie standard. Ses lignes
+# passent par l'émetteur que l'appelant fournit pour la durée de son appel (`avancement_vers`) — le pipeline, dont la
+# sortie standard est le canal d'avancement lu par le pont, y passe `print` — et, sans émetteur fourni, par la
+# sortie d'erreur, canal des diagnostics d'une bibliothèque. Une panne reste donc toujours DITE, jamais tue.
+_EMETTEUR_AVANCEMENT: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
+    "universal_style_engine_emetteur_avancement", default=None)
+
+
+@contextlib.contextmanager
+def avancement_vers(emetteur: Callable[[str], None] | None) -> Iterator[None]:
+    """Pendant le bloc, les lignes d'avancement de ce moteur vont à `emetteur` (None : la sortie d'erreur)."""
+    jeton = _EMETTEUR_AVANCEMENT.set(emetteur)
+    try:
+        yield
+    finally:
+        _EMETTEUR_AVANCEMENT.reset(jeton)
+
+
+def dire_avancement(ligne: str) -> None:
+    """Écrit une ligne d'avancement par l'émetteur de l'appelant, sinon sur la sortie d'erreur (jamais la sortie
+    standard d'un appelant qui ne l'a pas demandé). Un émetteur en panne ne fait pas taire la ligne."""
+    emetteur = _EMETTEUR_AVANCEMENT.get()
+    if emetteur is not None:
+        try:
+            emetteur(ligne)
+            return
+        except Exception:  # noqa: BLE001 — la ligne part alors sur la sortie d'erreur
+            pass
+    print(ligne, file=sys.stderr, flush=True)
 
 STYLE_PROFILES: dict[str, dict[str, Any]] = {
     "cartoon_2d_flat": {
         "label": "Cartoon 2D Franco-Belge / Xilam / Animation 2D",
         "triggers": (
-            r"\b(zig\s*et\s*sharko|zig\s+and\s+sharko|xilam|oggy|dalton|lucky\s+luke|"
-            r"tex\s+avery|looney\s+tunes|cartoon\s+2d|dessin\s+anim[eé]\s+2d|flat\s+2d|"
-            r"franco[- ]belge|bob\s+l'eponge|spongebob|simpsons|tom\s+et\s+jerry)\b"
+            # Mots de médium et de studio seulement : les noms de personnages et de séries qui décidaient le
+            # style d'après le SUJET sont archivés (21/11/2026, archives/moteur_prompt_reference_20261121/
+            # universal_style_engine_declencheurs_par_nom.py). Le style vient de la demande, jamais du sujet.
+            r"\b(xilam|tex\s+avery|looney\s+tunes|cartoon\s+2d|dessin\s+anim[eé]\s+2d|flat\s+2d|"
+            r"franco[- ]belge)\b"
         ),
         "2d_positive_guardrails": (
             "official 2D cartoon character model sheet, full body standing upright facing forward, "
@@ -72,8 +114,7 @@ STYLE_PROFILES: dict[str, dict[str, Any]] = {
     "anime_cel": {
         "label": "Anime Japonais / Cel-Shading (Level-5, Ghibli, Shonen)",
         "triggers": (
-            r"\b(inazuma\s+eleven|mark\s+evans|endou\s+mamoru|jibanyan|yo[- ]?kai\s+watch|"
-            r"anime|manga\s+color|cel[- ]shad|ghibli|naruto|dragon\s+ball|one\s+piece|pokemon)\b"
+            r"\b(anime|manga\s+color|cel[- ]shad|ghibli)\b"           # médium et studio (noms archivés)
         ),
         "2d_positive_guardrails": (
             "official anime character key visual, full body standing front view, crisp closed lineart, "
@@ -174,8 +215,7 @@ STYLE_PROFILES: dict[str, dict[str, Any]] = {
     "comic_manga_ink": {
         "label": "Bande Dessinee / Comics / Ligne Claire / Manga Encre",
         "triggers": (
-            r"\b(bande\s+dessin[eé]e|ligne\s+claire|tintin|ast[eé]rix|comics|marvel\s+comic|"
-            r"encrage\s+bd|halftone|trame\s+manga)\b"
+            r"\b(bande\s+dessin[eé]e|ligne\s+claire|comics|encrage\s+bd|halftone|trame\s+manga)\b"   # noms archivés
         ),
         "2d_positive_guardrails": (
             "classic Franco-Belgian ligne claire comic illustration, uniform closed black ink outlines, "
@@ -892,6 +932,8 @@ def _query_local_llm_style_axes(prompt: str, *, force_for_novel_style: bool = Fa
     """Interroge Ollama local par premiers principes optiques (actif par défaut sur tout style inédit
     ou lorsque `AURORA_STYLE_LLM_ENRICH=1`) avec timeout borné pour synthétiser les paramètres
     physiques continus (IOR, rugosité, clearcoat, transmission, iridescence, anisotropie)."""
+    global DERNIERE_PANNE_AXES
+    DERNIERE_PANNE_AXES = None
     if not force_for_novel_style and os.environ.get("AURORA_STYLE_LLM_ENRICH", "1") == "0":
         return None
     ollama_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/") + "/api/generate"
@@ -919,16 +961,73 @@ def _query_local_llm_style_axes(prompt: str, *, force_for_novel_style: bool = Fa
         "format": "json",
         "options": {"temperature": 0.1, "num_predict": 2048},
     }).encode("utf-8")
-    try:
+    # TOUT APPEL AU MODÈLE PASSE PAR LA REPRISE ET DIT SA PANNE (contre-preuve du 22/11/2026). Cet appel était un
+    # `urlopen` nu dans `except Exception: pass` : un 500 « CUDA error: out of memory » (le motif exact du banc du
+    # 21/11/2026) était avalé sans libérer la carte ni laisser un mot. Il passe désormais par
+    # memoire_gpu.avec_reprise (libération de la carte puis un nouvel essai) ; une panne qui demeure, ou une réponse
+    # hors forme, est DITE sur le canal d'avancement de l'appelant (`dire_avancement`) et gardée dans
+    # DERNIERE_PANNE_AXES — le profil se compose alors sans les axes du modèle, et le dit (`axes_du_modele` de
+    # synthesize_dynamic_style_profile).
+    import memoire_gpu
+
+    def _dire(message: str) -> None:
+        dire_avancement("PROGRESS:memoire:%s" % message)
+
+    def _appel() -> dict[str, Any]:
         req = urllib.request.Request(ollama_url, data=payload, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=45.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            parsed = json.loads(data.get("response", "{}"))
-            if isinstance(parsed, dict):
-                return parsed
-    except Exception:
-        pass
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        data = memoire_gpu.avec_reprise(_appel, dire=_dire)
+    except Exception as exc:  # noqa: BLE001 — la panne est dite, jamais remplacée en silence
+        DERNIERE_PANNE_AXES = "modèle %s en panne après reprise : %s" % (model, memoire_gpu.texte_d_une_erreur(exc)[:240])
+        dire_avancement("PROGRESS:style:axes optiques du modèle indisponibles — %s" % DERNIERE_PANNE_AXES)
+        return None
+    try:
+        parsed = json.loads((data or {}).get("response", "{}"))
+    except (TypeError, ValueError, AttributeError) as exc:
+        parsed = exc
+    if isinstance(parsed, dict):
+        return parsed
+    DERNIERE_PANNE_AXES = "réponse du modèle %s hors forme (objet JSON attendu) : %r" % (model, parsed)
+    dire_avancement("PROGRESS:style:axes optiques du modèle indisponibles — %s" % DERNIERE_PANNE_AXES[:300])
     return None
+
+
+# Motif de la dernière panne de _query_local_llm_style_axes (None : pas de panne au dernier appel).
+DERNIERE_PANNE_AXES: str | None = None
+
+
+# L'EXPRESSION DE STYLE S'ARRÊTE À SA PROPOSITION (contre-preuve du 21/11/2026). « style X » était capté jusqu'à 45
+# caractères, virgules comprises : « style anime, qui salue puis se met en garde » mettait le geste dans les
+# garde-fous (« authentic anime, qui salue puis se met en garde artistic and material style ») et « en style
+# low-poly, il crache du feu » dans l'identifiant (« dynamic_custom_low_poly_il_crache_du_fe ») : la référence était
+# posée au repos pendant que son style disait l'action. Loi : l'expression est un groupe nominal ; elle s'arrête à
+# la première ponctuation de proposition, ou au premier mot qui OUVRE une proposition — pronoms relatifs, pronoms
+# personnels sujets et subordonnants du français et de l'anglais (définition : classes grammaticales fermées ; aucun
+# mot de sujet ni de mouvement n'y figure).
+_MARQUEUR_DE_STYLE = re.compile(
+    r"\b(?:style|fa[cç]on|esth[eé]tique|rendu|mat[iè]re|texture|sculpture\s+en|forg[eé]\s+en|taill[eé]\s+dans|"
+    r"coul[eé]\s+en)\s+([a-zA-ZÀ-ÿ0-9\s,;:.!?'-]{3,45})", re.IGNORECASE)
+_FIN_DE_PROPOSITION = re.compile(
+    r"[,;:.!?]|\b(?:qui|que|qu'|dont|o[uù]|lequel|laquelle|lesquels|lesquelles|il|elle|ils|elles|on|je|tu|nous|"
+    r"vous|quand|lorsque|lorsqu'|pendant|tandis|puis|alors|parce|car|who|which|that|while|when|whilst|then|he|she|"
+    r"it|they)\b", re.IGNORECASE)
+# Longueur minimale d'une expression de style après coupe (même borne que la capture : 3 caractères).
+_LONGUEUR_MIN_STYLE = 3
+
+
+def _expression_de_style(text: str) -> str | None:
+    """L'expression de style explicite de `text` (« style anime », « façon vitrail gothique »), coupée à la fin de sa
+    proposition ; None s'il n'y en a pas."""
+    trouve = _MARQUEUR_DE_STYLE.search(text or "")
+    if not trouve:
+        return None
+    capte = trouve.group(1)
+    fin = _FIN_DE_PROPOSITION.search(capte)
+    capte = (capte[:fin.start()] if fin else capte).strip(" .,;:'-")
+    return capte if len(capte) >= _LONGUEUR_MIN_STYLE else None
 
 
 def synthesize_dynamic_style_profile(prompt: str | None) -> dict[str, Any] | None:
@@ -945,11 +1044,7 @@ def synthesize_dynamic_style_profile(prompt: str | None) -> dict[str, Any] | Non
     ]
 
     # Détection générique d'une expression de style explicite ("style <X>", "en <matière>", "façon <Y>")
-    explicit_style_match = re.search(
-        r"\b(?:style|fa[cç]on|esth[eé]tique|rendu|mat[iè]re|texture|sculpture\s+en|forg[eé]\s+en|taill[eé]\s+dans|coul[eé]\s+en)\s+([a-zA-ZÀ-ÿ0-9\s,'-]{3,45})",
-        text,
-        flags=re.IGNORECASE,
-    )
+    explicit_style_match = _expression_de_style(text)
     optical_cue_match = _CONTINUOUS_OPTICAL_CUE_PATTERN.search(text)
 
     if not matched_descriptors and not explicit_style_match and not optical_cue_match:
@@ -988,7 +1083,7 @@ def synthesize_dynamic_style_profile(prompt: str | None) -> dict[str, Any] | Non
     # Si l'utilisateur demande un style totalement inédit ("style bio-luminescent corallien martelé", etc.)
     if (explicit_style_match or optical_cue_match) and not matched_descriptors:
         custom_phrase = (
-            explicit_style_match.group(1).strip(" .,;:")
+            explicit_style_match
             if explicit_style_match
             else optical_cue_match.group(0).strip(" .,;:")
         )
@@ -1026,6 +1121,8 @@ def synthesize_dynamic_style_profile(prompt: str | None) -> dict[str, Any] | Non
         base_pbr.setdefault("attenuationColor", [0.92, 0.86, 0.72])
 
     llm_axes = _query_local_llm_style_axes(text)
+    axes_du_modele = ({"ok": True} if isinstance(llm_axes, dict)
+                      else {"ok": False, "motif": DERNIERE_PANNE_AXES or "requête au modèle désactivée"})
     if isinstance(llm_axes, dict):
         for k in (
             "roughness_floor",
@@ -1065,6 +1162,7 @@ def synthesize_dynamic_style_profile(prompt: str | None) -> dict[str, Any] | Non
         "2d_negative_guardrails": ", ".join(dict.fromkeys(neg_parts)),
         "3d_env": base_env,
         "pbr_profile": base_pbr,
+        "axes_du_modele": axes_du_modele,
     }
 
 
@@ -1086,6 +1184,21 @@ def _profil_archetype(style_id: str, texte: str) -> dict[str, Any]:
     prof = STYLE_PROFILES[style_id]
     return {"style_id": style_id, **prof, "3d_env": dict(prof["3d_env"]),
             "pbr_profile": compute_continuous_optical_physics(texte, dict(prof["pbr_profile"]))}
+
+
+def familles_de_medium_nommees(texte: str | None) -> set[str]:
+    """Familles de médium non photographiques (« 2d », « figurine ») que les mots de médium des archétypes
+    (`STYLE_PROFILES[...]["triggers"]`) reconnaissent dans `texte`. Déclencheurs seuls : aucun appel au modèle (le
+    contrôle de cohérence du prompt de référence l'appelle sur une réponse du modèle, après une panne mémoire
+    possible). La famille « realiste » n'y est jamais : elle est le rendu par défaut."""
+    familles: set[str] = set()
+    for style_id, prof in STYLE_PROFILES.items():
+        famille = FAMILLES_STYLE.get(style_id)
+        if famille in (None, "realiste"):
+            continue
+        if re.search(prof["triggers"], texte or "", flags=re.IGNORECASE):
+            familles.add(famille)
+    return familles
 
 
 def aligner_sur_cible(profil: dict[str, Any], cible: str | None, texte: str = "") -> dict[str, Any]:
@@ -1123,6 +1236,76 @@ def garde_fous_sans_figure(texte: str) -> str:
     retirées. Pour un sujet qui n'a pas de corps."""
     clauses = [c.strip() for c in str(texte or "").split(",")]
     return ", ".join(c for c in clauses if c and not _MOTS_DE_FIGURE.search(c))
+
+
+# ── Clause de MÉDIUM de l'image de référence, tirée du style DEMANDÉ (21/11/2026) ─────────────────────
+# Banc du 21/11/2026 : « une escrimeuse aux longs cheveux argentés et à la cape rouge, style anime » a reçu à la
+# fois « optical crystal/glass transmission, engraved calligraphy » (gabarit d'objet), « detailed realistic skin »
+# et « physically based studio photography » (classeur lancé sur le sujet SANS ses mots de style) : la référence
+# était un mannequin de verre gravé. Le médium vient d'une seule source, le style lu par `lecture_demande`
+# (`style.texte` : les mots exacts ; `style.cible` : l'énumération fermée photo|cel_2d|cgi_3d|figurine|autre ;
+# `style.construction` : facettes|blocs), jamais des mots du sujet (« argenté » est une couleur de cheveux).
+# Chaque texte ne dit QUE comment l'image est faite : ni corps, ni pose, ni matière du sujet, ni fond.
+# Origine : définitions de l'énumération `style.cible` (lecture_demande.py, consigne du contrat v2) ; chaque médium
+# est visé à son meilleur (règle de l'utilisateur du 15/11/2026, « réaliste haut de gamme OU animation haut de
+# gamme selon la demande, jamais selon le sujet »).
+CLAUSE_DE_MEDIUM_PAR_CIBLE = {
+    "photo": ("high-end photorealistic image with real-world physically based materials and natural soft studio "
+              "light, as if photographed"),
+    "cel_2d": ("premium hand-drawn animation look: confident clean line art, crisp cel shading with soft gradients, "
+               "vibrant harmonious colours, as in a high-end animated feature"),
+    "cgi_3d": ("high-end 3D animated-feature look: appealing stylised forms, soft smooth shading, rich saturated "
+               "colours and cinematic soft lighting, as in a premium animation studio film"),
+    "figurine": "premium collectible figurine look, finely sculpted and hand-painted moulded surfaces",
+}
+# UN SEUL MÉDIUM EST UNE PHOTOGRAPHIE : la cible « photo » (définition de l'énumération `style.cible`, et rendu
+# réaliste quand la demande ne dit aucun style). Tout autre style demandé — dessiné (cel_2d), calculé (cgi_3d),
+# figurine, aquarelle ou low-poly (« autre »), ou style libre dit par ses seuls mots (cible nulle, « style Tim
+# Burton ») — n'est pas photographié : aucun mot de photographie ni de peau réelle ne doit l'accompagner.
+# Contre-preuve du 21/11/2026 : l'ancienne liste fermée {cel_2d, cgi_3d} laissait « a photorealistic fox,
+# photographed » passer pour une aquarelle et pour un style libre.
+def medium_photographique(cible: str | None) -> bool:
+    """Le médium de cette cible est une photographie (seule la cible « photo »)."""
+    return cible == "photo"
+
+
+# Compatibilité : les cibles de l'énumération qui ne sont pas photographiques (voir medium_photographique).
+CIBLES_NON_PHOTOGRAPHIQUES = frozenset({"cel_2d", "cgi_3d", "figurine", "autre"})
+# Construction géométrique demandée (`style.construction`, définitions du contrat v2 : « facettes si le style
+# demandé est fait de polygones plats visibles (low-poly) ; blocs s'il est fait de cubes empilés (voxel) »).
+CLAUSE_DE_CONSTRUCTION = {
+    "facettes": "every surface built from flat, visible polygonal facets",
+    "blocs": "every surface built from stacked cubic blocks",
+}
+
+
+def clause_de_medium(style: dict[str, Any] | None) -> dict[str, Any]:
+    """Médium de la référence d'après le style DEMANDÉ seul. Rend {"texte", "cible", "source", "photographique"}.
+
+    `style` est le champ `style` du contrat de lecture. Aucun mot de style dans la demande (texte vide, cible
+    nulle) = rendu réaliste (règle du 21/11/2026 : le style ne se déduit jamais du sujet). Une cible « autre » ou
+    nulle avec des mots de style : seuls les mots de l'utilisateur sont transmis, sans description inventée.
+    """
+    style = style if isinstance(style, dict) else {}
+    mots = " ".join(str(style.get("texte") or "").split())
+    cible = style.get("cible") if style.get("cible") in CLAUSE_DE_MEDIUM_PAR_CIBLE or style.get("cible") == "autre" else None
+    morceaux: list[str] = []
+    if cible in CLAUSE_DE_MEDIUM_PAR_CIBLE:
+        morceaux.append(CLAUSE_DE_MEDIUM_PAR_CIBLE[cible])
+        source = "cible"
+    elif mots:
+        source = "mots_de_la_demande"
+    else:
+        cible, source = "photo", "aucun_style_demande"
+        morceaux.append(CLAUSE_DE_MEDIUM_PAR_CIBLE["photo"])
+    if mots:
+        morceaux.append(("in the requested style « %s »" if morceaux else "rendered entirely in the requested style « %s »")
+                        % mots)
+    construction = style.get("construction")
+    if construction in CLAUSE_DE_CONSTRUCTION and mots:
+        morceaux.append(CLAUSE_DE_CONSTRUCTION[construction])
+    return {"texte": ", ".join(morceaux), "cible": cible, "source": source,
+            "photographique": medium_photographique(cible)}
 
 
 def classify_style(prompt: str | None) -> dict[str, Any]:
