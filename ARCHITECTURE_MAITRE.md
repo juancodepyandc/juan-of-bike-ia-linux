@@ -1305,6 +1305,8 @@ Après une interruption de téléchargement, le client calcule l’empreinte sur
 
 `jobia verify-3d MODELE.glb --export-proof DOSSIER` exporte les preuves enregistrées d'un GLB attribué à un checkpoint JOBIA valide. Le dossier réunit les références, les vues, la planche et le rapport, avec des chemins relatifs et des empreintes contrôlées après copie. `jobia verify-3d MODELE.glb --proof DOSSIER` vérifie hors ligne le fichier original et le dossier, même déplacés ou renommés. L'export ne produit pas de nouveau GLB. Il reste lié à la version du contrat visuel et porte sur les observations enregistrées. Le test utilise des fixtures, vérifie le déplacement du dossier et rejette une vue modifiée.
 
+`jobia missions compare-evidence LOCAL_JSON DISTANT_JSON` revérifie deux dossiers de preuves appariés explicitement et compare les champs couverts, les relations déclarées, les expressions, les valeurs JSON et les octets d'origine. Le rapport indique les chemins JSON vérifiés qui divergent, sans recopier leurs valeurs. Une divergence de contenu ou de couverture donne un code non nul. La comparaison ne déclenche aucune mission et ne permet pas de déduire le temps d'exécution, l'identité du moteur ou l'équivalence des requêtes et des modèles.
+
 Les travaux ci-dessous sont des **propositions**, pas des correctifs exécutés par cette consolidation. Les priorités reflètent l’impact ; elles ne constituent pas une note de qualité globale.
 
 | ID | Priorité | Constat et preuve locale | Amélioration et critère d’acceptation |

@@ -16,7 +16,7 @@
   }
  },
  "source_files": 2567,
- "source_lines": 930670,
+ "source_lines": 930754,
  "static_route_declarations": 719,
  "by_repository": {
   "AuroraIA": 2243,
@@ -21796,8 +21796,8 @@
   {
    "repo": "aurora-remote-cli",
    "path": "aurora_cli/cli.py",
-   "sha256": "d45c8e1ba7a6740fe4166c2a7f8723633745c567daf16fa4ebd28a0dd6945bc4",
-   "lines": 2220,
+   "sha256": "a5d4a8ade45588bdb357569efa3d96bca15ec794d92c344b35137e3a7564c4c6",
+   "lines": 2238,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -22220,8 +22220,8 @@
   {
    "repo": "aurora-remote-cli",
    "path": "aurora_cli/evidence_bundle.py",
-   "sha256": "9f0098555432be71f62f98576ab703a22483840a835f487cd1c35c4738c8a84c",
-   "lines": 79,
+   "sha256": "6002bcaff890d3d93ff1ffebebc2713f61a8e130781915855ba3237e1f433f20",
+   "lines": 115,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
@@ -23598,8 +23598,8 @@
   {
    "repo": "aurora-remote-cli",
    "path": "tests/test_evidence_bundle.py",
-   "sha256": "a80b3b6f21723d3141a99921336b3b7a6e01c0df20252bf728f64841f6b7c197",
-   "lines": 57,
+   "sha256": "3ba0a80c748cae9eb05e0c8b8d4a1d166980230706654e0ac47060c3f47756f1",
+   "lines": 87,
    "http_routes": [],
    "route_analysis": "static_decorators_only"
   },
