@@ -290,3 +290,87 @@ def test_couleurs_reportees_depuis_les_sommets():
     assert (r["mesures"]["couleurs"][:, 0] == 200).all()
     nue = trimesh.Trimesh(source.vertices, source.faces, process=False)
     assert not gp.reporter_couleurs(cible, nue)["ok"]
+
+
+def test_holopart_diffusion_native_puis_decodage_etage(tmp_path, monkeypatch):
+    import torch
+
+    device = torch.device("cuda:0")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(gp, "_bouchons_torch", lambda: None)
+    monkeypatch.setattr(gp, "_poids", lambda _: "poids-locaux")
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda _: None)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda _: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda _: 0)
+    monkeypatch.setattr(torch, "Generator", lambda *, device: SimpleNamespace(manual_seed=lambda n: (device, n)))
+
+    piece = trimesh.creation.box()
+    monkeypatch.setattr(gp, "_patchs_par_nom", lambda _: {"a": piece, "b": piece})
+    appels = []
+    placements = []
+
+    def deplacable(nom):
+        return SimpleNamespace(to=lambda cible: placements.append((nom, cible)))
+
+    def decode(latent, *, sampled_points):
+        assert not torch.is_grad_enabled()
+        assert sampled_points == "points"
+        assert latent in (1, 2)
+        assert placements == [(nom, device) for nom in ("decoder", "post_quant", "embedder")]
+        return SimpleNamespace(sample=latent)
+
+    class Pipeline:
+        vae = SimpleNamespace(decoder=deplacable("decoder"), post_quant=deplacable("post_quant"),
+                              embedder=deplacable("embedder"), decode=decode)
+
+        @classmethod
+        def from_pretrained(cls, chemin, *, torch_dtype):
+            assert chemin == "poids-locaux" and torch_dtype == torch.float16
+            return cls()
+
+        def to(self, *, dtype, silence_dtype_warnings):
+            assert dtype == torch.float16 and silence_dtype_warnings
+
+        def enable_model_cpu_offload(self, *, device):
+            assert device == torch.device("cuda:0")
+            assert self.model_cpu_offload_seq == "part_encoder->transformer"
+            appels.append("offload")
+
+        def __call__(self, *, part_surface, whole_surface, part_local_surface, **options):
+            assert all(t.device.type == "cpu" for t in (part_surface, whole_surface, part_local_surface))
+            assert not placements
+            assert options == dict(num_inference_steps=gp.HOLOPART_PAS, guidance_scale=gp.HOLOPART_GUIDAGE,
+                                   generator=(device, 42), output_type="latent")
+            appels.append("diffusion")
+            indice = appels.count("diffusion")
+
+            def charger(cible):
+                assert cible == device
+                return indice
+
+            return SimpleNamespace(samples=SimpleNamespace(cpu=lambda: SimpleNamespace(to=charger)))
+
+        def remove_all_hooks(self):
+            appels.append("retrait des hooks")
+
+    def extraire(geometrie, cible, **options):
+        assert cible == device
+        b = gp.HOLOPART_BORNES
+        assert options == dict(bounds=(-b, -b, -b, b, b, b), dense_octree_depth=8, hierarchical_octree_depth=9)
+        indice = geometrie("points")
+        appels.append("extraction")
+        return [(piece.vertices, piece.faces)] if indice == 1 else [(None, None)]
+
+    monkeypatch.setitem(sys.modules, "holopart.pipelines.pipeline_holopart",
+                        SimpleNamespace(HoloPartPipeline=Pipeline))
+    monkeypatch.setitem(sys.modules, "holopart.inference_utils",
+                        SimpleNamespace(hierarchical_extract_geometry=extraire))
+
+    resultat = gp._moteur_holopart(SimpleNamespace(scene="scene.glb", sortie=tmp_path, graine=42))
+    assert appels == ["offload", "diffusion", "diffusion", "retrait des hooks", "extraction", "extraction"]
+    assert not resultat["ok"]
+    assert resultat["mesures"]["pieces_vides"] == ["b"]
+    assert resultat["mesures"]["fichiers"] == [str(tmp_path / "complete_a.glb")]
+    assert (tmp_path / "complete_a.glb").is_file()
+    assert not (tmp_path / "complete_b.glb").exists()

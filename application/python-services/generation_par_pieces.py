@@ -825,38 +825,55 @@ def _moteur_holopart(args) -> dict:
     for i in range(len(noms)):
         wc.append(torch.cat([wp_t, wn_t, (proche == i).float()[:, None]], -1))
     debut = time.time()
-    pipe = HoloPartPipeline.from_pretrained(_poids(DEPOT_HOLOPART)).to("cuda", torch.float16)
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.cuda.reset_peak_memory_stats(device)
+    pipe = HoloPartPipeline.from_pretrained(_poids(DEPOT_HOLOPART), torch_dtype=torch.float16)
+    # Convertit aussi les buffers non persistants, comme le placement CUDA initial.
+    pipe.to(dtype=torch.float16, silence_dtype_warnings=True)
+    # Diffusers décharge le conditionneur avant le premier pas du DiT.
+    # La sortie latente native remet ensuite tous les poids sur CPU.
+    pipe.model_cpu_offload_seq = "part_encoder->transformer"
+    pipe.enable_model_cpu_offload(device=device)
     chargement = time.time() - debut
-    torch.cuda.reset_peak_memory_stats()
     debut = time.time()
     latents = []
-    for i in range(len(noms)):  # une pièce à la fois : le pic de carte reste celui d'une pièce
-        latents.append(pipe(part_surface=pc[i][None].cuda(), whole_surface=wc[i][None].cuda(),
-                            part_local_surface=plc[i][None].cuda(), num_inference_steps=HOLOPART_PAS,
+    for i in range(len(noms)):
+        latents.append(pipe(part_surface=pc[i][None], whole_surface=wc[i][None],
+                            part_local_surface=plc[i][None], num_inference_steps=HOLOPART_PAS,
                             guidance_scale=HOLOPART_GUIDAGE,
-                            generator=torch.Generator(device="cuda").manual_seed(args.graine),
+                            generator=torch.Generator(device=device).manual_seed(args.graine),
                             output_type="latent").samples.cpu())
     diffusion = time.time() - debut
+    pipe.remove_all_hooks()
+    # decode() n'appelle ni l'encodeur du VAE ni sa projection quant.
+    vae = pipe.vae
+    vae.decoder.to(device)
+    vae.post_quant.to(device)
+    vae.embedder.to(device)
     fichiers, vides = [], []
     b = HOLOPART_BORNES
-    for i, lat_cpu in enumerate(latents):
-        lat = lat_cpu.cuda()
-        v, f = hierarchical_extract_geometry(lambda x: pipe.vae.decode(lat, sampled_points=x).sample, "cuda",
-                                             bounds=(-b, -b, -b, b, b, b), dense_octree_depth=8,
-                                             hierarchical_octree_depth=9)
-        if v is None or len(f) == 0:
-            vides.append(noms[i])
-            continue
-        m = trimesh.Trimesh(v.astype(np.float32), f)
-        m.apply_scale(echelles[i])
-        m.apply_translation(centres[i])
-        chemin = sortie / f"complete_{noms[i]}.glb"
-        m.export(str(chemin))
-        fichiers.append(str(chemin))
+    with torch.no_grad():
+        for i, lat_cpu in enumerate(latents):
+            lat = lat_cpu.to(device)
+            ((v, f),) = hierarchical_extract_geometry(
+                lambda x: vae.decode(lat, sampled_points=x).sample, device,
+                bounds=(-b, -b, -b, b, b, b), dense_octree_depth=8,
+                hierarchical_octree_depth=9,
+            )
+            del lat
+            if v is None or f is None or len(f) == 0:
+                vides.append(noms[i])
+                continue
+            m = trimesh.Trimesh(v.astype(np.float32), f)
+            m.apply_scale(echelles[i])
+            m.apply_translation(centres[i])
+            chemin = sortie / f"complete_{noms[i]}.glb"
+            m.export(str(chemin))
+            fichiers.append(str(chemin))
     mesures = {"fichiers": fichiers, "pieces_vides": vides, "chargement_s": chargement,
                "diffusion_s": diffusion, "decodage_s": time.time() - debut - diffusion,
-               "carte_pic_alloue_mio": torch.cuda.max_memory_allocated() / 2 ** 20,
-               "carte_pic_reserve_mio": torch.cuda.max_memory_reserved() / 2 ** 20}
+               "carte_pic_alloue_mio": torch.cuda.max_memory_allocated(device) / 2 ** 20,
+               "carte_pic_reserve_mio": torch.cuda.max_memory_reserved(device) / 2 ** 20}
     return _rapport(not vides, mesures, f"pièces non décodées : {vides}" if vides else f"{len(fichiers)} complétées")
 
 
