@@ -1,0 +1,826 @@
+{
+ "schema": "aurora.veille-modeles.v1",
+ "date": "2026-11-28",
+ "cadre": {
+  "poste": "1 RTX 5070 Ti 16 Go (Blackwell, sm_120), 30 Go de RAM, 62 Go de disque libres (df du 28/11/2026 : 915G, 835G utilises, 62G libres)",
+  "territoire": "particulier en France (Union europeenne), usage local et personnel",
+  "methode": "synthese des 5 recherches et de leurs verifications fournies par le workflow ; aucune page rouverte sauf pour lever une contradiction (HoloPart, PartCrafter, licences des depots deja clones) ; rien telecharge, rien modifie hors de ce fichier",
+  "regle_de_contradiction": "chercheur contre verificateur : le verificateur l'emporte ; quand le verificateur n'a pas lu la piece en cause, la page a ete ouverte et la lecture directe est notee",
+  "limite": "aucun modele n'a ete execute : toute qualite citee est celle des auteurs ; aucune memoire de carte n'est mesuree sur ce poste"
+ },
+ "alertes_licence_sur_l_installe": [
+  {
+   "modele": "UltraShape-1.0 (telecharge, non branche)",
+   "lu": "~/.local/share/auroraia/external/UltraShape-1.0/LICENSE (lu localement le 28/11/2026)",
+   "phrase": "TENCENT HUNYUAN 3D 2.1 COMMUNITY LICENSE AGREEMENT ... THIS LICENSE AGREEMENT DOES NOT APPLY IN THE EUROPEAN UNION, UNITED KINGDOM AND SOUTH KOREA AND IS EXPRESSLY LIMITED TO THE TERRITORY",
+   "contradiction": "la fiche HF infinith/UltraShape (README en cache) affiche license: apache-2.0 avec base_model tencent/Hunyuan3D-2.1 ; le depot de code porte la licence Tencent, et l'en-tete de main.py cite la « TENCENT HUNYUAN NON-COMMERCIAL LICENSE AGREEMENT ». Le texte du LICENSE du depot est retenu.",
+   "consequence": "meme statut que HY-Motion 1.0 : le brancher releve d'un choix personnel de Juan, pas d'une licence qui l'autorise en France. Direct3D-V3 (MIT) est l'alternative libre pour le meme etage."
+  },
+  {
+   "modele": "Hunyuan3D-2 / 2.1 / 2mv / 2mini (installes ; paint_pbr_v21 branche dans aurora_hunyuan_wrapper.py)",
+   "lu": "https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-2.1/main/LICENSE et https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-2/main/LICENSE (ouverts le 28/11/2026)",
+   "phrase": "THIS LICENSE AGREEMENT DOES NOT APPLY IN THE EUROPEAN UNION, UNITED KINGDOM AND SOUTH KOREA AND IS EXPRESSLY LIMITED TO THE TERRITORY ; « Territory » shall mean the worldwide territory, excluding the territory of the European Union, United Kingdom and South Korea.",
+   "consequence": "toute extension de l'usage de Hunyuan3D (matieres 2.1 sur la voie TRELLIS.2) est soumise a la meme decision personnelle que HY-Motion ; la voie par defaut TRELLIS.2 (MIT) n'est pas touchee."
+  },
+  {
+   "modele": "Depots clones dont la licence a ete relue localement",
+   "lu": "LICENSE de MotionStreamer (MIT, ZJU3DV), SkinTokens (MIT, VAST-AI-Research), MV-Adapter (Apache-2.0), Make-It-Animatable (MIT), TRELLIS.2 (MIT, Microsoft), UniRig (MIT), momask-codes (MIT)",
+   "consequence": "aucune clause de territoire dans ces fichiers ; leurs poids et dependances n'ont pas ete relus ici. Licence du LoRA fal/Qwen-Image-Edit-2511-Multiple-Angles : non lue."
+  }
+ ],
+ "etat_local_constate": {
+  "UltraShape-1.0": "code 195 Mo + poids 7,5 Go (cache HF infinith/UltraShape) ; aucune reference dans application/ ni agi_core/ (grep UltraShape) ; chantier 7 du maitre § 1.50",
+  "Qwen-Image-Edit + Multiple-Angles": "cache HF : Comfy-Org/Qwen-Image-Edit_ComfyUI = qwen_image_edit_2511_fp8mixed.safetensors (20 Go) + fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA (282 Mo) ; aucune reference « Multiple-Angles » dans python-services, src, routes ; version 2511 en fp8 ComfyUI, donc PAS la copie diffusers 2509 qu'exige Marigold V2",
+  "SkinTokens": "dossier de 28 Mo : code, configs et dossiers models/ et experiments/, mais pas de src/ ; rig_neuronal.py (enveloppe TokenRig) refuse une copie sans src/ (« copie de SkinTokens incomplete ») ; rig_neuronal n'est appele par aucun autre module (grep) ; poids vraisemblablement absents vu la taille (non verifie fichier par fichier)",
+  "MotionStreamer": "20 Go clones, MIT, aucune reference dans application/ ni agi_core/",
+  "Hunyuan3D-2.1 Paint": "paint_pbr_v21.py branche sur la voie Hunyuan (aurora_hunyuan_wrapper.py l. 256) ; sur la voie TRELLIS.2, aurora_trellis_wrapper.py n'importe que _apply_torchvision_fix (pour RealESRGAN), pas la peinture",
+  "encodeurs_en_cache": "dinov2-base, dinov2-giant, dinov3-vitl16 (pas le vith16plus qu'exige Direct3D-V3), RMBG-2.0 (briaai et 1038lab), sam2.1-hiera-large"
+ },
+ "juge_utilise_pour_les_epreuves": {
+  "source": "application/python-services/juge_3d/controles.py (cles lues le 28/11/2026) et banc_3d/corpus.json (17 creneaux)",
+  "instruments_manquants": [
+   "aucune mesure de justesse d'articulation mecanique (axe, butees) : a ajouter avant d'adopter Particulate ou un outil de pieces articulees",
+   "aucune mesure du mouvement des doigts dans un clip (rig.doigts compte les os, pas leur mouvement) : a ajouter avant d'adopter GEM-X",
+   "aucune mesure de nommage des pieces au-dela de film.objets_nommes : a ajouter avant d'adopter PartLLM",
+   "aucune mesure de suivi d'une phrase composee (ordre des actions, deplacement de la racine attendu) : mouvement_juste existe, son contenu est a verifier avant l'epreuve « salue puis se met en garde »"
+  ]
+ },
+ "fiches": {
+  "forme": [
+   {
+    "nom": "Direct3D-V3",
+    "role": "raffinage SDF voxel 512/1024/1536 d'un maillage grossier",
+    "code": "https://github.com/DreamTechAI/Direct3D-V3",
+    "poids": "https://huggingface.co/wushuang98/Direct3D-V3",
+    "licence": "MIT code et poids (LICENSE HF lu en brut) ; DINOv3 vith16plus « DINOv3 License » gated, sans clause NC ni territoire (lu via resume) ; Qwen-Image-2.1-Turbo par defaut = Qwen Research License NC, a debrancher (--no-enhance ou normales fournies)",
+    "citation": "« Permission is hereby granted, free of charge, to any person obtaining a copy of this software ... to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software »",
+    "taille_go": "9,98 (512+1024) ou 14,97 (cascade) + DINOv3 3,36 = 13,34 ou 18,33 ; VecShape 17,44 inutile",
+    "memoire_carte": "non trouvee ; .to('cuda') place les 3 debruiteurs (~15 Go si fp32) ensemble : charger un etage a la fois",
+    "date": "2026-11-19",
+    "verdict": "utilisable sous reserve",
+    "reserves": "CUDA 13 / PyTorch 2.14.1 / FlashAttention 2 compile, Blackwell non confirme ; poids publies differents du papier (DINOv3 au lieu de DINOv2) ; maillage grossier TRELLIS.2 hors distribution (VecShape derive de Hunyuan3D 2.1) ; alignement image/maillage a montrer ; geometrie seule",
+    "manque": "(1) finesse doigts, meches, aretes ; conditionnement 1536 px (config) peut contourner le plafond 518 px (deduit, non mesure)",
+    "urls": [
+     "https://huggingface.co/wushuang98/Direct3D-V3",
+     "https://github.com/DreamTechAI/Direct3D-V3",
+     "https://arxiv.org/abs/2611.26511",
+     "https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md"
+    ]
+   },
+   {
+    "nom": "OmniPart",
+    "role": "image + masque 2D de pieces vers pieces separees, sur TRELLIS v1",
+    "code": "https://github.com/HKU-MMLab/OmniPart",
+    "poids": "https://huggingface.co/omnipart/OmniPart + https://huggingface.co/omnipart/OmniPart_modules",
+    "licence": "MIT affichee (code et poids) ; NOTICE : PartField (NVIDIA License, NC recherche/education) et RMBG-2.0 (BRIA, NC)",
+    "citation": "PartField § 3.3 : « The Work and any derivative works thereof only may be used or intended for use non-commercially. »",
+    "taille_go": "8,69",
+    "memoire_carte": "non confirmee (~6 Go de parametres, estimation du verificateur)",
+    "date": "poids 2025-07-07 ; code complet octobre 2025",
+    "verdict": "utilisable sous reserve",
+    "reserves": "sortie SANS texture (textured=False) ; entree codee a 518x518 ; qualite TRELLIS v1 ; torch 2.4.0 cu121 epingle, correctifs pour torch recent seulement dans un fork ; masque .exr obligatoire",
+    "manque": "(1) cape/objet tenu soudes, (5) pieces",
+    "urls": [
+     "https://raw.githubusercontent.com/HKU-MMLab/OmniPart/main/NOTICE",
+     "https://raw.githubusercontent.com/nv-tlabs/PartField/main/LICENSE"
+    ]
+   },
+   {
+    "nom": "PartCrafter (+ PartCrafter-Scene)",
+    "role": "image vers plusieurs pieces maillees en une passe",
+    "code": "https://github.com/wgsxm/PartCrafter",
+    "poids": "https://huggingface.co/wgsxm/PartCrafter et https://huggingface.co/wgsxm/PartCrafter-Scene",
+    "licence": "MIT code et poids selon les deux verifications ; LECTURE DIRECTE du 28/11 : src/models/transformers/partcrafter_transformer.py dit « This code is based on Tencent HunyuanDiT ... which is licensed under the Tencent Hunyuan Community License Agreement. Portions of this code are copied or adapted from HunyuanDiT », et le LICENSE de HunyuanDiT dit « THIS LICENSE AGREEMENT DOES NOT APPLY IN THE EUROPEAN UNION »",
+    "citation": "voir licence",
+    "taille_go": "3,97 (objet) ; 3,97 (scene) ; RMBG-1.4 NC si --rmbg",
+    "memoire_carte": "8 Go annonces ; 8,7 a 9,5 Go de pic mesures par un utilisateur (ticket #45, GPU AMD)",
+    "date": "2025-07-13",
+    "verdict": "ECARTE pour licence du code d'inference (le verificateur disait « utilisable sous reserve » sans avoir lu l'en-tete du transformer ; lecture directe retenue)",
+    "reserves": "--part_suggest et --style_transfer exigent une cle Gemini (hors local) ; encodeur 518 px ; torch 2.5.1 cu124",
+    "manque": "(1)(5)",
+    "urls": [
+     "https://raw.githubusercontent.com/wgsxm/PartCrafter/main/src/models/transformers/partcrafter_transformer.py",
+     "https://raw.githubusercontent.com/Tencent/HunyuanDiT/main/LICENSE.txt"
+    ]
+   },
+   {
+    "nom": "HoloPart",
+    "role": "completion amodale des pieces d'un maillage deja segmente",
+    "code": "https://github.com/VAST-AI-Research/HoloPart",
+    "poids": "https://huggingface.co/VAST-AI/HoloPart",
+    "licence": "MIT a la racine et metadonnee MIT des poids ; LECTURE DIRECTE du 28/11 : holopart/LICENSE est la « TENCENT HUNYUAN FLASHVDM COMMUNITY LICENSE AGREEMENT » qui « DOES NOT APPLY IN THE EUROPEAN UNION, UNITED KINGDOM AND SOUTH KORE[A] », et holopart/models/transformers/triposg_transformer.py dit « Portions of this code are copied or adapted from HunyuanDiT »",
+    "citation": "voir licence",
+    "taille_go": "3,83",
+    "memoire_carte": "non trouvee (fp16, 1,6 Md de parametres, lot de 8 pieces)",
+    "date": "2025-04",
+    "verdict": "ECARTE pour licence du code d'inference (contradiction : verificateur forme « utilisable sous reserve, aucune clause UE » contre chercheur pieces « NOTICE Tencent » ; la lecture directe du dossier holopart/ donne raison au chercheur)",
+    "reserves": "plantage ouvert sur pieces minces (#11), numpy==1.22.3, diso a compiler, projet inactif depuis 2025-04-11",
+    "manque": "(1)(5)",
+    "urls": [
+     "https://raw.githubusercontent.com/VAST-AI-Research/HoloPart/main/NOTICE",
+     "https://raw.githubusercontent.com/VAST-AI-Research/HoloPart/main/holopart/LICENSE",
+     "https://raw.githubusercontent.com/VAST-AI-Research/HoloPart/main/holopart/models/transformers/triposg_transformer.py"
+    ]
+   },
+   {
+    "nom": "TERZI",
+    "role": "vetements maillages separes sur corps SMPL-X",
+    "code": "https://github.com/emirhanbilgic/TERZI",
+    "poids": "https://huggingface.co/emirhanbilgic/TERZI",
+    "licence": "CC BY-NC 4.0, « non-commercial research use » ; SMPL-X et BEDLAM2.0 a part",
+    "taille_go": "5,24 (variante masquee) a ~21",
+    "memoire_carte": "~24 Go annonces",
+    "date": "2026-11-24",
+    "verdict": "non verifie ; ecarte (memoire 24 Go > 16 Go, licence recherche)",
+    "manque": "(1) cape et vetements, humains seulement",
+    "urls": [
+     "https://huggingface.co/emirhanbilgic/TERZI"
+    ]
+   },
+   {
+    "nom": "HairDeck",
+    "role": "cartes de cheveux + chaines spring-bone depuis une image",
+    "code": "https://github.com/hyz317/HairDeck",
+    "poids": "https://huggingface.co/hyz317/HairDeck",
+    "licence": "Apache-2.0 (code et poids) ; SAM 3 et DINOv3 gated",
+    "taille_go": "1,61 a 2,34 + dependances",
+    "memoire_carte": "non trouvee",
+    "date": "2026-10-30",
+    "verdict": "non verifie : non retenu dans le plan (regle : seuls les « utilisable » ou « sous reserve » verifies) ; a faire verifier pour les sujets stylises",
+    "manque": "(1) cheveux fins en eponge, stylises seulement",
+    "urls": [
+     "https://github.com/hyz317/HairDeck"
+    ]
+   }
+  ],
+  "texture": [
+   {
+    "nom": "MVInverse",
+    "role": "inverse rendering multi-vues : albedo, metal, rugosite, normales, ombrage",
+    "code": "https://github.com/Maddog241/mvinverse",
+    "poids": "https://huggingface.co/maddog241/mvinverse",
+    "licence": "code : LICENSE titre « Pi3 for non-commercial purposes », corps BSD ; poids : AUCUNE licence, initialises depuis Pi3 dont le README dit « CC BY-NC 4.0 | Strictly Non-Commercial » (carte HF Pi3 contradictoire : BSD-2 « for academic use ») ; ticket #5 sans reponse",
+    "taille_go": "4,06",
+    "memoire_carte": "non confirmee ; fp16, cote long 1024 max, sans decoupage ; viser 3 a 6 vues a 518 px",
+    "date": "inference 2025-12-24 ; poids HF 2026-03-02",
+    "verdict": "utilisable sous reserve (usage personnel non commercial seulement, sans texte propre aux poids)",
+    "reserves": "torch 2.5.1 cu118 du README incompatible Blackwell sans adaptation ; evalue sur interieurs, pas sur objets generes ; reprojection UV a ecrire ; albedos flous signales (#16)",
+    "manque": "(2) eclairage cuit, rugosite/metal estimes, normales depuis la couleur",
+    "urls": [
+     "https://arxiv.org/html/2512.21003v2",
+     "https://github.com/yyfz/Pi3",
+     "https://github.com/Maddog241/mvinverse/issues/5"
+    ]
+   },
+   {
+    "nom": "Marigold V2 (albedo, normales)",
+    "role": "LoRA sur Qwen-Image-Edit-2509",
+    "code": "https://github.com/huawei-bayerlab/marigold-v2",
+    "poids": "https://huggingface.co/huawei-bayerlab/marigold-v2-0",
+    "licence": "Apache-2.0 code et poids ; base Qwen-Image-Edit-2509 Apache-2.0",
+    "taille_go": "3,71 de LoRA + base 2509 diffusers filtree ~41,1 = ~44,8 (le script officiel tire ~75)",
+    "memoire_carte": "17 Go a 1024², 29 Go a 2048² (README) : ne tient pas a 1024²",
+    "date": "2026-09-08",
+    "verdict": "utilisable sous reserve (verificateur) ; NON RETENU pour cout : la base installee est qwen_image_edit_2511_fp8mixed (ComfyUI), pas la 2509 diffusers exigee (local_files_only), donc ~44,8 Go sur 62",
+    "manque": "(2) eclairage cuit, normales",
+    "urls": [
+     "https://huggingface.co/huawei-bayerlab/marigold-v2-0",
+     "https://github.com/huawei-bayerlab/marigold-v2/issues/12"
+    ]
+   },
+   {
+    "nom": "UltraTex (Zhang et al.)",
+    "role": "texturation multi-vues 2K, LoRA albedo et metal-rugosite sur FLUX.2-klein-base-9B",
+    "code": "https://github.com/yiboz2001/UltraTex",
+    "poids": "https://huggingface.co/Comfy-Org/UltraTex (miroir non gated ; origine ModelScope non lue)",
+    "licence": "code MIT ; poids derives de FLUX.2-klein-base-9B, « FLUX Non-Commercial License v2.1 » : « You may only access, use, Distribute, or create Derivatives of the FLUX Model or Derivatives for Non-Commercial Purposes. » ; pas d'exclusion UE",
+    "taille_go": "~10,8 en int8 ComfyUI (~19,5 en bf16 ; ~36 par la voie officielle)",
+    "memoire_carte": "un seul retour utilisateur a 16 Go en fp8 (README visualbruno/ComfyUI-UltraTex)",
+    "date": "code et poids 2026-10-03 ; Comfy-Org 2026-11-23",
+    "verdict": "utilisable sous reserve (verificateur corrige le chercheur : un chemin 16 Go existe)",
+    "reserves": "chaine bout-en-bout seulement dans ComfyUI ; Triton/CUDA 12.4 ; aucune preuve de qualite face a Hunyuan3D-Paint ; base 9B distincte des klein installes",
+    "manque": "(2) dos moins net, metal/rugosite",
+    "urls": [
+     "https://huggingface.co/black-forest-labs/FLUX.2-klein-base-9B/blob/main/LICENSE.md",
+     "https://huggingface.co/Comfy-Org/UltraTex"
+    ]
+   },
+   {
+    "nom": "LumiTex",
+    "role": "FLUX-MV-Shaded, PBR avec decomposition eclairage",
+    "code": "https://github.com/LumiTexPBR/LumiTex",
+    "poids": "https://huggingface.co/Jingzhi03/FLUX-MV-Shaded",
+    "licence": "Apache-2.0 depot ; FLUX NC ; reprend le rendu Hunyuan3D-2.1 (licence UE exclue, lue ci-dessus)",
+    "taille_go": "~37,6",
+    "memoire_carte": "transformer bf16 ~24 Go sans dechargement",
+    "date": "2025-11-24 / 2026-04-06",
+    "verdict": "non verifie ; ecarte (memoire, disque, rendu Hunyuan3D-2.1)",
+    "urls": [
+     "https://github.com/LumiTexPBR/LumiTex"
+    ]
+   },
+   {
+    "nom": "MatLat",
+    "role": "texture PBR conditionnee par texte",
+    "code": "https://github.com/KAIST-Visual-AI-Group/MatLat",
+    "poids": "https://huggingface.co/32V/MatLat",
+    "licence": "poids CC BY-NC 4.0 ; code non trouve",
+    "taille_go": "5,67 + SD3.5",
+    "memoire_carte": "non trouvee",
+    "date": "2025-12-19 / 2026-07",
+    "verdict": "non verifie ; ecarte (pas de conditionnement par image de reference)",
+    "urls": [
+     "https://huggingface.co/32V/MatLat"
+    ]
+   },
+   {
+    "nom": "Texture++",
+    "role": "super-resolution de texture SD 2.1",
+    "code": "non publie",
+    "poids": "https://huggingface.co/wshw/texture_pp",
+    "licence": "CreativeML OpenRAIL-M",
+    "taille_go": "5,16",
+    "memoire_carte": "non trouvee",
+    "date": "2026-07-23",
+    "verdict": "non verifie ; ecarte (pas de code)",
+    "urls": [
+     "https://arxiv.org/abs/2607.21504"
+    ]
+   }
+  ],
+  "rig": [
+   {
+    "nom": "AniGen",
+    "role": "image vers maillage + squelette + poids de peau, toute morphologie",
+    "code": "https://github.com/VAST-AI-Research/AniGen",
+    "poids": "https://huggingface.co/VAST-AI/AniGen_Weights",
+    "licence": "MIT (code, metadonnee des poids) ; DSINE embarque : « You may use the Software solely for non-commercial, internal or academic research purposes. » ; CUBVH NC (entrainement seulement)",
+    "taille_go": "~12,5 (jeu minimal), ~11,2 avec ss_flow_solo",
+    "memoire_carte": "« at least 18GB » (README) : ne tient pas tel quel",
+    "date": "poids 2026-03-03 ; papier 2026-04",
+    "verdict": "utilisable sous reserve",
+    "reserves": "18 Go de VRAM ; PyTorch 2.4 cu121, ticket Blackwell #2 ouvert ; squelette cyclique (#4) ; ne rigge que sa propre forme (TRELLIS v1), transfert vers TRELLIS.2 a construire ; os sans noms",
+    "manque": "(3) quadrupedes et creatures, poids",
+    "urls": [
+     "https://arxiv.org/html/2604.08746v2",
+     "https://github.com/VAST-AI-Research/AniGen/issues/2"
+    ]
+   },
+   {
+    "nom": "Puppeteer",
+    "role": "squelette autoregressif + poids de peau sur maillage existant",
+    "code": "https://github.com/Seed3D/Puppeteer",
+    "poids": "https://huggingface.co/Seed3D/Puppeteer",
+    "licence": "Apache-2.0 ; la peau exige PartField (NVIDIA License NC recherche/education) ; Michelangelo LGPL/GPL-3",
+    "taille_go": "11,28 (squelette 4,40 + peau 1,70 + Michelangelo 3,93 + PartField 1,24)",
+    "memoire_carte": "4,6 Go squelette, 4,2 Go peau (README du depot, non mesure)",
+    "date": "2025-09-04",
+    "verdict": "utilisable sous reserve",
+    "reserves": "CUDA 11.8 / flash-attn 2.6.3 force, probablement incompatible Blackwell sans reconstruction ; os sans noms (« We don't support Mixamo-style rigging currently ») ; aucun gain prouve sur UniRig/SkinTokens",
+    "manque": "(3) creatures, poids",
+    "urls": [
+     "https://raw.githubusercontent.com/Seed3D/Puppeteer/main/LICENSE",
+     "https://huggingface.co/mikaelaangel/partfield-ckpt/blob/main/LICENSE"
+    ]
+   },
+   {
+    "nom": "CaptureForge / FaceForge (+ MediaPipe Face Landmarker)",
+    "role": "extension Blender : rig facial 26 os + 52 cibles ARKit depuis 478 reperes",
+    "code": "https://github.com/H0wZy/captureforge",
+    "poids": "face_landmarker.task (storage.googleapis.com, licence via https://huggingface.co/litert-community/MediaPipe-FaceLandmarker)",
+    "licence": "GPL-3.0-or-later (outil separe) ; poids Apache-2.0 selon la fiche litert-community (la page Google n'en donne aucune)",
+    "taille_go": "~0,0075",
+    "memoire_carte": "CPU (aucun delegate GPU dans tracker.py)",
+    "date": "v0.2.0 2026-10-06",
+    "verdict": "utilisable sous reserve",
+    "reserves": "depot de 8 semaines, un auteur ; proportions humaines, yeux et levres visibles, -Y ; cibles exigeant le meme ordre de sommets ; 51/52 formes",
+    "manque": "(3) aucun visage articule",
+    "urls": [
+     "https://raw.githubusercontent.com/H0wZy/captureforge/main/README.md"
+    ]
+   },
+   {
+    "nom": "Anny v0.6.2 (NAVER LABS Europe)",
+    "role": "gabarit humain parametrique : rig 104 os (163 en makehuman), 52 actions faciales aux noms ARKit, poids de peau (dont jeux mixamo et rigify), segmentation en parties",
+    "code": "https://github.com/naver/anny",
+    "poids": "https://pypi.org/project/anny/ (wheel 47,7 Mo)",
+    "licence": "Apache-2.0 + CC0 (mpfb2, faceunits01) ; topologies smplx/smpl non commerciales a ne pas utiliser",
+    "citation": "« The code of Anny, Copyright (c) 2025 NAVER Corp., is licensed under the Apache License, Version 2.0 »",
+    "taille_go": "~0,05",
+    "memoire_carte": "probablement negligeable (non mesure) ; warp-lang dependance dure, Blackwell non lue",
+    "date": "2026-10-26",
+    "verdict": "utilisable sous reserve",
+    "reserves": "humain seulement ; export glTF (peau + morph targets) et recalage d'un maillage TRELLIS.2 a ecrire ; doigts du rig 104 non confirmes ; defauts passes des poids Mixamo (#11, #16)",
+    "manque": "(3) noms d'os, visage, doigts — humains",
+    "urls": [
+     "https://raw.githubusercontent.com/naver/anny/main/LICENSE",
+     "https://arxiv.org/abs/2511.03589"
+    ]
+   },
+   {
+    "nom": "ICT-FaceKit (Light)",
+    "role": "tete parametrique a 53 cibles nommees ARKit",
+    "code": "https://github.com/USC-ICT/ICT-FaceKit",
+    "licence": "MIT (Light) ; modele complet sous licence USC non publiee",
+    "taille_go": "non trouvee (petit)",
+    "date": "2020",
+    "verdict": "non verifie ; non retenu (Anny couvre deja 52 actions aux noms ARKit)",
+    "urls": [
+     "https://raw.githubusercontent.com/USC-ICT/ICT-FaceKit/master/LICENSE"
+    ]
+   }
+  ],
+  "mouvement": [
+   {
+    "nom": "GEM-X (NVIDIA) + EgoHand-v1",
+    "role": "video vers mouvement corps et mains, squelette SOMA 77",
+    "code": "https://github.com/NVlabs/GEM-X",
+    "poids": "https://huggingface.co/nvidia/GEM-X + https://huggingface.co/nvidia/EgoHand-v1",
+    "licence": "poids : NVIDIA Open Model License (« Models are commercially usable. ») selon la fiche et les mainteneurs (#32), alors que le fichier LICENSE du depot HF est un texte Apache-2.0 ; SAM License (Meta) heritee ; EgoHand OpenMDW 1.1 ; aucune exclusion UE ; YOLOX HumanArt non autorise au commercial (a remplacer par YOLOX COCO ou --boxes)",
+    "taille_go": "~8,5 corps seul ; ~19,2 corps + mains + SOMA-X",
+    "memoire_carte": "non confirmee (A100 80 Go seul materiel cite ; chargement par etapes)",
+    "date": "2026-10-30",
+    "verdict": "utilisable sous reserve",
+    "reserves": "sortie .pt sans BVH ; retarget SOMA 77 vers Mixamo 52 a ecrire ; mains surtout en video egocentrique, doigts non prouves a la 3e personne ; clips de 60 s ; une personne suivie",
+    "manque": "(4) doigts depuis video",
+    "urls": [
+     "https://github.com/NVlabs/GEM-X/issues/32",
+     "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/"
+    ]
+   },
+   {
+    "nom": "Kimodo-SOMA-RP-v1.2 (NVIDIA)",
+    "role": "texte vers mouvement humain, phrases enchainees, contraintes, nettoyage des pieds",
+    "code": "https://github.com/nv-tlabs/kimodo",
+    "poids": "https://huggingface.co/nvidia/Kimodo-SOMA-RP-v1.2",
+    "licence": "code Apache-2.0 ; poids NVIDIA Open Model License ; encodeur Meta-Llama-3-8B-Instruct sous licence Llama 3 (« worldwide », pas d'exclusion UE) mais GATED, refus d'acces rapporte (#39)",
+    "taille_go": "~17,4 (Kimodo 1,13 + Llama 16,06 + adaptateur 0,17)",
+    "memoire_carte": "~17 Go tout GPU ; < 3 Go avec TEXT_ENCODER_DEVICE=cpu (Llama ~16 Go en RAM sur 30)",
+    "date": "2026-10-15",
+    "verdict": "utilisable sous reserve",
+    "reserves": "pas de doigts (30 articulations internes), pas de visage ; transformers==5.1.0 epingle ; ticket Blackwell #53 ouvert ; pas d'outil SOMA vers Mixamo ; « The motion does not always follow the given text prompt »",
+    "manque": "(4) phrase composee, saut de 170°, glissement des pieds",
+    "urls": [
+     "https://huggingface.co/nvidia/Kimodo-SOMA-RP-v1.2/blob/main/LICENSE",
+     "https://github.com/nv-tlabs/kimodo/issues/39",
+     "https://github.com/nv-tlabs/kimodo/issues/53"
+    ]
+   },
+   {
+    "nom": "MoCapAnything V2",
+    "role": "video vers rotations BVH pour un squelette arbitraire, animaux compris",
+    "code": "https://github.com/phongdaot/MocapAnything",
+    "poids": "https://huggingface.co/kehong/MoCapAnythingV2-weights",
+    "licence": "MIT code et poids ; RMBG-1.4 charge par defaut, NC (« for non-commercial use ») ; donnees Truebones aux termes de Truebones",
+    "taille_go": "~1,9 (0,46 + DINOv2-large 1,22 + RMBG-1.4 ~0,18)",
+    "memoire_carte": "non confirmee, probablement quelques Go",
+    "date": "2026-07-13 / 2026-09-04",
+    "verdict": "utilisable sous reserve",
+    "reserves": "19,58° d'erreur angulaire sur squelettes jamais vus (poids publies, RUN.md) ; references de repos publiees pour une partie des especes seulement ; desactivation de RMBG-1.4 non documentee",
+    "manque": "(4) non-humanoide depuis video",
+    "urls": [
+     "https://raw.githubusercontent.com/phongdaot/MocapAnything/main/LICENSE",
+     "https://huggingface.co/briaai/RMBG-1.4"
+    ]
+   },
+   {
+    "nom": "UniMate",
+    "role": "texte vers mouvement pour tout squelette (quadrupedes, oiseaux, objets)",
+    "code": "https://github.com/Friedrich-M/UniMate",
+    "poids": "https://huggingface.co/Linzhan/UniMate",
+    "licence": "code MIT ; poids CC BY-NC 4.0 « released for non-commercial research use » ; provenance Truebones contestee par les auteurs ; pas d'exclusion UE",
+    "taille_go": "~2,2 (point de controle v3 1,19 + flan-t5-base 0,99)",
+    "memoire_carte": "non mesuree, tres probablement faible (74,1 M)",
+    "date": "v3 2026-10-05",
+    "verdict": "utilisable sous reserve",
+    "reserves": "etiquetage des os par API DeepSeek par defaut (a remplacer par LLM local ou regles) ; torch 2.5.1 cu124 epingle ; os anonymes UniRig = mouvement quasi fige (#26) ; segments de 2 s",
+    "manque": "(4) texte vers mouvement de creatures",
+    "urls": [
+     "https://huggingface.co/Linzhan/UniMate/blob/main/LICENSE",
+     "https://github.com/Friedrich-M/UniMate/issues/26"
+    ]
+   },
+   {
+    "nom": "CAST",
+    "role": "video vers mouvement sur squelette de topologie quelconque, temps reel",
+    "code": "https://github.com/fankewen/CAST",
+    "poids": "https://huggingface.co/CAST-mocap/CAST",
+    "licence": "MIT ; DINOv2/DINOv3 a part",
+    "taille_go": "0,2 a 0,74 + DINO",
+    "memoire_carte": "non trouvee",
+    "date": "push 2026-10-19",
+    "verdict": "non verifie ; non retenu (9 etoiles, recoupe MoCapAnything V2)",
+    "urls": [
+     "https://arxiv.org/abs/2610.14856"
+    ]
+   },
+   {
+    "nom": "TopX",
+    "role": "texte vers mouvement pour squelette inconnu depuis un BVH",
+    "code": "https://github.com/CHDTevior/TopX-OOD-Code",
+    "poids": "https://huggingface.co/Tevior/TopX-OOD",
+    "licence": "code MIT ; poids CC BY-NC 4.0 ; encodeur Llama 3 gated",
+    "taille_go": "0,29 + Llama ~16 (partage avec Kimodo)",
+    "memoire_carte": "non chiffree",
+    "date": "push 2026-10-28",
+    "verdict": "non verifie ; non retenu (6 etoiles, entrainement non publie)",
+    "urls": [
+     "https://huggingface.co/Tevior/TopX-OOD"
+    ]
+   }
+  ],
+  "pieces_scenes": [
+   {
+    "nom": "Particulate",
+    "role": "articulation feed-forward d'un maillage statique : pieces, arbre cinematique, axes ; export URDF/MJCF/GLB anime",
+    "code": "https://github.com/RuiningLi/particulate",
+    "poids": "https://huggingface.co/rayli/Particulate",
+    "licence": "poids CC-BY-4.0 ; code « Apache-2.0 » annonce par la fiche mais aucun LICENSE dans le depot (404) ; PartField telecharge a chaque inference (NVIDIA License, « non-commercial research and educational purposes only »)",
+    "taille_go": "1,85 (0,61 + PartField 1,24)",
+    "memoire_carte": "non confirmee, probable sous 16 Go",
+    "date": "2025-12",
+    "verdict": "utilisable sous reserve",
+    "reserves": "echec reconnu sur maillage soude en une composante (#19), cas des sorties TRELLIS ; torch 2.4.0 cu124 ; --up_dir a regler ; Instruct-Particulate (successeur) non verifie",
+    "manque": "(5) objets articules",
+    "urls": [
+     "https://huggingface.co/rayli/Particulate",
+     "https://github.com/RuiningLi/particulate/issues/19"
+    ]
+   },
+   {
+    "nom": "PartLLM",
+    "role": "segmentation de parties NOMMEES (granularite, texte, point, raffinage) par LLM multimodal",
+    "code": "https://github.com/czvvd/PartLLM",
+    "poids": "https://huggingface.co/Czvvd/PartLLM",
+    "licence": "code Apache-2.0 ; poids SANS licence ecrite ; encodeur de points de l'architecture Utonia dont les poids sont « released under the CC-BY-NC 4.0 license »",
+    "taille_go": "9,84",
+    "memoire_carte": "non confirmee (~9,8 Go de poids BF16 ; USE_VLLM=0, autres modeles decharges)",
+    "date": "2026-09",
+    "verdict": "utilisable sous reserve",
+    "reserves": "transformers 4.57.3 patche, torch 2.8 cu128, flash-attn compile, verl/ray : environnement isole ; aucune geometrie nouvelle ; qualite sur maillages soudes non mesuree",
+    "manque": "(5) decoupage nomme",
+    "urls": [
+     "https://github.com/czvvd/PartLLM",
+     "https://huggingface.co/Pointcept/Utonia"
+    ]
+   },
+   {
+    "nom": "Mira-Scene",
+    "role": "scene 3D depuis une image, objets separes et poses (CCM + assemblage), backend TRELLIS.2",
+    "code": "https://github.com/VAST-AI-Research/Mira-Scene",
+    "poids": "https://huggingface.co/Yang-Tian/Mira-Scene",
+    "licence": "MIT ; RMBG-2.0 et Depth-Anything-V2-Large NC ; SAM 3 et DINOv3 gated",
+    "taille_go": "~15,7 (6,41 + SAM 3 3,45 + profondeur 4,66 + DINOv3/RMBG)",
+    "memoire_carte": "non trouvee",
+    "date": "2026-09-20",
+    "verdict": "utilisable sous reserve (etage CCM seul) ; PAS 100 % local en l'etat : la segmentation appelle gemini-2.5-pro via lumina.tripo3d.com, cle introuvable (#5)",
+    "reserves": "5 environnements Conda torch 2.5/2.6 a refaire pour Blackwell ; backend SAM 3D Objects 32 Go exclu",
+    "manque": "(5) scenes",
+    "urls": [
+     "https://github.com/VAST-AI-Research/Mira-Scene/issues/5"
+    ]
+   },
+   {
+    "nom": "ArtLLM",
+    "role": "boites de parties + articulation par LLM 3D (0,6 Md)",
+    "code": "https://github.com/AuthorityWang/ArtLLM",
+    "poids": "https://huggingface.co/AuWang/ArtLLM",
+    "licence": "MIT affiche ; encodeur de points initialise depuis P3-SAM (Tencent Hunyuan3D-Part, licence excluant l'UE, clause « Model Derivatives ») ; XPart exclu UE",
+    "taille_go": "2,84",
+    "memoire_carte": "non mesuree",
+    "date": "2026-06-01",
+    "verdict": "utilisable sous reserve selon le verificateur, qui conclut « A ne pas installer avant avis » : classe dans les ecartes pour licence (provisoire)",
+    "urls": [
+     "https://arxiv.org/html/2603.01142",
+     "https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-Part/main/LICENSE"
+    ]
+   },
+   {
+    "nom": "KaiNinja",
+    "role": "pieces natives dans TRELLIS.2",
+    "code": "https://github.com/AlayaLab/KaiNinja",
+    "poids": "https://huggingface.co/AlayaLab/KaiNinja",
+    "licence": "poids MIT ; code sans licence",
+    "taille_go": "8,35",
+    "date": "2026-10-22",
+    "verdict": "non verifie ; ecarte : « [ ] Inference code » non publie — a surveiller, seule piste qui traite la fusion en une peau a la generation",
+    "urls": [
+     "https://arxiv.org/abs/2609.15659"
+    ]
+   }
+  ]
+ },
+ "contradictions_tranchees": [
+  "HoloPart : verificateur forme (MIT, pas de clause UE) contre chercheur pieces (NOTICE Tencent) ; page ouverte : holopart/LICENSE = licence FlashVDM excluant l'UE et transformer copie de HunyuanDiT -> ecarte. Exception a la regle « le verificateur l'emporte », parce que le verificateur n'avait pas lu ce fichier.",
+  "PartCrafter : les deux verifications disent MIT ; page ouverte : le transformer est « based on Tencent HunyuanDiT », dont la licence exclut l'UE -> ecarte. Meme exception.",
+  "UltraShape-1.0 (installe) : carte HF apache-2.0 contre LICENSE du depot Tencent Hunyuan 3D 2.1 (UE exclue) -> le LICENSE du depot est retenu.",
+  "Puppeteer : chercheur « VRAM non trouvee, 6,1 Go, Apache sans reserve » ; verificateur « 4,6/4,2 Go dans le depot, 11,28 Go, peau dependante de PartField NC » -> verificateur.",
+  "PartCrafter-Scene : chercheur « pas de poids » ; verificateur « publies, 3,97 Go » -> verificateur.",
+  "UltraTex : chercheur « ne tient pas en 16 Go » ; verificateur « chemin ComfyUI fp8 a 16 Go, un retour utilisateur » -> verificateur.",
+  "Marigold V2 : chercheur « 3,7 Go, reutilise le Qwen installe » ; verificateur « ~44,8 Go, exige la 2509 diffusers » -> verificateur, confirme par le cache local (2511 fp8 ComfyUI).",
+  "MVInverse : chercheur « usage personnel oui probable » ; verificateur « poids sans licence, heritage Pi3 CC BY-NC » -> verificateur.",
+  "Kimodo : chercheur « libre, non gated » ; verificateur « chemin complet gated (Llama), refus observe #39 » -> verificateur.",
+  "GEM-X : fiche HF (NVIDIA OML) contre fichier LICENSE du depot HF (texte Apache) ; les mainteneurs tranchent pour l'OML (#32) -> OML retenue, plus SAM License et reserve YOLOX HumanArt.",
+  "AniGen : poids par defaut ss_flow_duet (fiche HF) contre ss_flow_solo (README, example.py) ; depot VAST-AI/AniGen contient aussi ckpts/ -> verificateur.",
+  "Mira-Scene : chercheur « client VLM non verifie » ; verificateur « API distante gemini-2.5-pro via Tripo, cle sans acces public » -> verificateur, non 100 % local.",
+  "PartLLM : chercheur « Pointcept » ; verificateur « encodeur Utonia, poids CC-BY-NC 4.0 » -> verificateur.",
+  "OmniPart : chercheur « PBR non conserve » ; verificateur « aucune texture cuite (textured=False), entree 518 px » -> verificateur ; le chercheur pieces l'avait ecarte, le chercheur forme le classait 2e : non retenu en tranche 1.",
+  "Particulate : verificateur ajoute le telechargement automatique de PartField depuis un compte tiers et l'echec #19 sur maillage soude."
+ ],
+ "plan": {
+  "1_brancher_d_abord_l_installe": [
+   {
+    "nom": "Qwen-Image-Edit-2511 + LoRA Multiple-Angles",
+    "etat": "en cache (20 Go + 0,28 Go), aucune reference dans le code",
+    "comble": "(1) faces cachees inventees depuis une seule vue, (2) dos moins net : fournir des vues coherentes a TRELLIS.2 multi-vues (chantier 7)",
+    "licence": "LoRA non lue ; a lire avant branchement",
+    "epreuve": "personnage_invente_rig et photo_buste_voisins ; garder si texture.nettete.rapport_dos_sur_face et texture.densite_texels.rapport_dos_sur_face montent sans baisse de fidelite.silhouette.recouvrement"
+   },
+   {
+    "nom": "MotionStreamer",
+    "etat": "clone 20 Go, MIT, aucune reference",
+    "comble": "(4) phrases enchainees en flux, continuite (« salue puis se met en garde »)",
+    "epreuve": "personnage_connu_pose (« Tintin qui salue de la main ») puis la phrase composee ; garder si mouvement.saut / continuite.saut.saut_sur_median passe et si le deplacement de la racine reste borne (aujourd'hui 3,7 m) ; s'il echoue, ses 20 Go financent Kimodo (decision de Juan)"
+   },
+   {
+    "nom": "SkinTokens (TokenRig) via rig_neuronal.py",
+    "etat": "enveloppe ecrite, copie sans src/ (28 Mo, poids vraisemblablement absents), non appelee",
+    "comble": "(3) squelette adapte a la morphologie et poids, creatures et quadrupedes (os sans noms)",
+    "epreuve": "quadrupede_locomotion et creature_inedite ; garder si rig.captation_au_repos.geodesique.part_aire_dominee_par_un_os_non_contigu_au_plus_proche et rig.epreuve_fissure / mouvement.fissure s'ameliorent face a UniRig",
+    "note": "completer la copie (src/ et poids, taille non verifiee ici) est un telechargement : a demander"
+   },
+   {
+    "nom": "Marigold normals / MoGe-2 (installes)",
+    "etat": "installes",
+    "comble": "carte de normales de conditionnement pour Direct3D-V3 (compatibilite non confirmee par les auteurs)",
+    "epreuve": "voir Direct3D-V3"
+   },
+   {
+    "nom": "UltraShape-1.0",
+    "etat": "telecharge (7,5 Go), non branche",
+    "comble": "(1) finesse de forme apres TRELLIS.2",
+    "licence": "Tencent Hunyuan 3D 2.1 Community License, UE exclue (LICENSE du depot lu)",
+    "decision": "A NE BRANCHER QUE SI JUAN L'ASSUME COMME HY-MOTION ; sinon Direct3D-V3 le remplace et ses 7,7 Go peuvent etre liberes",
+    "epreuve": "comme Direct3D-V3, pour comparer les deux sur les memes sujets"
+   },
+   {
+    "nom": "Hunyuan3D-2.1 Paint sur la voie TRELLIS.2",
+    "etat": "branche sur la voie Hunyuan seulement",
+    "comble": "(2) metal et rugosite par zone",
+    "licence": "UE exclue (LICENSE lu)",
+    "decision": "meme decision personnelle ; MVInverse est l'alternative non Tencent (NC)",
+    "epreuve": "objet_multi_matieres ; texture.variation_matiere.metal_ecart_type et rugosite_ecart_type"
+   }
+  ],
+  "2_installer_dans_l_ordre": {
+   "tranche_1": [
+    {
+     "rang": 1,
+     "nom": "Anny 0.6.2",
+     "source": "https://pypi.org/project/anny/ (https://github.com/naver/anny)",
+     "taille_go": 0.05,
+     "licence": "Apache-2.0 + CC0, topologies anny/soma seulement",
+     "memoire_carte": "negligeable (non mesure)",
+     "epreuve": "personnage_invente_rig (exploratrice polaire, mains nues) recale sur Anny : garder si rig.squelette.humanoide.doigts_par_main = 5, rig.squelette.cibles_de_morphing.nombre >= 52 et rig.visage passent, sans hausse de rig.captation ni de rig.epreuve_fissure"
+    },
+    {
+     "rang": 2,
+     "nom": "CaptureForge / FaceForge + face_landmarker.task",
+     "source": "https://github.com/H0wZy/captureforge (release v0.2.0)",
+     "taille_go": 0.01,
+     "licence": "GPL-3.0 (outil Blender separe) ; modele Apache-2.0 selon litert-community",
+     "memoire_carte": "CPU",
+     "epreuve": "photo_portrait_sombre et personnage_invente_rig : garder si rig.visage passe et rig.squelette.cibles_de_morphing.nombre >= 51, sans mouvement.fissure sur un clip facial"
+    },
+    {
+     "rang": 3,
+     "nom": "MoCapAnything V2",
+     "source": "https://huggingface.co/kehong/MoCapAnythingV2-weights + https://github.com/phongdaot/MocapAnything",
+     "taille_go": 1.9,
+     "licence": "MIT ; remplacer RMBG-1.4 (NC) par BiRefNet/RMBG-2.0 installes",
+     "memoire_carte": "non confirmee, probablement quelques Go",
+     "epreuve": "quadrupede_locomotion (« un lynx qui trotte », video de reference) : garder si mouvement.fige est faux, mouvement.saut, sol.vol.part_du_temps_sans_contact et sol.penetration.max passent, sans mouvement.fissure"
+    },
+    {
+     "rang": 4,
+     "nom": "Particulate",
+     "source": "https://huggingface.co/rayli/Particulate + PartField https://huggingface.co/mikaelaangel/partfield-ckpt",
+     "taille_go": 1.85,
+     "licence": "CC-BY-4.0 ; PartField NC recherche/education ; code sans LICENSE",
+     "memoire_carte": "non confirmee",
+     "epreuve": "machine_rigide (robot a chenilles avec bras pince) et mecanisme_imprimable (etau) : instrument d'articulation a ajouter au juge d'abord ; puis garder si mouvement.animations > 0, mouvement.fige faux et mouvement.penetration passe"
+    },
+    {
+     "rang": 5,
+     "nom": "MVInverse",
+     "source": "https://huggingface.co/maddog241/mvinverse",
+     "taille_go": 4.06,
+     "licence": "aucune pour les poids, heritage Pi3 CC BY-NC : personnel seulement",
+     "memoire_carte": "non confirmee ; 3 a 6 vues a 518 px",
+     "epreuve": "objet_multi_matieres (lanterne laiton et verre) : garder si texture.variation_matiere.metal_ecart_type, rugosite_ecart_type et matiere.diversite montent et si fidelite.couleur.grossiere_apres_correction.mediane baisse"
+    },
+    {
+     "rang": 6,
+     "nom": "Direct3D-V3 (etages 512 et 1024 + DINOv3 vith16plus)",
+     "source": "https://huggingface.co/wushuang98/Direct3D-V3 + https://huggingface.co/facebook/dinov3-vith16plus-pretrain-lvd1689m (gated : demande d'acces par Juan)",
+     "taille_go": 13.34,
+     "licence": "MIT ; DINOv3 License ; ne jamais charger Qwen-Image-2.1-Turbo",
+     "memoire_carte": "non confirmee ; un etage a la fois, --max-tokens a baisser",
+     "epreuve": "personnage_invente_rig (mains nues), sculpture_imprimable (buste de lion) et multi_photos_verite_terrain : garder si verite.f_score / f_score_2 et fidelite.structure.correlation_gradients montent, avec doigts_attendus, sans hausse de solidite.fragments_flottants ; comparer a UltraShape si Juan l'autorise"
+    }
+   ],
+   "tranche_2_conditionnelle": [
+    {
+     "rang": 7,
+     "nom": "Kimodo-SOMA-RP-v1.2",
+     "condition": "MotionStreamer echoue l'epreuve de la phrase composee ET Juan obtient l'acces Meta-Llama-3-8B-Instruct",
+     "source": "https://huggingface.co/nvidia/Kimodo-SOMA-RP-v1.2 + https://huggingface.co/meta-llama/Meta-Llama-3-8B-Instruct (gated) + LLM2Vec",
+     "taille_go": 17.4,
+     "licence": "NVIDIA Open Model License + Llama 3, sans exclusion UE",
+     "memoire_carte": "< 3 Go avec l'encodeur sur CPU",
+     "epreuve": "personnage_anime_mouvement avec « salue puis se met en garde » : garder si le deplacement de la racine reste borne, mouvement.saut passe (plus de saut de 170° en une image) et mouvement_juste passe"
+    },
+    {
+     "rang": 8,
+     "nom": "GEM-X corps + EgoHand-v1",
+     "condition": "retarget SOMA 77 vers Mixamo 52 ecrit et instrument de mouvement des doigts ajoute au juge",
+     "source": "https://huggingface.co/nvidia/GEM-X + https://huggingface.co/nvidia/EgoHand-v1 + SOMA-X",
+     "taille_go": 19.2,
+     "licence": "NVIDIA OML + SAM License + OpenMDW ; YOLOX HumanArt a remplacer",
+     "memoire_carte": "non confirmee",
+     "epreuve": "personnage_connu_pose (« Tintin qui salue de la main ») depuis une video : garder si les doigts bougent (nouvel instrument) et si mouvement.saut et rig.epreuve_fissure passent"
+    },
+    {
+     "rang": 9,
+     "nom": "PartLLM",
+     "condition": "instrument de nommage des pieces ajoute ; avis sur la licence des poids",
+     "source": "https://huggingface.co/Czvvd/PartLLM",
+     "taille_go": 9.84,
+     "licence": "code Apache-2.0, poids sans licence, risque Utonia NC",
+     "memoire_carte": "non confirmee (~9,8 Go de poids)",
+     "epreuve": "objet_multi_matieres et duo_et_emission : garder si matieres_par_zone et film.objets_nommes progressent"
+    },
+    {
+     "rang": 10,
+     "nom": "UniMate (point de controle v3)",
+     "condition": "apres SkinTokens ; etiquetage des os par LLM local",
+     "source": "https://huggingface.co/Linzhan/UniMate",
+     "taille_go": 2.2,
+     "licence": "CC BY-NC 4.0 (personnel seulement), provenance Truebones contestee",
+     "memoire_carte": "faible (non mesure)",
+     "epreuve": "quadrupede_locomotion par texte (« un cheval de trait qui marche au pas ») : garder si mouvement.fige est faux et sol.vol / sol.penetration passent"
+    }
+   ],
+   "tranche_3_a_surveiller": [
+    "Puppeteer (11,28 Go, PartField NC, CUDA 11.8) : seulement si SkinTokens echoue",
+    "AniGen (12,5 Go, 18 Go de VRAM) : seulement apres preuve d'un dechargement par etage sous 16 Go",
+    "UltraTex (10,8 Go + ComfyUI, FLUX NC) : seulement si MVInverse ne suffit pas pour le dos",
+    "OmniPart (8,69 Go, TRELLIS v1 sans texture, PartField NC)",
+    "Mira-Scene (~15,7 Go) : seulement l'etage CCM alimente par SAM 2.1 et Qwen3-VL, une fois la dependance a l'API retiree",
+    "KaiNinja : quand le code d'inference sera publie"
+   ]
+  },
+  "3_ecartes_pour_licence": [
+   {
+    "nom": "Hunyuan3D-Part (P3-SAM, X-Part)",
+    "phrase": "« THIS LICENSE AGREEMENT DOES NOT APPLY IN THE EUROPEAN UNION, UNITED KINGDOM AND SOUTH KOREA »",
+    "url": "https://raw.githubusercontent.com/Tencent-Hunyuan/Hunyuan3D-Part/main/LICENSE"
+   },
+   {
+    "nom": "Hunyuan3D-Omni",
+    "phrase": "« extra_gated_eu_disallowed: true »",
+    "url": "https://huggingface.co/tencent/Hunyuan3D-Omni"
+   },
+   {
+    "nom": "Pixal3D",
+    "phrase": "« extra_gated_eu_disallowed: true »",
+    "url": "https://huggingface.co/TencentARC/Pixal3D"
+   },
+   {
+    "nom": "HoloPart",
+    "phrase": "holopart/LICENSE : « THIS LICENSE AGREEMENT DOES NOT APPLY IN THE EUROPEAN UNION, UNITED KINGDOM AND SOUTH KORE[A] » ; transformer : « Portions of this code are copied or adapted from HunyuanDiT »",
+    "url": "https://raw.githubusercontent.com/VAST-AI-Research/HoloPart/main/holopart/LICENSE"
+   },
+   {
+    "nom": "PartCrafter / PartCrafter-Scene",
+    "phrase": "transformer : « This code is based on Tencent HunyuanDiT » ; HunyuanDiT : « THIS LICENSE AGREEMENT DOES NOT APPLY IN THE EUROPEAN UNION »",
+    "url": "https://raw.githubusercontent.com/Tencent/HunyuanDiT/main/LICENSE.txt"
+   },
+   {
+    "nom": "ArtLLM (provisoire)",
+    "phrase": "papier : « we initialize the point encoder with weights from P3SAM » ; licence P3-SAM : « Territory shall mean the worldwide territory, excluding the territory of the European Union, United Kingdom and South Korea »",
+    "url": "https://arxiv.org/html/2603.01142"
+   },
+   {
+    "nom": "SAM3D-Part",
+    "phrase": "telecharge le ShapeVAE de Hunyuan3D-2.1, licence qui « DOES NOT APPLY IN THE EUROPEAN UNION, UNITED KINGDOM AND SOUTH KOREA »",
+    "url": "https://github.com/Jiahao620/sam3d-part"
+   },
+   {
+    "nom": "LumiTex",
+    "phrase": "« third-party components with non-commercial license: FLUX model, Tencent Hunyuan3D-2.1 rendering code » (Hunyuan3D-2.1 : UE exclue)",
+    "url": "https://github.com/LumiTexPBR/LumiTex"
+   },
+   {
+    "nom": "CubePart (Roblox)",
+    "phrase": "« academic or research purposes only »",
+    "url": "https://raw.githubusercontent.com/Roblox/cube/main/LICENSE"
+   },
+   {
+    "nom": "RigAnything",
+    "phrase": "« noncommercial research purposes (i.e., academic research and teaching) only »",
+    "url": "https://huggingface.co/Isabellaliu/RigAnything"
+   },
+   {
+    "nom": "TERZI",
+    "phrase": "« The weights are released under CC BY-NC 4.0 for non-commercial research use. » (plus 24 Go de VRAM)",
+    "url": "https://huggingface.co/emirhanbilgic/TERZI"
+   },
+   {
+    "nom": "Chord (Ubisoft)",
+    "phrase": "« Ubisoft Machine Learning License (Research-Only - Copyleft) »",
+    "url": "non relue"
+   },
+   {
+    "nom": "PhysX-Anything",
+    "phrase": "S-Lab License 1.0 : « Redistribution and use for non-commercial purpose [...] permitted »",
+    "url": "https://github.com/ziangcao0312/PhysX-Anything"
+   },
+   {
+    "nom": "ExMR",
+    "phrase": "« educational, research and non-profit purposes only »",
+    "url": "fiche du chercheur mouvement"
+   },
+   {
+    "nom": "GEM-SMPL / GENMO",
+    "phrase": "« NVIDIA OneWay Noncommercial License »",
+    "url": "fiche du chercheur mouvement"
+   },
+   {
+    "nom": "Kimodo-SMPLX-RP-v1",
+    "phrase": "« NVIDIA R&D Model license », gated",
+    "url": "fiche du chercheur mouvement"
+   },
+   {
+    "nom": "DiffusionRenderer (NVIDIA)",
+    "phrase": "NVIDIA Source Code License non commerciale (et plus de 22 Go)",
+    "url": "fiche du chercheur texture"
+   },
+   {
+    "nom": "Spellcast3D albedo",
+    "phrase": "Qwen Research License : « FOR NON-COMMERCIAL PURPOSES ONLY »",
+    "url": "fiche du chercheur texture"
+   },
+   {
+    "nom": "SpatialLM (Qwen)",
+    "phrase": "poids Qwen sous CC-BY-NC-4.0",
+    "url": "https://huggingface.co/manycore-research/SpatialLM1.1-Qwen-0.5B"
+   },
+   {
+    "nom": "OmniFaceRig (Meta)",
+    "phrase": "« FAIR Noncommercial Research License v1 », et aucun poids publie",
+    "url": "https://github.com/facebookresearch/omnifacerig"
+   },
+   {
+    "nom": "Anymate",
+    "phrase": "aucune licence trouvee (ni README ni LICENSE) : inutilisable tant qu'elle n'existe pas",
+    "url": "fiche du chercheur rig"
+   }
+  ],
+  "ecartes_pour_autre_raison": [
+   "Marigold V2 : ~44,8 Go (base 2509 diffusers, absente : le cache n'a que la 2511 fp8 ComfyUI) et 17 Go de VRAM a 1024²",
+   "KaiNinja, Texture++, StructParts, OmniLatent, TexSpot, NaTex, UniTEX, SViM3D, URDream, Unravel, URDF-Anything+, HandX, OpenT2M, QuadFM, Two2Four, Rigel3D, SPRig : pas de code d'inference ou pas de poids publies",
+   "VecShape (17,4 Go, inutile : TRELLIS.2 fournit le maillage grossier) ; Hi3D v1.0 (valide seulement sur 96 Go) ; SceneGen (depasse, VGGT NC) ; LATO.2, Step1X-3D, SMD-TRELLIS.2 (pas de gain de fidelite) ; MatLat (texte seulement) ; LAM (API distantes) ; Audio2Face-3D (hors capacite)"
+  ],
+  "4_manques_sans_solution_libre_et_locale": [
+   "Texte vers mouvement AVEC doigts sous une licence valable en France : seul HY-Motion le fait, et il exclut l'UE ; Kimodo efface les doigts.",
+   "Visage articule pour un non-humain ou un personnage tres stylise : CaptureForge et Anny exigent des proportions humaines ; OmniFaceRig n'a pas de poids.",
+   "Noms d'os pour quadrupedes et creatures : aucun outil publie (Rigel3D sans code) ; il faudra un etiquetage par Qwen3-VL a construire.",
+   "Generation par pieces native de TRELLIS.2 (cape, objet tenu, doigts non fondus des la generation) : KaiNinja sans code d'inference ; les generateurs par pieces ouverts (PartCrafter, HoloPart) sont ecartes pour code Tencent, OmniPart reste en TRELLIS v1 sans texture.",
+   "Decoupage en pieces sous licence entierement libre : PartField (NVIDIA NC) est dans Particulate, Puppeteer, OmniPart, PartSAM ; PartLLM n'a pas de licence de poids.",
+   "Vetements separes hors corps humain, et cape sur un sujet quelconque : TERZI est humain, recherche NC, 24 Go.",
+   "Cheveux fins realistes : HairDeck ne couvre que les cartes stylisees (non verifie).",
+   "Visage au-dela de l'entree 518 px : seul Direct3D-V3 laisse esperer un conditionnement 1536 px (deduit d'une configuration, non mesure).",
+   "Physique secondaire apprise (tissu, cheveux) : rien de publie et utilisable (UNIC NC par vetement, HairFormer sans poids).",
+   "Scene composee 100 % locale ancree dans une image : Mira-Scene depend d'une API distante.",
+   "Albedo/metal/rugosite sous licence commerciale permise et pensee pour les objets : MVInverse est NC par heritage, Marigold V2 est trop lourd pour 62 Go."
+  ],
+  "5_disque": {
+   "libre_au_depart_go": 62,
+   "tranche_1_poids_go": 21.2,
+   "detail_tranche_1": "Anny 0,05 + CaptureForge 0,01 + MoCapAnything V2 1,9 + Particulate 1,85 + MVInverse 4,06 + Direct3D-V3 (512+1024) 9,98 + DINOv3 vith16plus 3,36 = 21,2 Go",
+   "environnements_isoles": "non mesure ; estimation de ma part 3 a 6 Go par environnement Python/CUDA dedie (Direct3D-V3, MVInverse, Particulate, MoCapAnything, Anny peut partager un environnement existant), soit ~12 a 24 Go",
+   "tranche_2": "un seul a la fois, apres l'epreuve et apres suppression (decision de Juan) de ce qui echoue : Kimodo 17,4 ; GEM-X 19,2 ; PartLLM 9,84 ; UniMate 2,2 ; total 48,6 Go, impossible d'un bloc",
+   "liberable_sur_decision_de_juan": "MotionStreamer 20 Go s'il echoue l'epreuve ; UltraShape 7,7 Go si Juan ne l'assume pas (licence UE exclue)",
+   "total_plan_engage_go": "21,2 Go de poids (tranche 1) + ~12 a 24 Go d'environnements, soit ~33 a 45 Go sur 62 ; la tranche 2 ne passe qu'en liberant de la place"
+  }
+ },
+ "incertitudes": [
+  "Aucune memoire de carte mesuree sur la RTX 5070 Ti pour aucun candidat ; plusieurs piles sont epinglees sur des CUDA anterieurs a Blackwell (cu118, cu121, cu124).",
+  "« non-commercial research and educational purposes only » (PartField) ne couvre pas clairement un usage personnel de loisir ; idem CC BY-NC « research use ».",
+  "Lecture de la licence DINOv3 faite par un resume (verificateur forme) ; licences RMBG-1.4/2.0 lues par leurs fiches seulement ; licence du LoRA Multiple-Angles non lue.",
+  "Les tailles d'environnements Python ne sont pas mesurees ; les poids reels de SkinTokens a completer ne sont pas chiffres.",
+  "Toutes les qualites citees sont celles des auteurs ; le juge 3D n'a pas encore d'instrument pour l'articulation mecanique, le mouvement des doigts et le nommage des pieces.",
+  "Les dates de 2026 viennent des pages lues par les chercheurs ; je n'ai rouvert que les licences de HoloPart, PartCrafter, HunyuanDiT, Hunyuan3D-2/2.1 et les fichiers locaux."
+ ]
+}
