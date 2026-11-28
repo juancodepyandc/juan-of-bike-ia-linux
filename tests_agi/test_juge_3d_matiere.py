@@ -552,3 +552,279 @@ def test_niveau_qui_monte_est_un_liquide_deplace_en_bloc(tmp_path):
     assert clip["deplacement_relatif"]["max"] * liq["taille"] == pytest.approx(0.5, rel=1e-3)
     assert clip["volume"]["variation_absolue_max"] == pytest.approx(0.0, abs=1e-6)     # un bloc garde son volume
     assert clip["continuite"]["saut"] == pytest.approx(1.0, rel=1e-3)                  # montée régulière
+
+
+# --------------------------------------------------------------------------- 8. second tour de réparation (28/11/2026)
+
+def test_pas_de_reference_median_tant_qu_il_n_est_pas_nul():
+    """V1 : le pas typique est le médian ; le moyen ne sert que lorsque le médian est nul (à la résolution près)."""
+    assert matiere._pas_de_reference(np.array([1.0, 1.0, 1.0, 10.0])) == pytest.approx(1.0)
+    assert matiere._pas_de_reference(np.array([0.0, 0.0, 0.0, 9.0])) == pytest.approx(2.25)
+    assert matiere._pas_de_reference(np.array([1e-9, 1e-9, 1e-9, 1.0]), nul=1e-8) == pytest.approx(0.25, rel=1e-6)
+    assert matiere._pas_de_reference(np.array([])) == 0.0
+
+
+def test_liquide_en_escalier_saut_egal_au_rapport_des_pas(tmp_path):
+    """V1, réponse connue : un cran de 0,5 toutes les trois images, 0,001 entre deux : saut = 0,5 / 0,001 = 500."""
+    glb = _Glb()
+    sommets, faces = _grille(8)
+    onde = np.zeros_like(sommets)
+    onde[:, 1] = 0.05 * np.sin(2 * math.pi * sommets[:, 0])
+    n = glb.noeud(mesh=glb.maillage(sommets, faces, materiau=glb.materiau(name="nappe", **TRANSMISSION),
+                                    cibles=[onde]))
+    pas = [0.5 if k % 3 == 0 else 0.001 for k in range(60)]
+    poids = np.cumsum([0.0] + pas)
+    glb.animation([(n, "weights", np.linspace(0.0, 2.0, 61), poids / poids.max())])
+    c = _mesurer(glb.ecrire(tmp_path / "escalier.glb"))["formes"]["liquides"][0]["clips"][0]
+    assert c["continuite"]["saut"] == pytest.approx(500.0, rel=0.01)
+
+
+def test_ecart_permis_par_les_cles_est_la_corde_d_une_parabole():
+    """V2 : une parabole écrite en clés tous les Δ et interpolée linéairement s'écarte de sa parabole ajustée de
+    moins de g·Δ²/8 ; une oscillation de quelques millimètres, sans aucun retournement plus grand qu'un corps d'un
+    centimètre, en est loin."""
+    delta = 0.1
+    cles = np.arange(0.0, 1.0 + 1e-9, delta)
+    t = np.linspace(0.0, 1.0, 41)                                     # quatre lectures par intervalle de clés
+
+    def joue(f):
+        valeurs = f(cles)
+        return np.stack([np.interp(t, cles, valeurs[:, c]) for c in range(3)], axis=1)
+
+    vol = joue(lambda s: np.stack([0.6 * s, 3.0 * s - 0.5 * G * s ** 2, np.zeros_like(s)], axis=1))
+    coef, garde = matiere._ajuster_parabole(t, vol)
+    ecart = float(np.sqrt((np.linalg.norm(vol - np.column_stack([np.ones_like(t), t, 0.5 * t ** 2]) @ coef,
+                                          axis=1)[garde] ** 2).mean()))
+    permis = matiere._ecart_permis_par_les_cles(coef, t, vol, cles, "LINEAR", 0.025)
+    assert permis == pytest.approx(G * delta ** 2 / 8.0, rel=0.01)
+    assert 0.0 < ecart <= permis
+    cles = np.arange(0.0, 1.0 + 1e-9, 1.0 / 60.0)
+    t = np.linspace(0.0, 1.0, 241)
+    oscille = joue(lambda s: np.stack([np.zeros_like(s), 0.006 * np.sin(2 * math.pi * 5.0 * s), np.zeros_like(s)],
+                                      axis=1))
+    assert matiere._retournements(oscille, 0.02) == 0                 # le critère des retournements seul échoue
+    coef, garde = matiere._ajuster_parabole(t, oscille)
+    ecart = float(np.sqrt((np.linalg.norm(oscille - np.column_stack([np.ones_like(t), t, 0.5 * t ** 2]) @ coef,
+                                          axis=1)[garde] ** 2).mean()))
+    assert ecart > 100.0 * matiere._ecart_permis_par_les_cles(coef, t, oscille, cles, "LINEAR", 1.0 / 240.0)
+
+
+@pytest.mark.parametrize("interpolation,pas_cles", [("LINEAR", 0.1), ("STEP", 1.0 / 30.0)])
+def test_vol_libre_ecrit_en_cles_espacees_ou_en_paliers_reste_libre(tmp_path, interpolation, pas_cles):
+    """V2 : l'écart permis suit les clés réelles : un jet écrit à 10 clés par seconde, ou en paliers, reste un vol
+    libre sous la pesanteur, et la synthèse garde son écart à la gravité (presque nul)."""
+    glb = _Glb()
+    sommets, faces = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(sommets, faces)
+    instants = np.arange(0.0, 1.0 + 1e-9, pas_cles)
+    canaux = []
+    for k in range(6):
+        angle = 2 * math.pi * k / 6
+        v = np.array([0.6 * math.cos(angle), 3.0, 0.6 * math.sin(angle)])
+        p = v[None, :] * instants[:, None] + 0.5 * GRAVITE_Y[None, :] * (instants ** 2)[:, None]
+        canaux.append((glb.noeud(mesh=m), "translation", instants, p))
+    glb.animation(canaux, nom="jet")
+    for echantillonneur in glb.animations[-1]["samplers"]:
+        echantillonneur["interpolation"] = interpolation
+    r = _mesurer(glb.ecrire(tmp_path / ("jet_%s.glb" % interpolation)))
+    dyn = r["formes"]["particules"][0]["dynamique"]
+    assert dyn["part_des_vols_tenus_par_la_parabole"] == pytest.approx(1.0)
+    assert dyn["part_des_vols_balistiques"] == pytest.approx(1.0)
+    assert r["synthese"]["particules"]["ecart_a_la_gravite_max"] < 0.05
+
+
+def test_petites_oscillations_ne_sont_pas_tenues_par_la_parabole(tmp_path):
+    """V2, réponse connue : aucune des pièces qui vibrent (course 1,2 diamètre) n'est tenue par une parabole."""
+    glb = _Glb()
+    sommets, faces = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(sommets, faces)
+    t = np.linspace(0.0, 2.0, 121)
+    canaux = [(glb.noeud(mesh=m), "translation", t,
+               np.stack([np.full_like(t, 0.1 * k), 0.006 * np.sin(2 * math.pi * 5.0 * t + k), np.zeros_like(t)],
+                        axis=1)) for k in range(4)]
+    glb.animation(canaux, nom="vibration")
+    dyn = _mesurer(glb.ecrire(tmp_path / "vibre.glb"))["formes"]["particules"][0]["dynamique"]
+    assert dyn["part_des_vols_tenus_par_la_parabole"] == 0.0
+    assert dyn["ecart_a_la_gravite_des_vols_balistiques"] is None
+
+
+def test_transport_hors_quantification_valeur_exacte():
+    """D3 : un niveau d'écart est une requantification (0) ; trois niveaux de 10 à 13 laissent (3 − 1)·(10 + 13)."""
+    avant = np.array([10, 10, 0, 200])
+    apres = np.array([11, 13, 0, 199])
+    assert matiere._transport_hors_quantification(avant, apres) == pytest.approx(2 * 23 / 255.0 ** 2)
+    assert matiere._transport_hors_quantification(avant, avant + 1) == 0.0
+
+
+def _volume_images(chemin: Path, images: list[np.ndarray]) -> Path:
+    glb = _Glb()
+    sommets, faces = _pave(0.2, 0.1, 0.2, centre=(0.0, -0.05, 0.0))
+    glb.noeud(mesh=glb.maillage(sommets, faces))
+    nz, ny, nx = images[0].shape[:3]
+    flux, decalages = bytearray(), [0]
+    for q in images:
+        flux.extend(zlib.compress(np.asarray(q, dtype=np.uint8).tobytes()))
+        decalages.append(len(flux))
+    glb.noeud(extras={"aurora_volume": {"schema": matiere.SCHEMA_VOLUME, "milieu": "fumee", "nature": "gaz",
+                                         "dims": [nx, ny, nz], "boite": {"min": [-0.55, 0.0, -0.55],
+                                                                         "max": [0.55, 2.0, 0.55]},
+                                         "canaux": ["densite"], "fps": 12, "images": len(images),
+                                         "decalages": decalages, "bufferView": glb.octets(bytes(flux)),
+                                         "optique": {}}})
+    return glb.ecrire(chemin)
+
+
+def _champ_panache(nx=11, ny=20, nz=11) -> np.ndarray:
+    xs = -0.55 + (np.arange(nx) + 0.5) * 1.1 / nx
+    ys = (np.arange(ny) + 0.5) * 2.0 / ny
+    zs = -0.55 + (np.arange(nz) + 0.5) * 1.1 / nz
+    Z, Y, X = np.meshgrid(zs, ys, xs, indexing="ij")
+    return np.exp(-((X ** 2 + Z ** 2) / (2 * (0.06 + 0.1 * Y) ** 2))) * (Y <= 0.9) * np.exp(-Y / 3.0)
+
+
+def test_bruit_de_quantification_sur_toutes_les_cellules_n_est_pas_une_evolution(tmp_path):
+    """D3 : un niveau d'octet de plus, une image sur deux, sur TOUTES les cellules occupées (plus de 1 % de la masse,
+    au-dessus de la masse d'une cellule) : c'est un bruit de quantification, pas un gaz qui bouge."""
+    base = np.round(np.sqrt(_champ_panache()) * 255).astype(np.int64)
+    occupe = (base > 0) & (base < 255)
+    images = [(base + (k % 2) * occupe).astype(np.uint8)[..., None] for k in range(12)]
+    r = _mesurer(_volume_images(tmp_path / "bruit.glb", images))
+    ev = r["formes"]["volumes"][0]["evolution"]
+    assert ev["changement_max_par_image"] > ev["changement_perceptible_min"]      # l'ancien critère y voyait du gaz
+    assert ev["transport_hors_quantification_max_depuis_la_premiere_image"] == 0.0
+    assert r["formes"]["volumes"][0]["fige"] is True and r["synthese"]["matiere_animee"] is False
+
+
+def test_derive_lente_sous_un_niveau_par_image_s_accumule(tmp_path):
+    """D3 : une densité qui croît de 0,4 % par image ne change aucun octet de plus d'un niveau d'une image à la
+    suivante, mais s'accumule depuis la première : c'est une évolution."""
+    champ = 0.5 * _champ_panache()
+    images = [np.round(np.sqrt(champ * 1.004 ** k) * 255).astype(np.uint8)[..., None] for k in range(12)]
+    assert max(int(np.abs(b.astype(int) - a.astype(int)).max()) for a, b in zip(images[:-1], images[1:])) <= 1
+    r = _mesurer(_volume_images(tmp_path / "derive.glb", images))
+    v = r["formes"]["volumes"][0]
+    assert v["evolution"]["transport_hors_quantification_max_par_image"] == 0.0
+    assert v["evolution"]["transport_hors_quantification_max_depuis_la_premiere_image"] > \
+        v["evolution"]["changement_perceptible_min"]
+    assert v["fige"] is False
+
+
+def test_synthese_dit_si_le_liquide_bouge_en_bloc_ou_se_deforme(tmp_path):
+    """D6 : le verdict doit pouvoir séparer un niveau qui monte (ou un verre qui tourne) d'une surface qui ondule."""
+    glb = _Glb()
+    sommets, faces = _pave(1.0, 0.1, 1.0, centre=(0.0, 0.05, 0.0))
+    n = glb.noeud(mesh=glb.maillage(sommets, faces, materiau=glb.materiau(name="eau", **TRANSMISSION)))
+    instants = np.linspace(0.0, 2.0, 61)
+    glb.animation([(n, "translation", instants,
+                    np.stack([np.zeros_like(instants), 0.25 * instants, np.zeros_like(instants)], axis=1))])
+    bloc = _mesurer(glb.ecrire(tmp_path / "bloc.glb"))["synthese"]["liquide"]
+    assert (bloc["qui_bougent"], bloc["deplaces_en_bloc"], bloc["deformes"]) == (1, 1, 0)
+    assert bloc["mouvement_rigide_seulement"] is True
+    onde = _mesurer(_nappe(tmp_path / "onde.glb", 0.05))["synthese"]["liquide"]
+    assert (onde["qui_bougent"], onde["deplaces_en_bloc"], onde["deformes"]) == (1, 0, 1)
+    assert onde["mouvement_rigide_seulement"] is False
+
+
+def _nappe_blend(chemin: Path, alpha_facteur: float, alpha_texture: np.ndarray | None = None) -> Path:
+    """Nappe ondulante en alphaMode BLEND, sans aucune extension de transmission."""
+    from PIL import Image
+    glb = _Glb()
+    sommets, faces = _grille(8)
+    onde = np.zeros_like(sommets)
+    onde[:, 1] = 0.05 * np.sin(2 * math.pi * sommets[:, 0])
+    pbr = {"baseColorFactor": [0.2, 0.4, 0.8, alpha_facteur]}
+    if alpha_texture is not None:
+        pixels = np.zeros(alpha_texture.shape + (4,), dtype=np.uint8)
+        pixels[..., :3] = 128
+        pixels[..., 3] = alpha_texture
+        tampon = io.BytesIO()
+        Image.fromarray(pixels, "RGBA").save(tampon, format="PNG")
+        glb.images.append({"bufferView": glb.octets(tampon.getvalue()), "mimeType": "image/png"})
+        glb.textures.append({"source": 0})
+        pbr["baseColorTexture"] = {"index": 0}
+    m = glb.materiau(name="nappe", alphaMode="BLEND", pbrMetallicRoughness=pbr)
+    n = glb.noeud(mesh=glb.maillage(sommets, faces, materiau=m, uv=sommets[:, [0, 2]], cibles=[onde]))
+    instants = np.linspace(0.0, 2.0, 61)
+    glb.animation([(n, "weights", instants, np.sin(math.pi * instants / 2.0) ** 2)])
+    return glb.ecrire(chemin)
+
+
+def test_eau_en_blend_translucide_est_un_liquide(tmp_path):
+    """(b) : une eau écrite en BLEND à demi opaque, sans transmission, est une matière qui laisse passer la lumière."""
+    r = _mesurer(_nappe_blend(tmp_path / "eau_blend.glb", 0.5))
+    assert r["synthese"]["formes_animees"] == ["liquide"]
+    assert r["formes"]["liquides"][0]["declaration"] == "materiau_translucide_blend"
+
+
+@pytest.mark.parametrize("cas", ["opaque", "detourage_plein", "detourage_vide"])
+def test_blend_opaque_ou_detoure_n_est_pas_un_liquide(tmp_path, cas):
+    """(b) : BLEND d'opacité 1, ou détourage (alpha 0 ou 1 par texel : feuillage, mèches) n'est pas translucide."""
+    if cas == "opaque":
+        chemin = _nappe_blend(tmp_path / "opaque.glb", 1.0)
+    else:
+        alpha = np.full((8, 8), 255 if cas == "detourage_plein" else 0, dtype=np.uint8)
+        alpha[:, :2] = 0 if cas == "detourage_plein" else 255                  # un quart de l'autre valeur
+        chemin = _nappe_blend(tmp_path / ("%s.glb" % cas), 1.0, alpha)
+    r = _mesurer(chemin)
+    assert r["formes"]["liquides"] == []
+    assert r["synthese"]["matiere_animee"] is False
+
+
+def _population_clignotante(chemin: Path, libre: bool) -> Path:
+    """Quatre corps d'un centimètre renouvelés chaque seconde (échelle 1e-4 à la clé du renouvellement, décalée d'un
+    corps à l'autre) : en vol libre sous la pesanteur depuis une même bouche (une émission), ou en va-et-vient de
+    20 cm (une mécanique qui clignote)."""
+    glb = _Glb()
+    sommets, faces = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(sommets, faces)
+    t = np.linspace(0.0, 2.0, 61)
+    canaux = []
+    for k in range(4):
+        tau = (t + 0.25 * k) % 1.0
+        if libre:
+            angle = 2 * math.pi * k / 4
+            v = np.array([0.6 * math.cos(angle), 3.0, 0.6 * math.sin(angle)])
+            p = v[None, :] * tau[:, None] + 0.5 * GRAVITE_Y[None, :] * (tau ** 2)[:, None]
+        else:
+            p = np.stack([np.full_like(t, 0.1 * k), 0.1 * np.sin(2 * math.pi * 3.0 * t + k), np.zeros_like(t)], axis=1)
+        renouvele = np.r_[True, np.diff(tau) < 0]
+        echelle = np.where(renouvele, 1e-4, 1.0)
+        n = glb.noeud(mesh=m)
+        canaux += [(n, "translation", t, p), (n, "scale", t, np.repeat(echelle[:, None], 3, axis=1))]
+    glb.animation(canaux, nom="population")
+    return glb.ecrire(chemin)
+
+
+def test_mecanique_qui_clignote_n_est_pas_une_emission(tmp_path):
+    """(c) : des pièces qui disparaissent et reparaissent en allant et venant ne sont pas des particules émises."""
+    r = _mesurer(_population_clignotante(tmp_path / "clignote.glb", libre=False))
+    pop = r["formes"]["particules"][0]
+    assert pop["part_renouvelee"] > 0                                   # elles sont bien renouvelées
+    assert pop["part_des_naissances_en_vol_libre"] == 0.0
+    assert r["synthese"]["formes_animees"] == ["corps_en_vol"] and r["synthese"]["matiere_animee"] is False
+
+
+def test_emission_de_gouttes_renouvelees_reste_une_emission(tmp_path):
+    """(c), témoin : les mêmes renouvellements, en vols libres depuis une bouche, sont une émission."""
+    r = _mesurer(_population_clignotante(tmp_path / "emission.glb", libre=True))
+    pop = r["formes"]["particules"][0]
+    assert pop["part_des_naissances_en_vol_libre"] == pytest.approx(1.0)
+    assert r["synthese"]["formes_animees"] == ["emission_de_particules"]
+
+
+def test_chaque_constante_a_une_origine_datee():
+    """(a) : aucune constante de l'instrument sans origine (définition, contrat ou étalonnage), datée."""
+    import re
+    constantes = [nom for nom, v in vars(matiere).items() if nom.isupper() and not isinstance(v, (str, dict))
+                  and not (isinstance(v, tuple) and v and isinstance(v[0], type))]
+    sans = [nom for nom in constantes if nom not in matiere.ORIGINES]
+    assert not sans, sans
+    for nom, origine in matiere.ORIGINES.items():
+        assert origine.split(" ")[0] in ("définition", "contrat", "étalonnage"), (nom, origine)
+        assert re.search(r"\b1[89]\d\d\b|\b20\d\d\b", origine), (nom, origine)
+    for nom in ("TRI_RESIDU", "SAUT_VISIBLE", "MASSE_ANALYSE", "SOURCE_PART", "TRANCHES_PANACHE", "BOUT_RELATIF",
+                "VOL_RELATIF", "AJUSTE_RELATIF", "VISIBLE_RELATIF"):
+        assert "28/11/2026" in matiere.ORIGINES[nom], nom
+    exportees = matiere._definitions()["constantes"]
+    assert set(exportees) == set(matiere.ORIGINES)
+    json.dumps(exportees)

@@ -24,7 +24,8 @@ bouge vraiment, comme une matière ; il ne lit jamais la demande, ni un nom de n
    des cellules les plus denses du champ moyen) et touche-t-elle l'objet qui l'émet.
 3. **Liquide animé en maillage** : surface déformable (cibles de morphing ou peau animées), ou déplacée en bloc par
    la piste de son nœud (un niveau qui monte : `mouvement_rigide`), dont le matériau déclare
-   une matière qui transmet la lumière (KHR_materials_transmission, KHR_materials_volume) ou un écoulement, ou
+   une matière qui transmet la lumière (KHR_materials_transmission, KHR_materials_volume, ou un mélange alpha
+   BLEND dont l'opacité affichée est translucide sur la plus grande part de l'aire) ou un écoulement, ou
    dont le nœud porte `extras.aurora_milieu`. Mesuré en la posant comme `juge_3d.mouvement` : déplacement,
    continuité d'un instant au suivant, raccord de boucle, volume enclos conservé (un liquide est incompressible),
    intrusion dans les solides immobiles (le contenant), part immergée des corps animés qu'il entoure.
@@ -34,7 +35,9 @@ bouge vraiment, comme une matière ; il ne lit jamais la demande, ni un nom de n
    l'origine est mesurée. Chaque vol est ajusté par une parabole x(t) = x₀ + v₀·t + ½·a·t² aux moindres carrés :
    l'écart à la parabole, l'accélération (comparée à la gravité normale, le mètre étant l'unité glTF), la part
    des corps qui retombent, les sauts (une goutte qui apparaît en glissant depuis sa cachette), et la part des
-   positions visibles enfoncées dans un solide immobile (une goutte qui traverse la vasque).
+   positions visibles enfoncées dans un solide immobile (une goutte qui traverse la vasque). Un vol n'est libre que
+   si la parabole le tient, à l'écart près que ses propres clés permettent ; une population n'émet que si la plupart
+   des vies qu'elle fait naître sont des vols libres (sinon : des pièces qui bougent).
 
 Un fichier sans aucune de ces formes reçoit `matiere_animee: false` et le motif ; une matière transparente
 immobile (un liquide dans un verre) y est nommée sans être comptée comme animée.
@@ -119,6 +122,73 @@ VISU_SATURATION = (0.28, 0.52)    # masque fluide : smoothstep de la saturation 
 REPETE = {10497, 33648}           # REPEAT, MIRRORED_REPEAT : un défilement continu reste dans l'image
 FIXE = 33071                      # CLAMP_TO_EDGE : un défilement continu étire le bord de l'image
 
+# Origine de chaque constante : une définition (ce que la grandeur veut dire, ou la finesse de la mesure), un contrat
+# (ce que fait le visualiseur ou la norme), ou un étalonnage daté sur des livraisons réelles. Les étalonnages du
+# 28/11/2026 balaient la constante sur les six livraisons de `application/output/3d/juge/matiere/20261121/` ; les
+# mesures sont dans `application/output/3d/juge/matiere/20261128/tour2/etalonnage_constantes.json`, qui porte aussi
+# le code du balayage. Un plateau dit que la mesure ne dépend pas de la valeur retenue sur ces fichiers ; il ne prouve
+# rien hors d'eux.
+ORIGINES: dict[str, str] = {
+    "G": "définition : pesanteur normale, 3e CGPM (1901)",
+    "GRAVITE": "définition : G vers −Y, vertical +Y de la convention glTF 2.0 (2017)",
+    "PENTE_LIBRE_MAX": "définition : vague la plus raide avant déferlement, H/λ ≈ 0,142 (Michell 1893)",
+    "CADENCE": "définition : juge_3d.mouvement (cadence d'un export d'animation courant, 20/11/2026)",
+    "SOUS_PAS_CLES": "définition (21/11/2026) : quatre lectures par intervalle de clés montrent les états interpolés "
+                     "qu'un visualiseur affiche entre deux clés, dont l'apparition",
+    "VISIBLE_RELATIF": "étalonnage du 28/11/2026 : fontaine et enceinte identiques (naissances, sources, sauts, écart à "
+                       "g) sur tout le balayage {0,001 ; 0,01 ; 0,1} : un corps caché y est plus de mille fois plus "
+                       "petit que lui-même en vol",
+    "AJUSTE_RELATIF": "étalonnage du 28/11/2026 : plateau sur {0,25 ; 0,5} (fontaine et enceinte identiques) ; à 0,75 "
+                      "la fontaine perd deux de ses huit sources (vies trop courtes pour être ajustées)",
+    "PARTICULES_MIN": "définition (21/11/2026) : une source est un groupe de naissances, et un groupe compte au moins "
+                      "trois membres ; deux corps ne sont qu'une paire de pièces",
+    "VOL_RELATIF": "étalonnage du 28/11/2026 : fontaine (1 200 corps en vol) et enceinte (90) identiques sur "
+                   "{1 ; 2 ; 4} ; définition : un chemin de deux diamètres est un aller et retour hors de sa propre "
+                   "empreinte",
+    "BOUT_RELATIF": "étalonnage du 28/11/2026 : classes des îlots de la fontaine identiques sur {0,025 ; 0,05 ; 0,1}",
+    "POINTS_ECOULEMENT": "définition (21/11/2026) : finesse de la mesure (points tirés en proportion de l'aire)",
+    "POINTS_LIQUIDE": "définition : juge_3d.mouvement.POINTS_PAR_PIECE (20/11/2026)",
+    "INSTANTS_CONTENANT": "définition : juge_3d.mouvement.INSTANTS_INTERPENETRATION (20/11/2026)",
+    "SOLIDES_MAX": "définition (21/11/2026) : borne de mémoire, les plus grands solides fermés d'abord ; un "
+                   "dépassement est écrit dans les limites",
+    "POINTS_CONTACT_MAX": "définition (21/11/2026) : borne de mémoire ; chaque face garde au moins ses sommets",
+    "SOURCE_PART": "étalonnage du 28/11/2026 : flamme identique sur {0,005 ; 0,01}, distance à l'émetteur de 2,9 % à "
+                   "3,7 % de la diagonale à 0,02 ; fumée : distance à l'émetteur de 0,11 % à 2,1 % de la diagonale sur "
+                   "{0,005 … 0,05}, montée de 0,120 à 0,102 : la plus petite part qui ne dépend pas d'une seule "
+                   "cellule",
+    "MASSE_ANALYSE": "étalonnage du 28/11/2026 : fumée et flamme identiques sur {0,05 ; 0,1 ; 0,2}",
+    "REGIME_BOUFFEE": "contrat : même critère que monde.volume_gltf._dequantifier_champ (21/11/2026)",
+    "TRI_RESIDU": "définition : la norme d'un bruit gaussien isotrope en 3D suit la loi de Maxwell, dont la médiane "
+                  "vaut 1,538 σ ; trois médianes = 4,61 σ, dépassées par 9·10⁻⁵ des instants ; étalonnage du "
+                  "28/11/2026 : à 2, 23 % des vols de la fontaine ne sont plus reconnus comme vols libres ; à 5, "
+                  "l'apparition tord l'accélération (écart à g de la fontaine 0,00038 → 0,0099)",
+    "SAUT_VISIBLE": "définition (28/11/2026) : un pas deux fois plus long que le pas prévu saute au moins un instant "
+                    "entier du vol ; étalonnage : la part des vols qui sautent à l'apparition dans la fontaine vaut "
+                    "0,99, 0,95, 0,68 pour 1,5, 2, 3 (pas de plateau : la constante définit la grandeur)",
+    "TRANCHES_PANACHE": "étalonnage du 28/11/2026 : élargissement de la fumée 0,130 / 0,130 / 0,121 et de la flamme "
+                        "0,063 / 0,066 / 0,067 pour 6 / 12 / 24 tranches (au plus 7 %)",
+    "ECART_COULEUR_PERCEPTIBLE": "définition : plus petite différence perceptible ΔE*ab (Mahy, Van Eycken et "
+                                 "Oosterlinck 1994)",
+    "SEUIL_MOUVEMENT_RAD_S": "définition : seuil de détection du mouvement avec repères fixes (Aubert 1886)",
+    "DECALAGES_MAX": "définition (28/11/2026) : un décalage par texel jusqu'à 2 048 texels",
+    "LECTURES_PAR_BLOC": "définition (28/11/2026) : borne de mémoire des lectures de texels",
+    "VISU_CHAMP_VERTICAL": "contrat : ModelView.tsx, lu le 28/11/2026",
+    "VISU_MARGE_CADRAGE": "contrat : ModelView.tsx, lu le 28/11/2026",
+    "VITESSE_PERCEPTIBLE_RELATIVE": "définition (28/11/2026) : SEUIL_MOUVEMENT_RAD_S à la distance de cadrage du "
+                                    "visualiseur",
+    "VISU_AMPLITUDE_DEUX_PHASES": "contrat : ModelView.tsx, lu le 21/11/2026",
+    "VISU_CYCLE": "contrat : ModelView.tsx, lu le 21/11/2026",
+    "VISU_SATURATION": "contrat : ModelView.tsx, lu le 21/11/2026",
+    "REPETE": "contrat : glTF 2.0 (2017), codes des échantillonneurs REPEAT et MIRRORED_REPEAT",
+    "FIXE": "contrat : glTF 2.0 (2017), code CLAMP_TO_EDGE",
+    "CONTACT_RELATIF": "définition : juge_3d.solidite (20/11/2026)",
+    "OPACITE_NIVEAU": "définition (28/11/2026) : un niveau d'un canal alpha sur 8 bits",
+    "MAJORITE": "définition (28/11/2026) : au moins la moitié",
+}
+OPACITE_NIVEAU = 1.0 / 255.0      # une opacité à moins d'un niveau d'un canal 8 bits de 0 ou de 1 est 0 ou 1
+MAJORITE = 0.5                    # la plupart : un vol tenu sur la majorité de ses instants, une émission dont la
+#                                   majorité des vies nées volent librement
+
 ERREURS_DE_LECTURE = mouvement.ERREURS_DE_LECTURE + (zlib.error,)
 _r = outils_rig._r
 _r_sig = outils_rig._r_sig
@@ -177,16 +247,37 @@ def _lab(lineaire: np.ndarray) -> np.ndarray:
                     axis=-1)
 
 
-def _pas_de_reference(pas: np.ndarray) -> float:
-    """Pas typique d'un mouvement : le pas médian, et au moins le pas moyen.
+def _pas_de_reference(pas: np.ndarray, nul: float = 0.0) -> float:
+    """Pas typique d'un mouvement : le pas médian, tant qu'il n'est pas nul ; le pas moyen sinon.
 
-    Le saut est le plus grand pas rapporté à ce pas typique. Quand plus de la moitié des instants sont immobiles, le
-    pas médian est nul ; le pas moyen est alors celui d'un mouvement qui parcourrait le même chemin régulièrement sur
-    la même durée, et un mouvement fait tout entier en un instant y donne un saut égal au nombre de pas (réparation
-    D4 du 28/11/2026 : un liquide ou un gaz figé puis changé d'un coup n'avait « pas de saut »)."""
+    Le saut est le plus grand pas rapporté à ce pas typique. Le pas médian est celui que fait la matière la plupart du
+    temps : un mouvement par à-coups (un cran toutes les trois images) y garde tout son saut, alors qu'un pas moyen,
+    dominé par les à-coups eux-mêmes, l'effacerait (contre-preuve V1 du 28/11/2026). Quand plus de la moitié des
+    instants sont immobiles (pas médian au plus `nul`, la résolution de la mesure), il n'y a pas de pas typique ; le
+    pas moyen est alors celui d'un mouvement qui parcourrait le même chemin régulièrement sur la même durée, et un
+    mouvement fait tout entier en un instant y donne un saut égal au nombre de pas (réparation D4 du 28/11/2026 : un
+    liquide ou un gaz figé puis changé d'un coup n'avait « pas de saut »)."""
     if not len(pas):
         return 0.0
-    return max(float(np.median(pas)), float(np.mean(pas)))
+    mediane = float(np.median(pas))
+    return mediane if mediane > nul else float(np.mean(pas))
+
+
+def _transport_hors_quantification(avant: np.ndarray, apres: np.ndarray) -> float:
+    """Plus petit changement de densité Σ|Δρ| compatible avec deux images codées (octets en racine, aurora.volume.v1).
+
+    L'écrivain (`monde.volume_gltf`) code un octet q = arrondi(255·√ρ) : l'octet q représente tout champ dont la
+    racine est à moins d'un demi-niveau de q. Deux images d'un même champ, ou de deux champs qui ne diffèrent que d'un
+    souffle, peuvent donc différer d'un niveau dans n'importe quelle cellule sans que rien n'ait bougé (bruit ou
+    tremblement de quantification). La part du changement qu'aucune requantification ne produit est, par cellule,
+    le plus petit écart entre les deux intervalles : ((q₂ − ½)² − (q₁ + ½)²)/255² = (|Δq| − 1)₊·(q₁ + q₂)/255²
+    (définition, 28/11/2026 ; contre-preuve D3, second tour : un bruit d'un niveau sur toutes les cellules
+    comptait comme une évolution)."""
+    ecart = np.abs(apres - avant)
+    utile = ecart >= 2
+    if not utile.any():
+        return 0.0
+    return float(((ecart[utile] - 1) * (avant[utile] + apres[utile])).sum()) / (255.0 * 255.0)
 
 
 def _retournements(x: np.ndarray, tolerance: float) -> int:
@@ -277,6 +368,10 @@ class _Contexte:
         boites = [b for b in boites if b is not None]
         self.taille = float(np.linalg.norm(np.max([b[1] for b in boites], axis=0) - np.min([b[0] for b in boites],
                                                                                             axis=0))) if boites else 0.0
+        # une matière qui laisse passer la lumière par le mélange alpha (une eau écrite en BLEND sans transmission)
+        self.opacites: dict[int, float | None] = {}
+        self.translucides = _materiaux_translucides(self)
+        self.fluides |= self.translucides
 
     # -- géométrie de repos, lue à la demande
 
@@ -432,6 +527,86 @@ def _materiau_fluide(m: dict) -> bool:
     if isinstance(ext.get("KHR_materials_volume"), dict):
         return True
     return isinstance((m.get("extras") or {}).get("aurora_flow"), dict)
+
+
+def _alpha_texture(ctx: _Contexte, indice_texture: int) -> np.ndarray | None:
+    """Canal alpha d'une texture du GLB, en [0, 1] (h, w, 1) ; None si l'image est illisible ou sans alpha."""
+    import io
+
+    from PIL import Image
+
+    try:
+        tex = ctx.gltf["textures"][indice_texture]
+        vue = ctx.gltf["bufferViews"][ctx.gltf["images"][tex["source"]]["bufferView"]]
+        debut = int(vue.get("byteOffset", 0))
+        image = Image.open(io.BytesIO(bytes(ctx.binaire[debut:debut + int(vue["byteLength"])])))
+        if "A" not in image.getbands() and image.mode != "P":
+            return None
+        return np.asarray(image.convert("RGBA"), dtype=np.float64)[..., 3:4] / 255.0
+    except (KeyError, IndexError, OSError, ValueError, TypeError):
+        return None
+
+
+def _materiaux_translucides(ctx: _Contexte) -> set[int]:
+    """Matériaux en mélange alpha (alphaMode BLEND) dont la plus grande part de la surface affichée est translucide.
+
+    En glTF 2.0, l'alpha d'un matériau BLEND est son opacité : la couleur affichée est mêlée à ce qui est derrière.
+    Une eau, une fumée de verre, un voile écrits ainsi laissent passer la lumière sans KHR_materials_transmission. Un
+    détourage (feuillage, mèches, décalque écrits en BLEND) n'est pas une matière translucide : son alpha est presque
+    partout 0 (rien n'est affiché) ou 1 (opaque). L'opacité affichée est facteur × alpha du texel (au centre de chaque
+    face) × alpha de COLOR_0 ; le matériau est translucide si sa médiane, pondérée par l'aire, est à au moins un
+    niveau d'un canal alpha sur 8 bits des deux bornes : 1/255 ≤ médiane ≤ 254/255 (définition, 28/11/2026 ;
+    observation (b) de la contre-preuve : une eau en BLEND sans transmission n'était pas reconnue)."""
+    retenus: set[int] = set()
+    materiaux = ctx.gltf.get("materials") or []
+    for i, m in enumerate(materiaux):
+        if not isinstance(m, dict) or m.get("alphaMode") != "BLEND" or i in ctx.fluides:
+            continue
+        ks = [k for k, p in enumerate(ctx.prims) if p["materiau"] == i]
+        if not ks:
+            continue
+        pbr = m.get("pbrMetallicRoughness") or {}
+        facteur = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+        alpha_facteur = _nombre(facteur[3]) if isinstance(facteur, list) and len(facteur) == 4 else 1.0
+        alpha_facteur = 1.0 if alpha_facteur is None else min(max(alpha_facteur, 0.0), 1.0)
+        texture = pbr.get("baseColorTexture") if isinstance(pbr.get("baseColorTexture"), dict) else None
+        alpha_image = enveloppes = None
+        if texture is not None and isinstance(texture.get("index"), int) and not isinstance(texture["index"], bool):
+            alpha_image = _alpha_texture(ctx, texture["index"])
+            if alpha_image is not None:
+                tex = ctx.gltf["textures"][texture["index"]]
+                echant = ctx.gltf.get("samplers", [])[tex["sampler"]] if "sampler" in tex else {}
+                enveloppes = (int(echant.get("wrapS", 10497)), int(echant.get("wrapT", 10497)))
+        valeurs, aires = [], []
+        try:
+            for k in ks:
+                v, f = ctx.geometrie(k)
+                if not len(f):
+                    continue
+                t = v[f]
+                aire = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+                opacite = np.full(len(f), alpha_facteur)
+                attributs = ctx.prims[k]["attributs"]
+                cle_uv = "TEXCOORD_%d" % int(texture.get("texCoord", 0)) if texture is not None else None
+                if alpha_image is not None and cle_uv in attributs:
+                    uv = outils_rig._accesseur(ctx.gltf, ctx.binaire, attributs[cle_uv])
+                    opacite = opacite * _lire_texel(alpha_image, uv[f].mean(axis=1), enveloppes)[:, 0]
+                if "COLOR_0" in attributs:
+                    couleur = outils_rig._accesseur(ctx.gltf, ctx.binaire, attributs["COLOR_0"])
+                    if couleur.shape[1] == 4:
+                        opacite = opacite * couleur[f, 3].mean(axis=1)
+                valeurs.append(opacite)
+                aires.append(aire)
+        except ERREURS_DE_LECTURE as erreur:
+            ctx.limites.append("opacité du matériau %d illisible : %s: %s" % (i, type(erreur).__name__, erreur))
+            continue
+        if not valeurs:
+            continue
+        mediane = mouvement._centiles(np.concatenate(valeurs), np.concatenate(aires), (50.0,))[0]
+        ctx.opacites[i] = None if mediane is None else _r(mediane)
+        if mediane is not None and OPACITE_NIVEAU <= mediane <= 1.0 - OPACITE_NIVEAU:
+            retenus.add(i)
+    return retenus
 
 
 # ---------------------------------------------------------------------------------------------- 1. écoulement
@@ -873,14 +1048,18 @@ def _volume(ctx: _Contexte, noeud: int) -> dict[str, Any]:
     taille = float(np.linalg.norm(mx - mn))
     i_chaleur = canaux.index("chaleur") if "chaleur" in canaux else None
     masses, centres, ecarts, changements, sommes2, depuis_le_debut = [], [], [], [], [], []
+    transports, transports_depuis_le_debut = [], []
     moyen = np.zeros((nz, ny, nx))
     chaleur_moy = np.zeros((nz, ny, nx)) if i_chaleur is not None else None
     precedent = premier = None
+    octets_prec = octets_premier = None
     for a, b in zip(dec[:-1], dec[1:]):
         brut = zlib.decompress(bytes(ctx.binaire[base + a:base + b]))
         if len(brut) != nx * ny * nz * c:
             raise ValueError("image de %d octets pour une grille de %d × %d canaux" % (len(brut), nx * ny * nz, c))
-        q = np.frombuffer(brut, np.uint8).reshape(nz, ny, nx, c).astype(np.float64) / 255.0
+        octets = np.frombuffer(brut, np.uint8).reshape(nz, ny, nx, c)
+        q = octets.astype(np.float64) / 255.0
+        octets = octets[..., 0].astype(np.int64)
         rho = q[..., 0] ** 2
         moyen += rho
         if chaleur_moy is not None:
@@ -899,9 +1078,13 @@ def _volume(ctx: _Contexte, noeud: int) -> dict[str, Any]:
         if precedent is not None:
             changements.append(float(np.abs(rho - precedent).sum()))
             depuis_le_debut.append(float(np.abs(rho - premier).sum()))
+            transports.append(_transport_hors_quantification(octets_prec, octets))
+            transports_depuis_le_debut.append(_transport_hors_quantification(octets_premier, octets))
         else:
             premier = rho
+            octets_premier = octets
         precedent = rho
+        octets_prec = octets
     n = len(masses)
     sortie["images"] = n
     sortie["duree_s"] = _r(n / fps)
@@ -916,17 +1099,26 @@ def _volume(ctx: _Contexte, noeud: int) -> dict[str, Any]:
     sortie["vide"] = False
     # Résolution de la grille : un changement total plus petit que la masse d'une cellule moyenne occupée (celles du
     # champ moyen dont la densité est non nulle) ne déplace même pas une cellule de gaz. Entre deux images, ou
-    # depuis la première (une dérive lente qui s'accumule).
+    # depuis la première (une dérive lente qui s'accumule). Résolution du codage : seule compte la part du
+    # changement qu'aucune requantification du même champ ne peut produire (`_transport_hors_quantification`) ; un
+    # bruit d'un niveau d'octet sur toutes les cellules n'en a aucune, un transport, même lent, l'accumule depuis la
+    # première image (réparation D3 du 28/11/2026, second tour).
     occupees = int(np.count_nonzero(moyen > 0))
     seuil = 1.0 / max(occupees, 1)
     derive = np.asarray(depuis_le_debut) / max(masse_moy, 1e-300)
-    evolue = bool(n >= 2 and (float(rel.max()) >= seuil or float(derive.max()) >= seuil))
+    transport = np.asarray(transports) / max(masse_moy, 1e-300)
+    transport_derive = np.asarray(transports_depuis_le_debut) / max(masse_moy, 1e-300)
+    evolue = bool(n >= 2 and (float(transport.max()) >= seuil or float(transport_derive.max()) >= seuil))
     sortie["fige"] = not evolue
     mediane = float(np.median(rel)) if len(rel) else 0.0
-    reference = _pas_de_reference(rel)
+    reference = _pas_de_reference(rel)        # une image codée identique est le seul changement nul
     sortie["evolution"] = {"changement_median_par_image": _r_sig(mediane),
                            "changement_max_par_image": _r_sig(float(rel.max())) if len(rel) else None,
                            "derive_max_depuis_la_premiere_image": _r_sig(float(derive.max())) if len(derive) else None,
+                           "transport_hors_quantification_max_par_image": _r_sig(float(transport.max()))
+                           if len(transport) else None,
+                           "transport_hors_quantification_max_depuis_la_premiere_image": _r_sig(
+                               float(transport_derive.max())) if len(transport_derive) else None,
                            "changement_perceptible_min": _r_sig(seuil), "cellules_occupees": occupees,
                            "saut": _r_sig(float(rel.max()) / reference) if evolue and reference > 0 else None,
                            "image_du_saut": int(np.argmax(rel)) + 1 if len(rel) else None}
@@ -1080,8 +1272,15 @@ def _liquide(ctx: _Contexte, noeud: int) -> dict[str, Any]:
     local: list[str] = []
     pilotage = "peau" if ctx.noeuds[noeud].get("skin") is not None else ("morphing" if noeud in ctx.morph
                                                                          else "noeud")
+    materiaux_du_noeud = {p["materiau"] for p in ctx.prims if p["noeud"] == noeud}
+    if noeud in ctx.milieux:
+        declaration = "aurora_milieu"
+    elif materiaux_du_noeud and materiaux_du_noeud <= ctx.translucides:
+        declaration = "materiau_translucide_blend"      # seule l'opacité alpha mesurée le dit
+    else:
+        declaration = "materiau_transparent"
     sortie: dict[str, Any] = {"noeud": noeud, "maillage": i_m,
-                              "declaration": "aurora_milieu" if noeud in ctx.milieux else "materiau_transparent",
+                              "declaration": declaration,
                               "pilotage": pilotage,
                               # déplacée en bloc par son nœud (un niveau qui monte, un récipient qui bouge), sans
                               # déformation propre : le verdict, qui connaît la demande, dit si c'est la matière attendue
@@ -1131,7 +1330,8 @@ def _liquide(ctx: _Contexte, noeud: int) -> dict[str, Any]:
         ligne["deplacement_relatif"] = {"p50": _r_sig((p50 or 0.0) / taille), "p95": _r_sig((p95 or 0.0) / taille),
                                         "max": _r_sig(float(amplitude.max()) / taille)}
         pas_a = np.asarray(pas)
-        med = _pas_de_reference(pas_a) if not fige else 0.0
+        # un pas plus petit que le quantum d'une coordonnée en simple précision n'est pas un pas (mouvement)
+        med = _pas_de_reference(pas_a, mouvement.IMMOBILE_RELATIF * taille) if not fige else 0.0
         ligne["continuite"] = {"saut": _r_sig(float(pas_a.max()) / med) if med > 0 else None,
                                "instant_du_saut_s": _r(float(instants[int(np.argmax(pas_a)) + 1])) if len(pas_a)
                                else None,
@@ -1309,8 +1509,17 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
             renouveles += 1
         positions_visibles.append(p[visible])
         rayons_visibles.append(r[visible])
+        # clés qui écrivent ce corps : l'écart qu'un vol libre peut avoir à sa parabole en dépend
+        siennes = [q for q in clip["pistes"] if q["noeud"] == c["noeud"] and not q["constante"]]
+        cles = np.unique(np.concatenate([np.asarray(q["entree"], dtype=np.float64) for q in siennes])) \
+            if siennes else None
+        interpolation = "STEP" if any(q["interpolation"] == "STEP" for q in siennes) else "LINEAR"
+        note = ("population du clip %d : clés CUBICSPLINE, écart permis à la parabole pris comme en interpolation "
+                "linéaire" % clip["indice"])
+        if any(q["interpolation"] == "CUBICSPLINE" for q in siennes) and note not in ctx.limites:
+            ctx.limites.append(note)
         for a, b in plages:
-            segments.append(_vol(c["noeud"], instants, p, r, a, b, h, n, erosion))
+            segments.append(_vol(c["noeud"], instants, p, r, a, b, h, n, erosion, cles, interpolation))
             if "en_vol" in segments[-1]:
                 positions_vol.append(segments[-1].pop("en_vol"))
     sortie: dict[str, Any] = {"clip": clip["indice"], "nom": clip["nom"], "corps_rigides_deplaces": len(corps),
@@ -1347,12 +1556,26 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
         # pesanteur ; un jet sans pesanteur ou qui tombe vers le haut l'est, et garde tout son écart.
         balistiques = [s for s in ajustes if s["balistique"]]
         sortie["dynamique"]["part_des_vols_balistiques"] = _r(len(balistiques) / len(ajustes))
+        sortie["dynamique"]["part_des_vols_tenus_par_la_parabole"] = _r(float(np.mean([s["parabole_tenue"]
+                                                                                       for s in ajustes])))
+        sortie["dynamique"]["ecart_a_la_parabole_sur_ecart_permis"] = {
+            "p50": _r_sig(float(np.median([s["ecart_a_la_parabole_m"] / max(s["ecart_permis_par_les_cles_m"], 1e-300)
+                                           for s in ajustes]))),
+            "p95": _r_sig(float(np.quantile([s["ecart_a_la_parabole_m"] / max(s["ecart_permis_par_les_cles_m"],
+                                                                              1e-300) for s in ajustes], 0.95)))}
         if balistiques:
             a_bal = np.median(np.array([s["acceleration"] for s in balistiques]), axis=0)
             sortie["dynamique"]["ecart_a_la_gravite_des_vols_balistiques"] = _r_sig(
                 float(np.linalg.norm(a_bal - GRAVITE)) / G)
         else:
             sortie["dynamique"]["ecart_a_la_gravite_des_vols_balistiques"] = None
+    # Une émission fait naître des corps qui volent librement (jet, gouttes, étincelles) ; des pièces qui disparaissent
+    # et reparaissent en suivant un mouvement guidé (va-et-vient, oscillation : une mécanique qui clignote) n'émettent
+    # rien. La part des vies nées en cours de clip dont la parabole tient le vol le dit ; la synthèse demande la
+    # majorité (contre-preuve, observation (c) du 28/11/2026).
+    nees = [s for s in ajustes if s["naissance"]]
+    sortie["vies_nees_ajustees"] = len(nees)
+    sortie["part_des_naissances_en_vol_libre"] = _r(float(np.mean([s["balistique"] for s in nees]))) if nees else None
     sauts = [s for s in segments if s.get("saut") is not None]
     if sauts:
         pire = max(sauts, key=lambda s: s["saut"])
@@ -1410,8 +1633,36 @@ def _ajuster_parabole(t: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndar
     return coef, garde
 
 
+def _ecart_permis_par_les_cles(coef: np.ndarray, tg: np.ndarray, xg: np.ndarray, cles: np.ndarray | None,
+                               interpolation: str, h: float) -> float:
+    """Écart quadratique moyen à la parabole qu'un vol vraiment libre peut avoir une fois écrit en clés et joué.
+
+    Un vol libre est une parabole ; le fichier n'en garde que des clés, entre lesquelles le visualiseur interpole.
+    Clés posées sur la parabole et interpolation linéaire (ou spline cubique, prise ici comme linéaire) : entre deux
+    clés distantes de Δ, la corde s'écarte de la parabole d'au plus |a|·Δ²/8. En paliers (STEP), la position tenue
+    s'écarte d'au plus |v|·Δ. La parabole ajustée aux moindres carrés est au moins aussi proche des positions jouées
+    que la vraie parabole : son écart quadratique moyen ne dépasse donc pas ce maximum. S'y ajoute l'arrondi des
+    coordonnées en simple précision (√3 quanta de 2⁻²³). Au-delà, les positions ne sont celles d'aucun vol libre
+    (définition, 28/11/2026 ; contre-preuve V2 : de petites oscillations, sans retournement plus grand que le corps,
+    passaient pour des vols libres)."""
+    t0, t1 = float(tg[0]), float(tg[-1])
+    delta = h
+    if cles is not None and len(cles) > 1:
+        dans = (cles[1:] > t0) & (cles[:-1] < t1)          # intervalles de clés qui touchent le vol ajusté
+        if dans.any():
+            delta = float(np.diff(cles)[dans].max())
+    acceleration = float(np.linalg.norm(coef[2]))
+    if interpolation == "STEP":
+        tau = np.array([0.0, t1 - t0])
+        vitesse = float(np.linalg.norm(coef[1][None, :] + tau[:, None] * coef[2][None, :], axis=1).max())
+        permis = vitesse * delta
+    else:
+        permis = acceleration * delta * delta / 8.0
+    return permis + math.sqrt(3.0) * mouvement.IMMOBILE_RELATIF * float(np.abs(xg).max())
+
+
 def _vol(noeud: int, instants: np.ndarray, p: np.ndarray, r: np.ndarray, a: int, b: int, h: float, n: int,
-         erosion: int = 0) -> dict[str, Any]:
+         erosion: int = 0, cles: np.ndarray | None = None, interpolation: str = "LINEAR") -> dict[str, Any]:
     t, x, rr = instants[a:b + 1], p[a:b + 1], r[a:b + 1]
     s: dict[str, Any] = {"noeud": noeud, "naissance": a > 0, "mort": b < n - 1, "depart": x[0], "fin": x[-1],
                          "acceleration": None}
@@ -1443,9 +1694,15 @@ def _vol(noeud: int, instants: np.ndarray, p: np.ndarray, r: np.ndarray, a: int,
     vy_fin = coef[1][1] + coef[2][1] * tau[garde][-1]
     s["retombe"] = bool(vy_fin < 0 and xg[garde][:, 1].max() > xg[garde][-1, 1])
     s["monte"] = bool(xg[garde][-1, 1] > xg[garde][0, 1])
-    # vol libre : au plus un changement de sens par axe, d'une amplitude plus grande que le corps affiché
+    # vol libre : la parabole le tient (écart au plus celui que les clés elles-mêmes permettent, sur la majorité des
+    # instants du vol) et au plus un changement de sens par axe, d'une amplitude plus grande que le corps affiché
     s["retournements"] = _retournements(xg[garde], 2.0 * float(rr[ajuste].max()))
-    s["balistique"] = s["retournements"] <= 1
+    ecart_m = float(np.sqrt((residu[garde] ** 2).mean()))
+    permis = _ecart_permis_par_les_cles(coef, tg, xg, cles, interpolation, h)
+    s["ecart_a_la_parabole_m"] = ecart_m
+    s["ecart_permis_par_les_cles_m"] = permis
+    s["parabole_tenue"] = bool(ecart_m <= permis and float(garde.mean()) >= MAJORITE)
+    s["balistique"] = bool(s["retournements"] <= 1 and s["parabole_tenue"])
     s["apex"] = float(xg[garde][:, 1].max())
     s["depart"] = xg[garde][0]                         # la naissance : le premier instant du vol ajusté
     s["fin"] = xg[garde][-1]
@@ -1621,7 +1878,8 @@ def _synthese(ctx: _Contexte, formes: dict[str, list[dict[str, Any]]]) -> dict[s
         if any(not c.get("fige") for c in liq.get("clips", [])):
             presentes.append("liquide")
     for p in formes["particules"]:
-        if (p.get("part_renouvelee") or 0) > 0:
+        # des corps renouvelés dont la plupart des vies nées sont des vols libres : une émission ; sinon des pièces
+        if (p.get("part_renouvelee") or 0) > 0 and (p.get("part_des_naissances_en_vol_libre") or 0.0) >= MAJORITE:
             presentes.append("emission_de_particules")
         else:
             presentes.append("corps_en_vol")
@@ -1663,9 +1921,16 @@ def _synthese(ctx: _Contexte, formes: dict[str, list[dict[str, Any]]]) -> dict[s
         "montee_des_chauds_min": pire([(v.get("montee") or {}).get("centre_de_chaleur_au_dessus_de_la_source_relatif")
                                        for v in vols if v.get("chaude")], haut=False)}
     clips = [c for liq in formes["liquides"] for c in liq.get("clips", [])]
+    bougent = [liq for liq in formes["liquides"] if any(not c.get("fige") for c in liq.get("clips", []))]
     sortie["liquide"] = {
         "animes": len(formes["liquides"]),
         "figes": sum(1 for c in clips if c.get("fige")),
+        # ceux qui bougent, déplacés en bloc par leur nœud (un niveau qui monte, mais aussi un verre qui tourne ou une
+        # vitre qui coulisse) ou déformés (une surface qui ondule) : le verdict, qui connaît la demande, tranche
+        "qui_bougent": len(bougent),
+        "deplaces_en_bloc": sum(1 for liq in bougent if liq.get("mouvement_rigide")),
+        "deformes": sum(1 for liq in bougent if not liq.get("mouvement_rigide")),
+        "mouvement_rigide_seulement": bool(bougent) and all(liq.get("mouvement_rigide") for liq in bougent),
         "saut_max": pire([(c.get("continuite") or {}).get("saut") for c in clips]),
         "variation_de_volume_max": pire([(c.get("volume") or {}).get("variation_absolue_max") for c in clips]),
         "intrusion_dans_un_solide_max": pire([(c.get("contenant") or {}).get("gain_sur_le_repos") for c in clips]),
@@ -1687,7 +1952,16 @@ def _synthese(ctx: _Contexte, formes: dict[str, list[dict[str, Any]]]) -> dict[s
     return sortie
 
 
-def _definitions() -> dict[str, str]:
+def _valeur_constante(nom: str) -> Any:
+    v = globals()[nom]
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    if isinstance(v, (set, frozenset)):
+        return sorted(v)
+    return list(v) if isinstance(v, tuple) else v
+
+
+def _definitions() -> dict[str, Any]:
     return {
         "gravite": "%g m/s² vers −Y : pesanteur normale, l'unité de longueur glTF est le mètre" % G,
         "paroi_raide": "surface dont la pente dépasse %.1f° (atan(π·0,142), vague la plus raide avant déferlement, "
@@ -1704,13 +1978,28 @@ def _definitions() -> dict[str, str]:
                          "long du défilement : toute la ligne en continu, ±0,5·%g·masque en deux phases"
                          % (VITESSE_PERCEPTIBLE_RELATIVE, math.degrees(VISU_CHAMP_VERTICAL), VISU_MARGE_CADRAGE,
                             ECART_COULEUR_PERCEPTIBLE, VISU_AMPLITUDE_DEUX_PHASES),
-        "volume_evolue": "le volume évolue si Σ|Δρ| (entre deux images, ou depuis la première) atteint la masse "
-                         "d'une cellule moyenne occupée du champ moyen (1 / cellules occupées de la masse moyenne) : "
-                         "en dessous, la grille ne résout aucun déplacement",
-        "saut": "plus grand pas rapporté au pas de référence = max(pas médian, pas moyen) ; non défini si figé",
-        "vol_balistique": "au plus un changement de sens par axe d'une amplitude supérieure au diamètre affiché du "
-                          "corps (sous une accélération constante, une vitesse change de signe une fois au plus) ; "
-                          "l'écart à la gravité de la synthèse ne lit que ces vols",
+        "volume_evolue": "le volume évolue si son transport hors quantification (plus petit Σ|Δρ| compatible avec "
+                         "les octets codés : (|Δq| − 1)₊·(q₁ + q₂)/255² par cellule), entre deux images ou depuis la "
+                         "première, atteint la masse d'une cellule moyenne occupée du champ moyen (1 / cellules "
+                         "occupées de la masse moyenne) : en dessous, ni le codage ni la grille ne résolvent un "
+                         "déplacement",
+        "saut": "plus grand pas rapporté au pas de référence = pas médian, ou pas moyen si le médian est nul (au plus "
+                "le quantum d'une coordonnée en simple précision pour un liquide, une image codée identique pour un "
+                "volume) ; non défini si figé",
+        "vol_balistique": "vol libre : la parabole ajustée le tient (écart quadratique moyen au plus celui qu'un vol "
+                          "libre écrit sur les mêmes clés peut avoir : |a|·Δ²/8 en linéaire, |v|·Δ en paliers, Δ le "
+                          "plus long intervalle de clés du vol, plus l'arrondi en simple précision ; sur au moins %g "
+                          "des instants) et au plus un changement de sens par axe d'une amplitude supérieure au "
+                          "diamètre affiché du corps ; l'écart à la gravité de la synthèse ne lit que ces vols"
+                          % MAJORITE,
+        "emission_de_particules": "population dont des corps sont renouvelés (disparaissent et renaissent) et dont "
+                                  "au moins %g des vies nées en cours de clip sont des vols libres ; sinon des "
+                                  "pièces qui bougent (corps_en_vol)" % MAJORITE,
+        "translucide": "matériau alphaMode BLEND dont l'opacité médiane affichée (facteur × alpha du texel × alpha "
+                       "de COLOR_0, pondérée par l'aire) est à au moins %.4g des bornes 0 et 1 : il compte comme une "
+                       "matière transparente, comme KHR_materials_transmission" % OPACITE_NIVEAU,
+        "constantes": {nom: {"valeur": _valeur_constante(nom), "origine": origine}
+                       for nom, origine in ORIGINES.items()},
         "ilot": "composante connexe des faces d'une primitive par ses indices (un îlot de texture) ; amont et aval : "
                 "les %d %% extrêmes de ses sommets le long du défilement ; plat si moins de la moitié de son aire "
                 "est en paroi raide ; descend si la majorité de ses parois raides descend ; alimenté si son amont "
