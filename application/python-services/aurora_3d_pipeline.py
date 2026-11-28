@@ -2066,6 +2066,11 @@ def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
         err = rigify_stderr[-300:] or rigify_stdout[-300:]
         return {"ok": False, "error": f"rigify_autorig failed: {err}"}
     try:
+        rapport_rig = json.loads(rigify_stdout.rstrip().split("\n")[-1])
+    except ValueError:
+        rapport_rig = None
+    source_bvh = rapport_rig.get("source_bvh") if isinstance(rapport_rig, dict) else None
+    try:
         from pbr_cartography import transfer_pbr_from_source_glb
         transfer_pbr_from_source_glb(
             str(rescued_mesh),
@@ -2079,6 +2084,7 @@ def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
 
         gltf = GLTF2().load(str(rigged_path))
         if not gltf.animations:
+            source_bvh = None
             from mechatronic_cad_architect import ensure_valid_gltf_animation
             ensure_valid_gltf_animation(str(rigged_path), f"{prompt or ''} {motion_prompt or ''}".strip())
             gltf = GLTF2().load(str(rigged_path))
@@ -2103,6 +2109,7 @@ def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
                 except Exception:  # noqa: BLE001
                     continue
         if _duree < 0.2:
+            source_bvh = None
             from mechatronic_cad_architect import ensure_valid_gltf_animation
             ensure_valid_gltf_animation(str(rigged_path), f"{prompt or ''} {motion_prompt or ''}".strip())
     except Exception as exc:  # noqa: BLE001
@@ -2152,10 +2159,8 @@ def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
         # collecte puis JETE: les echecs d'etapes intermediaires devenaient
         # invisibles dans le retour. Borne pour ne pas gonfler le JSON.
         "audit_animation": audit[-20:],
-        # BVH source remis au rig (mouvement appris, vidéo, HY-Motion) : l'instrument de fidélité du transfert
-        # le compare au fichier livré. None : le BVH, s'il existe, a été produit DANS le sous-processus du rig
-        # (MoMask, `rigify_autorig._apply_mia_motion`) sans être rendu au pipeline.
-        "source_bvh": hymotion_bvh if hymotion_bvh and os.path.isfile(hymotion_bvh) else None,
+        # Seul le rig sait quel BVH a réellement produit l'animation exportée.
+        "source_bvh": source_bvh if isinstance(source_bvh, str) and os.path.isfile(source_bvh) else None,
         **_compose,
     }
 
@@ -9330,8 +9335,7 @@ def _mesurer_transfert_mouvement(bvh, glb, racine: Path, audit: list) -> dict:
                     "glb": str(glb) if glb else None, "mesurable": False}
     if not bvh or not Path(str(bvh)).is_file():
         entree.update({"ok": False, "motif": (
-            "BVH source inconnu du pipeline : l'étape du mouvement n'en a rendu aucun (mouvement produit dans le "
-            "sous-processus du rig — MoMask, rigify_autorig._apply_mia_motion — ou animation de repli sans BVH) ; "
+            "Le rig n'a confirmé aucun BVH source lisible pour l'animation exportée ; "
             "fidélité du transfert non mesurée")})
     elif not glb or not Path(str(glb)).is_file():
         entree.update({"ok": False, "motif": "fichier animé livré introuvable : fidélité du transfert non mesurée"})

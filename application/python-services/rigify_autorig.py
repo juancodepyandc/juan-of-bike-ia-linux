@@ -1641,26 +1641,26 @@ def _retarget_bvh_on_mia(mia_glb: str, bvh: str, out_glb: str, nom_du_clip: str 
 def _apply_mia_motion(mia_glb: str, out_glb: str, motion_text: str):
     """GENUINE motion for a MIA/Mixamo rig (replaces the hand-authored walk):
     MoMask text-to-motion -> BVH -> retarget onto the Mixamo skeleton (+ spine
-    clamp against waist shatter). Handles ANY described motion. Returns (ok, log)."""
+    clamp against waist shatter). Handles ANY described motion. Returns (ok, log, source_bvh)."""
     try:
         import momask_generate as mg
     except Exception as e:  # noqa: BLE001
-        return False, f"momask_generate import failed: {e}"
+        return False, f"momask_generate import failed: {e}", None
     motion_en = _motion_to_english(motion_text)
     try:
         ext = "aurora_mia_" + str(abs(hash(out_glb)) % 100000)
         gen = mg.generate_motions(motion_en, ext=ext, repeat_times=1, gpu_id=0, timeout_s=480)
     except Exception as e:  # noqa: BLE001
-        return False, f"MoMask exception: {e}"
+        return False, f"MoMask exception: {e}", None
     if not gen.get("ok") or not gen.get("candidates"):
-        return False, f"MoMask no candidates ({str(gen.get('error',''))[:120]})"
+        return False, f"MoMask no candidates ({str(gen.get('error',''))[:120]})", None
     cand = gen["candidates"][0]
     bvh = cand.get("bvh_ik") or cand.get("bvh")
     if not bvh or not os.path.isfile(bvh):
-        return False, "MoMask BVH missing"
+        return False, "MoMask BVH missing", None
     # Le clip porte le nom du mouvement demandé au générateur (la phrase qu'il a reçue).
     ok, log = _retarget_bvh_on_mia(mia_glb, bvh, out_glb, nom_du_clip=motion_en or motion_text)
-    return ok, f"motion_en='{motion_en}' | " + log
+    return ok, f"motion_en='{motion_en}' | " + log, os.path.abspath(bvh) if ok else None
 
 
 def _has_mixamo_skin(glb_path: str) -> bool:
@@ -1794,6 +1794,7 @@ def main() -> int:
                 # a procedural walk DIRECTLY on the Mixamo bones so the subject moves.
                 final_src = produced
                 walk_note = ""
+                source_bvh = None
                 # GENUINE motion first: MoMask text-to-motion retargeted onto the
                 # Mixamo rig (handles walk/run/dance/wave/... from the natural
                 # description). Procedural walk is only a LAST-RESORT fallback for
@@ -1809,12 +1810,13 @@ def main() -> int:
                     ok_m, mlog = _retarget_bvh_on_mia(produced, _mocap_pret, animated, nom_du_clip=motion_text)
                     if ok_m:
                         final_src = animated
-                        walk_note = " + BVH genere (HY-Motion) retargete sur Mixamo"
+                        source_bvh = _mocap_pret
+                        walk_note = " + BVH fourni retargete sur Mixamo"
                     else:
                         print("MIA_MOTION_INFO: retarget du BVH fourni echoue -> repli MoMask. " + mlog, file=sys.stderr)
                 if not args.rig_only and not walk_note and motion_text:
                     animated = os.path.join(os.path.dirname(output_abs), "mia_work", "mia_motion.glb")
-                    ok_m, mlog = _apply_mia_motion(produced, animated, motion_text)
+                    ok_m, mlog, source_bvh = _apply_mia_motion(produced, animated, motion_text)
                     if ok_m:
                         final_src = animated
                         walk_note = " + mouvement MoMask (texte->mouvement) retargete sur Mixamo"
@@ -1854,6 +1856,7 @@ def main() -> int:
                     "path": output_abs,
                     "size_bytes": os.path.getsize(output_abs),
                     "animated": False if args.rig_only else bool(walk_note),
+                    "source_bvh": source_bvh,
                     "rig_only": bool(args.rig_only),
                     "notes": "MIA anatomical skinning — no sleeve bleed on arm swing. skin='keep' recommended downstream (no re-bind, no Corrective Smooth)." + walk_note,
                 }, ensure_ascii=False))
@@ -1935,6 +1938,7 @@ def main() -> int:
             "url": url,
             "size_bytes": os.path.getsize(output_abs),
             "animated": False if args.rig_only else bool(motion_abs or mocap_abs),
+            "source_bvh": mocap_abs if mocap_abs and "MOCAP_BAKED:" in out else None,
             "rig_only": bool(args.rig_only),
         }, ensure_ascii=False))
         return 0

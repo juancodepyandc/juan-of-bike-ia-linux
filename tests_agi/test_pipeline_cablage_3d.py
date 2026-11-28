@@ -385,7 +385,7 @@ def test_la_cible_va_a_la_variable_du_generateur():
 def test_sans_bvh_source_la_fidelite_non_mesuree_est_dite(tmp_path):
     audit: list = []
     entree = pipeline._mesurer_transfert_mouvement(None, str(tmp_path / "anime.glb"), tmp_path, audit)
-    assert audit == [entree] and entree["mesurable"] is False and "BVH source inconnu" in entree["motif"]
+    assert audit == [entree] and entree["mesurable"] is False and "aucun BVH source lisible" in entree["motif"]
 
 
 def test_la_fidelite_est_mesuree_et_rangee(tmp_path, monkeypatch):
@@ -407,10 +407,34 @@ def test_la_fidelite_est_mesuree_et_rangee(tmp_path, monkeypatch):
 
 
 def test_le_bvh_source_est_rendu_par_l_etape_du_mouvement():
-    assert "'source_bvh': hymotion_bvh if" in ast.unparse(_fonction("run_motion_bake"))
+    mouvement = ast.unparse(_fonction("run_motion_bake"))
+    assert "rapport_rig.get('source_bvh')" in mouvement
+    assert "'source_bvh': source_bvh if" in mouvement
     corps = ast.unparse(_fonction("_run_pipeline_core"))
     assert "_bvh_source_mouvement = motion_res.get('source_bvh')" in corps
     assert corps.index("_mesurer_transfert_mouvement(") < corps.index("_juge = _juger_la_livraison_mesuree(")
+
+
+@pytest.mark.parametrize("retarget_reussi", [True, False])
+def test_momask_ne_declare_sa_source_qu_apres_retarget(tmp_path, monkeypatch, retarget_reussi):
+    import momask_generate
+    import rigify_autorig
+
+    bvh = tmp_path / "source.bvh"
+    bvh.write_text("clip", encoding="utf-8")
+    monkeypatch.setattr(momask_generate, "generate_motions", lambda *args, **kwargs: {
+        "ok": True, "candidates": [{"bvh_ik": str(bvh)}],
+    })
+    monkeypatch.setattr(rigify_autorig, "_motion_to_english", lambda texte: texte)
+
+    def retarget(entree, source, sortie, **kwargs):
+        assert source == str(bvh)
+        return retarget_reussi, "résultat du transfert"
+
+    monkeypatch.setattr(rigify_autorig, "_retarget_bvh_on_mia", retarget)
+    ok, _, source = rigify_autorig._apply_mia_motion("rig.glb", "anime.glb", "wave")
+    assert ok is retarget_reussi
+    assert source == (str(bvh) if retarget_reussi else None)
 
 
 # ── pièce de scène : marque propre, jamais lue dans allow_scene=False (réparation du 27/11/2026) ─────────────────
