@@ -1297,6 +1297,8 @@ L’événement 3D `juge` appartient aux étapes de contrôle journalisées. Il 
 
 Le lot associé dans `aurora-remote-cli` transmet les références explicites au runtime local, y compris après repli avant admission distante. L’archive locale attache le chemin relatif, la taille et le SHA-256 de chaque référence dans le workspace et refuse une reprise si ces preuves changent. Les transferts et sauvegardes de révision sont sérialisés par fichier, et l’appairage sauvegarde l’adresse et le jeton ensemble. `jobia doctor --share` produit un diagnostic JSON versionné limité aux métadonnées partageables, hors ligne par défaut. L’installeur du renderer retente le téléchargement lorsqu’un cache appartient à une autre version et conserve le binaire précédent tant que le remplaçant n’a pas passé sa vérification.
 
+Après une interruption de téléchargement, le client calcule l’empreinte sur le fichier partiel complet avant de remplacer la destination. Le test simule une réponse initiale HTTP 200 interrompue, puis une reprise HTTP 206 à la position exacte avec `Range` et `If-Range`.
+
 Les travaux ci-dessous sont des **propositions**, pas des correctifs exécutés par cette consolidation. Les priorités reflètent l’impact ; elles ne constituent pas une note de qualité globale.
 
 | ID | Priorité | Constat et preuve locale | Amélioration et critère d’acceptation |
