@@ -157,22 +157,33 @@ def test_une_sphere_texturee_dense_devient_un_modele_a_facettes_unies(sphere_tex
     assert pas == pytest.approx(style_geometrique.ERREUR_DE_FORME, rel=0.1)
     assert v["ecart_de_forme"]["borne_p99"] == pytest.approx(
         style_geometrique.ERREUR_DE_FORME + style_geometrique.LECTURE_DU_VOLUME_EN_PAS * pas, abs=2e-6)
-    # Nombre de faces conforme au critère : le plus petit qui tient l'erreur de forme. Sur une boule de rayon R,
-    # un triangle de côté s s'écarte de s²/(6R) : à l'erreur e·D (D = 2R), le pavage idéal compte
-    # 4πR² / (√3/4 · 6·e·2R²) faces ; la réduction quadrique en met davantage, jamais moins.
+    # Nombre de faces conforme au critère : le plus petit qui tient l'erreur de forme. Borne basse, vraie pour
+    # tout polyèdre : une facette dont le cercle circonscrit a le rayon r s'écarte d'une boule de rayon R de
+    # r²/(2R) entre son centre et ses sommets, soit au mieux ±r²/(4R) quand elle est sécante ; à l'écart atteint ε,
+    # r² ≤ 4Rε et l'aire d'une facette ≤ (3√3/4)·r², d'où au moins 4πR / (3√3·ε) faces. (L'ancienne borne basse,
+    # une facette tangente à l'erreur e·D seule, ignorait que le critère admet aussi l'écart du volume relu et
+    # qu'une facette peut couper la surface : elle tombait dès que la réduction plaçait ses sommets au mieux.)
+    # Borne haute : deux fois et demie le pavage tangent à l'erreur demandée e·D (D = 2R).
     c = r["critere"]
     assert c["atteint"] <= c["demande"] and c["faces"] == r["faces_apres"]
     assert c["ecart_des_facettes"] == pytest.approx(c["ecart_du_volume_relu"] + c["atteint"], abs=2e-6)
-    ideal = 4 * np.pi / (np.sqrt(3) / 4 * 6 * style_geometrique.ERREUR_DE_FORME * 2)
-    assert ideal < r["faces_apres"] < 2.5 * ideal
+    epsilon = c["ecart_des_facettes"] * 2.0
+    plancher = 4 * np.pi / (3 * np.sqrt(3) * epsilon)
+    ideal_tangent = 4 * np.pi / (np.sqrt(3) / 4 * 6 * style_geometrique.ERREUR_DE_FORME * 2)
+    assert plancher < r["faces_apres"] < 2.5 * ideal_tangent
     assert r["faces_avant"] > 10 * r["faces_apres"]
     gltf, positions, couleurs = _sommets_et_couleurs(sortie)
     assert "textures" not in gltf and "images" not in gltf
     assert all("TEXCOORD_0" not in p["attributes"] for p in gltf["meshes"][0]["primitives"])
-    # Chaque facette garde la couleur de la moitié de texture sur laquelle elle se pose.
-    haut, bas = positions[:, 1] > 0.3, positions[:, 1] < -0.3
-    assert np.allclose(couleurs[haut], _lineaire(HAUT_SRGB), atol=0.02)
-    assert np.allclose(couleurs[bas], _lineaire(BAS_SRGB), atol=0.02)
+    # Chaque facette posée tout entière sur une moitié de texture en garde la couleur ; une facette à cheval sur
+    # la limite en prend la moyenne. (Choisir les facettes par un seul sommet au-delà de ±0,3 supposait des
+    # facettes moins hautes que 0,3 : ce n'est pas une loi, et c'est faux dès que la réduction atteint le plus
+    # petit nombre de faces — 226 facettes de côté ~0,4 le 28/11/2026.)
+    triangles, couleur_face = positions.reshape(-1, 3, 3), couleurs.reshape(-1, 3, 3)[:, 0]
+    haut, bas = triangles[:, :, 1].min(axis=1) > 0, triangles[:, :, 1].max(axis=1) < 0
+    assert haut.mean() > 0.3 and bas.mean() > 0.3
+    assert np.allclose(couleur_face[haut], _lineaire(HAUT_SRGB), atol=0.02)
+    assert np.allclose(couleur_face[bas], _lineaire(BAS_SRGB), atol=0.02)
     # Matière : rugosité et métal reportés, la carte de normales nommée comme perdue.
     mat = gltf["materials"][0]["pbrMetallicRoughness"]
     assert mat["roughnessFactor"] == pytest.approx(0.6) and mat["metallicFactor"] == pytest.approx(0.25)
