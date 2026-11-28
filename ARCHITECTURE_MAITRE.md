@@ -1258,6 +1258,8 @@ Ce lot touche l’adaptateur local des pièces. L’adoption par les parcours na
 
 Pour la voie externe du bridge, un résultat terminal du pipeline portant `ok=false` et `regenerable=false` termine immédiatement le job avec sa cause. Une panne de validation déclarée définitive évite ainsi une nouvelle allocation GPU. Le test utilise un vrai sous-processus de test, compare une seule tentative pour ce refus aux deux tentatives d’un échec sans instruction de reprise, et contrôle l’absence d’URL de livraison.
 
+Le reçu durable du pipeline associe les empreintes de la scène principale et des variantes déclarées (couleurs, visite, maquette, géométrie). Deux rôles qui pointent vers le même fichier ne déclenchent qu’une lecture. La vérification de reprise rejette le reçu si une variante a changé, même quand le GLB principal est intact. Le coût dépend des octets supplémentaires à lire, avec un tampon d’empreinte de 1 Mio. Le test écrit et relit un reçu réel avant de modifier uniquement la maquette.
+
 Sur le GLB historique de la place avec fontaine, `f3d` a produit les quatre vues et le juge a refusé la présence de huit images en double. L’exigence `scene_coherente` figure dans les exigences non jugées sur cette version. Ce rejeu ne démontre pas la réussite d’une génération de scène ni la parité des interfaces. Les preuves sont sous `application/output/3d/juge/livraison_scene/20261129/`.
 
 Sur le rejeu HoloPart à cinq pièces, le conditionnement a terminé. La diffusion a échoué sur une allocation CUDA de 32 Mio, avec environ 146 Mio libres selon l’erreur du moteur. Aucun GLB n’a été produit, ce que le rapport de vérification a confirmé. Le pic complet et la qualité des pièces restent non mesurés.

@@ -26,6 +26,32 @@ def valid_mesh(path):
     except (OSError,ValueError,TypeError,struct.error):return False
 
 
+SCENE_ARTIFACT_ROLES = ("scene_couleurs", "scene_visite", "scene_maquette", "scene_geometrie")
+
+
+def scene_artifacts(result):
+    """Return declared scene variants with their delivery roles."""
+    delivery = result.get("livraison")
+    if not isinstance(delivery, dict):
+        return {}
+    return {role: delivery[role] for role in SCENE_ARTIFACT_ROLES if delivery.get(role) is not None}
+
+
+def receipt_artifacts(result):
+    """Bind every delivered scene variant to the same operation receipt."""
+    paths = [result.get("final_mesh")]
+    if result.get("is_scene"):
+        paths.extend(scene_artifacts(result).values())
+    artifacts = []
+    for value in paths:
+        if not value:
+            continue
+        path = Path(value).resolve()
+        if result.get("ok") or path.is_file():
+            artifacts.append(path)
+    return list(dict.fromkeys(artifacts))
+
+
 def preserve_failed_mesh(result, output_dir, run_id):
     if result.get('ok'):return result
     output_dir=Path(output_dir)
@@ -38,8 +64,9 @@ def preserve_failed_mesh(result, output_dir, run_id):
     # mouvement/mouvement_couleurs.glb disparaissait. Le refus arrive apres le rangement : les fichiers sont deja
     # a leur place, le resultat le dit, rien n'est deplace.
     rangee=result.get('livraison') if isinstance(result.get('livraison'),dict) else {}
-    if result.get("is_scene") and any(cle in rangee for cle in ("scene_couleurs", "scene_visite", "scene_maquette")):
-        chemins = [result.get("final_mesh"), *(rangee.get(cle) for cle in ("scene_couleurs", "scene_visite", "scene_maquette"))]
+    variantes = scene_artifacts(result) if result.get("is_scene") else {}
+    if variantes:
+        chemins = [result.get("final_mesh"), *variantes.values()]
         produit = any(valid_mesh(chemin) for chemin in dict.fromkeys(c for c in chemins if isinstance(c, str)))
         return {**result, "mesh_produced": produit, "validation_status": "failed", "livraison_deja_rangee": True}
     modele_range=rangee.get('modele_couleurs')

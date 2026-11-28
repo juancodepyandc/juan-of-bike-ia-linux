@@ -4915,11 +4915,9 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
     # ajoutées au journal à la fin (contre-preuve D3 : elles manquaient à journal/audit.json).
     _n_audit_coeur = len(result.get("audit_trail") or []) if isinstance(result, dict) else 0
     if isinstance(result, dict) and result.get("ok") and result.get("is_scene"):
-        livraison_scene = result.get("livraison")
-        fichiers_scene = {"final_mesh": result.get("final_mesh")}
-        if isinstance(livraison_scene, dict):
-            fichiers_scene.update({cle: livraison_scene[cle] for cle in ("scene_couleurs", "scene_visite", "scene_maquette")
-                                   if livraison_scene.get(cle) is not None})
+        from pipeline_delivery import scene_artifacts
+
+        fichiers_scene = {"final_mesh": result.get("final_mesh"), **scene_artifacts(result)}
         for role, fichier_scene in fichiers_scene.items():
             try:
                 chemin_scene = Path(fichier_scene) if fichier_scene else None
@@ -9757,6 +9755,7 @@ def main() -> int:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from agi_core.operation_receipts import sha256_file, write_receipt
+    from pipeline_delivery import receipt_artifacts
     _producer_sha256 = sha256_file(Path(__file__))
 
     _contrat_cli = None
@@ -9851,7 +9850,7 @@ def main() -> int:
         if _receipt_root.name in {'work','models'} and _receipt_root.parent.name == args.run_id:
             _receipt_root = _receipt_root.parent
         write_receipt(_receipt_root, args.run_id, args.prompt, _producer_sha256,
-                      result, [result['final_mesh']] if result.get('final_mesh') and Path(result['final_mesh']).is_file() else [])
+                      result, receipt_artifacts(result))
     except (OSError, ValueError, TypeError) as exc:
         print("PROGRESS:livraison:recu durable non ecrit (%s) — la reprise devra verifier les sorties" % exc, flush=True)
     if args.pretty:

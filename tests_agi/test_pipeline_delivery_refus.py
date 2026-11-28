@@ -54,3 +54,22 @@ def test_un_refus_de_scene_conserve_les_deux_glb_et_leurs_roles(tmp_path):
     assert rendu["livraison"] == resultat["livraison"] and rendu["final_mesh"] == str(visite)
     assert rendu["livraison_deja_rangee"] and rendu["mesh_produced"]
     assert all(fichier.read_bytes() == octets for fichier, octets in avant.items())
+
+
+def test_recu_de_scene_detecte_la_modification_d_une_variante(tmp_path):
+    import pytest
+    from agi_core.operation_receipts import read_receipt, write_receipt
+
+    visite = _un_glb(tmp_path / "visite.glb", 1)
+    maquette = _un_glb(tmp_path / "maquette.glb", 2)
+    resultat = {"ok": True, "is_scene": True, "final_mesh": str(visite),
+                "livraison": {"scene_visite": str(visite), "scene_couleurs": str(maquette),
+                              "scene_maquette": str(maquette), "scene_geometrie": None}}
+    artifacts = pipeline_delivery.receipt_artifacts(resultat)
+    assert artifacts == [visite, maquette]
+    write_receipt(tmp_path, "run", "une scène", "producteur", resultat, artifacts)
+    recu = read_receipt(tmp_path, "run", "une scène", "producteur")
+    assert [f["path"] for f in recu["artifacts"]] == ["visite.glb", "maquette.glb"]
+    _un_glb(maquette, 3)
+    with pytest.raises(ValueError, match="bytes no longer match"):
+        read_receipt(tmp_path, "run", "une scène", "producteur")
