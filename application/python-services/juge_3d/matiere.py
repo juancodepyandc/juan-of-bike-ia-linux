@@ -36,8 +36,9 @@ bouge vraiment, comme une matière ; il ne lit jamais la demande, ni un nom de n
    l'écart à la parabole, l'accélération (comparée à la gravité normale, le mètre étant l'unité glTF), la part
    des corps qui retombent, les sauts (une goutte qui apparaît en glissant depuis sa cachette), et la part des
    positions visibles enfoncées dans un solide immobile (une goutte qui traverse la vasque). Un vol n'est libre que
-   si la parabole le tient, à l'écart près que ses propres clés permettent ; une population n'émet que si la plupart
-   des vies qu'elle fait naître sont des vols libres (sinon : des pièces qui bougent).
+   si la parabole le tient, à l'écart près que ses propres clés permettent, et si ses clés elles-mêmes sont sur une
+   parabole (au-delà de trois clés : trois points sont toujours sur une parabole) ; une population n'émet que si la
+   plupart des vies qu'elle fait naître sont des vols libres (sinon : des pièces qui bougent).
 
 Un fichier sans aucune de ces formes reçoit `matiere_animee: false` et le motif ; une matière transparente
 immobile (un liquide dans un verre) y est nommée sans être comptée comme animée.
@@ -188,6 +189,25 @@ ORIGINES: dict[str, str] = {
 OPACITE_NIVEAU = 1.0 / 255.0      # une opacité à moins d'un niveau d'un canal 8 bits de 0 ou de 1 est 0 ou 1
 MAJORITE = 0.5                    # la plupart : un vol tenu sur la majorité de ses instants, une émission dont la
 #                                   majorité des vies nées volent librement
+# Les clés d'un vol libre (troisième tour du 28/11/2026, pistons à clés espacées) : un vol libre a une accélération
+# constante, ses clés sont donc sur une parabole. Trois points sont toujours sur une parabole : il en faut une
+# quatrième pour qu'une clé puisse la contredire.
+CLES_DETERMINANTES = 4
+ECART_CLES_RELATIF = 1e-3         # écart quadratique moyen des clés à leur parabole, rapporté à la flèche |a|·T²/8 du
+#                                   vol, au-delà duquel l'accélération n'est pas constante (voir ORIGINES)
+MEMOIRE_CLES = 1 << 28            # octets des repères monde lus aux instants des clés (par blocs de corps)
+ORIGINES.update({
+    "CLES_DETERMINANTES": "définition (28/11/2026) : une parabole passe par trois points quelconques ; la quatrième "
+                          "clé est la première qui peut la contredire",
+    "ECART_CLES_RELATIF": "étalonnage du 28/11/2026 (troisième tour) : vols réels du 21/11/2026, rapport écart des "
+                          "clés / flèche au plus 4,0·10⁻⁵ (fontaine, 1 333 vols) et 2,7·10⁻⁶ (enceinte, 162 vols) ; "
+                          "mécaniques construites (demi-sinusoïde, quart de sinusoïde, rampes adoucies de degré 3 et "
+                          "5, de 4 à 61 clés) au moins 1,8·10⁻², sauf quatre clés symétriques d'une demi-sinusoïde "
+                          "(exactes sur une parabole : limite) ; classement identique sur {10⁻⁴ ; 10⁻³ ; 10⁻²}, valeur "
+                          "au milieu logarithmique de l'écart : application/output/3d/juge/matiere/20261128/tour3/"
+                          "etalonnage_cles.json",
+    "MEMOIRE_CLES": "définition (28/11/2026) : borne de mémoire des repères lus aux instants des clés",
+})
 
 ERREURS_DE_LECTURE = mouvement.ERREURS_DE_LECTURE + (zlib.error,)
 _r = outils_rig._r
@@ -256,10 +276,18 @@ def _pas_de_reference(pas: np.ndarray, nul: float = 0.0) -> float:
     instants sont immobiles (pas médian au plus `nul`, la résolution de la mesure), il n'y a pas de pas typique ; le
     pas moyen est alors celui d'un mouvement qui parcourrait le même chemin régulièrement sur la même durée, et un
     mouvement fait tout entier en un instant y donne un saut égal au nombre de pas (réparation D4 du 28/11/2026 : un
-    liquide ou un gaz figé puis changé d'un coup n'avait « pas de saut »)."""
+    liquide ou un gaz figé puis changé d'un coup n'avait « pas de saut »).
+
+    Le pas typique se lit sur les pas AUTRES que le plus grand (le pas jugé ne témoigne pas pour lui-même), et à
+    égalité exacte entre deux pas (autant de crans que de pas fins : un cran une image sur deux) c'est le plus petit
+    qui est typique : médiane basse. Sans cela, la médiane d'un escalier de période 2 tombait entre le cran et le pas
+    fin ou sur l'un des deux selon la parité du nombre de pas, et le saut valait 2 ou 1 au lieu du rapport du cran au
+    pas fin (troisième tour du 28/11/2026). Pour un mouvement régulier, ôter un pas sur des dizaines ne déplace la
+    médiane que d'un rang."""
     if not len(pas):
         return 0.0
-    mediane = float(np.median(pas))
+    autres = np.delete(np.asarray(pas, dtype=np.float64), int(np.argmax(pas))) if len(pas) > 1 else np.asarray(pas)
+    mediane = float(np.quantile(autres, 0.5, method="lower"))
     return mediane if mediane > nul else float(np.mean(pas))
 
 
@@ -272,7 +300,20 @@ def _transport_hors_quantification(avant: np.ndarray, apres: np.ndarray) -> floa
     tremblement de quantification). La part du changement qu'aucune requantification ne produit est, par cellule,
     le plus petit écart entre les deux intervalles : ((q₂ − ½)² − (q₁ + ½)²)/255² = (|Δq| − 1)₊·(q₁ + q₂)/255²
     (définition, 28/11/2026 ; contre-preuve D3, second tour : un bruit d'un niveau sur toutes les cellules
-    comptait comme une évolution)."""
+    comptait comme une évolution).
+
+    Limite (troisième tour, 28/11/2026, documentée et fixée par un test) : un tramage indépendant de ±1 niveau tiré à
+    chaque image sur chaque cellule (deux niveaux d'écart possibles) compte comme une évolution. Aucune borne générale
+    ne l'en sépare sans perdre un vrai transport : élargir l'intervalle d'un octet à ±1 niveau efface une dérive lente
+    de 0,2 niveau par image (contre-preuve du second tour) ; additionner les intervalles par blocs de 2 × 2 × 2 (échelle
+    de Nyquist) compense le tramage, mais la largeur des cellules restées immobiles d'un bloc y absorbe un front qui
+    avance de deux niveaux dans le panache (0,013 contre 0,073 par cellule ; masse d'une cellule : 0,038) ;
+    un test de signe (somme signée au-delà de trois écarts types) exige plus de neuf cellules cohérentes par bloc,
+    qu'une couche d'une cellule n'a pas ; opposer la dérive depuis la première image au changement entre deux images
+    (un tramage ne s'accumule pas) laisse un écart aléatoire qui croît comme la racine du nombre de cellules, alors
+    que le seuil de « figé » est la masse d'une seule cellule. Mesures :
+    application/output/3d/juge/matiere/20261128/tour3/tramage_limite.json. L'écrivain `monde.volume_gltf` arrondit
+    sans tramage."""
     ecart = np.abs(apres - avant)
     utile = ecart >= 2
     if not utile.any():
@@ -361,6 +402,7 @@ class _Contexte:
                             if isinstance((m.get("extras") or {}).get("aurora_flow"), dict)}
         self.naissances: list[np.ndarray] = []      # points où naissent les particules (rempli par les populations)
         self.rayon_particule = 0.0
+        self.vitesses_naissance: list[np.ndarray] = []  # vitesse initiale de chaque naissance (NaN : vol non ajusté)
         self.noeuds_particules: set[int] = set()   # nœuds portés par les corps d'une population (rempli par elles)
         self._geometrie: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._solides: list[dict[str, Any]] | None = None
@@ -884,13 +926,43 @@ def _ecoulement(ctx: _Contexte, i_mat: int) -> dict[str, Any]:
                            "part_descendante_des_parois_raides": _r(float(aire[visible & raide & descend].sum())
                                                                     / a_raide) if a_raide > 0 else None}
     sortie["ilots"] = _ilots(ctx, set(ks), ilot, visible, aire, raide, descend, np.concatenate(sommets_ilot),
-                             np.concatenate(uv_ilot), np.concatenate(lab_ilot), np.concatenate(f_glob), m)
+                             np.concatenate(uv_ilot), np.concatenate(lab_ilot), np.concatenate(f_glob), m,
+                             w, t.mean(axis=1))
+    return sortie
+
+
+def _depart_contre_l_ecoulement(arbre_naiss: Any, vitesses: np.ndarray, amont: np.ndarray, tolerance: float,
+                                faces: np.ndarray, w: np.ndarray | None, centres: np.ndarray | None
+                                ) -> dict[str, Any]:
+    """Naissances à l'amont d'un îlot : combien, et quelle part part CONTRE le sens local de l'écoulement.
+
+    Le sens local est la vitesse du motif sur la face visible de l'îlot la plus proche de la naissance ; une
+    naissance part contre lui si le cosinus entre sa vitesse initiale et cette vitesse est négatif."""
+    from scipy.spatial import cKDTree
+
+    proches = sorted({int(i) for vv in arbre_naiss.query_ball_point(amont, tolerance) for i in vv})
+    sortie: dict[str, Any] = {"nombre": len(proches), "mesurees": 0, "part_contre_l_ecoulement": None,
+                              "cosinus_median": None}
+    if not proches or w is None or centres is None or not len(faces) or len(vitesses) != arbre_naiss.n:
+        return sortie
+    v0 = vitesses[proches]
+    points = arbre_naiss.data[proches]
+    _, k = cKDTree(centres[faces]).query(points, k=1)
+    local = w[faces][k]
+    nv, nl = np.linalg.norm(v0, axis=1), np.linalg.norm(local, axis=1)
+    ok = np.isfinite(nv) & (nv > 0) & (nl > 0)
+    if not ok.any():
+        return sortie
+    cos = np.einsum("ij,ij->i", v0[ok], local[ok]) / (nv[ok] * nl[ok])
+    sortie.update({"mesurees": int(ok.sum()), "part_contre_l_ecoulement": _r(float(np.mean(cos < 0.0))),
+                   "cosinus_median": _r(float(np.median(cos)))})
     return sortie
 
 
 def _ilots(ctx: _Contexte, ks: set[int], ilot_face: np.ndarray, visible: np.ndarray, aire: np.ndarray,
            raide: np.ndarray, descend: np.ndarray, v: np.ndarray, uv: np.ndarray, lab: np.ndarray,
-           f_glob: np.ndarray, m: np.ndarray) -> dict[str, Any]:
+           f_glob: np.ndarray, m: np.ndarray, w: np.ndarray | None = None,
+           centres_faces: np.ndarray | None = None) -> dict[str, Any]:
     """Chaque îlot de texture qui défile, jugé par la continuité : un liquide qui coule vient de quelque part.
 
     - fermé : la surface soudée de l'îlot n'a pas de bord (une goutte) ; le défilement n'y a pas de sens ;
@@ -911,6 +983,7 @@ def _ilots(ctx: _Contexte, ks: set[int], ilot_face: np.ndarray, visible: np.ndar
     arbre_solide = cKDTree(autres) if len(autres) else None
     arbre_flux = cKDTree(v)
     naissances = np.concatenate(ctx.naissances) if ctx.naissances else np.zeros((0, 3))
+    vitesses_n = np.concatenate(ctx.vitesses_naissance) if ctx.vitesses_naissance else np.zeros((0, 3))
     arbre_naiss = cKDTree(naissances) if len(naissances) else None
     # soudure de toutes les surfaces qui coulent : un îlot dont la composante soudée est sans bord est fermé
     tolerance_soudure = mouvement.SOUDURE_RELATIVE * float(np.linalg.norm(mx - mn))
@@ -959,6 +1032,7 @@ def _ilots(ctx: _Contexte, ks: set[int], ilot_face: np.ndarray, visible: np.ndar
             pres_amont = arbre_naiss.query(amont, k=1)[0].min() <= tol_n
             pres_aval = arbre_naiss.query(aval, k=1)[0].min() <= tol_n
             contre = bool(pres_amont and not pres_aval)
+            depart = _depart_contre_l_ecoulement(arbre_naiss, vitesses_n, amont, tol_n, faces, w, centres_faces)
         if ferme:
             classe = "ferme"
         elif contre:
@@ -975,6 +1049,8 @@ def _ilots(ctx: _Contexte, ks: set[int], ilot_face: np.ndarray, visible: np.ndar
                  if a > 0 else None, "part_descendante": _r(part_desc), "amont": _vec(c_amont), "aval": _vec(c_aval),
                  "denivele_amont_aval": _r_sig(float(c_amont[1] - c_aval[1])),
                  "distance_amont_solide": _r_sig(d_solide), "tolerance_contact": _r_sig(tolerance)}
+        if arbre_naiss is not None:
+            ligne["naissances_a_l_amont"] = depart
         detail.append(ligne)
         if classe not in coherentes and (pire is None or a > pire["aire"]):
             pire = ligne
@@ -1486,6 +1562,7 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
     h = float(instants[1] - instants[0])
     erosion = int(round(float(np.median(intervalles)) / h)) if len(intervalles) else 1
     monde = ctx.scene.monde(clip["pistes"], instants, noeuds_corps)
+    aux_cles = _positions_aux_cles(ctx, clip, corps)
     segments, en_vol, renouveles, positions_visibles, rayons_visibles = [], 0, 0, [], []
     positions_vol: list[np.ndarray] = []
     portes_en_vol: list[int] = []
@@ -1519,7 +1596,8 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
         if any(q["interpolation"] == "CUBICSPLINE" for q in siennes) and note not in ctx.limites:
             ctx.limites.append(note)
         for a, b in plages:
-            segments.append(_vol(c["noeud"], instants, p, r, a, b, h, n, erosion, cles, interpolation))
+            segments.append(_vol(c["noeud"], instants, p, r, a, b, h, n, erosion, cles, interpolation,
+                                 aux_cles.get(c["noeud"])))
             if "en_vol" in segments[-1]:
                 positions_vol.append(segments[-1].pop("en_vol"))
     sortie: dict[str, Any] = {"clip": clip["indice"], "nom": clip["nom"], "corps_rigides_deplaces": len(corps),
@@ -1563,6 +1641,16 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
                                            for s in ajustes]))),
             "p95": _r_sig(float(np.quantile([s["ecart_a_la_parabole_m"] / max(s["ecart_permis_par_les_cles_m"],
                                                                               1e-300) for s in ajustes], 0.95)))}
+        # les clés : un vol dont les clés ne sont pas sur une parabole n'est pas libre ; un vol écrit en trois clés
+        # ou moins n'en dit rien (limite physique, dite au verdict)
+        rapports_cles = [s["ecart_des_cles_sur_fleche"] for s in ajustes if s["ecart_des_cles_sur_fleche"] is not None]
+        sortie["dynamique"]["ecart_des_cles_a_leur_parabole_sur_fleche"] = {
+            "p50": _r_sig(float(np.median(rapports_cles))), "p95": _r_sig(float(np.quantile(rapports_cles, 0.95))),
+            "max": _r_sig(float(max(rapports_cles)))} if rapports_cles else None
+        sortie["dynamique"]["part_des_vols_indetermines_par_leurs_cles"] = _r(float(np.mean(
+            [s["parabole_des_cles"] is None for s in ajustes])))
+        sortie["dynamique"]["part_des_vols_balistiques_indetermines_par_leurs_cles"] = _r(float(np.mean(
+            [s["parabole_des_cles"] is None for s in balistiques]))) if balistiques else None
         if balistiques:
             a_bal = np.median(np.array([s["acceleration"] for s in balistiques]), axis=0)
             sortie["dynamique"]["ecart_a_la_gravite_des_vols_balistiques"] = _r_sig(
@@ -1589,11 +1677,43 @@ def _population(ctx: _Contexte, clip: dict) -> dict[str, Any] | None:
     nes = [s["depart"] for s in segments if s["naissance"]]
     if nes:
         ctx.naissances.append(np.array(nes))
+        ctx.vitesses_naissance.append(np.array([s.get("vitesse_initiale", np.full(3, np.nan)) for s in segments
+                                                if s["naissance"]], dtype=np.float64).reshape(-1, 3))
         ctx.rayon_particule = max(ctx.rayon_particule, float(np.median(np.concatenate(rayons_visibles))))
     sortie["sources"] = _sources(segments, ajustes, rayons_visibles)
     rayon_median = float(np.median(np.concatenate(rayons_visibles))) if rayons_visibles else 0.0
     sortie["traversee"] = _traversee(ctx, positions_visibles, rayons_visibles, positions_vol, rayon_median)
     sortie["sous_le_sol"] = _sous_le_sol(ctx, positions_visibles, rayons_visibles)
+    return sortie
+
+
+def _positions_aux_cles(ctx: _Contexte, clip: dict, corps: list[dict[str, Any]]
+                        ) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """Position jouée du centre de chaque corps aux instants des clés qui l'écrivent : (instants, positions).
+
+    Les repères monde sont lus une fois aux instants de toutes les clés réunies, par blocs de corps dont la mémoire
+    reste sous `MEMOIRE_CLES`."""
+    cles: dict[int, np.ndarray] = {}
+    for c in corps:
+        siennes = [q for q in clip["pistes"] if q["noeud"] == c["noeud"] and not q["constante"]]
+        if siennes:
+            cles[c["noeud"]] = np.unique(np.concatenate([np.asarray(q["entree"], dtype=np.float64) for q in siennes]))
+    if not cles:
+        return {}
+    union = np.unique(np.concatenate(list(cles.values())))
+    centres = {c["noeud"]: c["centre"] for c in corps}
+    ordre = sorted(cles)
+    par_bloc = max(1, MEMOIRE_CLES // (128 * len(union)))
+    sortie: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for debut in range(0, len(ordre), par_bloc):
+        bloc = ordre[debut:debut + par_bloc]
+        monde = ctx.scene.monde(clip["pistes"], union, set(bloc))
+        for noeud in bloc:
+            W = monde[noeud]
+            if W.ndim == 2:
+                W = np.broadcast_to(W, (len(union), 4, 4))
+            W = W[np.searchsorted(union, cles[noeud])]
+            sortie[noeud] = (cles[noeud], W[:, :3, :3] @ centres[noeud] + W[:, :3, 3])
     return sortie
 
 
@@ -1661,8 +1781,59 @@ def _ecart_permis_par_les_cles(coef: np.ndarray, tg: np.ndarray, xg: np.ndarray,
     return permis + math.sqrt(3.0) * mouvement.IMMOBILE_RELATIF * float(np.abs(xg).max())
 
 
+def _parabole_des_cles(tg: np.ndarray, h: float,
+                       aux_cles: tuple[np.ndarray, np.ndarray] | None) -> dict[str, Any]:
+    """Les clés du vol sont-elles sur une parabole, comme celles d'un vol libre ?
+
+    La borne des cordes (`_ecart_permis_par_les_cles`) dit l'écart que l'interpolation entre deux clés ajoute ; elle
+    croît avec le carré de l'intervalle de clés, alors que l'écart d'un mouvement guidé à sa parabole (une
+    demi-sinusoïde : 0,02 de la flèche du vol, quel que soit le nombre de clés) n'en dépend pas : des pièces écrites à
+    clés espacées passaient pour des vols libres (contre-preuve du second tour, 28/11/2026). Les clés elles-mêmes ne
+    portent pas d'interpolation : sous une accélération constante, elles sont sur une parabole (leurs différences
+    secondes sont constantes), à l'arrondi de leurs instants et de leurs coordonnées en simple précision près.
+    Mesure : écart quadratique moyen des clés du vol (celles qui tombent sur les instants ajustés, apparition et
+    disparition exclues) à leur propre parabole des moindres carrés, comparé à `ECART_CLES_RELATIF` fois la flèche
+    |a|·T²/8 de cette parabole sur le vol, plus l'arrondi. Pour une accélération qui varie linéairement, ce rapport vaut
+    environ 0,025·Δa/|a| (Δa : variation de l'accélération le long du vol). Limite physique : trois clés ne départagent
+    rien (le vol est dit indéterminé par ses clés, et seule la borne des cordes le juge) ; des clés qui tombent par
+    hasard sur une parabole (quatre clés symétriques d'une demi-sinusoïde) ne la contredisent pas non plus."""
+    sortie: dict[str, Any] = {"cles": 0, "determine": False, "tenue": None, "ecart_sur_fleche": None}
+    if aux_cles is None:
+        return sortie
+    tk, xk = aux_cles
+    marge = 1e-9 * (1.0 + abs(float(tg[-1])))
+    dans = (tk >= tg[0] - marge) & (tk <= tg[-1] + marge)
+    tk, xk = tk[dans], xk[dans]
+    if len(tk):
+        j = np.clip(np.searchsorted(tg, tk), 1, len(tg) - 1)
+        j = np.where(np.abs(tg[j - 1] - tk) <= np.abs(tg[j] - tk), j - 1, j)
+        # une clé du vol est à moins d'un demi-pas d'un instant ajusté (apparition et disparition exclues) ; le tri
+        # des instants hors parabole n'est pas appliqué aux clés : il ôte les coins des cordes, qui sont les clés
+        # mêmes qui contredisent une parabole (une demi-sinusoïde à cinq clés n'en gardait que trois)
+        dans_le_vol = np.abs(tg[j] - tk) <= 0.5 * h + marge
+        tk, xk = tk[dans_le_vol], xk[dans_le_vol]
+    sortie["cles"] = int(len(tk))
+    if len(tk) < CLES_DETERMINANTES:
+        return sortie
+    tau = tk - tk[0]
+    A = np.column_stack([np.ones(len(tau)), tau, 0.5 * tau ** 2])
+    coef = np.linalg.lstsq(A, xk, rcond=None)[0]
+    ecart = float(np.sqrt((np.linalg.norm(xk - A @ coef, axis=1) ** 2).mean()))
+    duree = float(tau[-1])
+    fleche = float(np.linalg.norm(coef[2])) * duree * duree / 8.0
+    vitesse = float(max(np.linalg.norm(coef[1]), np.linalg.norm(coef[1] + duree * coef[2])))
+    # arrondi en simple précision : √3 quanta par coordonnée, et un quantum de l'instant fois la vitesse
+    arrondi = mouvement.IMMOBILE_RELATIF * (math.sqrt(3.0) * float(np.abs(xk).max())
+                                            + vitesse * float(np.abs(tk).max()))
+    sortie.update({"determine": True, "tenue": bool(ecart <= ECART_CLES_RELATIF * fleche + arrondi),
+                   "ecart_m": ecart, "fleche_m": fleche, "arrondi_m": arrondi, "acceleration": coef[2],
+                   "ecart_sur_fleche": ecart / fleche if fleche > 0 else None})
+    return sortie
+
+
 def _vol(noeud: int, instants: np.ndarray, p: np.ndarray, r: np.ndarray, a: int, b: int, h: float, n: int,
-         erosion: int = 0, cles: np.ndarray | None = None, interpolation: str = "LINEAR") -> dict[str, Any]:
+         erosion: int = 0, cles: np.ndarray | None = None, interpolation: str = "LINEAR",
+         aux_cles: tuple[np.ndarray, np.ndarray] | None = None) -> dict[str, Any]:
     t, x, rr = instants[a:b + 1], p[a:b + 1], r[a:b + 1]
     s: dict[str, Any] = {"noeud": noeud, "naissance": a > 0, "mort": b < n - 1, "depart": x[0], "fin": x[-1],
                          "acceleration": None}
@@ -1701,7 +1872,17 @@ def _vol(noeud: int, instants: np.ndarray, p: np.ndarray, r: np.ndarray, a: int,
     permis = _ecart_permis_par_les_cles(coef, tg, xg, cles, interpolation, h)
     s["ecart_a_la_parabole_m"] = ecart_m
     s["ecart_permis_par_les_cles_m"] = permis
-    s["parabole_tenue"] = bool(ecart_m <= permis and float(garde.mean()) >= MAJORITE)
+    des_cles = _parabole_des_cles(tg, h, aux_cles)
+    s["cles_du_vol"] = des_cles["cles"]
+    s["parabole_des_cles"] = des_cles["tenue"]          # None : trop peu de clés pour la contredire (indéterminé)
+    s["ecart_des_cles_sur_fleche"] = des_cles["ecart_sur_fleche"]
+    s["parabole_tenue"] = bool(ecart_m <= permis and float(garde.mean()) >= MAJORITE
+                               and des_cles["tenue"] is not False)
+    if des_cles["tenue"]:
+        # l'accélération d'un vol libre se lit sur ses clés, que l'interpolation du visualiseur (cordes, paliers) ne
+        # déforme pas (à quatre ou cinq clés, la parabole ajustée sur la corde jouée s'écarte de g : mesures dans
+        # application/output/3d/juge/matiere/20261128/tour3/acceleration_des_cles.json)
+        s["acceleration"] = des_cles["acceleration"]
     s["balistique"] = bool(s["retournements"] <= 1 and s["parabole_tenue"])
     s["apex"] = float(xg[garde][:, 1].max())
     s["depart"] = xg[garde][0]                         # la naissance : le premier instant du vol ajusté
@@ -1942,6 +2123,10 @@ def _synthese(ctx: _Contexte, formes: dict[str, list[dict[str, Any]]]) -> dict[s
         # qui tombe vers le haut : 2 g) ; les corps qui vont et viennent n'en sont pas
         "ecart_a_la_gravite_max": pire([(p.get("dynamique") or {}).get("ecart_a_la_gravite_des_vols_balistiques")
                                         for p in pops]),
+        # part des vols libres que leurs clés ne départagent pas (trois clés ou moins) : l'écart à la gravité de ces
+        # vols-là repose sur une parabole que rien ne contredit, sans qu'elle soit prouvée
+        "part_des_vols_libres_indetermines_par_leurs_cles_max": pire([(p.get("dynamique") or {}).get(
+            "part_des_vols_balistiques_indetermines_par_leurs_cles") for p in pops]),
         "ecart_a_la_parabole_p95_max": pire([((p.get("dynamique") or {}).get("ecart_a_la_parabole") or {}).get("p95")
                                              for p in pops]),
         "saut_max": pire([(p.get("continuite") or {}).get("saut_max") for p in pops]),
@@ -1983,14 +2168,26 @@ def _definitions() -> dict[str, Any]:
                          "première, atteint la masse d'une cellule moyenne occupée du champ moyen (1 / cellules "
                          "occupées de la masse moyenne) : en dessous, ni le codage ni la grille ne résolvent un "
                          "déplacement",
-        "saut": "plus grand pas rapporté au pas de référence = pas médian, ou pas moyen si le médian est nul (au plus "
-                "le quantum d'une coordonnée en simple précision pour un liquide, une image codée identique pour un "
-                "volume) ; non défini si figé",
+        "saut": "plus grand pas rapporté au pas de référence = médiane basse des autres pas, ou pas moyen si elle est "
+                "nulle (au plus le quantum d'une coordonnée en simple précision pour un liquide, une image codée "
+                "identique pour un volume) ; non défini si figé",
+        "parabole_des_cles": "les clés du vol (au moins %d) sont sur une parabole : écart quadratique moyen à leur "
+                             "parabole au plus %g fois sa flèche |a|·T²/8, plus l'arrondi en simple précision des "
+                             "coordonnées et des instants ; en deçà de %d clés, indéterminé (le vol n'est alors jugé "
+                             "que par la borne des cordes) ; l'accélération d'un vol dont les clés tiennent se lit sur "
+                             "elles" % (CLES_DETERMINANTES, ECART_CLES_RELATIF, CLES_DETERMINANTES),
+        "naissances_a_l_amont": "naissances à portée de l'amont d'un îlot d'écoulement et part de celles dont la "
+                                "vitesse initiale fait un cosinus négatif avec la vitesse du motif sur la face la plus "
+                                "proche ; la classe « à contre-courant » reste celle des naissances (à l'amont et pas "
+                                "à l'aval) : une bouche qui émet nappe et gouttes dans le sens du motif ne se "
+                                "distingue pas, par le fichier, des éclaboussures d'une sortie dont le motif est "
+                                "inversé",
         "vol_balistique": "vol libre : la parabole ajustée le tient (écart quadratique moyen au plus celui qu'un vol "
                           "libre écrit sur les mêmes clés peut avoir : |a|·Δ²/8 en linéaire, |v|·Δ en paliers, Δ le "
                           "plus long intervalle de clés du vol, plus l'arrondi en simple précision ; sur au moins %g "
-                          "des instants) et au plus un changement de sens par axe d'une amplitude supérieure au "
-                          "diamètre affiché du corps ; l'écart à la gravité de la synthèse ne lit que ces vols"
+                          "des instants), ses clés ne contredisent pas une parabole (parabole_des_cles) et au plus "
+                          "un changement de sens par axe d'une amplitude supérieure au diamètre affiché du corps ; "
+                          "l'écart à la gravité de la synthèse ne lit que ces vols"
                           % MAJORITE,
         "emission_de_particules": "population dont des corps sont renouvelés (disparaissent et renaissent) et dont "
                                   "au moins %g des vies nées en cours de clip sont des vols libres ; sinon des "

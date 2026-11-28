@@ -828,3 +828,202 @@ def test_chaque_constante_a_une_origine_datee():
     exportees = matiere._definitions()["constantes"]
     assert set(exportees) == set(matiere.ORIGINES)
     json.dumps(exportees)
+
+
+# ---------------------------------------------------------------------- 9. troisième tour de réparation (28/11/2026)
+
+def _mecanique(chemin: Path, forme, cles: int, course: float = 0.1, duree: float = 2.0,
+               interpolation: str = "LINEAR") -> dict:
+    """Quatre pièces d'un centimètre qui suivent y = course·forme(t/durée), écrites en `cles` clés régulières."""
+    glb = _Glb()
+    sommets, faces = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(sommets, faces)
+    t = np.linspace(0.0, duree, cles)
+    y = course * forme(t / duree)
+    glb.animation([(glb.noeud(mesh=m), "translation", t,
+                    np.stack([np.full_like(t, 0.1 * k), y, np.zeros_like(t)], axis=1)) for k in range(4)],
+                  nom="mecanique")
+    for echantillonneur in glb.animations[-1]["samplers"]:
+        echantillonneur["interpolation"] = interpolation
+    return _mesurer(glb.ecrire(chemin))
+
+
+@pytest.mark.parametrize("nom,forme", [("demi_sinus", lambda s: np.sin(math.pi * s)),
+                                       ("quart_sinus", lambda s: np.sin(0.5 * math.pi * s)),
+                                       ("rampe_adoucie", lambda s: 3 * s ** 2 - 2 * s ** 3)])
+@pytest.mark.parametrize("cles", [5, 9, 17])
+def test_cles_d_une_mecanique_ne_sont_pas_sur_une_parabole(tmp_path, nom, forme, cles):
+    """(1) : une course guidée (demi-sinusoïde, quart de sinusoïde, rampe adoucie) écrite à clés espacées n'est pas
+    un vol libre, quel que soit l'espacement : ses clés s'écartent de leur parabole de plus de 1,8 % de la flèche
+    du vol, celles des vols réels de moins de 4·10⁻⁵ (étalonnage du 28/11/2026). Avant : à 5 et 9 clés, la borne
+    des cordes |a|·Δ²/8, qui croît avec l'intervalle de clés, les laissait passer."""
+    r = _mecanique(tmp_path / ("%s_%d.glb" % (nom, cles)), forme, cles)
+    dyn = r["formes"]["particules"][0]["dynamique"]
+    assert dyn["part_des_vols_tenus_par_la_parabole"] == 0.0, dyn
+    assert dyn["part_des_vols_indetermines_par_leurs_cles"] == 0.0
+    assert dyn["ecart_des_cles_a_leur_parabole_sur_fleche"]["p50"] > 10 * matiere.ECART_CLES_RELATIF
+    assert r["synthese"]["particules"]["ecart_a_la_gravite_max"] is None
+    assert r["synthese"]["matiere_animee"] is False
+
+
+@pytest.mark.parametrize("interpolation", ["LINEAR", "STEP"])
+@pytest.mark.parametrize("cles", [4, 5, 9])
+def test_vrai_vol_a_tres_peu_de_cles_reste_libre(tmp_path, interpolation, cles):
+    """(1), garde : un vrai vol libre (parabole sous la pesanteur) écrit en 4 à 9 clés, interpolées ou en paliers,
+    garde ses clés sur sa parabole (à l'arrondi en simple précision près) : il reste libre et sa pesanteur est lue."""
+    def chute(s):
+        tau = 0.6 * s
+        return (3.0 * tau - 0.5 * G * tau ** 2) / 0.1          # rapporté à la course de _mecanique (0,1 m)
+    r = _mecanique(tmp_path / ("vol_%s_%d.glb" % (interpolation, cles)), chute, cles, duree=0.6,
+                   interpolation=interpolation)
+    dyn = r["formes"]["particules"][0]["dynamique"]
+    assert dyn["part_des_vols_tenus_par_la_parabole"] == pytest.approx(1.0), dyn
+    assert dyn["part_des_vols_indetermines_par_leurs_cles"] == 0.0
+    assert dyn["ecart_des_cles_a_leur_parabole_sur_fleche"]["max"] < 1e-5
+    assert r["synthese"]["particules"]["ecart_a_la_gravite_max"] < 0.01
+
+
+def test_trois_cles_ne_departagent_pas_un_piston_d_un_vol(tmp_path):
+    """(1), limite physique fixée : trois points sont toujours sur une parabole. Un piston écrit en trois clés (monte
+    de 5 cm en 1 s, redescend en 1 s) est indiscernable d'un vol libre par la cinématique : il reste compté comme vol
+    (écart à la gravité 0,99), mais la synthèse dit que tous ses vols sont indéterminés par leurs clés, pour que le
+    verdict ne prenne pas cet écart pour une mesure prouvée."""
+    r = _mecanique(tmp_path / "trois_cles.glb", lambda s: 0.5 * np.sin(math.pi * s), 3)
+    dyn = r["formes"]["particules"][0]["dynamique"]
+    assert dyn["part_des_vols_indetermines_par_leurs_cles"] == 1.0
+    assert dyn["ecart_des_cles_a_leur_parabole_sur_fleche"] is None
+    synth = r["synthese"]["particules"]
+    assert synth["part_des_vols_libres_indetermines_par_leurs_cles_max"] == 1.0
+    assert synth["ecart_a_la_gravite_max"] == pytest.approx(0.99, abs=0.01)
+
+
+def test_parabole_des_cles_sur_des_instants_irreguliers():
+    """(1) : des clés posées sur une parabole à des instants quelconques sont tenues ; un quart de sinusoïde aux mêmes
+    instants ne l'est pas ; trois clés ne décident rien."""
+    tk = np.array([0.0, 0.07, 0.31, 0.32, 0.6, 0.93, 1.0])
+    vol = np.stack([0.4 * tk, 2.0 * tk - 0.5 * G * tk ** 2, np.zeros_like(tk)], axis=1).astype(np.float32)
+    tg = np.linspace(0.0, 1.0, 41)
+    libre = matiere._parabole_des_cles(tg, 0.025, (tk.astype(np.float32).astype(np.float64), vol.astype(np.float64)))
+    assert libre["determine"] is True and libre["tenue"] is True and libre["cles"] == 7
+    guide = np.stack([np.zeros_like(tk), 0.1 * np.sin(0.5 * math.pi * tk), np.zeros_like(tk)], axis=1)
+    assert matiere._parabole_des_cles(tg, 0.025, (tk, guide))["tenue"] is False
+    trois = matiere._parabole_des_cles(tg, 0.025, (tk[:3], guide[:3]))
+    assert trois["determine"] is False and trois["tenue"] is None and trois["cles"] == 3
+
+
+def test_pas_de_reference_d_un_escalier_de_periode_deux_ne_depend_pas_de_la_parite():
+    """(2) : un cran une image sur deux : le pas typique est le pas fin, que le nombre de pas soit pair ou impair et
+    que l'escalier commence par un cran ou par un pas fin. Avant : médiane entre les deux (saut 2) ou sur le cran
+    (saut 1) selon la parité."""
+    for n in (60, 61, 62, 63):
+        for premier in (0, 1):
+            pas = np.array([0.5 if (k + premier) % 2 == 0 else 0.001 for k in range(n)])
+            assert matiere._pas_de_reference(pas) == pytest.approx(0.001), (n, premier)
+    assert matiere._pas_de_reference(np.array([2.0, 1.0, 1.0, 1.0])) == pytest.approx(1.0)
+    assert matiere._pas_de_reference(np.array([3.0])) == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("n,premier", [(60, 0), (60, 1), (61, 0), (61, 1)])
+def test_liquide_en_escalier_de_periode_deux_garde_son_saut(tmp_path, n, premier):
+    """(2) : une nappe qui avance de 0,5 une image sur deux et de 0,001 entre deux : saut = 500, quelle que soit la
+    parité ; sans aucun mouvement entre les crans, le saut est le nombre de pas sur le nombre de crans (≈ 2)."""
+    for petit in (0.001, 0.0):
+        pas = [0.5 if (k + premier) % 2 == 0 else petit for k in range(n)]
+        poids = np.cumsum([0.0] + pas)
+        glb = _Glb()
+        sommets, faces = _grille(8)
+        onde = np.zeros_like(sommets)
+        onde[:, 1] = 0.05 * np.sin(2 * math.pi * sommets[:, 0])
+        noeud = glb.noeud(mesh=glb.maillage(sommets, faces, materiau=glb.materiau(name="nappe", **TRANSMISSION),
+                                            cibles=[onde]))
+        # une clé par image du visualiseur (1/30 s) : l'escalier lu est celui des clés, quelle que soit sa longueur
+        glb.animation([(noeud, "weights", np.arange(n + 1) / 30.0, poids / poids.max())])
+        c = _mesurer(glb.ecrire(tmp_path / ("p2_%d_%d_%s.glb" % (n, premier, petit))))["formes"]["liquides"][0][
+            "clips"][0]
+        attendu = 500.0 if petit else n / sum(1 for p in pas if p > 0)
+        assert c["continuite"]["saut"] == pytest.approx(attendu, rel=0.01), (n, premier, petit, c["continuite"])
+
+
+def _paroi_et_gouttes(chemin: Path, vers_le_haut: bool) -> dict:
+    """Paroi verticale de 1 m dont le motif défile vers le bas (amont en haut, y = 1), et quatre gouttes renouvelées
+    chaque seconde qui naissent au sommet de la paroi : elles partent vers le haut (contre l'écoulement : la couronne
+    d'un jet dont le motif remonte vers la buse) ou vers le bas (le long de l'écoulement : une bouche qui émet la
+    nappe et les gouttes)."""
+    glb = _Glb()
+    sommets, faces = _grille(4)
+    sommets, faces = sommets[:, [0, 2, 1]], faces[:, [0, 2, 1]]
+    uv = np.stack([sommets[:, 0], 1.0 - sommets[:, 1]], axis=1)
+    paroi = glb.materiau(name="paroi", pbrMetallicRoughness={"baseColorTexture": {"index": glb.texture()}},
+                         extras={"aurora_flow": _flux((0.0, -1.0), 0.5)})
+    glb.noeud(mesh=glb.maillage(sommets, faces, materiau=paroi, uv=uv))
+    s, f = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(s, f)
+    t = np.linspace(0.0, 2.0, 61)
+    canaux = []
+    for k in range(4):
+        tau = (t + 0.25 * k) % 1.0
+        angle = 2 * math.pi * k / 4
+        v = np.array([0.3 * math.cos(angle), 2.0 if vers_le_haut else -1.0, 0.3 + 0.1 * math.sin(angle)])
+        p = np.array([0.5, 1.0, 0.05]) + v[None, :] * tau[:, None] + 0.5 * GRAVITE_Y[None, :] * (tau ** 2)[:, None]
+        echelle = np.where(np.r_[tau[0] == 0.0, np.diff(tau) < 0], 1e-4, 1.0)    # caché à chaque renaissance
+        n = glb.noeud(mesh=m)
+        canaux += [(n, "translation", t, p), (n, "scale", t, np.repeat(echelle[:, None], 3, axis=1))]
+    glb.animation(canaux, nom="gouttes")
+    return _mesurer(glb.ecrire(chemin))
+
+
+def test_naissances_a_l_amont_qui_partent_contre_l_ecoulement(tmp_path):
+    """(3) : les gouttes qui naissent à l'amont d'un îlot et partent contre le sens local du motif prouvent un
+    écoulement qui remonte vers sa source (la colonne de la fontaine réelle du 21/11/2026 : 74 % de ses naissances
+    du sommet partent contre le motif). La synthèse de l'îlot le dit."""
+    r = _paroi_et_gouttes(tmp_path / "contre.glb", vers_le_haut=True)
+    ilot = r["formes"]["ecoulements"][0]["ilots"]["plus_grands"][0]
+    assert ilot["classe"] == "a_contre_courant"
+    amont = ilot["naissances_a_l_amont"]
+    assert amont["nombre"] >= 3 and amont["mesurees"] == amont["nombre"]
+    assert amont["part_contre_l_ecoulement"] == 1.0 and amont["cosinus_median"] < 0
+
+
+def test_bouche_qui_emet_la_nappe_et_les_gouttes_limite_dite(tmp_path):
+    """(3), limite fixée : des gouttes nées à l'amont qui partent le long du motif (une bouche qui émet la nappe et
+    les gouttes, ou les éclaboussures d'une sortie dont le motif est inversé : les arcs de la fontaine réelle, 0 %
+    contre le motif) ne se distinguent pas par le fichier ; la classe reste « à contre-courant » (la règle des
+    naissances), et la direction mesurée (0 % contre le motif) est rendue pour que le verdict le sache."""
+    r = _paroi_et_gouttes(tmp_path / "bouche.glb", vers_le_haut=False)
+    ilot = r["formes"]["ecoulements"][0]["ilots"]["plus_grands"][0]
+    assert ilot["classe"] == "a_contre_courant"
+    amont = ilot["naissances_a_l_amont"]
+    assert amont["nombre"] >= 3 and amont["part_contre_l_ecoulement"] == 0.0 and amont["cosinus_median"] > 0
+
+
+def _tramage(rng, champ):
+    """Octets en racine d'un champ, tramés : ±1 niveau tiré indépendamment sur chaque cellule occupée."""
+    q = np.round(np.sqrt(champ) * 255).astype(np.int64)
+    return np.clip(q + (q > 1) * rng.integers(-1, 2, q.shape), 0, 255).astype(np.uint8)[..., None]
+
+
+def test_tramage_d_un_gaz_immobile_compte_comme_une_evolution_limite_dite(tmp_path):
+    """(4), limite documentée et fixée : un panache immobile tramé à chaque image (±1 niveau par cellule, deux niveaux
+    d'écart possibles entre deux images) compte comme une évolution. Aucune borne générale ne l'en sépare sans perdre
+    un vrai transport (docstring de `_transport_hors_quantification`) ; l'écrivain monde.volume_gltf ne trame pas.
+    Le jour où une loi le sépare, ce test doit changer avec elle, et le front du test suivant rester vu."""
+    rng = np.random.default_rng(11)
+    r = _mesurer(_volume_images(tmp_path / "trame.glb", [_tramage(rng, 0.5 * _champ_panache()) for _ in range(12)]))
+    v = r["formes"]["volumes"][0]
+    assert v["evolution"]["transport_hors_quantification_max_par_image"] > v["evolution"]["changement_perceptible_min"]
+    assert v["fige"] is False
+
+
+def test_front_qui_avance_de_deux_niveaux_dans_le_panache_evolue(tmp_path):
+    """(4), garde : une couche d'une cellule, à l'intérieur du panache, qui gagne deux niveaux entre la première et la
+    dernière image est un transport (0,073 contre une masse de cellule de 0,038 : application/output/3d/juge/matiere/
+    20261128/tour3/tramage_limite.json). Une somme d'intervalles par blocs de 2 × 2 × 2, qui compenserait le tramage,
+    le perdait (0,013) : c'est pourquoi elle n'a pas été retenue."""
+    base = np.round(np.sqrt(0.5 * _champ_panache()) * 255).astype(np.int64)
+    front = base.copy()
+    front[:, 4, :] += 2 * (base[:, 4, :] > 1)
+    images = [base.astype(np.uint8)[..., None]] * 6 + [front.astype(np.uint8)[..., None]] * 6
+    v = _mesurer(_volume_images(tmp_path / "front.glb", images))["formes"]["volumes"][0]
+    assert v["evolution"]["transport_hors_quantification_max_depuis_la_premiere_image"] > \
+        v["evolution"]["changement_perceptible_min"]
+    assert v["fige"] is False

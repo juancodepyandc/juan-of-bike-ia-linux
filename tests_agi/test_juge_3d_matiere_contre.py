@@ -641,8 +641,6 @@ def test_eau_qui_n_est_pas_en_blend_n_est_pas_translucide(tmp_path, mode):
     assert _eau_blend(tmp_path / "autre.glb", 0.5, mode)["synthese"]["formes_animees"] == []
 
 
-@pytest.mark.xfail(strict=True, reason="défaut prouvé le 28/11/2026 et non réparé : à 9 clés sur 2 s, la borne "
-                   "|a|·Δ²/8 laisse passer une demi-sinusoïde pour une parabole ; à retirer avec la réparation")
 def test_pistons_a_cles_espacees_ne_sont_pas_des_vols_libres(tmp_path):
     """DÉFAUT RESTANT (V2 prolongé aux clés espacées) : quatre pièces de 1 cm montent et redescendent une fois sur
     10 cm en 2 s (une demi-période de sinusoïde, une accélération de 0,1 m/s², non constante : elle va de 0 à son
@@ -660,3 +658,283 @@ def test_pistons_a_cles_espacees_ne_sont_pas_des_vols_libres(tmp_path):
     r = _mesurer(glb.ecrire(tmp_path / "pistons_espaces.glb"))
     assert r["synthese"]["matiere_animee"] is False
     assert r["synthese"]["particules"]["ecart_a_la_gravite_max"] is None, r["synthese"]["particules"]
+
+
+# --------------------------------------------------------------------------- vérification du troisième tour (28/11/2026)
+# Contre-exemples construits contre la troisième réparation (pistons à clés espacées, escalier de période 2, direction
+# des naissances à l'amont, tramage). Les tests sans marque sont des gardes ; les trois marqués « xfail strict »
+# nomment un défaut resté (raison dans la marque) : ils passeront le jour où il sera réparé, et le marqueur devra
+# alors être retiré.
+
+@pytest.mark.parametrize("interpolation", ["LINEAR", "STEP"])
+@pytest.mark.parametrize("cles", [5, 9, 17])
+@pytest.mark.parametrize("periode", [1.0, 4.0])
+@pytest.mark.parametrize("course", [0.05, 1.5])
+@pytest.mark.parametrize("forme", ["sinus", "demi", "dent"])
+def test_pistons_de_courses_periodes_et_pas_de_cles_varies_ne_sont_jamais_des_vols_libres(
+        tmp_path, forme, course, periode, cles, interpolation):
+    """V1 (troisième tour) : sinusoïde, demi-sinusoïde et dent de scie, de 5 cm à 1,5 m de course, une ou quatre
+    secondes de période, 5, 9 ou 17 clés, interpolées ou en paliers : aucune de ces mécaniques n'est un vol libre, et
+    l'écart à la gravité de la synthèse reste vide."""
+    glb = _Glb()
+    s, f = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(s, f)
+    duree = periode if forme == "demi" else 2.0 * periode
+    t = np.linspace(0.0, duree, cles)
+    u = t / periode
+    y = {"sinus": lambda: course * np.sin(2 * math.pi * u), "demi": lambda: course * np.sin(math.pi * u),
+         "dent": lambda: course * (u % 1.0)}[forme]()
+    glb.animation([(glb.noeud(mesh=m), "translation", t,
+                    np.stack([np.full_like(t, 0.1 * k), y, np.zeros_like(t)], axis=1)) for k in range(4)],
+                  nom="pistons")
+    for echantillonneur in glb.animations[-1]["samplers"]:
+        echantillonneur["interpolation"] = interpolation
+    r = _mesurer(glb.ecrire(tmp_path / "p.glb"))
+    assert r["synthese"]["matiere_animee"] is False
+    assert r["synthese"]["particules"]["ecart_a_la_gravite_max"] is None, r["synthese"]["particules"]
+    for population in r["formes"]["particules"]:
+        assert (population.get("dynamique") or {}).get("part_des_vols_tenus_par_la_parabole", 0.0) == 0.0
+
+
+@pytest.mark.parametrize("cles", [3, 9, 61])
+@pytest.mark.parametrize("interpolation", ["LINEAR", "STEP"])
+def test_piston_a_vitesse_constante_est_indiscernable_d_un_vol_sans_pesanteur_limite_dite(tmp_path, cles, interpolation):
+    """V1, limite physique fixée : une rampe (un piston qui avance à vitesse constante : une seule dent de scie) a une
+    accélération nulle, donc des clés exactement sur une parabole ; elle est indiscernable, par la cinématique, d'un
+    vol libre sans pesanteur, que `test_jet_qui_ne_tombe_pas_garde_son_ecart_dans_la_synthese` exige de garder (écart
+    1 g). L'instrument la compte donc comme vol (écart 1) sans émission : le contrôle de pesanteur du verdict la
+    lirait comme une goutte qui ne tombe pas. Aucune loi cinématique ne sépare les deux sans perdre l'un ; c'est au
+    verdict de ne lire cet écart que d'une émission."""
+    glb = _Glb()
+    s, f = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(s, f)
+    t = np.linspace(0.0, 2.0, cles)
+    glb.animation([(glb.noeud(mesh=m), "translation", t,
+                    np.stack([np.full_like(t, 0.1 * k), 0.2 * t / 2.0, np.zeros_like(t)], axis=1)) for k in range(4)],
+                  nom="rampe")
+    for echantillonneur in glb.animations[-1]["samplers"]:
+        echantillonneur["interpolation"] = interpolation
+    r = _mesurer(glb.ecrire(tmp_path / "rampe.glb"))
+    assert r["synthese"]["matiere_animee"] is False
+    assert r["synthese"]["particules"]["ecart_a_la_gravite_max"] == pytest.approx(1.0, abs=0.02)
+
+
+def _emission_cles(chemin: Path, periode: float, cles: int, vitesse_haut: float, pesanteur: float,
+                   interpolation: str) -> dict:
+    """Quatre gouttes renouvelées toutes les `periode` secondes, chaque vol écrit en `cles` clés (la première, cachée,
+    est celle de la naissance), interpolées ou en paliers."""
+    glb = _Glb()
+    s, f = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(s, f)
+    t = np.arange(0.0, 2.0 + 1e-9, periode / (cles - 1))
+    canaux = []
+    for k in range(4):
+        tau = (t + periode * k / 4) % periode
+        angle = 2 * math.pi * k / 4
+        v = np.array([0.4 * math.cos(angle), vitesse_haut, 0.4 * math.sin(angle)])
+        p = v[None, :] * tau[:, None] + 0.5 * np.array([0.0, -pesanteur, 0.0])[None, :] * (tau ** 2)[:, None]
+        echelle = np.where(np.r_[True, np.diff(tau) < 0], 1e-4, 1.0)
+        n = glb.noeud(mesh=m)
+        canaux += [(n, "translation", t, p), (n, "scale", t, np.repeat(echelle[:, None], 3, axis=1))]
+    glb.animation(canaux, nom="population")
+    for echantillonneur in glb.animations[-1]["samplers"]:
+        echantillonneur["interpolation"] = interpolation
+    return _mesurer(glb.ecrire(chemin))
+
+
+@pytest.mark.parametrize("interpolation", ["LINEAR", "STEP"])
+@pytest.mark.parametrize("vitesse_haut", [1.0, 3.0])
+@pytest.mark.parametrize("periode", [0.5, 1.0])
+@pytest.mark.parametrize("cles", [9, 17])
+@pytest.mark.parametrize("pesanteur,ecart", [(G, 0.0), (0.0, 1.0), (-G, 2.0), (0.5 * G, 0.5)])
+def test_vrais_vols_courts_a_cles_espacees_ou_en_paliers_restent_des_vols(
+        tmp_path, pesanteur, ecart, cles, periode, vitesse_haut, interpolation):
+    """V2 (troisième tour) : des vols libres d'une demi-seconde ou d'une seconde, écrits à 9 ou 17 clés par vol,
+    interpolés ou en paliers, sous la pesanteur, sans pesanteur, inversée ou demie : ils restent une émission, tous
+    tenus par la parabole, la majorité déterminée par ses clés (seuls les vols coupés par les bornes du clip n'ont pas
+    quatre clés : au plus un tiers ici), et leur écart à la gravité est celui de la pesanteur écrite."""
+    r = _emission_cles(tmp_path / "v.glb", periode, cles, vitesse_haut, pesanteur, interpolation)
+    dyn = r["formes"]["particules"][0]["dynamique"]
+    assert r["synthese"]["formes_animees"] == ["emission_de_particules"]
+    assert dyn["part_des_vols_tenus_par_la_parabole"] == pytest.approx(1.0)
+    assert dyn["part_des_vols_indetermines_par_leurs_cles"] <= 1.0 / 3.0 + 1e-6
+    assert r["synthese"]["particules"]["ecart_a_la_gravite_max"] == pytest.approx(ecart, abs=0.05)
+
+
+@pytest.mark.parametrize("interpolation", ["LINEAR", "STEP"])
+@pytest.mark.parametrize("vitesse_haut", [1.0, 3.0])
+@pytest.mark.parametrize("periode", [0.5, 1.0])
+@pytest.mark.parametrize("cles", [4, 5, 6, 7, 8, 9])
+@pytest.mark.parametrize("pesanteur", [G, 0.0, -G, 0.5 * G])
+def test_un_ecart_a_la_gravite_faux_est_toujours_dit_indetermine_par_les_cles(
+        tmp_path, pesanteur, cles, periode, vitesse_haut, interpolation):
+    """V2, honnêteté : quand les clés d'un vol sont trop rares pour le départager (4 à 8 clés par vol, dont la
+    première cachée), l'écart à la gravité peut être faux (paliers : jusqu'à 23 pour une pesanteur exacte) ; la
+    synthèse doit alors dire qu'au moins la moitié des vols libres est indéterminée par ses clés, pour que le verdict
+    n'y lise pas une mesure prouvée. Un écart faux de plus de 0,05 sans cet aveu est un défaut."""
+    r = _emission_cles(tmp_path / "i.glb", periode, cles, vitesse_haut, pesanteur, interpolation)
+    ecart = r["synthese"]["particules"]["ecart_a_la_gravite_max"]
+    if ecart is None:
+        return
+    vrai = abs(pesanteur - G) / G
+    indetermine = r["synthese"]["particules"]["part_des_vols_libres_indetermines_par_leurs_cles_max"]
+    assert abs(ecart - vrai) <= 0.05 or (indetermine is not None and indetermine >= 0.5), (ecart, vrai, indetermine)
+
+
+@pytest.mark.parametrize("periode", [2, 3, 4, 5, 8, 13, 20])
+@pytest.mark.parametrize("n", [60, 61])
+@pytest.mark.parametrize("phase", [0, 1])
+def test_escaliers_de_toute_periode_aux_deux_parites_gardent_leur_saut(tmp_path, periode, n, phase):
+    """V3 (troisième tour) : un cran de 0,5 toutes les `periode` images, décalé de `phase`, 60 ou 61 pas, 0,001 entre
+    deux : saut 500 ; sans mouvement entre les crans : nombre de pas sur nombre de crans."""
+    for petit, attendu_fin in ((0.001, None), (0.0, "crans")):
+        pas = [0.5 if (k + phase) % periode == 0 else petit for k in range(n)]
+        poids = np.cumsum([0.0] + pas)
+        glb = _Glb()
+        s, f = _grille(8)
+        onde = np.zeros_like(s)
+        onde[:, 1] = 0.05 * np.sin(2 * math.pi * s[:, 0])
+        noeud = glb.noeud(mesh=glb.maillage(s, f, materiau=glb.materiau(name="nappe", **TRANSMISSION), cibles=[onde]))
+        glb.animation([(noeud, "weights", np.arange(n + 1) / 30.0, poids / poids.max())])
+        c = _mesurer(glb.ecrire(tmp_path / ("e%d_%d_%d_%s.glb" % (periode, n, phase, petit))))["formes"]["liquides"][0][
+            "clips"][0]
+        attendu = 500.0 if attendu_fin is None else n / sum(1 for p in pas if p > 0)
+        assert c["continuite"]["saut"] == pytest.approx(attendu, rel=0.01), (periode, n, phase, petit, c["continuite"])
+
+
+def _mur_et_gouttes(chemin: Path, motif_vers_le_haut: bool, naissances_y: list[float], gouttes_vers_le_haut: bool
+                    ) -> dict:
+    """Paroi verticale de 1 m dont le motif défile vers le haut ou vers le bas ; quatre gouttes renouvelées chaque
+    seconde, nées à chacune des hauteurs `naissances_y` et lancées vers le haut ou vers le bas."""
+    glb = _Glb()
+    s, f = _grille(4)
+    s, f = s[:, [0, 2, 1]], f[:, [0, 2, 1]]
+    uv = np.stack([s[:, 0], 1.0 - s[:, 1]], axis=1)
+    flux = {"schema": matiere.SCHEMA_ECOULEMENT, "direction": [0.0, 1.0 if motif_vers_le_haut else -1.0],
+            "vitesse": 1.0, "defilement": "continu", "masque": "aucun", "vitesse_uv": 0.5}
+    m = glb.materiau(name="paroi", extras={"aurora_flow": flux},
+                     pbrMetallicRoughness={"baseColorTexture": {"index": glb.texture(_image("bandes_rangees"))}})
+    glb.noeud(mesh=glb.maillage(s, f, materiau=m, uv=uv))
+    s2, f2 = _pave(0.01, 0.01, 0.01)
+    goutte = glb.maillage(s2, f2)
+    t = np.linspace(0.0, 2.0, 61)
+    canaux = []
+    for k in range(4):
+        tau = (t + 0.25 * k) % 1.0
+        angle = 2 * math.pi * k / 4
+        for hauteur in naissances_y:
+            v = np.array([0.3 * math.cos(angle), 2.0 if gouttes_vers_le_haut else -1.0, 0.3 + 0.1 * math.sin(angle)])
+            p = np.array([0.5, hauteur, 0.05]) + v[None, :] * tau[:, None] + \
+                0.5 * np.array([0.0, -G, 0.0])[None, :] * (tau ** 2)[:, None]
+            echelle = np.where(np.r_[tau[0] == 0.0, np.diff(tau) < 0], 1e-4, 1.0)
+            n = glb.noeud(mesh=goutte)
+            canaux += [(n, "translation", t, p), (n, "scale", t, np.repeat(echelle[:, None], 3, axis=1))]
+    glb.animation(canaux, nom="gouttes")
+    return _mesurer(glb.ecrire(chemin))
+
+
+@pytest.mark.parametrize("gouttes_vers_le_haut", [True, False])
+@pytest.mark.parametrize("motif_vers_le_haut", [False, True])
+def test_naissances_a_l_amont_dans_les_deux_sens_de_l_ecoulement(tmp_path, motif_vers_le_haut, gouttes_vers_le_haut):
+    """V4 (troisième tour) : le sens est symétrique. Naissances à l'amont seul (le haut si le motif descend, le bas
+    s'il monte) : classe « à contre-courant », et la part qui part contre le motif vaut 1 si les gouttes vont à
+    l'encontre du motif, 0 si elles l'accompagnent. Naissances aux deux bouts (une bouche qui émet nappe et gouttes) :
+    pas « à contre-courant », la direction mesurée reste rendue. Naissances à l'aval seul : aucune à l'amont."""
+    amont, aval = (0.0, 1.0) if motif_vers_le_haut else (1.0, 0.0)
+    contre = 1.0 if gouttes_vers_le_haut != motif_vers_le_haut else 0.0
+    seule = _mur_et_gouttes(tmp_path / "amont.glb", motif_vers_le_haut, [amont], gouttes_vers_le_haut)
+    ilot = seule["formes"]["ecoulements"][0]["ilots"]["plus_grands"][0]
+    assert ilot["classe"] == "a_contre_courant"
+    assert ilot["naissances_a_l_amont"]["nombre"] >= 3
+    assert ilot["naissances_a_l_amont"]["part_contre_l_ecoulement"] == contre
+    deux = _mur_et_gouttes(tmp_path / "deux.glb", motif_vers_le_haut, [amont, aval], gouttes_vers_le_haut)
+    ilot = deux["formes"]["ecoulements"][0]["ilots"]["plus_grands"][0]
+    assert ilot["classe"] != "a_contre_courant"
+    assert ilot["naissances_a_l_amont"]["part_contre_l_ecoulement"] == contre
+    seul_aval = _mur_et_gouttes(tmp_path / "aval.glb", motif_vers_le_haut, [aval], gouttes_vers_le_haut)
+    ilot = seul_aval["formes"]["ecoulements"][0]["ilots"]["plus_grands"][0]
+    assert ilot["classe"] != "a_contre_courant"
+    assert ilot["naissances_a_l_amont"]["nombre"] == 0
+
+
+def _gaz_bruite(chemin: Path, bruit, derive: float = 0.0, graine: int = 5, images: int = 12) -> dict:
+    """Panache dont chaque image est le panache de base (plus `derive` niveau par image) auquel `bruit(rng, forme)`
+    ajoute un tramage d'octets tiré indépendamment à chaque image sur les cellules occupées."""
+    rng = np.random.default_rng(graine)
+    base = _panache(0.9).astype(np.int64)
+    occupees = base > 0
+    q = [np.where(occupees, np.clip(np.round(base + derive * k) + bruit(rng, base.shape), 0, 255), 0).astype(np.uint8)
+         for k in range(images)]
+    return _mesurer(_volume(chemin, q))["formes"]["volumes"][0]
+
+
+def test_tramage_de_un_niveau_a_un_sens_et_transport_lent(tmp_path):
+    """V5 (troisième tour), gardes : un tramage de 0 ou +1 niveau (écart d'une image à l'autre : au plus un niveau) est
+    figé ; une dérive de moins d'un niveau en tout (0,02 à 0,1 par image sur 12 images) est figée ; une dérive de
+    0,2 niveau par image, lisse ou tramée de 0/+1 ou de −1/0/+1, est un transport et le reste."""
+    assert _gaz_bruite(tmp_path / "a.glb", lambda rng, s: rng.integers(0, 2, s))["fige"] is True
+    for derive in (0.02, 0.05, 0.1):
+        assert _gaz_bruite(tmp_path / ("d%g.glb" % derive), lambda rng, s: 0, derive)["fige"] is True, derive
+    for nom, bruit in (("lisse", lambda rng, s: 0), ("zero_un", lambda rng, s: rng.integers(0, 2, s)),
+                       ("trois", lambda rng, s: rng.integers(-1, 2, s))):
+        assert _gaz_bruite(tmp_path / ("t_%s.glb" % nom), bruit, 0.2)["fige"] is False, nom
+
+
+@pytest.mark.xfail(strict=True, reason="défaut prouvé le 28/11/2026 et non réparé (limite dite par le troisième "
+                   "tour) : un tramage indépendant de −1/0/+1 niveau par cellule et par image (écart possible de deux "
+                   "niveaux) est compté comme un transport ; aucune borne générale connue ne le sépare d'un front "
+                   "intérieur de +2 niveaux ni d'une dérive de 0,2 niveau par image ; à retirer avec une loi qui y "
+                   "parvient")
+@pytest.mark.parametrize("nom,bruit", [("trois_niveaux", lambda rng, s: rng.integers(-1, 2, s)),
+                                       ("un_niveau_en_plus_ou_moins", lambda rng, s: rng.choice([-1, 1], s))])
+def test_gaz_immobile_trame_de_plus_ou_moins_un_niveau_est_fige(tmp_path, nom, bruit):
+    """V5 : un panache immobile dont chaque image est retramée de −1/0/+1 (ou ±1) niveau par cellule est un gaz qui ne
+    bouge pas : il doit rester figé. Mesuré : transport hors quantification 4,8·10⁻³ (−1/0/+1) et 9,2·10⁻³ (±1)
+    contre un seuil de perception de 1,3·10⁻³."""
+    assert _gaz_bruite(tmp_path / ("%s.glb" % nom), bruit)["fige"] is True
+
+
+def _vols_freines(chemin: Path, tau: float, cles_par_seconde: int, periode: float = 1.0, vitesse_haut: float = 3.0) -> dict:
+    """Quatre gouttes renouvelées chaque seconde, freinées par l'air (traînée linéaire de temps caractéristique `tau`)."""
+    glb = _Glb()
+    s, f = _pave(0.01, 0.01, 0.01)
+    m = glb.maillage(s, f)
+    t = np.arange(0.0, 2.0 + 1e-9, 1.0 / cles_par_seconde)
+    canaux = []
+    for k in range(4):
+        tt = (t + periode * k / 4) % periode
+        angle = 2 * math.pi * k / 4
+        v0 = np.array([0.4 * math.cos(angle), vitesse_haut, 0.4 * math.sin(angle)])
+        vinf = np.array([0.0, -G * tau, 0.0])
+        p = vinf[None, :] * tt[:, None] + tau * (v0 - vinf)[None, :] * (1.0 - np.exp(-tt / tau))[:, None]
+        echelle = np.where(np.r_[True, np.diff(tt) < 0], 1e-4, 1.0)
+        n = glb.noeud(mesh=m)
+        canaux += [(n, "translation", t, p), (n, "scale", t, np.repeat(echelle[:, None], 3, axis=1))]
+    glb.animation(canaux, nom="population")
+    return _mesurer(glb.ecrire(chemin))
+
+
+def test_vols_a_peine_freines_ont_la_meme_classe_a_toute_densite_de_cles(tmp_path):
+    """V6 (garde, mesure) : des vols freinés par l'air avec τ = 100 s (3 % d'écart à une accélération constante) sont
+    une émission écrits à 10, 15, 20, 30 et 60 clés par seconde, et leurs clés sont sur une parabole à 2,5·10⁻⁴ de la
+    flèche (seuil 10⁻³) ; avec τ ≤ 10 s ils n'en sont plus à aucune densité."""
+    for cles_s in (10, 15, 20, 30, 60):
+        r = _vols_freines(tmp_path / ("f%d.glb" % cles_s), 100.0, cles_s)
+        assert r["synthese"]["formes_animees"] == ["emission_de_particules"], cles_s
+        assert r["formes"]["particules"][0]["dynamique"]["ecart_des_cles_a_leur_parabole_sur_fleche"]["max"] < 3e-4
+    for cles_s in (10, 30):
+        assert _vols_freines(tmp_path / ("g%d.glb" % cles_s), 10.0, cles_s)["synthese"]["formes_animees"] != [
+            "emission_de_particules"], cles_s
+
+
+@pytest.mark.xfail(strict=True, reason="défaut prouvé le 28/11/2026, antérieur au troisième tour (identique sur "
+                   "b41767a) : la borne des cordes |a|·Δ²/8 reste un ET de `parabole_tenue` ; elle décroît avec le "
+                   "carré de l'intervalle de clés, si bien que des vols freinés par l'air (τ = 40 s, clés sur une "
+                   "parabole à 6·10⁻⁴ de la flèche, sous le seuil 10⁻³) sont tous tenus à 30 clés par seconde et la "
+                   "moitié seulement à 60 : la classe d'un même vol dépend de la densité des clés")
+def test_vols_peu_freines_gardent_leur_classe_de_30_a_60_cles_par_seconde(tmp_path):
+    """V6 : les mêmes vols (τ = 40 s) écrits à 30 puis à 60 clés par seconde doivent être tenus par la parabole dans
+    les mêmes proportions : leurs clés les y tiennent aux deux densités."""
+    tenus = [_vols_freines(tmp_path / ("h%d.glb" % c), 40.0, c)["formes"]["particules"][0]["dynamique"][
+        "part_des_vols_tenus_par_la_parabole"] for c in (30, 60)]
+    assert tenus[0] == pytest.approx(tenus[1]), tenus
