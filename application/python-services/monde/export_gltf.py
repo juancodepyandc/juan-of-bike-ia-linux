@@ -186,4 +186,21 @@ def exporter(scene: Scene, chemin: str | Path, *, resolution: int = 512, rendu: 
     stats["materiaux"] = sorted(stats["materiaux"])
     stats["octets"] = len(donnees)
     stats["chemin"] = str(chemin)
+    stats["allegement"] = _une_image_une_fois(chemin)
+    if stats["allegement"].get("modifie"):
+        stats["octets"] = chemin.stat().st_size
     return stats
+
+
+def _une_image_une_fois(chemin: Path) -> dict[str, Any]:
+    """Une image identique ne s'écrit qu'une fois dans le fichier (`fichier_allege`, loi 3) : trimesh écrit une
+    entrée d'image par matériau, même quand des matériaux portent les mêmes octets. Mesuré au banc du 28/11/2026
+    (atelier de luthier) : 32 copies exactes portées en trop, refusées par le juge (`fichier.images_en_double`).
+    Le fichier récrit affiche exactement la même chose, sinon l'original reste (vérifié par `fichier_allege`)."""
+    try:
+        import fichier_allege
+    except Exception as exc:  # noqa: BLE001 — la loi absente est dite dans le rapport de l'export
+        return {"modifie": False, "motif": "module fichier_allege illisible : %r" % (exc,)}
+    r = fichier_allege.alleger(chemin)
+    return {"modifie": bool(r.get("modifie")), "copies_d_images_retirees": len(r.get("copies_d_images") or []),
+            "images_retirees": len(r.get("images_retirees") or []), "motif": r.get("motif")}

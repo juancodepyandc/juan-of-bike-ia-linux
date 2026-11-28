@@ -660,6 +660,13 @@ def _upscale_glb_texture(glb_path: str, factor: int = 2, tile: int = 768) -> boo
         return False
 
 
+def _part_par_entite(decimation_target: int, entites: int) -> int:
+    """Faces accordées à chaque entité d'une scène multi-entités : la somme des parts ne dépasse jamais la cible de
+    l'ensemble (cible d'usage posée par le pipeline, ou plafond du générateur). Un plancher fixe par entité (250 000
+    jusqu'au 28/11/2026) faisait dessiner 500 000 faces à deux entités sous une cible de 135 000."""
+    return max(1, int(decimation_target) // max(1, int(entites)))
+
+
 def _try_generate_multi_entity_glb(
     image,
     image_path: Path | str,
@@ -733,7 +740,7 @@ def _try_generate_multi_entity_glb(
                 tmp_img,
                 tmp_glb,
                 texture_size=min(texture_size, 4096),
-                decimation_target=max(250_000, decimation_target // len(major)),
+                decimation_target=_part_par_entite(decimation_target, len(major)),
                 pipeline_type=pipeline_type,
                 seed=seed + e_i * 7,
                 prompt=prompt or str(image_path),
@@ -2054,8 +2061,12 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
         # Garantit 0 bord ouvert (100 % étanche), ~5-12K îlots UV propres (0 fissure noire) ET préserve
         # les micro-détails (doigts, mains, paupières, bijoux, masques) sans jamais fondre à 512^3.
         _max_ts = max(1024, int(texture_size))
+        # Les paliers de repli baissent la texture et la densité, jamais au-dessus de la cible demandée : une
+        # cible d'usage (AURORA_TRELLIS2_DECIMATION, budget du jeu) reste tenue quand le premier palier échoue.
         _raw_glb_ladder = [(int(texture_size), int(decimation_target)),
-                           (4096, 500_000), (2048, 350_000), (1024, 250_000)]
+                           (4096, min(500_000, int(decimation_target))),
+                           (2048, min(350_000, int(decimation_target))),
+                           (1024, min(250_000, int(decimation_target)))]
         _glb_ladder = []
         for _t_cand, _d_cand in _raw_glb_ladder:
             if _t_cand <= _max_ts and (_t_cand, _d_cand) not in _glb_ladder:

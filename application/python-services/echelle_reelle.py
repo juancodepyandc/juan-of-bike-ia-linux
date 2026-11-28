@@ -39,15 +39,72 @@ def _dimension(mesure: np.ndarray, axe: str) -> float:
     return float(mesure[AXES[axe]]) if axe in AXES else float(mesure.max())
 
 
-def appliquer(fichier: str | Path, cote_m: dict[str, float], sortie: str | Path | None = None) -> dict[str, Any]:
+def ensembles(fichier: str | Path) -> list[np.ndarray]:
+    """Étendue (trois axes) de chaque ensemble du fichier séparé des autres par du vide.
+
+    Deux morceaux (composantes connexes après soudure) font partie du même ensemble quand ils se touchent,
+    directement ou par une chaîne d'autres morceaux, avec la définition du contact du juge (`juge_3d.solidite` :
+    points répartis sur les surfaces, contact à `CONTACT_RELATIF` de la diagonale ou deux pas d'échantillonnage).
+    Les pieds d'une chaise touchent son assise ; trois chaises posées côte à côte font trois ensembles."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    from juge_3d import maillage, solidite
+
+    lu = maillage.lire(fichier)
+    if len(lu.faces) == 0:
+        return []
+    soude = maillage.souder(lu)
+    if len(soude.faces) == 0:
+        return []
+    n = len(soude.sommets)
+    aretes = solidite._aretes(soude.faces, soude.sommets)["aretes"]
+    _, etiquette = connected_components(coo_matrix((np.ones(len(aretes), np.int8), (aretes[:, 0], aretes[:, 1])),
+                                                   shape=(n, n)), directed=False)
+    _, morceau_face = np.unique(etiquette[soude.faces[:, 0]], return_inverse=True)
+    morceau_face = morceau_face.reshape(-1)
+    nombre = int(morceau_face.max()) + 1
+    diagonale = float(np.linalg.norm(np.ptp(soude.sommets, axis=0)))
+    if nombre > 1:
+        aire_faces = maillage.aires(soude)
+        aire = float(aire_faces.sum())
+        par_face = np.maximum(1, np.ceil(aire_faces / max(aire, 1e-300) * solidite.POINTS_DE_SURFACE)).astype(np.int64)
+        face, points = solidite._points_sur_faces(soude.triangles, par_face)
+        pas = float(np.sqrt(aire / len(points)))
+        contact = max(solidite.CONTACT_RELATIF * diagonale, 2.0 * pas)
+        paires = cKDTree(points).query_pairs(contact, output_type="ndarray")
+        a, b = morceau_face[face[paires[:, 0]]], morceau_face[face[paires[:, 1]]]
+        autre = a != b
+        _, ensemble = connected_components(coo_matrix((np.ones(int(autre.sum()), np.int8), (a[autre], b[autre])),
+                                                      shape=(nombre, nombre)), directed=False)
+        ensemble_face = ensemble[morceau_face]
+    else:
+        ensemble_face = np.zeros(len(soude.faces), np.int64)
+    sortie = []
+    for k in np.unique(ensemble_face):
+        points_k = soude.sommets[np.unique(soude.faces[ensemble_face == k])]
+        sortie.append(np.ptp(points_k, axis=0))
+    return sortie
+
+
+def appliquer(fichier: str | Path, cote_m: dict[str, float], sortie: str | Path | None = None, *,
+              exemplaires: int = 1) -> dict[str, Any]:
     """Met le fichier à la cote demandée : {"hauteur": 0.15}, {"largeur": …}, {"profondeur": …} ou
-    {"plus_grande": …}. Rend ce qui a été mesuré avant et après, le facteur, et le motif quand rien n'est fait."""
+    {"plus_grande": …}. Rend ce qui a été mesuré avant et après, le facteur, et le motif quand rien n'est fait.
+
+    La cote est celle d'UN sujet. Quand la demande en veut plusieurs exemplaires (« trois chaises larges de 50 cm »)
+    et que le fichier les porte côte à côte, l'emprise du fichier est celle du groupe : la dimension mesurée est celle
+    d'un exemplaire (médiane des `ensembles` séparés par du vide), et le facteur s'applique au fichier entier. Si le
+    fichier ne montre pas autant d'ensembles que d'exemplaires (des exemplaires qui se touchent, un débris), la cote
+    d'un exemplaire n'y est pas mesurable : rien n'est fait et le motif le dit."""
     from monde import animation_gltf, glb_lecture
 
     fichier = Path(fichier)
     cible = Path(sortie) if sortie else fichier
     rapport: dict[str, Any] = {"schema": SCHEMA, "fichier": str(fichier), "sortie": None, "modifie": False,
                                "cote_m": dict(cote_m or {})}
+    exemplaires = int(exemplaires) if isinstance(exemplaires, int) and not isinstance(exemplaires, bool) else 1
     if fichier.suffix.lower() != ".glb" or not fichier.is_file():
         rapport["motif"] = "seul un fichier GLB existant est mis à l'échelle"
         return rapport
@@ -63,11 +120,27 @@ def appliquer(fichier: str | Path, cote_m: dict[str, float], sortie: str | Path 
         rapport["motif"] = "étendue du fichier non mesurable sur cet axe"
         return rapport
     mesuree = _dimension(avant, axe)
+    if exemplaires > 1:
+        separes = ensembles(fichier)
+        rapport["exemplaires"] = {"demandes": exemplaires, "ensembles_separes": len(separes),
+                                  "dimensions_m": [round(_dimension(e, axe), 6) for e in separes][:64]}
+        if len(separes) != exemplaires:
+            rapport["motif"] = ("la cote vaut pour un exemplaire ; le fichier montre %d ensemble(s) séparé(s) par du "
+                                "vide pour %d exemplaires demandés : la dimension d'un exemplaire n'y est pas "
+                                "mesurable, échelle non appliquée" % (len(separes), exemplaires))
+            return rapport
+        mesuree = float(np.median([_dimension(e, axe) for e in separes]))
+        if not mesuree > 0:
+            rapport["motif"] = "dimension d'un exemplaire non mesurable sur cet axe"
+            return rapport
     facteur = float(attendue) / mesuree
     rapport.update({"axe": axe, "avant_m": round(mesuree, 6), "facteur": facteur})
+    if exemplaires > 1:
+        rapport["portee"] = "un exemplaire (médiane des %d ensembles séparés), facteur appliqué au fichier" % exemplaires
     if abs(facteur - 1.0) <= TOLERANCE:
         rapport.update({"apres_m": round(mesuree, 6), "motif": "le fichier est déjà à la cote"})
         return rapport
+    dimension_fichier = _dimension(avant, axe)
     gltf, binaire = glb_lecture.lire(fichier)
     scene = gltf["scenes"][int(gltf.get("scene", 0))]
     racines = list(scene.get("nodes", []))
@@ -85,7 +158,8 @@ def appliquer(fichier: str | Path, cote_m: dict[str, float], sortie: str | Path 
     try:
         animation_gltf._ecrire(Path(provisoire), gltf, binaire)
         apres = etendue(provisoire)
-        obtenue = None if apres is None else _dimension(apres, axe)
+        # l'échelle est uniforme : la dimension d'un exemplaire suit celle du fichier, au même facteur
+        obtenue = None if apres is None else _dimension(apres, axe) * mesuree / dimension_fichier
         rapport["apres_m"] = None if obtenue is None else round(obtenue, 6)
         if obtenue is None or abs(obtenue / float(attendue) - 1.0) > TOLERANCE:
             rapport["motif"] = "la cote obtenue ne correspond pas : fichier laissé intact"

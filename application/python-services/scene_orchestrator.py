@@ -331,6 +331,47 @@ def real_heights(actor: str, target: str) -> Dict[str, Optional[float]]:
     return {"actor_m": a, "target_m": t}
 
 
+def _tailles_de_la_paire(acteur: dict, cible: dict, cible_desc: str) -> Dict[str, Any]:
+    """Hauteurs reelles de l'acteur et de sa cible : le modele de langage d'abord (pose comprise), sinon la lecture
+    de la demande de CHAQUE entite, deja faite par son propre pipeline (`hauteur_reelle_lue`).
+
+    Banc du 28/11/2026 (verre a pied et rondelle de citron) : le modele de langage ne repondait pas, `real_heights`
+    rendait None, et la scene etait composee sans aucune echelle — une rondelle de citron aussi haute que le verre
+    (0,92 contre 1,00 unite), alors que les deux entites avaient chacune lu leur taille usuelle (15 a 25 cm de
+    haut, 1 a 6 cm de large). Une connaissance deja acquise n'est pas perdue parce qu'un second appel echoue."""
+    tailles = dict(real_heights(acteur.get("desc_generee") or acteur.get("desc") or "", cible_desc))
+    if tailles.get("actor_m") and tailles.get("target_m"):
+        return {**tailles, "source": "modele de langage (pose comprise)"}
+    a = hauteur_reelle_lue(acteur.get("glb"), acteur.get("taille_lue"))
+    c = hauteur_reelle_lue(cible.get("glb"), cible.get("taille_lue"))
+    if a and c:
+        print("SCENE_ORCH: tailles reelles lues par les entites — %s %.3f m, %s %.3f m"
+              % (acteur.get("role"), a, cible.get("role"), c), flush=True)
+        return {"actor_m": a, "target_m": c, "source": "lecture de la demande de chaque entite"}
+    return {"actor_m": None, "target_m": None, "source": None,
+            "motif": "ni le modele de langage ni la lecture des entites ne donnent les deux tailles"}
+
+
+def mettre_la_scene_en_metres(scene: Path, socle_glb: Optional[str], socle_m: Optional[float]) -> Dict[str, Any]:
+    """Met la scene composee en metres, d'un bloc : le compositeur garde la cible a sa taille generee (environ une
+    unite) et met les autres objets a SON echelle ; la scene entiere prend donc le facteur qui porte le socle a sa
+    hauteur reelle. Sans hauteur reelle du socle, rien n'est fait et le motif le dit."""
+    if not socle_m or not socle_glb:
+        return {"modifie": False, "motif": "hauteur reelle du socle inconnue : scene laissee dans l'unite du socle"}
+    try:
+        import echelle_reelle
+        socle = echelle_reelle.etendue(socle_glb)
+        etendue = echelle_reelle.etendue(scene)
+        if socle is None or etendue is None or not float(socle[1]) > 0:
+            return {"modifie": False, "motif": "socle ou scene non mesurable"}
+        facteur = float(socle_m) / float(socle[1])
+        r = echelle_reelle.appliquer(scene, {"hauteur": float(etendue[1]) * facteur})
+        return {"modifie": bool(r.get("modifie")), "socle_m": round(float(socle_m), 6),
+                "facteur": round(facteur, 6), "hauteur_scene_m": r.get("apres_m"), "motif": r.get("motif")}
+    except Exception as exc:  # noqa: BLE001 — une mise en metres en panne est dite, la scene reste telle quelle
+        return {"modifie": False, "motif": "mise en metres en panne : %r" % (exc,)}
+
+
 POSTURES_REFUSEES = ("tailleur", "accroupi", "debout", "couche", "allonge",
                      "penche", "cross-legged", "squat", "standing")
 POSTURES_ATTENDUES = {
@@ -717,8 +758,47 @@ def _generate_object(desc: str, run_id: str, output_dir: Path,
               % "; ".join(str(m) for m in _pistes if m), flush=True)
     if rendre_le_detail:
         return {"glb": chemin, "refus": refus, "tache": res.get("tache_service"),
-                "score": res.get("score"), "erreur": erreur or None}
+                "score": res.get("score"), "erreur": erreur or None,
+                "taille_lue": _taille_lue(res)}
     return chemin
+
+
+def _taille_lue(res: dict) -> Optional[dict]:
+    """La taille que la lecture de la demande de l'entite a donnee (cote dite, sinon fourchette usuelle estimee),
+    telle que le pipeline de l'entite l'a ecrite dans son audit (etape `lecture_demande`)."""
+    for etape in res.get("audit_trail") or []:
+        if isinstance(etape, dict) and etape.get("stage") == "lecture_demande":
+            cote, usuelle = etape.get("cote_m"), etape.get("taille_usuelle_m")
+            if isinstance(cote, dict) or isinstance(usuelle, dict):
+                return {"cote_m": cote if isinstance(cote, dict) else None,
+                        "taille_usuelle_m": usuelle if isinstance(usuelle, dict) else None}
+    return None
+
+
+def hauteur_reelle_lue(glb: Optional[str], taille_lue: Optional[dict]) -> Optional[float]:
+    """Hauteur reelle (m) d'une entite d'apres SA lecture, sur son axe : la cote dite, sinon la moyenne geometrique
+    de la fourchette usuelle (meme loi que la mise a l'echelle du pipeline, `_echelle_et_sol`). Une taille lue sur
+    un autre axe que la hauteur (« une rondelle de 1 a 6 cm de large ») est rapportee a la hauteur par les
+    proportions mesurees du fichier de l'entite. None si rien n'est lisible ou mesurable."""
+    if not glb or not isinstance(taille_lue, dict):
+        return None
+    try:
+        import echelle_reelle
+        cote = taille_lue.get("cote_m")
+        if isinstance(cote, dict) and len(cote) == 1:
+            axe, valeur = next(iter(cote.items()))
+        else:
+            u = taille_lue.get("taille_usuelle_m") or {}
+            axe, valeur = u.get("axe"), (float(u["min"]) * float(u["max"])) ** 0.5
+        etendue = echelle_reelle.etendue(glb)
+        if etendue is None or not isinstance(valeur, (int, float)) or not valeur > 0:
+            return None
+        dimension = echelle_reelle._dimension(etendue, str(axe))
+        if not dimension > 0:
+            return None
+        return float(valeur) / dimension * float(etendue[1])
+    except Exception:  # noqa: BLE001 — une taille illisible n'est pas devinee
+        return None
 
 
 DETAIL_POSE = {
@@ -924,6 +1004,7 @@ def orchestrate_scene(prompt: str, run_id: str, output_dir: str | Path) -> Dict[
             o["glb"] = jumeau.get("glb")
             o["refus"] = jumeau.get("refus")
             o["tache"] = jumeau.get("tache")
+            o["taille_lue"] = jumeau.get("taille_lue")
             o["desc_generee"] = jumeau.get("desc_generee")
             o["copie_de"] = jumeau["role"]
             print("SCENE_ORCH: %r identique a %r — maillage reutilise, pas de "
@@ -989,6 +1070,7 @@ def orchestrate_scene(prompt: str, run_id: str, output_dir: str | Path) -> Dict[
         # Sans cet identifiant, le rig devrait re-televerser le maillage —
         # et la chaine de pose partait avec `tache=None`.
         o["tache"] = (res or {}).get("tache")
+        o["taille_lue"] = (res or {}).get("taille_lue")
         if not o["glb"]:
             print("SCENE_ORCH: entite %r NON generee — la scene sera incomplete"
                   % o["role"], file=sys.stderr)
@@ -1100,6 +1182,7 @@ def orchestrate_scene(prompt: str, run_id: str, output_dir: str | Path) -> Dict[
     scene_courante = socle["glb"]
     journal, etape = [], 0
     orphelins = []
+    socle_m = None
     for o in ordre:
         if o is socle:
             continue
@@ -1130,14 +1213,16 @@ def orchestrate_scene(prompt: str, run_id: str, output_dir: str | Path) -> Dict[
         cible_desc = (parent or socle)["desc"]
         etape += 1
         sortie = scene_dir / ("etape%d_%s.glb" % (etape, o["role"]))
-        tailles = real_heights(o["desc_generee"], cible_desc)
+        tailles = _tailles_de_la_paire(o, parent or socle, cible_desc)
+        if (parent or socle) is socle and tailles.get("target_m") and socle_m is None:
+            socle_m = tailles["target_m"]
         ok, tail = _composer(o["glb"], scene_courante,
                              "%s %s %s" % (o["desc"], liaison, cible_desc), sortie,
                              h_a=tailles.get("actor_m"), h_c=tailles.get("target_m"),
                              preposed=bool(o["pose"]))
         journal.append({"etape": etape, "objet": o["role"], "liaison": liaison,
                         "sur": (parent or socle)["role"], "ok": ok,
-                        "sortie": str(sortie)})
+                        "sortie": str(sortie), "tailles": tailles})
         print("SCENE_ORCH: %s %s %s -> %s" % (o["role"], liaison,
               (parent or socle)["role"], "OK" if ok else "ECHEC"), flush=True)
         if ok:
@@ -1148,6 +1233,12 @@ def orchestrate_scene(prompt: str, run_id: str, output_dir: str | Path) -> Dict[
 
     scene_couleurs = scene_dir / "scene_couleurs.glb"
     shutil.copyfile(scene_courante, scene_couleurs)
+    if socle_m is None:
+        socle_m = hauteur_reelle_lue(socle.get("glb"), socle.get("taille_lue"))
+    echelle_scene = mettre_la_scene_en_metres(scene_couleurs, socle.get("glb"), socle_m)
+    print("SCENE_ORCH: echelle de la scene — %s" % (
+        "socle a %.3f m (facteur %.4f)" % (socle_m, echelle_scene.get("facteur") or 0.0)
+        if echelle_scene.get("modifie") else echelle_scene.get("motif")), flush=True)
     scene_geometrie = scene_dir / "scene_geometrie.glb"
     geo = {}
     try:
@@ -1237,6 +1328,7 @@ def orchestrate_scene(prompt: str, run_id: str, output_dir: str | Path) -> Dict[
         "sans_glb": sans_glb,
         "upright": upright_info,
         "composition": journal,
+        "echelle_scene": echelle_scene,
         "livraison": livraison_scene,
         "scene_glb": str(scene_couleurs),
         "scene_geometrie": str(scene_geometrie) if geo.get("ok") else None,

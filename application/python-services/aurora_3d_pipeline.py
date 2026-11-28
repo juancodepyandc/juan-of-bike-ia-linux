@@ -3739,6 +3739,150 @@ def cible_triangles_usage(lecture: dict | None) -> dict | None:
     return {"usage": "jeu", "cle": cle, "cible": cible, "origine": origine}
 
 
+# USAGES SERVIS PAR LA LIVRAISON (28/11/2026). Banc de nuit du 28/11 : la lanterne et le personnage riggé, demandés
+# sans usage dit, sont livrés à 560 280 et 626 110 triangles ; le banc les juge « prêts pour un moteur de jeu »
+# (plafond 135 000) et les refuse. Sans usage dit, la cible n'existait pas : le générateur exportait à son plafond
+# par défaut et rien, en aval, ne ramenait le fichier livré au budget d'un usage. Décision de Juan du 20/11/2026 :
+# un modèle sert les quatre usages (affichage web, moteurs de jeu, impression 3D, film). Loi : les usages servis
+# sont ceux que la demande dit, sinon les quatre ; dès que le jeu est servi, chaque fichier livré tient son budget
+# (`budget_d_usage`), quel que soit le chemin qui l'a produit. Un usage DIT qui a sa propre densité (film,
+# impression) garde un exemplaire dense du fichier, à côté (`<nom>_dense.glb`).
+USAGES_PAR_DEFAUT = ("web", "jeu", "impression", "film")
+USAGES_A_DENSITE_PROPRE = ("film", "impression")
+
+
+def usages_servis(lecture: dict | None) -> dict:
+    """{"usages": [noms], "dits": bool} : les usages que la demande dit, sinon les quatre usages par défaut."""
+    usages = (lecture or {}).get("usages") if isinstance(lecture, dict) else None
+    dits = [u.get("usage") if isinstance(u, dict) else u for u in usages or []]
+    dits = [u for u in dict.fromkeys(dits) if isinstance(u, str) and u]
+    return {"usages": dits, "dits": True} if dits else {"usages": list(USAGES_PAR_DEFAUT), "dits": False}
+
+
+def usages_a_densite_propre(lecture: dict | None) -> list:
+    """Usages DITS par la demande qui gardent leur propre densité à côté du fichier du jeu (film, impression)."""
+    servis = usages_servis(lecture)
+    return [u for u in servis["usages"] if servis["dits"] and u in USAGES_A_DENSITE_PROPRE]
+
+
+def _personnages_a_cote(fichiers: dict, personnages=None) -> dict:
+    """Fichiers des personnages livrés à part (`_livrer_personnages`) : ceux qu'il a rendus, et ceux que l'arborescence
+    de la livraison porte à côté des fichiers livrés (`modele/personnages/`, `mouvement/personnages/`). Clé : le
+    chemin relatif à la racine du run. Un exemplaire dense gardé pour un usage dit n'en fait pas partie."""
+    vus: dict = {}
+    for p in personnages or []:
+        for k in ("glb", "rigged_glb"):
+            if isinstance(p, dict) and p.get(k) and Path(str(p[k])).is_file():
+                vus[Path(str(p[k])).resolve()] = Path(str(p[k]))
+    for chemin in fichiers.values():
+        if not chemin:
+            continue
+        dossier = Path(str(chemin)).parent / DOSSIER_DES_PERSONNAGES
+        if dossier.is_dir():
+            for glb in sorted(dossier.glob("*.glb")):
+                if not glb.stem.endswith("_dense"):
+                    vus.setdefault(glb.resolve(), glb)
+    rendus = {}
+    for chemin in vus.values():
+        cle = "%s/%s/%s" % (chemin.parent.parent.name, chemin.parent.name, chemin.name)
+        rendus[cle] = chemin
+    return rendus
+
+
+def _tenir_les_usages(livraison: dict | None, statique, anime, lecture: dict | None, audit: list, *,
+                      piece_de_scene: bool = False, personnages=None, cles: tuple | None = None) -> None:
+    """Chaque fichier livré tient le budget de triangles des usages servis (loi ci-dessus, `budget_d_usage`).
+
+    « Chaque fichier livré » : les fichiers de la livraison (`FICHIERS_LIVRES_A_POSER`) et les personnages livrés à
+    part à côté d'eux (contre-épreuve B2 du 28/11 : quatre copies par personnage restaient à la densité d'export).
+    `cles` restreint l'étape à ces clés de la livraison : un fichier écrit APRÈS le cœur (matières composées,
+    contre-épreuve B1) repasse par la même loi sans que les autres soient recomptés."""
+    servis = usages_servis(lecture)
+    etape: dict = {"stage": "budget_usage", "usages": servis["usages"], "usages_dits": servis["dits"]}
+    if cles:
+        etape["portee"] = list(cles)
+    if piece_de_scene:
+        audit.append({**etape, "ok": True, "skipped": True,
+                      "motif": "pièce d'une scène composée : le budget porte sur la scène que compose l'orchestrateur"})
+        return
+    if "jeu" not in servis["usages"]:
+        audit.append({**etape, "ok": True, "skipped": True,
+                      "motif": "aucun usage servi n'a de budget de triangles (%s)" % ", ".join(servis["usages"])})
+        return
+    cible = cible_triangles_usage({"usages": [{"usage": "jeu"}]}) or {}
+    etape.update({"cle": cible.get("cle"), "budget": cible.get("cible"), "origine": cible.get("origine")})
+    if not cible.get("cible"):
+        audit.append({**etape, "ok": False, "motif": cible.get("motif") or "budget du jeu illisible"})
+        return
+    try:
+        import budget_d_usage
+    except Exception as exc:  # noqa: BLE001
+        audit.append({**etape, "ok": False, "error": "module budget_d_usage illisible : %r" % (exc,)})
+        return
+    denses = usages_a_densite_propre(lecture)
+    rapports: dict = {}
+    if cles:
+        fichiers = {cle: (livraison or {}).get(cle) for cle in cles}
+        a_cote = {}
+    else:
+        fichiers = _fichiers_livres(livraison, statique, anime)
+        a_cote = _personnages_a_cote(fichiers, personnages)
+    for cle, chemin in {**fichiers, **a_cote}.items():
+        if not chemin or not Path(str(chemin)).is_file():
+            continue
+        chemin = Path(str(chemin))
+        try:
+            if denses and budget_d_usage.compter(chemin)["triangles_dessines"] > int(cible["cible"]):
+                dense = chemin.with_name(chemin.stem + "_dense.glb")
+                shutil.copy2(chemin, dense)
+                if isinstance(livraison, dict) and cle in fichiers:
+                    livraison[cle + "_dense"] = str(dense)
+                rapports.setdefault(cle, {})["dense"] = {"fichier": str(dense), "usages": denses}
+            r = budget_d_usage.tenir(chemin, int(cible["cible"]),
+                                     dire=lambda m: print("PROGRESS:livraison:%s" % m, flush=True))
+        except Exception as exc:  # noqa: BLE001 — une panne est dite, le juge mesurera le fichier tel quel
+            r = {"atteint": False, "motif": "panne de la réduction : %r" % (exc,)}
+        rapports.setdefault(cle, {}).update({k: r.get(k) for k in (
+            "triangles_avant", "triangles_apres", "atteint", "palier", "modifie", "motif", "duree_s")})
+    audit.append({**etape, "ok": bool(rapports) and all(r.get("atteint") for r in rapports.values()),
+                  "fichiers": rapports, **({} if rapports else {"motif": "aucun fichier livré trouvé"})})
+
+
+def _rattacher_les_pieces(livraison: dict | None, statique, anime, audit: list, *, sujet_unique: bool,
+                          piece_de_scene: bool = False) -> None:
+    """Un sujet d'un seul tenant ne flotte pas en morceaux : chaque pièce détachée de peu est rattachée au corps
+    (`fragments_flottants.rattacher`), sur chaque fichier livré. Plusieurs sujets, une scène ou un assemblage ont
+    des pièces légitimement séparées : rien n'y est déplacé."""
+    etape: dict = {"stage": "rattacher_pieces"}
+    if piece_de_scene or not sujet_unique:
+        audit.append({**etape, "ok": True, "skipped": True,
+                      "motif": "pièce de scène" if piece_de_scene else "plusieurs sujets : pièces séparées admises"})
+        return
+    try:
+        import fragments_flottants
+    except Exception as exc:  # noqa: BLE001
+        audit.append({**etape, "ok": False, "error": "module fragments_flottants illisible : %r" % (exc,)})
+        return
+    rapports: dict = {}
+    fichiers = dict(_fichiers_livres(livraison, statique, anime))
+    # l'exemplaire dense gardé pour un usage dit (film, impression) est le même sujet : mêmes pièces rattachées
+    fichiers.update({cle: chemin for cle, chemin in (livraison or {}).items()
+                     if isinstance(cle, str) and cle.endswith("_dense")})
+    for cle, chemin in fichiers.items():
+        if not chemin or not Path(str(chemin)).is_file():
+            continue
+        try:
+            r = fragments_flottants.rattacher(chemin)
+        except Exception as exc:  # noqa: BLE001
+            r = {"modifie": False, "erreur": "panne du rattachement : %r" % (exc,)}
+        rapports[cle] = {k: r.get(k) for k in ("modifie", "fragments_flottants", "inclusions", "grappes_rattachees",
+                                                "fragments_flottants_apres", "motif", "erreur", "grappes")}
+        if r.get("modifie"):
+            print("PROGRESS:livraison:%s — %d grappe(s) de pièces rattachée(s) au corps" % (
+                Path(str(chemin)).name, int(r.get("grappes_rattachees") or 0)), flush=True)
+    audit.append({**etape, "ok": not any(r.get("erreur") for r in rapports.values()), "fichiers": rapports})
+
+
 # MARQUE D'UNE PIÈCE DE SCÈNE (27/11/2026). `--no-scene` (allow_scene=False) ne dit QUE « ne relance pas
 # l'orchestrateur de scène » : l'interface le pose pour tout sujet isolé (ModelView.tsx, referenceFraming
 # 'isolated_subject'), l'orchestrateur pour chacune de ses pièces. Lire « pièce de scène » dans allow_scene=False
@@ -4556,13 +4700,18 @@ def _run_id_de(run_root: Path) -> str:
     return Path(run_root).name
 
 
+# Dossier des personnages livrés à part, à côté du modèle et du mouvement (modele/<ici>/, mouvement/<ici>/) : écrit
+# par `_livrer_personnages`, lu par `_tenir_les_usages` (chaque fichier livré tient le budget de l'usage).
+DOSSIER_DES_PERSONNAGES = "personnages"
+
+
 def _livrer_personnages(run_root: Path, places: list[dict], audit: list) -> list[dict]:
     """Copie chaque personnage placé dans modele/personnages/ : le dossier travail/ peut être purgé,
     et l'animation par personnage a besoin d'eux après la livraison (15/11/2026)."""
     if not places:
         return []
     import shutil as _sh
-    dossier = Path(run_root) / "modele" / "personnages"
+    dossier = Path(run_root) / "modele" / DOSSIER_DES_PERSONNAGES
     dossier.mkdir(parents=True, exist_ok=True)
     livres = []
     for p in places:
@@ -4590,7 +4739,7 @@ def _livrer_personnages(run_root: Path, places: list[dict], audit: list) -> list
                   "reference": str(ref_cible) if ref_cible else None}
         rig_src = Path(str(p.get("rigged_glb") or ""))
         if rig_src.is_file():
-            dossier_mouv_p = Path(run_root) / "mouvement" / "personnages"
+            dossier_mouv_p = Path(run_root) / "mouvement" / DOSSIER_DES_PERSONNAGES
             dossier_mouv_p.mkdir(parents=True, exist_ok=True)
             rig_cible = dossier_mouv_p / f"personnage_{int(p.get('index', len(livres))) + 1}_rigge.glb"
             _sh.copy2(rig_src, rig_cible)
@@ -4709,10 +4858,26 @@ def mouvement_a_deriver(animation: str | None, motion_prompt: str | None, lectur
     return {"motion_prompt": demande, "derive": True, "audit": None}
 
 
+def _avancement_sur_la_sortie_standard():
+    """Contexte où les lignes d'avancement du moteur de styles vont sur la sortie standard (lue par le pont au fil
+    du run). Sans le moteur (module illisible), un contexte vide : rien n'est émis par lui, rien n'est perdu."""
+    try:
+        from universal_style_engine import avancement_vers
+    except Exception:  # noqa: BLE001
+        import contextlib
+        return contextlib.nullcontext()
+    return avancement_vers(lambda ligne: print(ligne, flush=True))
+
+
 def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
     """Pipeline 3D complet. Le résultat garde la demande de l'utilisateur comme `prompt` ;
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
-    result = _run_pipeline_core(prompt, run_id, **options)
+    # AVANCEMENT DU MOTEUR DE STYLES SUR LA SORTIE STANDARD (28/11/2026). `universal_style_engine.dire_avancement`
+    # écrit sur la sortie d'erreur quand l'appelant ne lui donne pas d'émetteur ; le pont ne lit la sortie d'erreur
+    # qu'à la fin du run : les lignes PROGRESS du moteur de styles n'arrivaient à l'interface qu'une fois tout fini.
+    # Pendant le cœur, elles partent sur la sortie standard, comme toutes les lignes PROGRESS du pipeline.
+    with _avancement_sur_la_sortie_standard():
+        result = _run_pipeline_core(prompt, run_id, **options)
     lecture = _LECTURES_DEMANDE.get(run_id) or {}
     _piece = _est_piece_de_scene()
     # Étapes déjà rendues par le cœur : celles qui suivent (échelle, sol, matières, juge des autres voies) sont
@@ -4738,6 +4903,16 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
                             # par le pipeline ou l'interface n'est pas une photo de l'utilisateur
                             photo_utilisateur=bool([im for im in (options.get("images") or []) if str(im) not in set(
                                 os.environ.get("AURORA_SYNTHETIC_REFERENCES", "").split("::")) - {""}]))
+            # Même loi que la voie principale : budget de triangles des usages servis (une scène composée ou un
+            # assemblage le tiennent aussi, d'un bloc), puis pièces rattachées sur le fichier final (un sujet d'un
+            # seul tenant seulement).
+            _tenir_les_usages(_liv_av, _statique_av, result.get("rigged_mesh"), lecture, result["audit_trail"],
+                              piece_de_scene=_piece)
+            _rattacher_les_pieces(_liv_av, _statique_av, result.get("rigged_mesh"), result["audit_trail"],
+                                  sujet_unique=not (result.get("is_scene") or result.get("kind") == "assemblage"
+                                                    or (lecture.get("exemplaires") if isinstance(
+                                                        lecture.get("exemplaires"), int) else 1) > 1),
+                                  piece_de_scene=_piece)
     except Exception as exc:  # noqa: BLE001 — une panne est dite, le juge mesurera l'écart
         result.setdefault("audit_trail", []).append({"stage": "echelle_reelle", "ok": False,
                                                      "error": "panne de l'échelle des autres voies : %r" % (exc,)})
@@ -4775,6 +4950,10 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
                     if rapport["effets"].get("emissions", {}).get("ok"):
                         livraison["emission_couleurs"] = rapport["glb"]
                     result["final_mesh"] = rapport["glb"]
+                    # Le fichier composé est un fichier LIVRÉ, écrit après le budget du cœur : un liquide contenu
+                    # est un volume neuf (73 580 triangles pour un verre, contre-épreuve B1). Même loi, sur lui seul.
+                    _tenir_les_usages(livraison, None, None, lecture, result.setdefault("audit_trail", []),
+                                      piece_de_scene=_piece, cles=("matieres_couleurs",))
     except Exception as exc:  # noqa: BLE001 — le modèle reste disponible et l'effet manqué est rapporté
         result.setdefault("audit_trail", []).append({"stage": "matieres", "ok": False, "error": str(exc)[:240]})
     # JUGE MESURÉ SUR LES AUTRES VOIES (21/11/2026). La reconstruction d'un sujet est jugée à la fin de son
@@ -4787,7 +4966,9 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
             _exig_av, _ctx_av = juge_livraison.exigences_d_une_autre_voie(
                 scene=bool(result.get("is_scene")), assemblage=result.get("kind") == "assemblage",
                 # une pièce de scène n'est pas mise à la cote ni posée seule : ni cote ni usage ne la jugent
-                cote_m=None if _piece else lecture.get("cote_m"), usages=None if _piece else lecture.get("usages"))
+                # plusieurs exemplaires : la cote est celle d'un exemplaire, que le contrôle du fichier entier ne lit pas
+                cote_m=None if _piece or _exemplaires_lus(lecture) > 1 else lecture.get("cote_m"),
+                usages=None if _piece else lecture.get("usages"))
             _fichier_av = Path(str(result["final_mesh"]))
             print("PROGRESS:juge:mesure de la livraison (%s)" % ", ".join(_exig_av), flush=True)
             _juge_av = juge_livraison.juger_la_livraison(
@@ -5237,6 +5418,9 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 _sc.setdefault("audit_trail", []).append({
                     "stage": "scene_orchestrator", "ok": bool(_sc.get("ok")),
                     "plan": _sc.get("plan"), "upright": _sc.get("upright"),
+                    # la scène est mise en mètres par l'orchestrateur, à la taille réelle de son socle
+                    "echelle_scene": _sc.get("echelle_scene"),
+                    "tailles": [e.get("tailles") for e in _sc.get("composition") or [] if isinstance(e, dict)],
                 })
                 _sc["schema"] = "aurora.pipeline.v1"
                 _sc["run_id"] = run_id
@@ -7045,6 +7229,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                                                                     _tri_vis["raison"][:160]), flush=True)
                 # USAGE JEU : la cible de triangles de l'export est le seuil du contrôle jeu.triangles du juge.
                 _cible_usage = cible_triangles_usage(_lecture_gen)
+                _usages_denses = usages_a_densite_propre(_lecture_gen)
+                if _cible_usage is not None and _usages_denses:
+                    # Le film ou l'impression, dits avec le jeu, gardent leur densité : l'export reste dense et le
+                    # fichier du jeu est ramené au budget à la livraison (`_tenir_les_usages`).
+                    audit.append({"stage": "cible_usage", "ok": True, "skipped": True, **_cible_usage,
+                                  "motif": "usage(s) %s aussi dit(s) : export dense, budget du jeu tenu à la "
+                                           "livraison" % ", ".join(_usages_denses)})
+                    _cible_usage = None
                 if _cible_usage is not None:
                     if _cible_usage.get("cible"):
                         _tr_env["AURORA_TRELLIS2_DECIMATION"] = str(int(_cible_usage["cible"]))
@@ -8931,12 +9123,23 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     _lecture_fin = locals().get("_lecture") if isinstance(locals().get("_lecture"), dict) else {}
     # Une pièce de scène est laissée à l'orchestrateur (ni cote ni sol) : le juge ne lui demande donc ni la cote
     # ni les exigences de l'usage, qui portent sur l'ensemble composé (contre-preuve D7).
-    _cote_m = None if _piece_de_scene else _lecture_fin.get("cote_m")
+    # Plusieurs exemplaires : la cote est celle d'UN exemplaire, mise et vérifiée exemplaire par exemplaire par
+    # l'échelle (`echelle_reelle.ensembles`) ; le contrôle du juge mesure le fichier entier, il recevrait le groupe.
+    _cote_m = None if _piece_de_scene or _exemplaires_lus(_lecture_fin) > 1 else _lecture_fin.get("cote_m")
     _usages_juge = None if _piece_de_scene else _lecture_fin.get("usages")
     _echelle_et_sol(_liv_dict, final_mesh_path, rigged_mesh, _lecture_fin, audit,
                     photo_utilisateur=bool(locals().get("_photos_utilisateur")),
                     piece_de_scene=_piece_de_scene,
                     personnages=locals().get("_personnages_livres") or None)
+    # BUDGET DES USAGES PUIS PIÈCES RATTACHÉES (28/11/2026) : sur chaque fichier livré, avant le juge — le fichier
+    # tient le budget de triangles des usages servis, puis une pièce du sujet détachée de peu rejoint le corps. Le
+    # rattachement vient APRÈS la réduction : il porte sur la géométrie que le juge mesurera (mesuré sur la
+    # lanterne : la réduction écartait le verre de sa monture de 0,46 % à 0,63 % de la diagonale).
+    _sujet_unique = not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1)
+    _tenir_les_usages(_liv_dict, final_mesh_path, rigged_mesh, _lecture_fin, audit, piece_de_scene=_piece_de_scene,
+                      personnages=locals().get("_personnages_livres") or None)
+    _rattacher_les_pieces(_liv_dict, final_mesh_path, rigged_mesh, audit, sujet_unique=_sujet_unique,
+                          piece_de_scene=_piece_de_scene)
     if rigged_mesh:
         # FIDÉLITÉ DU TRANSFERT (21/11/2026, `transfert_mouvement`) : mesurée sur le fichier animé LIVRÉ, après
         # l'échelle et la pose au sol, et rangée dans l'audit. Aucun seuil : il ne se pose qu'après étalonnage
@@ -8948,7 +9151,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         _liv_dict, final_mesh_path, rigged_mesh, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
         cote_m=_cote_m, usages=_usages_juge,
         etre_vivant=bool(locals().get("_is_real_human") or locals().get("_corps_articule")),
-        sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1),
+        sujet_unique=_sujet_unique,
         mouvement_demande=bool(motion_prompt or locals().get("_mouvement_reference")), kind=kind)
     # journal/audit.json était écrit AVANT l'échelle, la pose au sol et le juge : ces étapes manquaient au journal
     # du run (banc du 21/11/2026). Il est réécrit ici, complet.
@@ -9027,6 +9230,12 @@ def _fichiers_livres(livraison: dict | None, statique, anime) -> dict:
     return fichiers
 
 
+def _exemplaires_lus(lecture: dict | None) -> int:
+    """Nombre d'exemplaires du sujet que la lecture de la demande dit (1 quand elle ne dit rien de lisible)."""
+    n = (lecture or {}).get("exemplaires") if isinstance(lecture, dict) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 1 else 1
+
+
 def _echelle_et_sol(livraison: dict | None, statique, anime, lecture: dict | None, audit: list, *,
                     photo_utilisateur: bool = False, scene: bool = False, piece_de_scene: bool = False,
                     assemblage: bool = False, personnages=None) -> None:
@@ -9043,6 +9252,7 @@ def _echelle_et_sol(livraison: dict | None, statique, anime, lecture: dict | Non
     """
     lecture = lecture if isinstance(lecture, dict) else {}
     cote_m = lecture.get("cote_m")
+    exemplaires = _exemplaires_lus(lecture)
     motif = None
     if piece_de_scene:
         motif = "pièce d'une scène composée : l'orchestrateur de scène la met à l'échelle et la place dans l'ensemble"
@@ -9057,7 +9267,7 @@ def _echelle_et_sol(livraison: dict | None, statique, anime, lecture: dict | Non
                  "scène composée sans cote dans la demande : la taille usuelle estimée est celle d'un sujet, pas de "
                  "l'ensemble")
     elif cote_m:
-        _mettre_a_la_cote(livraison, statique, anime, cote_m, audit)
+        _mettre_a_la_cote(livraison, statique, anime, cote_m, audit, exemplaires=exemplaires)
     elif photo_utilisateur:
         motif = ("photo de l'utilisateur sans cote dans la demande : la photo peut ne montrer qu'une partie du sujet, "
                  "la taille usuelle estimée n'est pas appliquée")
@@ -9073,7 +9283,7 @@ def _echelle_et_sol(livraison: dict | None, statique, anime, lecture: dict | Non
         except Exception as exc:  # noqa: BLE001 — une estimation illisible est dite, pas devinée
             motif = "taille usuelle illisible (%r) : échelle non appliquée" % (exc,)
         else:
-            _mettre_a_la_cote(livraison, statique, anime, estimee, audit, estimee=usuelle)
+            _mettre_a_la_cote(livraison, statique, anime, estimee, audit, estimee=usuelle, exemplaires=exemplaires)
     if motif:
         audit.append({"stage": "echelle_reelle", "ok": False, "skipped": True, "applique": False, "motif": motif,
                       "cote_m": cote_m or None})
@@ -9156,22 +9366,25 @@ def _mesurer_transfert_mouvement(bvh, glb, racine: Path, audit: list) -> dict:
 
 
 def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, audit: list,
-                      estimee: dict | None = None) -> None:
+                      estimee: dict | None = None, exemplaires: int = 1) -> None:
     """Applique la cote à chaque fichier livré (couleurs et géométrie, modèle et mouvement). `estimee` : la
-    fourchette dont la cote est tirée quand elle n'est pas donnée par la demande ; l'audit le dit."""
+    fourchette dont la cote est tirée quand elle n'est pas donnée par la demande ; l'audit le dit. `exemplaires` :
+    la cote vaut pour UN exemplaire, mesuré dans le fichier (`echelle_reelle.appliquer`, contre-épreuve C1)."""
     fichiers = _fichiers_livres(livraison, statique, anime)
     rapports = {}
     try:
         import echelle_reelle
         for cle, chemin in fichiers.items():
             if chemin and Path(str(chemin)).is_file():
-                r = echelle_reelle.appliquer(str(chemin), cote_m)
-                rapports[cle] = {k: r.get(k) for k in ("modifie", "avant_m", "apres_m", "facteur", "motif")}
+                r = (echelle_reelle.appliquer(str(chemin), cote_m, exemplaires=exemplaires) if exemplaires > 1
+                     else echelle_reelle.appliquer(str(chemin), cote_m))
+                rapports[cle] = {**{k: r.get(k) for k in ("modifie", "avant_m", "apres_m", "facteur", "motif")},
+                                 **{k: r[k] for k in ("exemplaires", "portee") if k in r}}
     except Exception as _exc_cote:  # noqa: BLE001 - une mise à l'échelle en panne est dite ; le juge mesurera l'écart
         rapports["panne"] = repr(_exc_cote)
     entree = {"stage": "echelle_reelle", "ok": bool(rapports) and "panne" not in rapports and all(
         r.get("modifie") or "déjà" in str(r.get("motif")) for r in rapports.values()), "cote_m": cote_m,
-        "estimee": estimee, "fichiers": rapports}
+        "estimee": estimee, "fichiers": rapports, **({"exemplaires": exemplaires} if exemplaires > 1 else {})}
     if not rapports:
         # un instrument qui n'a rien trouvé à mesurer ne conclut pas (contre-preuve D2 : all([]) passait pour un succès)
         entree["motif"] = "aucun fichier livré trouvé à mettre à la cote (%s)" % (
