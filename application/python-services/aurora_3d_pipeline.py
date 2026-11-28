@@ -8372,8 +8372,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             try:
                 import poids_de_peau as _pdp
                 _pp = _pdp.recalculer(_fichier_rig)
-                audit.append({"stage": "poids_de_peau", "ok": True, "fichier": Path(_fichier_rig).name, **{
-                    _k: _pp.get(_k) for _k in ("modifie", "motif", "avant", "apres", "duree_s", "memoire_max_mo")}})
+                audit.append(_audit_des_poids_de_peau(_fichier_rig, _pp))
                 _av, _ap = _pp.get("avant") or {}, _pp.get("apres") or {}
                 if _pp.get("modifie"):
                     print("PROGRESS:rig:poids de peau recalculés le long de la surface (%s) — étirement sous pose "
@@ -9392,6 +9391,19 @@ def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, aud
     audit.append(entree)
     print("PROGRESS:livraison:échelle réelle %s%s — %s" % (cote_m, " (estimée)" if estimee else "", ", ".join(
         "%s %s m" % (cle, r.get("apres_m")) for cle, r in rapports.items() if isinstance(r, dict))), flush=True)
+
+
+# Ce que l'audit garde d'un recalcul des poids de peau (28/11/2026) : le bilan chiffré, la loi retenue et l'essai
+# de la bande harmonique. Sans ces deux dernières, deux livraisons au même bilan ne disaient pas par quelle loi elles
+# l'avaient obtenu, et l'emploi de la bande restait invisible dans journal/audit.json.
+_CLES_D_AUDIT_DES_POIDS_DE_PEAU = ("modifie", "motif", "avant", "apres", "duree_s", "memoire_max_mo",
+                                   "loi_retenue", "bande_harmonique")
+
+
+def _audit_des_poids_de_peau(fichier, rapport: dict) -> dict:
+    """Entrée d'audit d'un recalcul réussi des poids de peau, sans les tableaux de calcul du rapport."""
+    return {"stage": "poids_de_peau", "ok": True, "fichier": Path(str(fichier)).name,
+            **{_k: rapport.get(_k) for _k in _CLES_D_AUDIT_DES_POIDS_DE_PEAU}}
 
 
 def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, reference, *, run_id: str, output_dir: Path,
