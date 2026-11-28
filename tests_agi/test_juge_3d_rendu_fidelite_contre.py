@@ -444,13 +444,24 @@ def test_la_reference_entierement_opaque_est_mesuree_comme_les_autres(tmp_path, 
 
 
 def test_pose_retrouvee_sur_un_objet_dont_la_verticale_est_z(tmp_path, motif, reference, parfait):
-    """Le même quadrilatère couché (haut = +Z, face vers -Y) : la pose retrouvée doit redonner la même fidélité."""
+    """Le même quadrilatère couché (haut = +Z, face vers -Y) : la pose retrouvée doit redonner la même fidélité.
+
+    Assertion sur la verticale corrigée le 28/11/2026 ; le reste du test est inchangé. Ce test exigeait
+    `pose.verticale == "Z"` : l'instrument cherchait alors la verticale parmi Y et Z, et cette liberté laissait la
+    recherche coucher un modèle à la forme fausse pour lui faire recouvrir sa référence (pavé 1,35 fois trop
+    large lu à plus de 0,9 : tests_agi/test_fidelite_perspective_contre.py, section 3). La mesure se fait
+    désormais sur la verticale que le format définit (glTF 2.0 § 3.4 : +Y en haut). La pose est toujours
+    retrouvée, avec la même fidélité (mesuré : recouvrement 1,0, contours 0,9997), mais elle se dit autrement :
+    caméra SOUS le modèle (élévation mesurée -87,5°), ce qui est la vérité d'un fichier livré couché et ce que
+    doit lire un contrôle « livré droit »."""
     p, f, uv = base._quadrilatere()
     R = _rotation([1, 0, 0], 90.0)
     chemin = base._ecrire_glb(tmp_path / "z.glb", [{"positions": p @ R.T, "faces": f, "uv": uv,
                                                     "image": base._octets(motif)}])
     r = fidelite.mesurer(chemin, reference)
-    assert r["mesurable"] is True and r["pose"]["verticale"] == "Z"
+    assert r["mesurable"] is True and r["pose"]["verticale"] == "Y", r["pose"]
+    assert r["camera"]["elevation_deg"] < -80.0, r["camera"]
+    assert r["silhouette"]["recouvrement"] > 0.99, r["silhouette"]
     # Quad plat : face et dos de même silhouette. L'instrument doit rapporter les deux lectures, l'une est exacte.
     lectures = [r] + ([r["pose_rivale"]] if "pose_rivale" in r else [])
     assert min(x["couleur"]["fine"]["mediane"] for x in lectures) < 1.0

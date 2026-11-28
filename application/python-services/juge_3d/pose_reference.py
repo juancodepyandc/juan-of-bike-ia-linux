@@ -7,6 +7,9 @@ de caméras (deux verticales possibles, tour complet, plusieurs hauteurs) et ren
 mieux, avec le score obtenu et l'écart au meilleur candidat éloigné — une silhouette presque symétrique rend un
 écart faible, et le rapport le dit au lieu de trancher au hasard.
 
+(`juge_3d.fidelite`, lui, ne cherche que la verticale que le format du fichier définit — glTF : +Y — et garde
+l'autre comme diagnostic d'un modèle couché ; ses hauteurs vont de -80° à 80°.)
+
 La caméra est orthographique et regarde le centre de l'objet ; l'image a la droite de la caméra à droite et son
 haut en haut (droite = regard × haut), comme une photo. Le score est le recouvrement (intersection sur union)
 des deux silhouettes ramenées à la même échelle et centrées, proportions conservées.
@@ -82,6 +85,33 @@ def silhouette(points: np.ndarray, position: np.ndarray, verticale: np.ndarray,
     image = np.zeros((resolution, resolution), dtype=bool)
     image[ligne, colonne] = True
     # Les points sont denses mais discrets : une fermeture comble les pixels manqués à l'intérieur.
+    return ndimage.binary_fill_holes(ndimage.binary_closing(image, iterations=2))
+
+
+def silhouette_en_perspective(points: np.ndarray, position: np.ndarray, verticale: np.ndarray, force: float,
+                              resolution: int = RESOLUTION) -> np.ndarray:
+    """Silhouette du nuage vu par une caméra en perspective qui regarde son centre, lignes de l'image vers le bas.
+
+    `force` = rayon du nuage / distance du centre optique à son centre (0 = orthographique, comme `silhouette`,
+    qui reste la fonction de la grille droite). Le plan image passe par le centre : la projection d'un point
+    est sa position orthographique multipliée par distance / (distance + profondeur).
+    """
+    if not force > 0:
+        return silhouette(points, position, verticale, resolution)
+    from scipy import ndimage
+
+    regard, droite, haut = camera(position, verticale)
+    centre = 0.5 * (points.max(axis=0) + points.min(axis=0))
+    relatif = points - centre
+    rayon = float(np.linalg.norm(relatif, axis=1).max()) or 1.0
+    distance = rayon / float(force)
+    facteur = distance / (distance + relatif @ regard)
+    u, v = relatif @ droite * facteur, relatif @ haut * facteur
+    echelle = 0.5 * (resolution - 1) / max(float(np.abs(u).max()), float(np.abs(v).max()), 1e-300)
+    colonne = np.clip(np.rint(u * echelle + 0.5 * (resolution - 1)), 0, resolution - 1).astype(np.int64)
+    ligne = np.clip(np.rint(-v * echelle + 0.5 * (resolution - 1)), 0, resolution - 1).astype(np.int64)
+    image = np.zeros((resolution, resolution), dtype=bool)
+    image[ligne, colonne] = True
     return ndimage.binary_fill_holes(ndimage.binary_closing(image, iterations=2))
 
 

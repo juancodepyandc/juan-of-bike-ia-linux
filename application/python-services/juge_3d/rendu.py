@@ -1,11 +1,13 @@
-"""Rendu de mesure : ce que voit une caméra orthographique posée sur un fichier 3D, pixel par pixel, sans éclairage.
+"""Rendu de mesure : ce que voit une caméra posée sur un fichier 3D, pixel par pixel, sans éclairage.
 
-Ce n'est pas une image flatteuse. Chaque pixel est un rayon parallèle au regard, lancé par le CENTRE du pixel ;
-il porte la première surface rencontrée et ce qu'elle est :
+Ce n'est pas une image flatteuse. Chaque pixel est un rayon lancé par le CENTRE du pixel — parallèle au regard
+pour la caméra orthographique (par défaut), issu du centre optique pour la caméra en perspective ; il porte la
+première surface rencontrée et ce qu'elle est :
 
 - **couverture** : le rayon a-t-il touché l'objet ;
-- **profondeur** : position de la surface touchée le long du regard, dans l'unité du fichier, mesurée depuis le
-  plan qui passe par le centre de la boîte de l'objet (plus petit = plus près de la caméra) ;
+- **profondeur** : position de la surface touchée le long de l'axe du regard (repère de la vue), dans l'unité du
+  fichier, mesurée depuis le plan perpendiculaire au regard qui passe par le centre de la boîte de l'objet (plus
+  petit = plus près de la caméra), dans les deux projections ;
 - **normale** : normale géométrique de la face touchée, en repère monde, orientée par l'enroulement de la face
   (rétabli pour un nœud en miroir). Une normale tournée vers l'arrière (`envers`) signale que la caméra voit
   l'intérieur d'une paroi : aucune face n'est éliminée, le rendu montre ce qui est physiquement devant ;
@@ -26,18 +28,32 @@ centre de pixel de sa boîte, et le pixel prend la plus proche des faces qui con
 règle d'un processeur graphique. Une face plus petite qu'un pixel ne couvre que les centres qu'elle contient
 (souvent aucun) : une surface finement découpée rend donc exactement la même image que la même surface en deux
 triangles, et une face longue et mince couvre les centres qu'elle traverse. Une face vue exactement par la
-tranche n'a aucune aire et ne couvre rien. La projection étant orthographique, les coordonnées barycentriques de
-l'image sont celles de la face : l'interpolation des coordonnées de texture est exacte.
+tranche n'a aucune aire et ne couvre rien. En projection orthographique, les coordonnées barycentriques de
+l'image sont celles de la face : l'interpolation des coordonnées de texture est exacte. En perspective, l'image
+d'un triangle reste le triangle des sommets projetés (tous les sommets sont devant la caméra), mais les
+barycentriques de l'écran ne sont plus celles de la face : l'inverse de la profondeur de vue, lui, varie
+linéairement sur l'écran. Le pixel prend donc la face dont le point touché a la plus petite profondeur de vue
+1 / Σ λᵢ/zᵢ, et ses barycentriques de face sont (λᵢ/zᵢ) / Σ λⱼ/zⱼ : coordonnées de texture, couleurs de sommets
+et profondeur sont interpolées sur la face elle-même, exactement (interpolation « correcte en perspective »).
 
 Filtrage de la texture. Sous la projection orthographique, la dérivée des coordonnées de texture par rapport au
-pixel est constante sur une face (le jacobien UV de la face) : elle donne l'empreinte exacte d'un pixel dans
-l'atlas, en texels. La texture est lue en bilinéaire au niveau de pyramide (moyenne de surface en lumière
+pixel est constante sur une face (le jacobien UV de la face) ; en perspective, elle varie d'un pixel à l'autre et
+se calcule exactement en chaque centre de pixel (dérivée du quotient (Σ λᵢ uvᵢ/zᵢ) / (Σ λᵢ/zᵢ)). Elle donne
+l'empreinte exacte d'un pixel dans l'atlas, en texels. La texture est lue en bilinéaire au niveau de pyramide (moyenne de surface en lumière
 linéaire, comme un mipmap sRGB) le plus fin dont le texel n'est pas plus petit que la moitié de l'empreinte :
 l'empreinte couvre alors au plus deux texels, que le noyau bilinéaire intègre sans repliement. Un atlas 4096²
 vu à quelques centaines de pixels n'est donc pas lu en points isolés qui replieraient son grain, et la mesure ne
 dépend pas de la résolution à laquelle l'atlas a été écrit. En agrandissement, le niveau 0 est lu tel quel.
 
-La caméra est celle de `juge_3d.pose_reference.camera` (droite = regard × verticale, haut de l'image en haut).
+La caméra est celle de `juge_3d.pose_reference.camera` (droite = regard × verticale, haut de l'image en haut),
+éventuellement tournée autour de son regard d'un angle de **roulis** : un roulis positif tourne la caméra dans le
+sens trigonométrique vue de derrière elle, et le contenu de l'image tourne d'autant dans le sens horaire. La
+**distance** (`distance_relative`) est celle du centre optique au centre de la boîte de l'objet, comptée en
+rayons de l'objet (rayon de la plus petite sphère centrée sur la boîte qui contient tous les sommets servis) :
+sans distance, la caméra est orthographique — c'est la valeur par défaut, et le cas limite d'une distance infinie.
+Une distance finie doit dépasser un rayon : la caméra est alors hors de la sphère et tout sommet est devant elle.
+Le plan image passe par le centre de l'objet : un point de ce plan a la même position en orthographique et en
+perspective, et l'échelle d'un pixel (`taille_pixel`) est mesurée dans ce plan.
 L'image est cadrée sur l'étendue projetée de l'objet, avec la même échelle sur les deux axes : la plus grande
 étendue occupe exactement `resolution - 2` pixels, d'un BORD de pixel à l'autre, et laisse un pixel de marge.
 Ainsi le contour de l'objet passe entre les centres de pixels, jamais dessus : la couverture ne dépend pas du
@@ -51,7 +67,7 @@ dits dans `limites`, jamais lus au hasard de la mémoire.
 
 Usage :
     python -m juge_3d.rendu FICHIER SORTIE.png [--depuis X,Y,Z] [--verticale Y|Z] [--resolution N]
-                            [--canal albedo|normale|profondeur|primitive]
+                            [--canal albedo|normale|profondeur|primitive] [--distance D] [--roulis DEG]
 """
 from __future__ import annotations
 
@@ -70,7 +86,7 @@ import numpy as np
 from juge_3d import maillage as lecture
 from juge_3d import pose_reference
 
-SCHEMA = "aurora.juge-3d.rendu.v2"
+SCHEMA = "aurora.juge-3d.rendu.v3"
 
 # Définitions géométriques, pas des seuils de qualité.
 AIRE_NULLE_PX2 = 1e-9             # en dessous, la face est vue par la tranche : elle ne couvre aucun pixel
@@ -87,6 +103,7 @@ NOMS_SOURCES = {SOURCE_INCONNUE: "inconnue", SOURCE_FACTEUR: "facteur_seul",
                 SOURCE_SOMMETS: "couleurs_sommets", SOURCE_TEXTURE: "texture"}
 
 # Exceptions que lève la lecture d'un fichier absent, tronqué ou mal formé : elles deviennent un motif.
+VERTICALE_GLTF = "Y"               # glTF 2.0 § 3.4 : +Y est le haut (définition du format)
 ERREURS_DE_LECTURE = (OSError, ValueError, KeyError, IndexError, TypeError, struct.error)
 
 # Décodage sRGB → lumière linéaire, une table par valeur d'octet : les filtres travaillent en lumière linéaire,
@@ -135,8 +152,11 @@ class ModeleTexture:
     images: dict[int, np.ndarray]             # textures décodées une seule fois, uint8 (H, W, 4)
     limites: list[str] = field(default_factory=list)
     couleur_piece: np.ndarray | None = None   # (P,) la primitive porte-t-elle COLOR_0
+    verticale_du_format: str | None = None    # haut défini par le FORMAT du fichier (« Y » pour glTF), None si le
+    #                                           format n'en définit aucun : ce n'est pas une lecture du sujet
     _servis: np.ndarray | None = field(default=None, repr=False)
     _centre: np.ndarray | None = field(default=None, repr=False)
+    _rayon: float | None = field(default=None, repr=False)
     _pyramides: dict[int, list[np.ndarray]] = field(default_factory=dict, repr=False)
 
     def maillage(self) -> lecture.Maillage:
@@ -156,6 +176,14 @@ class ModeleTexture:
             servis = self.sommets[self.servis()]
             self._centre = 0.5 * (servis.max(axis=0) + servis.min(axis=0))
         return self._centre
+
+    def rayon(self) -> float:
+        """Rayon de la plus petite sphère centrée sur `centre()` qui contient les sommets servis : l'unité des
+        distances de caméra, indépendante de l'unité du fichier et de la direction du regard."""
+        if self._rayon is None:
+            servis = self.sommets[self.servis()]
+            self._rayon = float(np.linalg.norm(servis - self.centre(), axis=1).max()) if len(servis) else 0.0
+        return self._rayon
 
     def niveau(self, cle: int, k: int) -> np.ndarray:
         """Niveau `k` de la pyramide de la texture `cle` : 0 = octets sRGB du fichier, au-delà RGBA linéaire.
@@ -469,9 +497,12 @@ def _lire_glb(chemin: Path) -> ModeleTexture:
     colore = np.zeros(nombre_pieces, dtype=bool)
     for r, k in colorees:
         colore[r] = k
+    # glTF 2.0, § 3.4 « Coordinate System and Units » : « glTF uses a right-handed coordinate system [...] +Y is
+    # up ». C'est une définition du format, pas une lecture du sujet : un modèle dont le haut est ailleurs est
+    # livré couché, et la mesure doit le voir au lieu de l'absorber en changeant de verticale.
     return ModeleTexture(np.concatenate(sommets), np.concatenate(faces), np.concatenate(pieces),
                          np.concatenate(uvs), np.concatenate(couleurs) if a_des_couleurs else None,
-                         table, materiaux, images, limites, colore)
+                         table, materiaux, images, limites, colore, verticale_du_format=VERTICALE_GLTF)
 
 
 def charger(source: str | Path) -> ModeleTexture:
@@ -610,13 +641,18 @@ def couleur_de_base(modele: ModeleTexture, face: np.ndarray, l0: np.ndarray, l1:
 # ------------------------------------------------------------------------------------------------ tramage
 
 def _premiere_surface(x: np.ndarray, y: np.ndarray, z: np.ndarray, resolution: int,
-                      garder: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None = None
-                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                      garder: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None = None,
+                      inverse_z: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Face la plus proche sous chaque centre de pixel. `x, y, z` : (F, 3) en pixels et en profondeur.
 
     Les centres de pixels sont aux coordonnées entières. `garder(face, l0, l1)` écarte des rencontres avant le
     test de profondeur (découpe alpha d'un matériau `MASK`, que le viewer ne trace pas). Rend (face, l0, l1)
-    par pixel, face = -1 hors de l'objet.
+    par pixel, face = -1 hors de l'objet ; (l0, l1) sont les barycentriques de la FACE.
+
+    `inverse_z` (F, 3) : inverse de la distance de chaque sommet au centre optique le long du regard, pour une
+    caméra en perspective. L'inverse de la profondeur de vue est alors affine sur l'écran : la profondeur du
+    point touché est 1 / Σ λᵢ/zᵢ, et ses barycentriques de face (λᵢ/zᵢ) / Σ λⱼ/zⱼ. Sans lui (orthographique),
+    les barycentriques de l'écran sont celles de la face et la profondeur est Σ λᵢ zᵢ.
     """
     n_pixels = resolution * resolution
     meilleure = np.full(n_pixels, np.inf)
@@ -630,11 +666,13 @@ def _premiere_surface(x: np.ndarray, y: np.ndarray, z: np.ndarray, resolution: i
             g, pixel, l0, l1, prof = g[k], pixel[k], l0[k], l1[k], prof[k]
         if not len(g):
             return
-        ordre = np.lexsort((prof, pixel))
-        trie = pixel[ordre]
-        premier = np.ones(len(ordre), dtype=bool)
-        premier[1:] = trie[1:] != trie[:-1]
-        choix = ordre[premier]
+        # Plus proche rencontre de chaque pixel dans ce lot ; parmi des ex aequo exacts, la première dans l'ordre
+        # des candidats (le choix d'un tri stable, six fois moins cher qu'un tri).
+        proche = np.full(n_pixels, np.inf)
+        np.minimum.at(proche, pixel, prof)
+        gagnants = np.flatnonzero(prof == proche[pixel])
+        _, premiers = np.unique(pixel[gagnants], return_index=True)
+        choix = gagnants[premiers]
         p = pixel[choix]
         mieux = prof[choix] < meilleure[p]
         choix, p = choix[mieux], p[mieux]
@@ -645,10 +683,13 @@ def _premiere_surface(x: np.ndarray, y: np.ndarray, z: np.ndarray, resolution: i
     f = np.flatnonzero(np.abs(aire2) * 0.5 > AIRE_NULLE_PX2)
     if not len(f):
         return face_px, l0_px, l1_px
-    x0 = np.clip(np.ceil(x.min(axis=1)[f]), 0, resolution - 1).astype(np.int64)
-    x1 = np.clip(np.floor(x.max(axis=1)[f]), 0, resolution - 1).astype(np.int64)
-    y0 = np.clip(np.ceil(y.min(axis=1)[f]), 0, resolution - 1).astype(np.int64)
-    y1 = np.clip(np.floor(y.max(axis=1)[f]), 0, resolution - 1).astype(np.int64)
+    # Boîtes des faces gardées, colonne par colonne : une réduction sur un axe de longueur 3 coûte plus cher que
+    # deux minimums élément par élément.
+    xf, yf = x[f], y[f]
+    x0 = np.clip(np.ceil(np.minimum(np.minimum(xf[:, 0], xf[:, 1]), xf[:, 2])), 0, resolution - 1).astype(np.int64)
+    x1 = np.clip(np.floor(np.maximum(np.maximum(xf[:, 0], xf[:, 1]), xf[:, 2])), 0, resolution - 1).astype(np.int64)
+    y0 = np.clip(np.ceil(np.minimum(np.minimum(yf[:, 0], yf[:, 1]), yf[:, 2])), 0, resolution - 1).astype(np.int64)
+    y1 = np.clip(np.floor(np.maximum(np.maximum(yf[:, 0], yf[:, 1]), yf[:, 2])), 0, resolution - 1).astype(np.int64)
     largeur = np.maximum(x1 - x0 + 1, 0)
     candidats = largeur * np.maximum(y1 - y0 + 1, 0)
     # Une face plus petite qu'un pixel dont la boîte ne contient aucun centre ne couvre rien : c'est exact.
@@ -673,8 +714,14 @@ def _premiere_surface(x: np.ndarray, y: np.ndarray, z: np.ndarray, resolution: i
         l2 = 1.0 - l0 - l1
         t = -TOLERANCE_BARYCENTRIQUE
         dedans = (l0 >= t) & (l1 >= t) & (l2 >= t)
-        fusionner(g[dedans], (py * resolution + px)[dedans], l0[dedans], l1[dedans],
-                  (l0 * z[g, 0] + l1 * z[g, 1] + l2 * z[g, 2])[dedans])
+        g, l0, l1, l2 = g[dedans], l0[dedans], l1[dedans], l2[dedans]
+        pixel = (py * resolution + px)[dedans]
+        if inverse_z is None:
+            fusionner(g, pixel, l0, l1, l0 * z[g, 0] + l1 * z[g, 1] + l2 * z[g, 2])
+        else:
+            q0, q1, q2 = l0 * inverse_z[g, 0], l1 * inverse_z[g, 1], l2 * inverse_z[g, 2]
+            somme = q0 + q1 + q2
+            fusionner(g, pixel, q0 / somme, q1 / somme, 1.0 / somme)
     return face_px, l0_px, l1_px
 
 
@@ -691,35 +738,126 @@ def _pied(modele: ModeleTexture, face: np.ndarray, x: np.ndarray, y: np.ndarray)
     return du @ inverse
 
 
+def _pied_perspective(modele: ModeleTexture, face: np.ndarray, l0: np.ndarray, l1: np.ndarray, x: np.ndarray,
+                      y: np.ndarray, inverse_z: np.ndarray) -> np.ndarray:
+    """Jacobien d(u, v)/d(colonne, ligne) au point (face, barycentriques de face l0, l1), caméra en perspective.
+
+    Sur l'écran, uv = N / D avec N = Σ λᵢ wᵢ uvᵢ et D = Σ λᵢ wᵢ (λ : barycentriques de l'écran, affines ;
+    w = 1/z). Sa dérivée exacte est (dN − uv dD) / D, avec dλᵢ constant sur la face.
+    """
+    coins = modele.faces[face]
+    uv = modele.uv[coins]                                                         # (n, 3, 2)
+    w = inverse_z[face]                                                           # (n, 3)
+    b = np.stack([l0, l1, 1.0 - l0 - l1], axis=-1)                                # barycentriques de face
+    lam = b / w
+    lam /= lam.sum(axis=1, keepdims=True)                                         # barycentriques de l'écran
+    xs, ys = x[face], y[face]
+    aire2 = (ys[:, 1] - ys[:, 2]) * (xs[:, 0] - xs[:, 2]) + (xs[:, 2] - xs[:, 1]) * (ys[:, 0] - ys[:, 2])
+    aire2 = np.where(np.abs(aire2) > 0, aire2, np.nan)
+    dx = np.stack([ys[:, 1] - ys[:, 2], ys[:, 2] - ys[:, 0], ys[:, 0] - ys[:, 1]], axis=-1) / aire2[:, None]
+    dy = np.stack([xs[:, 2] - xs[:, 1], xs[:, 0] - xs[:, 2], xs[:, 1] - xs[:, 0]], axis=-1) / aire2[:, None]
+    d = (lam * w).sum(axis=1)
+    point = (b[..., None] * uv).sum(axis=1)                                       # uv du point touché
+    colonnes = []
+    for dl in (dx, dy):
+        dd = (dl * w).sum(axis=1)
+        dn = ((dl * w)[..., None] * uv).sum(axis=1)
+        colonnes.append((dn - point * dd[:, None]) / d[:, None])
+    return np.stack(colonnes, axis=-1)                                            # (n, 2, 2)
+
+
 def _verticale(verticale: str | np.ndarray) -> np.ndarray:
     if isinstance(verticale, str):
         return pose_reference.VERTICALES[verticale.upper()]
     return np.asarray(verticale, dtype=np.float64)
 
 
-def rendre(source: str | Path | ModeleTexture, position: np.ndarray | list[float], verticale: str | np.ndarray,
-           resolution: int = 512) -> Rendu:
-    """Rendu de mesure de `source` vu depuis la direction `position` (caméra de `pose_reference.camera`)."""
+def axes_de_camera(position: np.ndarray | list[float], verticale: str | np.ndarray,
+                   roulis_deg: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(regard, droite, haut) de la caméra de `pose_reference.camera`, tournée de `roulis_deg` autour du regard.
+
+    Roulis positif : la caméra tourne dans le sens trigonométrique vue de derrière elle, l'image dans le sens
+    horaire.
+    """
+    regard, droite, haut = pose_reference.camera(np.asarray(position, dtype=np.float64), _verticale(verticale))
+    if roulis_deg:
+        c, s = np.cos(np.radians(roulis_deg)), np.sin(np.radians(roulis_deg))
+        droite, haut = c * droite + s * haut, -s * droite + c * haut
+    return regard, droite, haut
+
+
+def _projection(modele: ModeleTexture, regard: np.ndarray, droite: np.ndarray, haut: np.ndarray,
+                distance_relative: float | None) -> tuple[np.ndarray, np.ndarray, np.ndarray, float | None]:
+    """(u, v) de chaque sommet sur le plan image qui passe par le centre de l'objet, profondeur le long du regard
+    depuis ce plan, et distance du centre optique au centre (None en orthographique).
+
+    En perspective, le centre optique est à `distance_relative` rayons du centre : un point du plan image ne bouge
+    pas, un point à la profondeur p est ramené vers l'axe du facteur distance / (distance + p).
+    """
+    relatif = modele.sommets - modele.centre()
+    u, v, profondeur = relatif @ droite, relatif @ haut, relatif @ regard
+    if distance_relative is None:
+        return u, v, profondeur, None
+    distance = float(distance_relative) * modele.rayon()
+    vers_camera = distance + profondeur                              # > 0 : tout sommet est devant la caméra
+    return u * distance / vers_camera, v * distance / vers_camera, profondeur, distance
+
+
+def etendue_projetee(source: str | Path | ModeleTexture, position: np.ndarray | list[float],
+                     verticale: str | np.ndarray = "Y", distance_relative: float | None = None,
+                     roulis_deg: float = 0.0) -> dict[str, float | None]:
+    """Étendue de l'objet sur le plan image de cette caméra, sans rendu : largeur et hauteur de la boîte des
+    sommets servis projetés (unité du fichier, dans le plan image qui passe par le centre), et distance du centre
+    optique au centre de l'objet (None en orthographique). C'est ce qui relie la taille d'une silhouette en pixels
+    à un angle de champ."""
     modele = source if isinstance(source, ModeleTexture) else charger(source)
-    vertical = _verticale(verticale)
-    regard, droite, haut = pose_reference.camera(np.asarray(position, dtype=np.float64), vertical)
+    regard, droite, haut = axes_de_camera(position, verticale, roulis_deg)
+    perspective = distance_relative is not None and np.isfinite(distance_relative)
+    u, v, _, distance = _projection(modele, regard, droite, haut, distance_relative if perspective else None)
+    servis = modele.servis()
+    if not servis.any():
+        return {"largeur": None, "hauteur": None, "distance": distance}
+    return {"largeur": float(np.ptp(u[servis])), "hauteur": float(np.ptp(v[servis])), "distance": distance}
+
+
+def rendre(source: str | Path | ModeleTexture, position: np.ndarray | list[float], verticale: str | np.ndarray,
+           resolution: int = 512, distance_relative: float | None = None, roulis_deg: float = 0.0) -> Rendu:
+    """Rendu de mesure de `source` vu depuis la direction `position` (caméra de `pose_reference.camera`).
+
+    `distance_relative` : distance du centre optique au centre de l'objet, en rayons de l'objet (> 1) ; None =
+    caméra orthographique. `roulis_deg` : rotation de la caméra autour de son regard.
+    """
+    modele = source if isinstance(source, ModeleTexture) else charger(source)
+    regard, droite, haut = axes_de_camera(position, verticale, roulis_deg)
     h = w = int(resolution)
+    perspective = distance_relative is not None and np.isfinite(distance_relative)
     vide = Rendu(np.zeros((h, w), bool), np.full((h, w), np.nan), np.full((h, w, 3), np.nan), np.zeros((h, w), bool),
                  np.full((h, w, 3), np.nan), np.full((h, w), np.nan), np.zeros((h, w), bool),
                  np.full((h, w), SOURCE_HORS, np.int8),
                  np.full((h, w), -1, np.int64), np.full((h, w), -1, np.int64),
-                 {"regard": regard, "droite": droite, "haut": haut}, list(modele.limites))
+                 {"regard": regard, "droite": droite, "haut": haut,
+                  "projection": "perspective" if perspective else "orthographique",
+                  "distance_relative": float(distance_relative) if perspective else None,
+                  "roulis_deg": float(roulis_deg)}, list(modele.limites))
     if len(modele.faces) == 0:
         vide.limites.append("aucun triangle à rendre")
         return vide
     if not (np.isfinite(regard).all() and np.isfinite(droite).all()):
         vide.limites.append("caméra indéfinie : direction nulle ou parallèle à la verticale")
         return vide
+    if perspective and not float(distance_relative) > 1.0:
+        vide.limites.append("caméra en perspective à %.4g rayon de l'objet : elle doit être hors de la sphère qui "
+                            "le contient (distance > 1)" % float(distance_relative))
+        return vide
 
     servis = modele.servis()
     centre = modele.centre()
-    relatif = modele.sommets - centre
-    u, v, profondeur_sommet = relatif @ droite, relatif @ haut, relatif @ regard
+    u, v, profondeur_sommet, distance = _projection(modele, regard, droite, haut,
+                                                    distance_relative if perspective else None)
+    inverse_z = None
+    if perspective:
+        inverse_z = (1.0 / (distance + profondeur_sommet))[modele.faces]
+        vide.camera["distance"] = distance
     # Le cadre suit les sommets qui servent à une face, pas un sommet isolé laissé dans le tampon.
     u_min, u_max, v_min, v_max = u[servis].min(), u[servis].max(), v[servis].min(), v[servis].max()
     etendue = max(u_max - u_min, v_max - v_min)
@@ -734,8 +872,12 @@ def rendre(source: str | Path | ModeleTexture, position: np.ndarray | list[float
     x, y, z = colonne[modele.faces], ligne[modele.faces], profondeur_sommet[modele.faces]
     textures = any(m.image is not None for m in modele.materiaux)
 
-    def pied_de(g: np.ndarray) -> np.ndarray | None:
-        return _pied(modele, g, x, y) if textures else None
+    def pied_de(g: np.ndarray, l0: np.ndarray, l1: np.ndarray) -> np.ndarray | None:
+        if not textures:
+            return None
+        if inverse_z is None:
+            return _pied(modele, g, x, y)
+        return _pied_perspective(modele, g, l0, l1, x, y, inverse_z)
 
     garder = None
     masque = [i for i, m in enumerate(modele.materiaux) if m.mode_alpha == "MASK"]
@@ -750,12 +892,12 @@ def rendre(source: str | Path | ModeleTexture, position: np.ndarray | list[float
             decoupe = np.flatnonzero((m >= 0) & np.isin(m, masque))
             garde = np.ones(len(g), dtype=bool)
             if len(decoupe):
-                p = pied_de(g[decoupe])
+                p = pied_de(g[decoupe], l0[decoupe], l1[decoupe])
                 rgba, _, _ = couleur_de_base(modele, g[decoupe], l0[decoupe], l1[decoupe], p)
                 garde[decoupe] = rgba[:, 3] >= seuils[m[decoupe]]
             return garde
 
-    face_px, l0_px, l1_px = _premiere_surface(x, y, z, resolution, garder)
+    face_px, l0_px, l1_px = _premiere_surface(x, y, z, resolution, garder, inverse_z)
     touche = np.flatnonzero(face_px >= 0)
     f, l0, l1 = face_px[touche], l0_px[touche], l1_px[touche]
     l2 = 1.0 - l0 - l1
@@ -763,21 +905,27 @@ def rendre(source: str | Path | ModeleTexture, position: np.ndarray | list[float
     triangles = modele.sommets[t]
     n = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-300)
-    rgba, connue, origine = couleur_de_base(modele, f, l0, l1, pied_de(f))
+    rgba, connue, origine = couleur_de_base(modele, f, l0, l1, pied_de(f, l0, l1))
 
     rendu = vide
     plat = lambda tableau: tableau.reshape(h * w, *tableau.shape[2:])  # noqa: E731
     plat(rendu.couverture)[touche] = True
     plat(rendu.profondeur)[touche] = l0 * profondeur_sommet[t[:, 0]] + l1 * profondeur_sommet[t[:, 1]] + l2 * profondeur_sommet[t[:, 2]]
     plat(rendu.normale)[touche] = n
-    plat(rendu.envers)[touche] = n @ regard > 0
+    if inverse_z is None:
+        plat(rendu.envers)[touche] = n @ regard > 0
+    else:
+        # En perspective, le rayon va du centre optique au point touché : c'est lui que la face doit regarder.
+        point = l0[:, None] * triangles[:, 0] + l1[:, None] * triangles[:, 1] + l2[:, None] * triangles[:, 2]
+        plat(rendu.envers)[touche] = ((point - (centre - vide.camera["distance"] * regard)) * n).sum(axis=1) > 0
     plat(rendu.albedo)[touche[connue]] = rgba[connue, :3]
     plat(rendu.alpha)[touche[connue]] = rgba[connue, 3]
     plat(rendu.albedo_connu)[touche] = connue
     plat(rendu.source_albedo)[touche] = origine
     plat(rendu.face)[touche] = f
     plat(rendu.primitive)[touche] = modele.piece[f]
-    # Point du monde au centre de l'image : avec `droite`, `haut` et la taille du pixel, il situe tout pixel.
+    # Point du monde au centre de l'image : avec `droite`, `haut` et la taille du pixel, il situe tout pixel (en
+    # perspective, tout point du plan image qui passe par le centre de l'objet).
     # Étendue projetée exacte, en coordonnées de bord de pixel (le pixel i couvre [i, i + 1]) : la boîte de la
     # silhouette sans l'arrondi au pixel près de sa couverture.
     rendu.camera.update({"centre_image": centre + milieu_u * droite + milieu_v * haut,
@@ -835,6 +983,9 @@ def main(arguments: list[str] | None = None) -> int:
     analyse.add_argument("--verticale", default="Y", choices=["Y", "Z", "y", "z"])
     analyse.add_argument("--resolution", type=int, default=512)
     analyse.add_argument("--canal", default="albedo", choices=["albedo", "normale", "profondeur", "primitive"])
+    analyse.add_argument("--distance", type=float, default=None,
+                         help="caméra en perspective à D rayons du centre de l'objet (D > 1) ; par défaut orthographique")
+    analyse.add_argument("--roulis", type=float, default=0.0, help="roulis de la caméra, en degrés")
     a = analyse.parse_args(sys.argv[1:] if arguments is None else arguments)
     position = np.array([float(v) for v in a.depuis.split(",")], dtype=np.float64)
     try:
@@ -843,7 +994,7 @@ def main(arguments: list[str] | None = None) -> int:
         print(json.dumps({"schema": SCHEMA, "mesurable": False, "motif": "fichier illisible : %s: %s"
                           % (type(erreur).__name__, erreur)}, ensure_ascii=False, indent=1))
         return 1
-    rendu = rendre(modele, position, a.verticale, a.resolution)
+    rendu = rendre(modele, position, a.verticale, a.resolution, a.distance, a.roulis)
     enregistrer(rendu, a.sortie, a.canal)
     print(json.dumps(rendu.metadonnees(), ensure_ascii=False, indent=1))
     return 0 if rendu.mesurable else 1
