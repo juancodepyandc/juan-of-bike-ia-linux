@@ -1035,13 +1035,58 @@ def test_wrapper_aligner_face_plus_z_et_taubin_arretes_vives():
     assert float(np.max(np.linalg.norm(np.asarray(box2.vertices)[corner_mask] - v_box_before[corner_mask], axis=1))) < 1e-4
 
 
-def test_reparer_texels_6d_guerit_occlusion_grise_et_preserve_yeux_et_pattes(tmp_path: Path):
+RAYON_OCCLUSION_6D = 0.42   # sphère du cas « occlusion 6D » (définition du cas, pas un réglage du moteur)
+
+
+def _uv_occlusion_6d(p: np.ndarray, haut: np.ndarray) -> np.ndarray:
+    """UV du cas : projection plane (x, z) de chaque hémisphère, le haut dans la moitié gauche de l'atlas
+    [0,05..0,45], le bas dans la moitié droite [0,55..0,95]. Même loi pour le maillage et pour la référence."""
+    u_n = (p[..., 0] + RAYON_OCCLUSION_6D) / (2.0 * RAYON_OCCLUSION_6D)
+    v_n = (p[..., 2] + RAYON_OCCLUSION_6D) / (2.0 * RAYON_OCCLUSION_6D)
+    u = np.where(haut, 0.05 + 0.40 * u_n, 0.55 + 0.40 * u_n)
+    return np.stack([u, 0.10 + 0.80 * v_n], axis=-1).astype(np.float32)
+
+
+def _atlas_occlusion_6d(avec_defauts: bool) -> np.ndarray:
+    """La matière du sujet dans l'atlas ; `avec_defauts` y ajoute ce que le générateur a cuit de faux (îlot gris
+    décoloré et trou noir au milieu du pelage), qui n'existe que sur le modèle."""
+    tex = np.zeros((256, 256, 3), dtype=np.uint8)
+    tex[:, :128] = [165, 90, 32]       # moitié haute : pelage brun chaud (chroma=133)
+    if avec_defauts:
+        tex[100:124, 52:76] = [92, 90, 88]  # îlot gris décoloré d'occlusion au milieu du pelage brun !
+        tex[40:56, 40:56] = [0, 0, 0]       # petit trou noir [0,0,0]
+    tex[:, 128:] = [125, 125, 128]     # moitié basse opposée : pattes grises légitimes
+    tex[110:150, 175:215] = [240, 240, 242]  # sclère blanche légitime (>= 195)
+    return tex
+
+
+def _reference_occlusion_6d(n: int = 512) -> np.ndarray:
+    """Vue de face (orthographique, +Z vers la caméra, alpha net) du sujet réel : chaque pixel montre la matière
+    de l'atlas sans défaut au point de la sphère qu'il voit, en aplats (style dessiné, sans ombrage)."""
+    rayon_px = 0.45 * n
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    x = (xx - n / 2) / rayon_px * RAYON_OCCLUSION_6D
+    y = -(yy - n / 2) / rayon_px * RAYON_OCCLUSION_6D
+    r2 = x * x + y * y
+    dedans = r2 <= RAYON_OCCLUSION_6D ** 2
+    z = np.sqrt(np.maximum(RAYON_OCCLUSION_6D ** 2 - r2, 0.0))
+    uv = _uv_occlusion_6d(np.stack([x, y, z], axis=-1), y >= 0.0)
+    vrai = _atlas_occlusion_6d(avec_defauts=False)
+    lig = np.clip((uv[..., 1] * vrai.shape[0]).astype(np.int64), 0, vrai.shape[0] - 1)
+    col = np.clip((uv[..., 0] * vrai.shape[1]).astype(np.int64), 0, vrai.shape[1] - 1)
+    ref = np.zeros((n, n, 4), dtype=np.uint8)
+    ref[dedans, :3] = vrai[lig[dedans], col[dedans]]
+    ref[dedans, 3] = 255
+    return ref
+
+
+def _glb_occlusion_6d(tmp_path: Path) -> tuple[Path, np.ndarray]:
+    """GLB du cas (sphère, deux îlots UV hémisphériques, atlas avec défauts) → (chemin, atlas écrit)."""
     import glb_io
     import io
     import trimesh
-    import cartoon_2d_volumizer as c2v
 
-    sph = trimesh.creation.icosphere(subdivisions=3, radius=0.42)
+    sph = trimesh.creation.icosphere(subdivisions=3, radius=RAYON_OCCLUSION_6D)
     f_cent = sph.vertices[sph.faces].mean(axis=1)
     top_mask = f_cent[:, 1] >= 0.0
     pos = sph.vertices[sph.faces.reshape(-1)].astype(np.float32)
@@ -1049,22 +1094,8 @@ def test_reparer_texels_6d_guerit_occlusion_grise_et_preserve_yeux_et_pattes(tmp
     v0, v1, v2 = pos[faces[:, 0]], pos[faces[:, 1]], pos[faces[:, 2]]
     fn = np.repeat(np.cross(v1 - v0, v2 - v0), 3, axis=0)
     nrm = (fn / np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-8)).astype(np.float32)
-
-    u_n = (pos[:, 0] + 0.42) / 0.84
-    v_n = (pos[:, 2] + 0.42) / 0.84
-    is_top = np.repeat(top_mask, 3)
-    uv = np.empty((len(pos), 2), dtype=np.float32)
-    # Haut -> moitié gauche texture [0.05..0.45] ; Bas -> moitié droite texture [0.55..0.95]
-    uv[is_top, 0] = 0.05 + 0.40 * u_n[is_top]
-    uv[~is_top, 0] = 0.55 + 0.40 * u_n[~is_top]
-    uv[:, 1] = 0.10 + 0.80 * v_n
-
-    tex = np.zeros((256, 256, 3), dtype=np.uint8)
-    tex[:, :128] = [165, 90, 32]       # moitié haute : pelage brun chaud (chroma=133)
-    tex[100:124, 52:76] = [92, 90, 88] # îlot gris décoloré d'occlusion au milieu du pelage brun !
-    tex[40:56, 40:56] = [0, 0, 0]      # petit trou noir [0,0,0]
-    tex[:, 128:] = [125, 125, 128]     # moitié basse opposée : pattes grises légitimes
-    tex[110:150, 175:215] = [240, 240, 242]  # sclère blanche légitime (>= 195)
+    uv = _uv_occlusion_6d(pos, np.repeat(top_mask, 3))
+    tex = _atlas_occlusion_6d(avec_defauts=True)
 
     b_png = io.BytesIO()
     Image.fromarray(tex, mode="RGB").save(b_png, format="PNG")
@@ -1104,20 +1135,67 @@ def test_reparer_texels_6d_guerit_occlusion_grise_et_preserve_yeux_et_pattes(tmp
     }
     glb_p = tmp_path / "occ6d.glb"
     glb_io.save(str(glb_p), doc, bytes(blob))
+    return glb_p, tex
 
-    rep = c2v.reparer_texels_noirs_hors_grille_glb(glb_p, ref_rgba=None, cartoon_mode=True, allow_front_projection=False)
-    assert rep["ok"] is True
+
+def _atlas_du_glb(glb_p: Path) -> np.ndarray:
+    import glb_io
+    import io
+
     j2, b2 = glb_io.load(str(glb_p))
-    out = np.asarray(Image.open(io.BytesIO(glb_io.image_bytes(j2, b2, 0))).convert("RGB"))
-    # Îlot gris d'occlusion au centre du brun -> guéri en brun chaud (R >> B)
-    healed = out[108:116, 60:68].astype(np.float32)
-    assert float((healed[..., 0] - healed[..., 2]).mean()) > 60.0
-    # Trou noir -> guéri
-    assert float(out[44:52, 44:52].max()) > 40.0
+    return np.asarray(Image.open(io.BytesIO(glb_io.image_bytes(j2, b2, 0))).convert("RGB"))
+
+
+def _assert_yeux_et_pattes_preserves(out: np.ndarray) -> None:
     # Pattes grises légitimes sur l'autre hémisphère & sclère blanche préservées intactes
     paw = out[70:90, 185:205].astype(np.float32)
     assert float((paw.max(axis=2) - paw.min(axis=2)).mean()) < 10.0
     assert float(out[125:135, 190:200].mean()) > 225.0
+
+
+def test_reparer_texels_6d_guerit_occlusion_grise_et_preserve_yeux_et_pattes(tmp_path: Path):
+    """Loi en vigueur : un suspect n'est repeint que si la référence le prouve faux. Ici la référence montre le
+    sujet réel (pelage brun en haut, pattes grises en bas) : le gris décoloré et le noir cuits au milieu du pelage
+    sont des couleurs que le sujet ne montre pas, ils sont repeints ; les pattes et la sclère restent intactes."""
+    import cartoon_2d_volumizer as c2v
+
+    glb_p, avant = _glb_occlusion_6d(tmp_path)
+    ref = _reference_occlusion_6d()
+    rep = c2v.reparer_texels_noirs_hors_grille_glb(glb_p, ref_rgba=ref, cartoon_mode=True, allow_front_projection=False)
+    assert rep["ok"] is True
+    r = rep["repeint"]
+    assert r["texels"] > 0, r
+    assert r["preuve"] in ("projection_de_la_reference", "palette_de_la_reference",
+                           "projection_et_palette_de_la_reference"), r
+    out = _atlas_du_glb(glb_p)
+    # Îlot gris d'occlusion au centre du brun -> guéri en brun chaud (R >> B)
+    healed = out[108:116, 60:68].astype(np.float32)
+    assert float((healed[..., 0] - healed[..., 2]).mean()) > 60.0, r
+    # Trou noir -> guéri
+    assert float(out[44:52, 44:52].max()) > 40.0, r
+    _assert_yeux_et_pattes_preserves(out)
+    # Ce qui n'est pas un défaut n'a pas bougé : la moitié basse (pattes, sclère) est identique texel pour texel.
+    assert int((out[:, 128:] != avant[:, 128:]).any(axis=2).sum()) == 0
+
+
+def test_reparer_texels_6d_sans_reference_ne_repeint_rien_et_preserve_yeux_et_pattes(tmp_path: Path):
+    """Sans référence, aucun repeint inventé dans les îlots : un gris ou un noir peut être une matière réelle.
+    Mesure exacte : zéro texel changé, alors que l'îlot gris et le trou noir sont bien dans les îlots UV."""
+    import glb_io
+    import cartoon_2d_volumizer as c2v
+
+    glb_p, avant = _glb_occlusion_6d(tmp_path)
+    j, blob = glb_io.load(str(glb_p))
+    ilots, _ = c2v._rasterize_uv_islands_and_pos(j, blob, avant.shape[0], avant.shape[1], 0)
+    assert bool(ilots[100:124, 52:76].all()) and bool(ilots[40:56, 40:56].all())
+    rep = c2v.reparer_texels_noirs_hors_grille_glb(glb_p, ref_rgba=None, cartoon_mode=True, allow_front_projection=False)
+    assert rep["ok"] is True
+    out = _atlas_du_glb(glb_p)
+    assert int((out != avant).any(axis=2).sum()) == 0, rep.get("repeint")
+    r = rep["repeint"]
+    assert r["texels"] == 0 and r["preuve"] is None, r
+    assert "aucune référence" in (r["motif"] or ""), r
+    _assert_yeux_et_pattes_preserves(out)
 
 
 def test_cutout_punches_concave_mvadapter_leg_pocket_and_preserves_eyes(monkeypatch):

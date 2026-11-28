@@ -14,8 +14,9 @@ o_voxel Dual-Contouring) sur les dessins animés 2D, anime cel-shading, manga et
    / Screened Poisson ($h = \\sqrt{\\max(0, 2 R d_{\\text{eff}} - d_{\\text{eff}}^2)}$),
    sillons doux le long des plis internes, normales 3D unitaires et éclairage studio
    3-points linéaire préservant strictement teinte/saturation avec plancher diffus >= 0.58.
-4. `reparer_texels_noirs_hors_grille_glb` : réparation Voronoï des texels quasi-noirs
-   (`max(R,G,B) <= 10`) hors voxels dans `baseColorTexture`, contrôle d'orientation
+4. `reparer_texels_noirs_hors_grille_glb` : remplissage de la gouttière hors des îlots UV,
+   repeint des texels suspects (quasi-noirs, « gris d'occlusion ») SEULEMENT sur preuve de la
+   référence (une couleur que le sujet montre n'est pas un défaut), contrôle d'orientation
    globale des normales, `doubleSided = True` sur coque fine et plafonnement de
    `occlusionTexture.strength <= 0.35` en style cartoon.
 """
@@ -919,8 +920,7 @@ def _rasterize_uv_islands_and_pos(
                 mask_uv[v_px, u_px] = 255
     if return_norms:
         if has_nrm and nrm_uv is not None:
-            nl = np.maximum(np.linalg.norm(nrm_uv, axis=2, keepdims=True), 1e-8)
-            nrm_uv = nrm_uv / nl
+            nrm_uv /= np.maximum(np.linalg.norm(nrm_uv, axis=2, keepdims=True), 1e-8)
         return mask_uv > 0, (pos_uv if has_pos else None), (nrm_uv if has_nrm else None)
     return mask_uv > 0, (pos_uv if has_pos else None)
 
@@ -939,20 +939,26 @@ def _detecter_zones_grises_occlusion_6d(
     pos_uv: np.ndarray | None,
     nrm_uv: np.ndarray | None,
     is_qblack: np.ndarray,
-) -> np.ndarray:
-    """Détecte les îlots/zones grises décolorées d'occlusion en espace 6D `(p, 0.15*diag*n_p)`.
+) -> tuple[np.ndarray, str | None]:
+    """SUSPICION de zones grises d'occlusion en espace 6D `(p, 0.16·diag·n_p)` — ne décide rien.
 
-    Un texel est signalé uniquement si sa chroma (< 28) chute sous 0.30 × la chroma médiane
-    de ses voisins 6D de même orientation normale (`chroma_nbr_med >= 32`), tout en préservant
-    yeux blancs/dents (`luma >= 195`), pupilles/truffes noires (`luma <= 18`) et pattes/ventres
-    légitimement neutres dont tout le voisinage 6D reste neutre.
+    Signale un texel neutre (chroma < 20) de luminance moyenne dont la chroma tombe sous 0,24 × la chroma
+    médiane de ses voisins 6D (médiane >= 52), en composantes UV de 4 texels à 3,5 % de l'aire. Ces constantes
+    datent de 2026 et n'ont jamais été étalonnées sur des fichiers réels : elles désignent des SUSPECTS, rien de
+    plus. Banc du 21/11/2026 : un vêtement noir entre peau, ceinture verte et pantalon rouge remplit tous ces
+    critères (l'atlas du générateur découpe le vêtement en milliers de petits îlots). Depuis, un suspect n'est
+    repeint que si la référence prouve qu'il n'est pas une matière du sujet (`_arbitrer_suspects`).
+
+    Rend (suspects, motif) : le motif dit pourquoi le détecteur n'a pas pu juger (positions 3D inconnues, trop
+    peu de texels, calcul impossible) ; None s'il a jugé. Un détecteur qui ne peut pas conclure ne passe jamais
+    pour « aucun suspect » (contre-preuve du 21/11/2026 : une MemoryError avalée devenait un succès).
     """
     desat = np.zeros(rgb_tex.shape[:2], dtype=bool)
     if pos_uv is None:
-        return desat
+        return desat, "positions 3D des texels inconnues : voisinages non mesurables"
     valid = uv_mask & (~is_qblack)
     if int(valid.sum()) < 256:
-        return desat
+        return desat, "moins de 256 texels non noirs : voisinages non mesurables"
 
     rgb_f = rgb_tex.astype(np.float32)
     chroma = rgb_f.max(axis=2) - rgb_f.min(axis=2)
@@ -963,7 +969,7 @@ def _detecter_zones_grises_occlusion_6d(
     occ_luma_ceil = 68.0 if white_or_pale_neutral_frac >= 0.08 else 98.0
     cand = valid & (chroma < 20.0) & (luma > 12.0) & (luma < occ_luma_ceil)
     if int(cand.sum()) < 8:
-        return desat
+        return desat, None
 
     try:
         from scipy.spatial import cKDTree
@@ -991,7 +997,7 @@ def _detecter_zones_grises_occlusion_6d(
         k_nn = min(64, len(feat_sub))
         dists, nn_idx = tree.query(feat_cand, k=k_nn, workers=-1)
         if dists.ndim == 1:
-            return desat
+            return desat, "une seule graine de voisinage : voisinages non mesurables"
         local_ok = dists[:, -1] <= 0.35 * diag
         cand_chroma = chroma[cand]
 
@@ -1022,9 +1028,9 @@ def _detecter_zones_grises_occlusion_6d(
                 area_ci = int(cc_st[ci, cv2.CC_STAT_AREA])
                 if 4 <= area_ci <= max_occ_area:
                     desat[cc_lbl == ci] = True
-    except Exception:
-        return np.zeros(rgb_tex.shape[:2], dtype=bool)
-    return desat
+    except Exception as exc:
+        return np.zeros(rgb_tex.shape[:2], dtype=bool), f"calcul impossible ({type(exc).__name__}: {str(exc)[:120]})"
+    return desat, None
 
 
 def _lisser_coutures_uv_doux(rgb_tex: np.ndarray, uv_mask: np.ndarray) -> np.ndarray:
@@ -1062,14 +1068,30 @@ def _inpaint_black_texels_3d(
     valid_keep_mask: np.ndarray,
     *,
     nrm_uv: np.ndarray | None = None,
+    cibles: dict[str, np.ndarray] | None = None,
 ) -> np.ndarray:
-    """Remplit texels morts / occlusion en espace 6D `(p, 0.15*diag*n_p)` puis dilate et adoucit les coutures UV."""
+    """Repeint les texels `black_fill_mask` des îlots depuis les texels gardés, puis remplit la gouttière.
+
+    `cibles` (`_arbitrer_suspects`) : texels repeints sur preuve de la projection, la couleur que la référence
+    montre à leur projection et la confiance du recalage ; chacun prend `poids × cible + (1 − poids) × voisinage`,
+    avant l'adoucissement de couture et la gouttière.
+
+    Seuls les texels désignés changent dans les îlots : chacun prend la moyenne des 6 graines les plus proches en
+    espace 6D `(p, 0.28·diag·n)` (graines = `valid_keep_mask`, toutes couleurs confondues : un noir gardé est une
+    matière, il nourrit le remplissage comme une autre), adoucie sur la bande de couture. Un texel hors des îlots
+    (gouttière : aucun triangle ne le couvre, il n'est jamais vu) prend la couleur du texel d'îlot le plus
+    proche, pour que le filtrage bilinéaire et les mipmaps ne ramènent pas de noir sur les bords.
+
+    Ancienne loi retirée (banc du 21/11/2026) : les graines excluaient les texels de `max(R,G,B) <= 20` et le
+    lissage de couture s'appliquait à TOUT l'atlas ; sur un atlas de générateur (îlots d'une dizaine de texels),
+    la bande de couture couvrait 72 % des texels : la « réparation » floutait le sujet entier.
+    """
     out = rgb_tex.copy()
     fill_inside = black_fill_mask & uv_mask
-    if fill_inside.any() and pos_uv is not None:
-        bright_seed = valid_keep_mask & (rgb_tex.max(axis=2) > 20)
-        seed_mask = bright_seed if int(bright_seed.sum()) >= 128 else valid_keep_mask
-        if seed_mask.any():
+    seed_mask = valid_keep_mask & uv_mask & (~fill_inside)
+    if fill_inside.any() and seed_mask.any():
+        filled_ok = False
+        if pos_uv is not None:
             try:
                 from scipy.spatial import cKDTree
 
@@ -1098,18 +1120,24 @@ def _inpaint_black_texels_3d(
                     w_nn /= w_nn.sum(axis=1, keepdims=True)
                     filled = (s_cols[nn_idx] * w_nn[..., None]).sum(axis=1)
                 out[fill_inside] = np.clip(np.round(filled), 0, 255).astype(np.uint8)
-                out = _lisser_coutures_uv_doux(out, uv_mask)
-                keep_after = uv_mask & (~(black_fill_mask & (out.max(axis=2) <= 10)))
-                if keep_after.any():
-                    gutter = _voronoi_fill_rgb(out, keep_after)
-                    return np.where(keep_after[..., None], out, gutter)
+                filled_ok = True
             except Exception:
-                pass
-    # Fallback 2D Voronoï si pos_uv indisponible
-    if valid_keep_mask.any():
-        vor = _voronoi_fill_rgb(out, valid_keep_mask)
-        res = np.where(valid_keep_mask[..., None], out, vor)
-        return _lisser_coutures_uv_doux(res, uv_mask)
+                filled_ok = False
+        if not filled_ok:
+            # Sans positions 3D : Voronoï 2D dans l'atlas, depuis les seules graines.
+            vor = _voronoi_fill_rgb(out, seed_mask)
+            out[fill_inside] = vor[fill_inside]
+        if cibles is not None and len(cibles.get("indices", ())):
+            plat = out.reshape(-1, 3)
+            ic = cibles["indices"]
+            w_c = np.clip(cibles["poids"].astype(np.float32), 0.0, 1.0)[:, None]
+            plat[ic] = np.clip(np.rint(w_c * cibles["rgb"].astype(np.float32)
+                                       + (1.0 - w_c) * plat[ic].astype(np.float32)), 0, 255).astype(np.uint8)
+        lisse = _lisser_coutures_uv_doux(out, uv_mask)
+        out[fill_inside] = lisse[fill_inside]
+    if uv_mask.any() and not uv_mask.all():
+        gutter = _voronoi_fill_rgb(out, uv_mask)
+        out = np.where(uv_mask[..., None], out, gutter)
     return out
 
 
@@ -1190,6 +1218,216 @@ def _rot_y_arr(arr: np.ndarray, deg: float) -> np.ndarray:
     return np.ascontiguousarray(out, dtype=np.float32)
 
 
+# Profondeur (en part de l'étendue du maillage) sous la surface la plus proche à laquelle un point compte encore
+# comme vu : valeur de la projection de face depuis son écriture (2026, non étalonnée). L'arbitre des suspects la
+# reprend pour juger exactement les texels que la projection peindrait.
+PROFONDEUR_VISIBLE_PROJECTION = 0.03
+# Recouvrement minimal des silhouettes (modèle rendu / référence recalée) pour qu'une vue soit tenue pour alignée :
+# valeur de la projection de face depuis son écriture (2026, non étalonnée), reprise telle quelle.
+RECOUVREMENT_MINIMAL_VUE = 0.84
+
+
+def _maillage_de_la_texture(
+    j: dict[str, Any], blob: bytes, target_tex_idx: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Sommets, faces et UV (convention trimesh, v vers le haut) des primitives qui portent cette texture.
+
+    None si moins de 120 sommets ou faces : garde de la projection de face depuis son écriture (2026).
+    """
+    import glb_io
+
+    mats = j.get("materials") or []
+    matching_mats = {
+        mi
+        for mi, m in enumerate(mats)
+        if ((m.get("pbrMetallicRoughness") or {}).get("baseColorTexture") or {}).get("index") == target_tex_idx
+    } or set(range(len(mats)))
+    all_v, all_f, all_uv = [], [], []
+    v_off = 0
+    for mesh in j.get("meshes") or []:
+        for prim in mesh.get("primitives") or []:
+            if prim.get("material", 0) not in matching_mats:
+                continue
+            attrs = prim.get("attributes") or {}
+            if "POSITION" not in attrs or "TEXCOORD_0" not in attrs:
+                continue
+            pos_p = np.asarray(glb_io.accessor(j, blob, attrs["POSITION"]), dtype=np.float32)
+            uv_p = np.asarray(glb_io.accessor(j, blob, attrs["TEXCOORD_0"]), dtype=np.float32)
+            idx_acc = prim.get("indices")
+            if idx_acc is not None:
+                f_p = np.asarray(glb_io.accessor(j, blob, idx_acc), dtype=np.int32).reshape(-1, 3)
+            else:
+                n_v = len(pos_p)
+                f_p = np.arange(n_v - (n_v % 3), dtype=np.int32).reshape(-1, 3)
+            if len(pos_p) < 3 or len(f_p) < 1:
+                continue
+            all_v.append(pos_p)
+            all_uv.append(np.column_stack([uv_p[:, 0], 1.0 - uv_p[:, 1]]).astype(np.float32))
+            all_f.append(f_p + v_off)
+            v_off += len(pos_p)
+    if not all_v:
+        return None
+    verts = np.ascontiguousarray(np.vstack(all_v), dtype=np.float32)
+    faces = np.ascontiguousarray(np.vstack(all_f), dtype=np.int32)
+    uvs = np.ascontiguousarray(np.vstack(all_uv), dtype=np.float32)
+    if len(verts) < 120 or len(faces) < 120:
+        return None
+    return verts, faces, uvs
+
+
+def _vue_canonique(
+    verts: np.ndarray, faces: np.ndarray, uvs: np.ndarray, rgb_tex: np.ndarray, fg_ref: np.ndarray
+) -> int | None:
+    """Orientation canonique (0°, ±90°, 180° autour de +Y) dont la silhouette recouvre le mieux la référence.
+
+    Sonde 512 px sans écrasement anisotrope (rapport d'aspect au plus 1,48) ; None si aucune vue ne se lit.
+    Constantes de la projection de face depuis son écriture (2026, non étalonnées).
+    """
+    import pbr_highres_refiner as phr
+
+    yr0, xr0 = np.nonzero(fg_ref)
+    if len(xr0) < 400:
+        return None
+    rw = float(xr0.max() - xr0.min())
+    rh = float(yr0.max() - yr0.min())
+    R_probe = 512
+    best_deg = 0
+    best_probe_iou = -1.0
+    for deg in (0, 90, -90, 180):
+        vr = _rot_y_arr(verts, float(deg))
+        vmin, vmax = vr.min(axis=0), vr.max(axis=0)
+        span_p = float(max(vmax[0] - vmin[0], vmax[1] - vmin[1])) * 1.08
+        if span_p < 1e-6:
+            continue
+        ctr_p = 0.5 * (vmin + vmax)
+        _, _, mask_p = phr.rasterize_front_zbuf(
+            vr, faces, uvs, rgb_tex, R_probe, R_probe / span_p, float(ctr_p[0]), float(ctr_p[1])
+        )
+        ym, xm = np.nonzero(mask_p)
+        if len(xm) < 200:
+            continue
+        mw, mh = float(xm.max() - xm.min()), float(ym.max() - ym.min())
+        sx_iso = mw / max(1.0, rw)
+        sy_iso = mh / max(1.0, rh)
+        ar_ratio = max(sx_iso / max(sy_iso, 1e-6), sy_iso / max(sx_iso, 1e-6))
+        if ar_ratio > 1.48:
+            continue
+        s_iso = min(sx_iso, sy_iso)
+        mcx, mcy = 0.5 * (xm.min() + xm.max()), 0.5 * (ym.min() + ym.max())
+        rcx, rcy = 0.5 * (xr0.min() + xr0.max()), 0.5 * (yr0.min() + yr0.max())
+        M_p = np.array([[s_iso, 0.0, mcx - s_iso * rcx], [0.0, s_iso, mcy - s_iso * rcy]], dtype=np.float32)
+        m_wp = cv2.warpAffine(fg_ref.astype(np.uint8), M_p, (R_probe, R_probe), flags=cv2.INTER_NEAREST) > 0
+        iou_p = float((mask_p & m_wp).sum()) / float((mask_p | m_wp).sum() + 1e-5)
+        # Léger bonus à 0° si vue frontale équivalente (évite de préférer 180° à 0°)
+        score_p = iou_p + (0.04 if deg == 0 else (-0.04 if deg == 180 else 0.0))
+        if score_p > best_probe_iou:
+            best_probe_iou = score_p
+            best_deg = deg
+    if best_probe_iou < 0.0:
+        return None
+    return int(best_deg)
+
+
+def _aligner_vue(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    uvs: np.ndarray,
+    v_norms_base: np.ndarray,
+    rgb_tex: np.ndarray,
+    fg_ref: np.ndarray,
+    ref_rgb: np.ndarray,
+    deg_v: float,
+    flip_x: bool,
+) -> tuple[dict[str, Any] | None, float]:
+    """Rend le maillage tourné de `deg_v` (Z-buffer 1024 px) et y recale la référence (échelle isotrope puis
+    affinement de la silhouette par Powell).
+
+    Rend (alignement, recouvrement des silhouettes) ; l'alignement est None si la vue ne se lit pas ou si le
+    recouvrement est sous `RECOUVREMENT_MINIMAL_VUE`. L'alignement porte le maillage tourné, le Z-buffer, le
+    cadrage (`R`, `scale`, `center`, `span`), la référence et sa silhouette recalées dans le cadre du rendu, et
+    `w_conf`, la confiance de 0 à 1 qui croît avec la distance aux deux silhouettes (nulle à moins de 2,5 px), et
+    `px_reference_par_unite`, la résolution de la référence d'origine sur le modèle.
+    """
+    import pbr_highres_refiner as phr
+    from scipy.optimize import minimize
+
+    vr = _rot_y_arr(verts, deg_v)
+    vn_r = _rot_y_arr(v_norms_base, deg_v)
+    vmin, vmax = vr.min(axis=0), vr.max(axis=0)
+    span = float(max(vmax[0] - vmin[0], vmax[1] - vmin[1])) * 1.08
+    if span < 1e-6:
+        return None, 0.0
+    center = 0.5 * (vmin + vmax)
+    R = 1024
+    scale = R / span
+    zbuf, _, mask_m = phr.rasterize_front_zbuf(vr, faces, uvs, rgb_tex, R, scale, float(center[0]), float(center[1]))
+    ym, xm = np.nonzero(mask_m)
+    fg_t = fg_ref[:, ::-1] if flip_x else fg_ref
+    ref_t = ref_rgb[:, ::-1] if flip_x else ref_rgb
+    yr, xr = np.nonzero(fg_t)
+    if len(xm) < 400 or len(xr) < 400:
+        return None, 0.0
+
+    mx0, my0, mx1, my1 = int(xm.min()), int(ym.min()), int(xm.max()), int(ym.max())
+    rx0, ry0, rx1, ry1 = int(xr.min()), int(yr.min()), int(xr.max()), int(yr.max())
+    sx0 = float(mx1 - mx0) / max(1.0, float(rx1 - rx0))
+    sy0 = float(my1 - my0) / max(1.0, float(ry1 - ry0))
+    if max(sx0 / max(sy0, 1e-6), sy0 / max(sx0, 1e-6)) > 1.48:
+        return None, 0.0
+    s_iso = min(sx0, sy0)
+    mcx, mcy = 0.5 * (mx0 + mx1), 0.5 * (my0 + my1)
+    rcx, rcy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
+    M0 = np.array([[s_iso, 0.0, mcx - s_iso * rcx], [0.0, s_iso, mcy - s_iso * rcy]], dtype=np.float32)
+    ref_w0 = cv2.warpAffine(np.ascontiguousarray(ref_t), M0, (R, R), flags=cv2.INTER_LANCZOS4,
+                            borderMode=cv2.BORDER_REPLICATE)
+    mask_w0 = cv2.warpAffine(np.ascontiguousarray(fg_t).astype(np.uint8), M0, (R, R), flags=cv2.INTER_NEAREST)
+
+    S = 256
+    mm_s = cv2.resize(mask_m.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
+    mr_s = cv2.resize(mask_w0.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
+    c_s = S * 0.5
+
+    def _sil_loss(p_vec: np.ndarray) -> float:
+        dsx, dsy, dtx, dty = p_vec
+        if (
+            abs(dsx - 1.0) > 0.22
+            or abs(dsy - 1.0) > 0.22
+            or abs(dsx / max(dsy, 1e-5) - 1.0) > 0.28
+            or abs(dtx) > 28.0
+            or abs(dty) > 28.0
+        ):
+            return 1e6
+        md = np.array([[dsx, 0.0, (1.0 - dsx) * c_s + dtx], [0.0, dsy, (1.0 - dsy) * c_s + dty]], dtype=np.float32)
+        mw = cv2.warpAffine(mr_s, md, (S, S), flags=cv2.INTER_LINEAR)
+        return -float((mm_s * mw).sum()) / float(np.maximum(mm_s, mw).sum() + 1e-5)
+
+    opt = minimize(_sil_loss, [1.0, 1.0, 0.0, 0.0], method="Powell", options={"maxiter": 75, "ftol": 1e-4})
+    dsx, dsy, dtx, dty = opt.x
+    c_r = R * 0.5
+    m_ref = np.array(
+        [[dsx, 0.0, (1.0 - dsx) * c_r + dtx * (R / S)], [0.0, dsy, (1.0 - dsy) * c_r + dty * (R / S)]],
+        dtype=np.float32,
+    )
+    ref_aligned = cv2.warpAffine(ref_w0, m_ref, (R, R), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
+    mask_aligned = cv2.warpAffine(mask_w0, m_ref, (R, R), flags=cv2.INTER_NEAREST)
+    sil_iou = float(((mask_m > 0) & (mask_aligned > 0)).sum()) / float(
+        ((mask_m > 0) | (mask_aligned > 0)).sum() + 1e-5
+    )
+    if sil_iou < RECOUVREMENT_MINIMAL_VUE:
+        return None, sil_iou
+    both_fg = ((mask_m > 0) & (mask_aligned > 0)).astype(np.uint8)
+    dist_in = cv2.distanceTransform(both_fg, cv2.DIST_L2, 5)
+    w_conf = np.clip((dist_in - 2.5) / 4.5, 0.0, 1.0).astype(np.float32)
+    return {
+        "vr": vr, "vn_r": vn_r, "zbuf": zbuf, "mask_m": mask_m, "R": R, "scale": scale, "center": center,
+        "span": span, "ref_aligned": ref_aligned, "mask_aligned": mask_aligned, "w_conf": w_conf,
+        "sil_iou": sil_iou, "deg": float(deg_v), "flip_x": bool(flip_x),
+        # pixels de la référence d'origine par unité du modèle : le rendu en a `scale`, un pixel de référence y
+        # couvre `s_iso × ds` pixels (borne basse : le plus grand des deux facteurs d'affinement)
+        "px_reference_par_unite": float(scale / max(1e-9, s_iso * max(float(dsx), float(dsy)))),
+    }, sil_iou
+
+
 def _align_and_project_cartoon_front_uv(
     j: dict[str, Any],
     blob: bytes,
@@ -1197,224 +1435,48 @@ def _align_and_project_cartoon_front_uv(
     uv_mask: np.ndarray,
     ref_rgba_u8: np.ndarray,
     target_tex_idx: int,
+    pos_uv: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Aligne l'exposition sRGB de l'atlas sur la référence et projette en Z-buffer
-    multi-vues canoniques (`0°, ±90°, 180°`) les détails nets (yeux, dents, narines)."""
-    info: dict[str, Any] = {"exposure_aligned": False, "front_projected": False, "sil_iou": 0.0}
+    """Recale la vue de face sur le maillage (orientation canonique `0°, ±90°, 180°`), aligne l'exposition de
+    l'atlas sur la référence par un gain MESURÉ sur les texels vus, puis projette en Z-buffer les détails nets
+    (yeux, dents, narines) de la référence détramée.
+
+    Exposition : un gain de lumière linéaire (il préserve la chromaticité), mesuré par `_gain_par_correspondance`
+    sur les texels que la vue voit (même point du modèle, même point de la référence), appliqué à tout l'atlas
+    seulement s'il dépasse `PAS_GAIN_IL` et rapproche les texels vus de la référence. Sans recalage ni positions
+    3D, rien n'est corrigé (motif rapporté). Ancienne loi retirée (contre-preuve du 21/11/2026) : un gamma global
+    (0,48 à 0,90) décidé sur les luminances médianes de TOUT l'atlas contre la vue de face ; un atlas qui porte
+    aussi un dos sombre paraissait sous-exposé, et sa cape noire cachée passait de (30, 30, 34) à ≈ (92, 92, 94).
+    """
+    info: dict[str, Any] = {"exposure_aligned": False, "front_projected": False, "sil_iou": 0.0,
+                            "exposure_gain": None, "motif_exposition": None}
     fg_ref = ref_rgba_u8[..., 3] > 128
     if not fg_ref.any():
         fg_ref = ref_rgba_u8[..., :3].min(axis=2) < 248
     if not fg_ref.any():
+        info["motif_exposition"] = "référence sans silhouette"
         return rgb_tex, info
-
-    # 1. Alignement gamma préservant la teinte si TRELLIS a sous-exposé l'albédo linéaire
-    ref_luma = _compute_luma(ref_rgba_u8[..., :3])[fg_ref] / 255.0
-    ref_p50 = float(np.median(ref_luma))
-    ref_p75 = float(np.percentile(ref_luma, 75))
-    tex_luma = _compute_luma(rgb_tex)[uv_mask] / 255.0
-    tex_p50 = float(np.median(tex_luma)) if tex_luma.size else 0.0
-    tex_p75 = float(np.percentile(tex_luma, 75)) if tex_luma.size else 0.0
     out_rgb = rgb_tex.copy()
-    underexposed = (ref_p50 > 0.14 and 0.025 < tex_p50 < 0.84 * ref_p50) or (
-        ref_p75 > 0.25 and 0.025 < tex_p75 < 0.78 * ref_p75
-    )
-    if underexposed:
-        g_candidates = []
-        if ref_p50 > 0.14 and 0.025 < tex_p50 < 0.95:
-            g_candidates.append(np.log(0.90 * ref_p50) / np.log(tex_p50))
-        if ref_p75 > 0.25 and 0.025 < tex_p75 < 0.95:
-            g_candidates.append(np.log(0.90 * ref_p75) / np.log(tex_p75))
-        if g_candidates:
-            gamma = float(np.clip(min(g_candidates), 0.48, 0.90))
-            out_rgb = np.clip(
-                np.round(((out_rgb.astype(np.float32) / 255.0) ** gamma) * 255.0), 0, 255
-            ).astype(np.uint8)
-            info["exposure_aligned"] = True
-            info["exposure_gamma"] = round(gamma, 4)
-
-    # 2. Recherche de vue canonique (0°, +90°, -90°, 180°) avec garde d'isotropie puis projection Z-buffer
     try:
-        import glb_io
-        from scipy.optimize import minimize
         import pbr_highres_refiner as phr
 
-        mats = j.get("materials") or []
-        matching_mats = {
-            mi
-            for mi, m in enumerate(mats)
-            if ((m.get("pbrMetallicRoughness") or {}).get("baseColorTexture") or {}).get("index")
-            == target_tex_idx
-        } or set(range(len(mats)))
-
-        all_v, all_f, all_uv = [], [], []
-        v_off = 0
-        for mesh in j.get("meshes") or []:
-            for prim in mesh.get("primitives") or []:
-                if prim.get("material", 0) not in matching_mats:
-                    continue
-                attrs = prim.get("attributes") or {}
-                if "POSITION" not in attrs or "TEXCOORD_0" not in attrs:
-                    continue
-                pos_p = np.asarray(glb_io.accessor(j, blob, attrs["POSITION"]), dtype=np.float32)
-                uv_p = np.asarray(glb_io.accessor(j, blob, attrs["TEXCOORD_0"]), dtype=np.float32)
-                idx_acc = prim.get("indices")
-                if idx_acc is not None:
-                    f_p = np.asarray(glb_io.accessor(j, blob, idx_acc), dtype=np.int32).reshape(-1, 3)
-                else:
-                    n_v = len(pos_p)
-                    f_p = np.arange(n_v - (n_v % 3), dtype=np.int32).reshape(-1, 3)
-                if len(pos_p) < 3 or len(f_p) < 1:
-                    continue
-                uv_tm = np.column_stack([uv_p[:, 0], 1.0 - uv_p[:, 1]]).astype(np.float32)
-                all_v.append(pos_p)
-                all_uv.append(uv_tm)
-                all_f.append(f_p + v_off)
-                v_off += len(pos_p)
-
-        if not all_v:
+        maillage = _maillage_de_la_texture(j, blob, target_tex_idx)
+        if maillage is None:
+            info["motif_exposition"] = "maillage de moins de 120 sommets ou faces : la vue ne se recale pas"
             return out_rgb, info
-        verts = np.ascontiguousarray(np.vstack(all_v), dtype=np.float32)
-        faces = np.ascontiguousarray(np.vstack(all_f), dtype=np.int32)
-        uvs = np.ascontiguousarray(np.vstack(all_uv), dtype=np.float32)
-        if len(verts) < 120 or len(faces) < 120:
-            return out_rgb, info
-
-        yr0, xr0 = np.nonzero(fg_ref)
-        if len(xr0) < 400:
-            return out_rgb, info
-        rw = float(xr0.max() - xr0.min())
-        rh = float(yr0.max() - yr0.min())
-
-        # Sonde rapide 512px sur les 4 orientations canoniques (sans écrasement anisotrope)
-        R_probe = 512
-        best_deg = 0
-        best_probe_iou = -1.0
-        for deg in (0, 90, -90, 180):
-            vr = _rot_y_arr(verts, float(deg))
-            vmin, vmax = vr.min(axis=0), vr.max(axis=0)
-            span_p = float(max(vmax[0] - vmin[0], vmax[1] - vmin[1])) * 1.08
-            if span_p < 1e-6:
-                continue
-            ctr_p = 0.5 * (vmin + vmax)
-            _, _, mask_p = phr.rasterize_front_zbuf(
-                vr, faces, uvs, out_rgb, R_probe, R_probe / span_p, float(ctr_p[0]), float(ctr_p[1])
-            )
-            ym, xm = np.nonzero(mask_p)
-            if len(xm) < 200:
-                continue
-            mw, mh = float(xm.max() - xm.min()), float(ym.max() - ym.min())
-            sx_iso = mw / max(1.0, rw)
-            sy_iso = mh / max(1.0, rh)
-            ar_ratio = max(sx_iso / max(sy_iso, 1e-6), sy_iso / max(sx_iso, 1e-6))
-            if ar_ratio > 1.48:
-                continue
-            s_iso = min(sx_iso, sy_iso)
-            mcx, mcy = 0.5 * (xm.min() + xm.max()), 0.5 * (ym.min() + ym.max())
-            rcx, rcy = 0.5 * (xr0.min() + xr0.max()), 0.5 * (yr0.min() + yr0.max())
-            M_p = np.array(
-                [[s_iso, 0.0, mcx - s_iso * rcx], [0.0, s_iso, mcy - s_iso * rcy]], dtype=np.float32
-            )
-            m_wp = cv2.warpAffine(fg_ref.astype(np.uint8), M_p, (R_probe, R_probe), flags=cv2.INTER_NEAREST) > 0
-            iou_p = float((mask_p & m_wp).sum()) / float((mask_p | m_wp).sum() + 1e-5)
-            # Léger bonus à 0° si vue frontale équivalente (évite de préférer 180° à 0°)
-            score_p = iou_p + (0.04 if deg == 0 else (-0.04 if deg == 180 else 0.0))
-            if score_p > best_probe_iou:
-                best_probe_iou = score_p
-                best_deg = deg
-
-        if best_probe_iou < 0.0:
+        verts, faces, uvs = maillage
+        best_deg = _vue_canonique(verts, faces, uvs, out_rgb, fg_ref)
+        if best_deg is None:
+            info["motif_exposition"] = "aucune orientation canonique ne lit la silhouette de la référence"
             return out_rgb, info
 
         deink_rgba, _ = supprimer_contours_encre_2d(ref_rgba_u8)
         ref_rgb_clean = deink_rgba[..., :3]
         v_norms_base = phr.compute_welded_vertex_normals(verts, faces)
 
-        def _project_view(deg_v: float, flip_x: bool, cur_rgb: np.ndarray) -> tuple[np.ndarray, float, bool]:
-            vr = _rot_y_arr(verts, deg_v)
-            vn_r = _rot_y_arr(v_norms_base, deg_v)
-            vmin, vmax = vr.min(axis=0), vr.max(axis=0)
-            span = float(max(vmax[0] - vmin[0], vmax[1] - vmin[1])) * 1.08
-            if span < 1e-6:
-                return cur_rgb, 0.0, False
-            center = 0.5 * (vmin + vmax)
-            R = 1024
-            scale = R / span
-            zbuf, _, mask_m = phr.rasterize_front_zbuf(
-                vr, faces, uvs, cur_rgb, R, scale, float(center[0]), float(center[1])
-            )
-            ym, xm = np.nonzero(mask_m)
-            fg_t = fg_ref[:, ::-1] if flip_x else fg_ref
-            ref_t = ref_rgb_clean[:, ::-1] if flip_x else ref_rgb_clean
-            yr, xr = np.nonzero(fg_t)
-            if len(xm) < 400 or len(xr) < 400:
-                return cur_rgb, 0.0, False
-
-            mx0, my0, mx1, my1 = int(xm.min()), int(ym.min()), int(xm.max()), int(ym.max())
-            rx0, ry0, rx1, ry1 = int(xr.min()), int(yr.min()), int(xr.max()), int(yr.max())
-            sx0 = float(mx1 - mx0) / max(1.0, float(rx1 - rx0))
-            sy0 = float(my1 - my0) / max(1.0, float(ry1 - ry0))
-            if max(sx0 / max(sy0, 1e-6), sy0 / max(sx0, 1e-6)) > 1.48:
-                return cur_rgb, 0.0, False
-            s_iso = min(sx0, sy0)
-            mcx, mcy = 0.5 * (mx0 + mx1), 0.5 * (my0 + my1)
-            rcx, rcy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
-            M0 = np.array(
-                [[s_iso, 0.0, mcx - s_iso * rcx], [0.0, s_iso, mcy - s_iso * rcy]],
-                dtype=np.float32,
-            )
-            ref_w0 = cv2.warpAffine(
-                ref_t, M0, (R, R), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE
-            )
-            mask_w0 = cv2.warpAffine(fg_t.astype(np.uint8), M0, (R, R), flags=cv2.INTER_NEAREST)
-
-            S = 256
-            mm_s = cv2.resize(mask_m.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
-            mr_s = cv2.resize(mask_w0.astype(np.float32), (S, S), interpolation=cv2.INTER_AREA)
-            c_s = S * 0.5
-
-            def _sil_loss(p_vec: np.ndarray) -> float:
-                dsx, dsy, dtx, dty = p_vec
-                if (
-                    abs(dsx - 1.0) > 0.22
-                    or abs(dsy - 1.0) > 0.22
-                    or abs(dsx / max(dsy, 1e-5) - 1.0) > 0.28
-                    or abs(dtx) > 28.0
-                    or abs(dty) > 28.0
-                ):
-                    return 1e6
-                md = np.array(
-                    [[dsx, 0.0, (1.0 - dsx) * c_s + dtx], [0.0, dsy, (1.0 - dsy) * c_s + dty]],
-                    dtype=np.float32,
-                )
-                mw = cv2.warpAffine(mr_s, md, (S, S), flags=cv2.INTER_LINEAR)
-                return -float((mm_s * mw).sum()) / float(np.maximum(mm_s, mw).sum() + 1e-5)
-
-            opt = minimize(
-                _sil_loss, [1.0, 1.0, 0.0, 0.0], method="Powell", options={"maxiter": 75, "ftol": 1e-4}
-            )
-            dsx, dsy, dtx, dty = opt.x
-            c_r = R * 0.5
-            m_ref = np.array(
-                [
-                    [dsx, 0.0, (1.0 - dsx) * c_r + dtx * (R / S)],
-                    [0.0, dsy, (1.0 - dsy) * c_r + dty * (R / S)],
-                ],
-                dtype=np.float32,
-            )
-            ref_aligned = cv2.warpAffine(
-                ref_w0, m_ref, (R, R), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE
-            )
-            mask_aligned = cv2.warpAffine(mask_w0, m_ref, (R, R), flags=cv2.INTER_NEAREST)
-            sil_iou = float(((mask_m > 0) & (mask_aligned > 0)).sum()) / float(
-                ((mask_m > 0) | (mask_aligned > 0)).sum() + 1e-5
-            )
-            if sil_iou < 0.84:
-                return cur_rgb, sil_iou, False
-
-            both_fg = ((mask_m > 0) & (mask_aligned > 0)).astype(np.uint8)
-            dist_in = cv2.distanceTransform(both_fg, cv2.DIST_L2, 5)
-            w_conf = np.clip((dist_in - 2.5) / 4.5, 0.0, 1.0).astype(np.float32)
-
+        def _project_view(al: dict[str, Any], cur_rgb: np.ndarray) -> np.ndarray:
+            vr, vn_r, zbuf = al["vr"], al["vn_r"], al["zbuf"]
+            R, scale, center, span = al["R"], al["scale"], al["center"], al["span"]
             # Réorienter les normales localement inversées des sommets réellement visibles au front zbuf
             rx_v = np.clip(((vr[:, 0] - center[0]) * scale + R * 0.5 - 0.5).astype(np.int32), 0, R - 1)
             ry_v = np.clip((-(vr[:, 1] - center[1]) * scale + R * 0.5 - 0.5).astype(np.int32), 0, R - 1)
@@ -1430,51 +1492,979 @@ def _align_and_project_cartoon_front_uv(
                 uvs,
                 cur_rgb,
                 zbuf,
-                ref_aligned.astype(np.float32),
-                w_conf,
+                al["ref_aligned"].astype(np.float32),
+                al["w_conf"],
                 R,
                 scale,
                 float(center[0]),
                 float(center[1]),
-                float(0.03 * span),
+                float(PROFONDEUR_VISIBLE_PROJECTION * span),
             )
             if not (uv_mask.all()):
                 gutter = _voronoi_fill_rgb(bct_proj, uv_mask)
                 bct_proj = np.where(uv_mask[..., None], bct_proj, gutter)
-            return bct_proj, sil_iou, True
+            return bct_proj
 
-        out_rgb, best_iou, did_proj = _project_view(float(best_deg), False, out_rgb)
+        al0, best_iou = _aligner_vue(verts, faces, uvs, v_norms_base, out_rgb, fg_ref, ref_rgb_clean,
+                                     float(best_deg), False)
         info["sil_iou"] = round(best_iou, 4)
         info["canonical_deg"] = int(best_deg)
-        if did_proj:
-            info["front_projected"] = True
-            # Si référence de profil (±90°), projeter symétriquement le flanc opposé (-best_deg)
-            if abs(best_deg) == 90:
-                out_rgb, opp_iou, did_opp = _project_view(float(-best_deg), True, out_rgb)
-                info["opposite_flank_projected"] = bool(did_opp)
-                info["opposite_sil_iou"] = round(opp_iou, 4)
-    except Exception:
-        pass
+        if al0 is None:
+            info["motif_exposition"] = (f"silhouettes non superposables (recouvrement {best_iou:.3f} < "
+                                        f"{RECOUVREMENT_MINIMAL_VUE}) : exposition non mesurée")
+            return out_rgb, info
+
+        # 1. Exposition : gain mesuré sur les correspondances de la vue recalée.
+        if pos_uv is None:
+            info["motif_exposition"] = "positions 3D des texels inconnues : exposition non mesurée"
+        else:
+            gain, det_g = _gain_par_correspondance(al0, out_rgb, uv_mask, pos_uv, verifier=True)
+            info["exposition"] = det_g
+            info["motif_exposition"] = det_g.get("motif")
+            if gain is not None:
+                table = np.clip(np.rint(_linear_to_srgb(np.clip(_LUT_SRGB_VERS_LINEAIRE * gain, 0.0, 1.0))
+                                        * 255.0), 0, 255).astype(np.uint8)
+                out_rgb = table[out_rgb]
+                info["exposure_aligned"] = True
+                info["exposure_gain"] = round(float(gain), 4)
+
+        # 2. Projection de la vue de face (et du flanc opposé si la référence est un profil).
+        out_rgb = _project_view(al0, out_rgb)
+        info["front_projected"] = True
+        if abs(best_deg) == 90:
+            al2, opp_iou = _aligner_vue(verts, faces, uvs, v_norms_base, out_rgb, fg_ref, ref_rgb_clean,
+                                        float(-best_deg), True)
+            info["opposite_sil_iou"] = round(opp_iou, 4)
+            info["opposite_flank_projected"] = al2 is not None
+            if al2 is not None:
+                out_rgb = _project_view(al2, out_rgb)
+    except Exception as exc:
+        info["motif_projection"] = f"projection impossible ({type(exc).__name__}: {str(exc)[:120]})"
     return out_rgb, info
+
+
+# ------------------------------------------------------------------------------ arbitre des texels suspects
+#
+# Loi (banc du 21/11/2026) : une couleur que le sujet montre n'est pas un défaut ; un texel n'est repeint que sur
+# une preuve. Les seuils de couleur qui désignent des suspects (quasi-noir, « gris d'occlusion ») ne décident
+# rien ; la référence décide, et sans référence lisible rien n'est repeint dans les îlots. L'arbitre lit la
+# référence TELLE QUE LE SUJET LA MONTRE : jamais détramée (contre-preuve du 21/11/2026 : en style dessiné, la
+# référence passée par `supprimer_contours_encre_2d` perdait une ceinture noire de 7 px, que l'arbitre faisait
+# alors repeindre à 85 %).
+
+# Deux couleurs à moins de ce ΔE2000 sont de la même famille : « au-delà d'environ 11, deux couleurs ne sont plus
+# de la même famille » (échelle perceptive du contrôle fidelite.couleur, juge_3d/controles.py, 21/11/2026).
+MEME_FAMILLE_DE2000 = 11.0
+# Côté maximal de l'image où la palette de la référence est lue : budget de calcul (≈ 260 000 pixels par vue).
+COTE_ANALYSE_PALETTE = 512
+# Plus petit échantillon de texels vus pour mesurer un gain d'exposition : un carré de 8 × 8 texels, pour que la
+# médiane ne dépende pas d'une poignée de texels de bord.
+TEXELS_MINIMAUX_GAIN = 64
+# Une couleur de suspect est départagée en ΔE2000 parmi ses 32 plus proches voisines de la palette en distance
+# Lab euclidienne (ΔE76) : approximation de calcul, le ΔE2000 ne se range pas dans un arbre.
+VOISINES_PALETTE = 32
+# Deux aplats qui se touchent dans une vue sont séparés, entre leurs pixels « de surface », d'au plus 5 px à
+# l'échelle d'analyse (définition) : une bande de mélange d'un à deux pixels (antialiasing, réduction INTER_AREA)
+# et, de chaque côté, le pixel voisin de cette bande que la définition de surface (8 voisins de même famille)
+# écarte. Une couleur « montrée à côté d'une autre » est une paire de pixels de surface à moins de ce rayon.
+CONTACT_REFERENCE_PX = 5
+# Deux texels sont au contact en 3D à moins de 3 pas de texel (définition ; un pas : distance 3D médiane entre
+# texels voisins d'un même îlot, mesurée sur l'atlas traité) : le centre d'un texel rastérisé est à moins d'un pas
+# de l'arête de son triangle, donc deux texels de part et d'autre d'une couture sont à moins de 2 pas, plus un pas
+# pour l'anisotropie de la paramétrisation (un îlot étiré a, dans une direction, un pas plus long que la médiane).
+CONTACT_ATLAS_PAS = 3.0
+# Pas de quantification Lab des couleurs de suspects pour l'arbitrage par famille : 2 unités, soit un ΔE76 de
+# 1 au plus entre une couleur et le centre de sa case, petit devant `MEME_FAMILLE_DE2000` (budget de calcul).
+PAS_LAB_FAMILLES = 2.0
+# Plus petit détail qu'une vue résout : 3 px de diamètre (définition). Un pixel n'est « de surface » que si ses
+# 8 voisins sont de sa famille, donc un détail plus étroit que 3 px n'a aucun pixel de surface et n'entre pas dans
+# la palette ; la projection n'y lit qu'un mélange avec l'entourage. Une vue ne juge donc pas un suspect plus
+# petit que sa résolution (contre-preuve du 21/11/2026 : des pupilles de 1,4 px dans la référence, cuites sur
+# 31 texels, étaient repeintes à 64 % par la peau voisine).
+DETAIL_MINIMAL_PX = 3.0
+# Pas d'un gain d'exposition : 1/8 d'IL (≈ 9 % de luminance, moins d'un ΔE2000 de 2 sur un gris moyen). Un gain
+# mesuré plus petit que ce pas n'est pas distingué du bruit de la mesure : il n'est pas appliqué.
+PAS_GAIN_IL = 0.125
+# Points de bord d'îlot traités ensemble dans la recherche des voisins de couture (budget mémoire : ≈ 30 voisins
+# par point à 3 pas, 24 octets par paire, soit ≈ 70 Mo par bloc).
+BLOC_POINTS_COUTURES = 100_000
+
+# sRGB (IEC 61966-2-1) → XYZ, blanc D65 : mêmes constantes que juge_3d/fidelite.py.
+_RGB_VERS_XYZ = np.array(
+    [[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750], [0.0193339, 0.1191920, 0.9503041]]
+)
+_BLANC_D65 = np.array([0.95047, 1.0, 1.08883])
+# Lumière linéaire de chaque niveau sRGB 8 bits (table de la courbe IEC 61966-2-1 : même résultat que
+# `_srgb_to_linear`, sans tableau flottant intermédiaire de la taille de l'atlas).
+_LUT_SRGB_VERS_LINEAIRE = _srgb_to_linear(np.arange(256, dtype=np.float32) / 255.0).astype(np.float64)
+
+
+def _lineaire_vers_lab(lin: np.ndarray) -> np.ndarray:
+    """Lumière linéaire sRGB (…, 3) → CIE Lab D65 (même définition que juge_3d/fidelite.py)."""
+    xyz = np.asarray(lin, dtype=np.float64) @ _RGB_VERS_XYZ.T / _BLANC_D65
+    d = 6.0 / 29.0
+    f = np.where(xyz > d ** 3, np.cbrt(np.maximum(xyz, 0.0)), xyz / (3 * d * d) + 4.0 / 29.0)
+    return np.stack(
+        [116.0 * f[..., 1] - 16.0, 500.0 * (f[..., 0] - f[..., 1]), 200.0 * (f[..., 1] - f[..., 2])], axis=-1
+    )
+
+
+def _u8_vers_lineaire(rgb_u8: np.ndarray) -> np.ndarray:
+    a = np.asarray(rgb_u8)
+    if a.dtype != np.uint8:
+        a = np.clip(np.rint(a), 0, 255).astype(np.uint8)
+    return _LUT_SRGB_VERS_LINEAIRE[a]
+
+
+def _luminance_lineaire(lin: np.ndarray) -> np.ndarray:
+    return np.asarray(lin, dtype=np.float64) @ _RGB_VERS_XYZ[1]
+
+
+def _delta_e2000(lab_a: np.ndarray, lab_b: np.ndarray) -> np.ndarray:
+    """ΔE2000 élément par élément ; par blocs de 500 000 couleurs au-delà (budget mémoire : skimage crée une
+    trentaine de tableaux temporaires de la taille de l'entrée)."""
+    from skimage.color import deltaE_ciede2000
+
+    a, b = np.broadcast_arrays(np.asarray(lab_a, dtype=np.float64), np.asarray(lab_b, dtype=np.float64))
+    forme = a.shape[:-1]
+    a2, b2 = a.reshape(-1, 3), b.reshape(-1, 3)
+    bloc = 500_000
+    if len(a2) <= bloc:
+        return np.asarray(deltaE_ciede2000(a2, b2), dtype=np.float64).reshape(forme)
+    out = np.empty(len(a2), dtype=np.float64)
+    for s in range(0, len(a2), bloc):
+        out[s:s + bloc] = deltaE_ciede2000(a2[s:s + bloc], b2[s:s + bloc])
+    return out.reshape(forme)
+
+
+def _codes_rgb(rgb_u8: np.ndarray) -> np.ndarray:
+    """Couleurs sRGB 8 bits (…, 3) → codes entiers 24 bits (R·2¹⁶ + G·2⁸ + B)."""
+    a = np.asarray(rgb_u8).reshape(-1, 3).astype(np.int64)
+    return (a[:, 0] << 16) | (a[:, 1] << 8) | a[:, 2]
+
+
+def _lab_des_codes(codes: np.ndarray, gain: float = 1.0) -> np.ndarray:
+    c = np.asarray(codes, dtype=np.int64).reshape(-1)
+    rgb = np.stack([(c >> 16) & 255, (c >> 8) & 255, c & 255], axis=1).astype(np.uint8)
+    return _lineaire_vers_lab(float(gain) * _u8_vers_lineaire(rgb))
+
+
+def _de2000_entre_codes(ca: np.ndarray, cb: np.ndarray, ga: float = 1.0, gb: float = 1.0) -> np.ndarray:
+    """ΔE2000 entre deux suites de couleurs codées (`_codes_rgb`), gains de lumière linéaire `ga`, `gb` appliqués.
+    Calculé une fois par couple distinct : un atlas répète les mêmes couples des millions de fois."""
+    ca = np.asarray(ca, dtype=np.int64).reshape(-1)
+    cb = np.asarray(cb, dtype=np.int64).reshape(-1)
+    if len(ca) == 0:
+        return np.zeros(0, dtype=np.float64)
+    u, inv = np.unique((ca << 24) | cb, return_inverse=True)
+    de = _delta_e2000(_lab_des_codes(u >> 24, ga), _lab_des_codes(u & 0xFFFFFF, gb))
+    return de[np.asarray(inv).reshape(-1)]
+
+
+def _detourer_par_la_bordure(rgb_u8: np.ndarray) -> np.ndarray:
+    """Détourage d'une image sans canal alpha utile : le fond est la région de la couleur de la bordure reliée à
+    la bordure (`_to_rgba_uint8`). Si cette région couvre TOUT le cadre, il n'y a pas de fond : le sujet remplit le
+    cadre (gros plan, sujet de la couleur de sa bordure), toute l'image est sa silhouette. Contre-preuve du
+    21/11/2026 : une référence orange opaque sur tout le cadre était déclarée « silhouette vide » et la
+    réparation perdue."""
+    rgba = _to_rgba_uint8(np.ascontiguousarray(np.asarray(rgb_u8)[..., :3]))
+    if not (rgba[..., 3] > 0).any():
+        rgba[..., 3] = 255
+    return rgba
+
+
+def _vues_de_reference(ref_rgba: Any) -> list[np.ndarray]:
+    """Une image ou une liste d'images (PIL, tableau, chemin) → liste de RGBA uint8 ; les illisibles sont omises.
+
+    Une image sans canal alpha, ou dont l'alpha est opaque partout (rendu sur fond, export qui a aplati le canal),
+    ne porte aucun détourage : elle est détourée depuis sa bordure (`_detourer_par_la_bordure`), sinon son fond
+    compterait comme une couleur que le sujet montre (contre-preuve du 21/11/2026 : un fond gris opaque
+    acquittait les plaques grises mortes).
+    """
+    if ref_rgba is None:
+        return []
+    sources = list(ref_rgba) if isinstance(ref_rgba, (list, tuple)) else [ref_rgba]
+    vues: list[np.ndarray] = []
+    for src in sources:
+        try:
+            if isinstance(src, (str, Path)):
+                with Image.open(src) as im:
+                    src = im.copy()
+            if isinstance(src, Image.Image):
+                avec_alpha = "A" in src.getbands() or "transparency" in src.info
+                src = np.asarray(src.convert("RGBA" if avec_alpha else "RGB"), dtype=np.uint8)
+            arr = np.asarray(src)
+            rgba = _to_rgba_uint8(arr)
+            alpha_utile = arr.ndim == 3 and arr.shape[2] == 4 and int(rgba[..., 3].min()) < 255
+            if not alpha_utile:
+                rgba = _detourer_par_la_bordure(rgba)
+            vues.append(rgba)
+        except Exception:
+            continue
+    return vues
+
+
+def _paires_de_contact(lab: np.ndarray, surface: np.ndarray, fg: np.ndarray) -> np.ndarray:
+    """Paires de couleurs (Lab, Lab) que la vue montre AU CONTACT : deux pixels de surface de familles différentes
+    à moins de `CONTACT_REFERENCE_PX` l'un de l'autre. Rend un tableau (M, 6), les deux sens de chaque paire."""
+    hh, ww = surface.shape
+    bord = fg & ~surface
+    if not bord.any() or not surface.any():
+        return np.zeros((0, 6), dtype=np.float64)
+    r = CONTACT_REFERENCE_PX
+    noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    cand = surface & (cv2.dilate(bord.astype(np.uint8), noyau) > 0)
+    paires: list[np.ndarray] = []
+    for dy in range(0, r + 1):
+        for dx in range(-r, r + 1):
+            if (dy == 0 and dx <= 0) or dy * dy + dx * dx > r * r:
+                continue
+            ys_p, ys_q = slice(0, hh - dy), slice(dy, hh)
+            xs_p, xs_q = slice(max(0, -dx), ww - max(0, dx)), slice(max(0, dx), ww - max(0, -dx))
+            m = (cand[ys_p, xs_p] | cand[ys_q, xs_q]) & surface[ys_p, xs_p] & surface[ys_q, xs_q]
+            if not m.any():
+                continue
+            a, b = lab[ys_p, xs_p][m], lab[ys_q, xs_q][m]
+            diff = _delta_e2000(a, b) > MEME_FAMILLE_DE2000
+            if diff.any():
+                paires.append(np.concatenate([a[diff], b[diff]], axis=1))
+                paires.append(np.concatenate([b[diff], a[diff]], axis=1))
+    if not paires:
+        return np.zeros((0, 6), dtype=np.float64)
+    return np.unique(np.round(np.concatenate(paires, axis=0) * 2.0) / 2.0, axis=0)
+
+
+def _contextes_montres(lab_c: np.ndarray, lab_n: np.ndarray, paires: np.ndarray) -> np.ndarray:
+    """Pour chaque couple (couleur C, voisine N) : la référence montre-t-elle C au contact de N ?
+    (une paire de contact à ΔE2000 <= `MEME_FAMILLE_DE2000` sur ses deux couleurs)."""
+    from scipy.spatial import cKDTree
+
+    n = len(lab_c)
+    if n == 0 or len(paires) == 0:
+        return np.zeros(n, dtype=bool)
+    q = np.round(np.concatenate([lab_c, lab_n], axis=1) * 2.0) / 2.0
+    uq, inv = np.unique(q, axis=0, return_inverse=True)
+    k = min(VOISINES_PALETTE, len(paires))
+    _, idx = cKDTree(paires).query(uq, k=k)
+    idx = np.asarray(idx).reshape(len(uq), k)
+    cand = paires[idx]
+    de_c = _delta_e2000(np.repeat(uq[:, None, :3], k, axis=1), cand[..., :3])
+    de_n = _delta_e2000(np.repeat(uq[:, None, 3:], k, axis=1), cand[..., 3:])
+    ok = ((de_c <= MEME_FAMILLE_DE2000) & (de_n <= MEME_FAMILLE_DE2000)).any(axis=1)
+    return ok[np.asarray(inv).reshape(-1)]
+
+
+def _couleurs_avec_contexte(lab_q: np.ndarray, paires: np.ndarray | None) -> np.ndarray:
+    """La référence montre-t-elle chaque couleur au contact d'AU MOINS une autre famille ? Sinon (elle ne la
+    montre que seule : une vue d'une seule couleur, une pièce isolée), elle ne dit pas à côté de quoi cette
+    couleur se trouve, et un contact de l'atlas ne peut pas la contredire."""
+    lab_q = np.asarray(lab_q, dtype=np.float64).reshape(-1, 3)
+    if paires is None or len(paires) == 0 or len(lab_q) == 0:
+        return np.zeros(len(lab_q), dtype=bool)
+    premieres = np.unique(paires[:, :3], axis=0)
+    return _ecart_a_la_palette(lab_q, premieres) <= MEME_FAMILLE_DE2000
+
+
+def _palette_de_surface(vues: list[np.ndarray]) -> dict[str, Any]:
+    """Couleurs que le sujet montre en SURFACE dans ses vues de référence, en CIE Lab.
+
+    Un pixel de la silhouette (alpha > 0,5) est « de surface » si ses 8 voisins sont dans la silhouette et de la
+    même famille que lui (ΔE2000 <= `MEME_FAMILLE_DE2000`) : une bande d'antialiasing entre deux aplats, un
+    contour d'un ou deux pixels n'en est pas. La vue est lue telle quelle, encre comprise : un trait d'encre de
+    3 px ou plus est une couleur que le dessin montre, et l'arbitre ne juge pas contre une autre image que celle du
+    sujet. Le travail se fait en lumière linéaire réduite par moyenne de surface à `COTE_ANALYSE_PALETTE` px au
+    plus.
+
+    Rend `lab` (couleurs uniques au demi-point Lab), `paires` (couleurs montrées au contact l'une de l'autre,
+    `_paires_de_contact`, (M, 6)), `luminance_mediane` de la silhouette (lumière linéaire), `cotes_silhouettes_px`
+    (plus grand côté du cadre de chaque silhouette lue, à l'échelle d'analyse : la résolution de la vue), le
+    nombre de vues lues et de pixels de surface, ou `lab = None` avec le motif.
+    """
+    labs: list[np.ndarray] = []
+    lums: list[np.ndarray] = []
+    paires_vues: list[np.ndarray] = []
+    cotes: list[float] = []
+    motifs: list[str] = []
+    for i, rgba in enumerate(vues):
+        alpha = rgba[..., 3].astype(np.float32) / 255.0
+        if not (alpha > 0.5).any():
+            motifs.append(f"vue {i} : silhouette vide (alpha nul partout)")
+            continue
+        lin = _u8_vers_lineaire(rgba[..., :3]).astype(np.float32)
+        h, w = alpha.shape
+        f = COTE_ANALYSE_PALETTE / float(max(h, w))
+        if f < 1.0:
+            taille = (max(3, int(round(w * f))), max(3, int(round(h * f))))
+            lin = cv2.resize(lin, taille, interpolation=cv2.INTER_AREA)
+            alpha = cv2.resize(alpha, taille, interpolation=cv2.INTER_AREA)
+        fg = alpha > 0.5
+        if not fg.any():
+            motifs.append(f"vue {i} : silhouette plus petite qu'un pixel à l'échelle d'analyse")
+            continue
+        lab = _lineaire_vers_lab(lin)
+        surface = fg.copy()
+        surface[0, :] = surface[-1, :] = surface[:, 0] = surface[:, -1] = False
+        hh, ww = fg.shape
+        centre = lab[1:-1, 1:-1]
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                voisin = lab[1 + dy : hh - 1 + dy, 1 + dx : ww - 1 + dx]
+                fg_v = fg[1 + dy : hh - 1 + dy, 1 + dx : ww - 1 + dx]
+                meme = fg_v & (_delta_e2000(centre, voisin) <= MEME_FAMILLE_DE2000)
+                surface[1:-1, 1:-1] &= meme
+        lums.append(_luminance_lineaire(lin[fg]))
+        ys, xs = np.nonzero(fg)
+        cotes.append(float(max(xs.max() - xs.min() + 1, ys.max() - ys.min() + 1)))
+        if surface.any():
+            labs.append(lab[surface])
+            paires_vues.append(_paires_de_contact(lab, surface, fg))
+        else:
+            motifs.append(f"vue {i} : aucun pixel de surface (silhouette trop petite ou toute en bords)")
+    if not labs:
+        return {"lab": None, "paires": None, "luminance_mediane": None, "vues": len(vues), "vues_lues": 0,
+                "pixels_de_surface": 0, "cotes_silhouettes_px": cotes,
+                "motif": "; ".join(motifs) or "aucune vue de référence"}
+    pal = np.concatenate(labs, axis=0)
+    pal_u = np.unique(np.round(pal * 2.0) / 2.0, axis=0)
+    paires = np.unique(np.concatenate(paires_vues, axis=0), axis=0) if paires_vues else np.zeros((0, 6))
+    lum_all = np.concatenate(lums)
+    return {"lab": pal_u, "paires": paires, "luminance_mediane": float(np.median(lum_all)), "vues": len(vues),
+            "vues_lues": len(labs), "pixels_de_surface": int(len(pal)), "couleurs": int(len(pal_u)),
+            "paires_de_contact": int(len(paires)), "cotes_silhouettes_px": cotes,
+            "motif": "; ".join(motifs) or None}
+
+
+def _ecart_a_la_palette(lab_q: np.ndarray, palette_lab: np.ndarray) -> np.ndarray:
+    """ΔE2000 de chaque couleur de `lab_q` (N, 3) à la plus proche couleur de la palette."""
+    from scipy.spatial import cKDTree
+
+    if len(lab_q) == 0:
+        return np.zeros(0, dtype=np.float64)
+    k = min(VOISINES_PALETTE, len(palette_lab))
+    _, idx = cKDTree(palette_lab).query(lab_q, k=k)
+    if k == 1:
+        idx = np.asarray(idx).reshape(-1, 1)
+    de = _delta_e2000(np.repeat(lab_q[:, None, :], k, axis=1), palette_lab[idx])
+    return de.min(axis=1)
+
+
+# Domaine de recherche du gain d'exposition par la palette : ±2 IL (un facteur 4 sur la lumière) par pas de
+# `PAS_GAIN_IL`. Au-delà de ±2 IL, la vue et l'atlas ne montrent plus la même scène lumineuse : une borne atteinte
+# est rapportée et le gain n'est pas appliqué.
+GAIN_PALETTE_IL = np.arange(-2.0, 2.0 + 1e-9, PAS_GAIN_IL)
+TEXELS_ECHANTILLON_GAIN = 20_000      # échantillon régulier : budget de calcul (33 gains × 20 000 × 32 voisines)
+
+
+def _gain_par_la_palette(lin_surs: np.ndarray, palette_lab: np.ndarray) -> tuple[float | None, dict[str, Any]]:
+    """Gain d'exposition sans correspondance : celui qui explique le mieux les texels non suspects par des
+    couleurs que le sujet montre (médiane minimale de leur ΔE2000 à la palette).
+
+    Un rapport de luminances médianes (vue / atlas) supposerait que la vue et l'atlas montrent les mêmes
+    matières dans les mêmes proportions : faux pour plusieurs vues ou pour un atlas qui porte aussi le dos
+    (écarté par la mesure, test « plusieurs vues » du 21/11/2026 : gain 0,38 au lieu de 1).
+    """
+    lin_surs = np.asarray(lin_surs, dtype=np.float64).reshape(-1, 3)
+    if len(lin_surs) < TEXELS_MINIMAUX_GAIN:
+        return None, {"gain": None, "motif": f"moins de {TEXELS_MINIMAUX_GAIN} texels non suspects"}
+    ech = lin_surs[:: max(1, len(lin_surs) // TEXELS_ECHANTILLON_GAIN)]
+    medianes = np.array(
+        [float(np.median(_ecart_a_la_palette(_lineaire_vers_lab(ech * (2.0 ** il)), palette_lab)))
+         for il in GAIN_PALETTE_IL]
+    )
+    i = int(np.argmin(medianes))
+    if i in (0, len(GAIN_PALETTE_IL) - 1):
+        return None, {"gain": None, "il": float(GAIN_PALETTE_IL[i]), "ecart_median": round(float(medianes[i]), 3),
+                      "motif": "borne du domaine de recherche atteinte : gain non mesuré, couleurs comparées "
+                               "telles quelles"}
+    g = float(2.0 ** GAIN_PALETTE_IL[i])
+    return g, {"gain": round(g, 4), "il": float(GAIN_PALETTE_IL[i]), "ecart_median": round(float(medianes[i]), 3),
+               "motif": None}
+
+
+def _gain_par_correspondance(
+    al: dict[str, Any], rgb_tex: np.ndarray, texels: np.ndarray, pos_uv: np.ndarray, *, verifier: bool,
+) -> tuple[float | None, dict[str, Any]]:
+    """Gain de lumière linéaire qui amène les texels VUS vers la couleur que la référence recalée montre à leur
+    projection (rapport des luminances médianes sur les mêmes points : mêmes matières, mêmes proportions).
+
+    `texels` : masque des texels candidats (au plus 200 000 pris à pas régulier). Avec `verifier`, le gain n'est
+    retenu que s'il dépasse `PAS_GAIN_IL` et s'il rapproche les texels vus de la référence (ΔE2000 médian plus
+    petit après qu'avant) : c'est la preuve qu'il corrige une exposition et pas une matière.
+    """
+    flat = np.flatnonzero(texels.ravel())
+    ech = flat[:: max(1, len(flat) // 200_000)]
+    vus, _, ref_c = _texels_vus(al, pos_uv.reshape(-1, 3)[ech])
+    det: dict[str, Any] = {"gain": None, "texels_vus": int(vus.sum()), "motif": None}
+    if int(vus.sum()) < TEXELS_MINIMAUX_GAIN:
+        det["motif"] = f"moins de {TEXELS_MINIMAUX_GAIN} texels vus : gain non mesuré"
+        return None, det
+    rgb_m = rgb_tex.reshape(-1, 3)[ech][vus]
+    rgb_r = np.asarray(ref_c[vus])
+    y_m = float(np.median(_luminance_lineaire(_u8_vers_lineaire(rgb_m))))
+    y_r = float(np.median(_luminance_lineaire(_u8_vers_lineaire(rgb_r))))
+    if not (y_m > 0.0 and y_r > 0.0):
+        det["motif"] = "luminance médiane nulle : gain non mesuré"
+        return None, det
+    g = y_r / y_m
+    det["gain_mesure"] = round(g, 4)
+    det["il"] = round(float(np.log2(g)), 4)
+    if not verifier:
+        det["gain"] = round(g, 4)
+        return g, det
+    if abs(float(np.log2(g))) < PAS_GAIN_IL:
+        det["motif"] = f"gain sous le pas de {PAS_GAIN_IL} IL : aucune exposition à corriger"
+        return None, det
+    cm, cr = _codes_rgb(rgb_m), _codes_rgb(rgb_r)
+    avant = float(np.median(_de2000_entre_codes(cm, cr)))
+    apres = float(np.median(_de2000_entre_codes(cm, cr, ga=g)))
+    det.update(ecart_median_avant=round(avant, 3), ecart_median_apres=round(apres, 3))
+    if not apres < avant:
+        det["motif"] = "le gain n'approche pas les texels vus de la référence : rien n'est corrigé"
+        return None, det
+    det["gain"] = round(g, 4)
+    return g, det
+
+
+def _alignements_reference(
+    j: dict[str, Any], blob: bytes, rgb_tex: np.ndarray, ref_rgba_u8: np.ndarray, target_tex_idx: int,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Vues où la référence (première vue, lue telle quelle) se recale sur le maillage, comme pour la projection
+    de face : l'orientation canonique, et le flanc opposé (référence miroir) si cette orientation est un profil."""
+    try:
+        import pbr_highres_refiner as phr
+
+        fg_ref = ref_rgba_u8[..., 3] > 128
+        if not fg_ref.any():
+            return [], "référence sans silhouette"
+        maillage = _maillage_de_la_texture(j, blob, target_tex_idx)
+        if maillage is None:
+            return [], "maillage de moins de 120 sommets ou faces : la vue ne se recale pas"
+        verts, faces, uvs = maillage
+        deg = _vue_canonique(verts, faces, uvs, rgb_tex, fg_ref)
+        if deg is None:
+            return [], "aucune orientation canonique (0°, ±90°, 180°) ne lit la silhouette de la référence"
+        ref_rgb = ref_rgba_u8[..., :3]
+        v_norms = phr.compute_welded_vertex_normals(verts, faces)
+        vues: list[dict[str, Any]] = []
+        al, iou = _aligner_vue(verts, faces, uvs, v_norms, rgb_tex, fg_ref, ref_rgb, float(deg), False)
+        if al is None:
+            return [], (f"silhouettes non superposables à {deg}° (recouvrement {iou:.3f} < "
+                        f"{RECOUVREMENT_MINIMAL_VUE})")
+        vues.append(al)
+        if abs(deg) == 90:
+            al2, _ = _aligner_vue(verts, faces, uvs, v_norms, rgb_tex, fg_ref, ref_rgb, float(-deg), True)
+            if al2 is not None:
+                vues.append(al2)
+        return vues, None
+    except Exception as exc:
+        return [], f"recalage impossible ({type(exc).__name__}: {str(exc)[:120]})"
+
+
+def _texels_vus(al: dict[str, Any], pos: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pour des positions 3D (N, 3) : (vus, poids de confiance, couleur sRGB de la référence recalée)."""
+    vr = _rot_y_arr(np.ascontiguousarray(pos, dtype=np.float32), al["deg"])
+    R, scale, center, span = al["R"], al["scale"], al["center"], al["span"]
+    px = np.floor((vr[:, 0] - center[0]) * scale + R * 0.5).astype(np.int64)
+    py = np.floor(-(vr[:, 1] - center[1]) * scale + R * 0.5).astype(np.int64)
+    dedans = (px >= 0) & (px < R) & (py >= 0) & (py < R)
+    pxc, pyc = np.clip(px, 0, R - 1), np.clip(py, 0, R - 1)
+    devant = vr[:, 2] >= al["zbuf"][pyc, pxc] - PROFONDEUR_VISIBLE_PROJECTION * span
+    poids = al["w_conf"][pyc, pxc] * (al["mask_aligned"][pyc, pxc] > 0)
+    vus = dedans & devant & (poids > 0.0)
+    return vus, np.where(vus, poids, 0.0), al["ref_aligned"][pyc, pxc]
+
+
+def _pas_de_texel_3d(pos_uv: np.ndarray, uv_mask: np.ndarray) -> float | None:
+    """Distance 3D médiane entre deux texels voisins (horizontaux ou verticaux) des îlots : le pas de texel.
+    Mesurée sur au plus 1 000 000 de couples pris à pas régulier (budget mémoire)."""
+    d: list[np.ndarray] = []
+    pf = pos_uv.reshape(-1, 3)
+    h, w = uv_mask.shape
+    for m, off in ((uv_mask[:, :-1] & uv_mask[:, 1:], (0, 1)), (uv_mask[:-1] & uv_mask[1:], (1, 0))):
+        ys, xs = np.nonzero(m)
+        if not len(ys):
+            continue
+        pas_e = max(1, len(ys) // 1_000_000)
+        ys, xs = ys[::pas_e], xs[::pas_e]
+        a = pf[ys * w + xs].astype(np.float64)
+        b = pf[(ys + off[0]) * w + xs + off[1]].astype(np.float64)
+        d.append(np.linalg.norm(a - b, axis=1))
+    if not d:
+        return None
+    v = np.concatenate(d)
+    v = v[v > 0.0]
+    return float(np.median(v)) if len(v) else None
+
+
+def _diagonale_3d(pos_uv: np.ndarray, uv_mask: np.ndarray) -> float | None:
+    """Diagonale du cadre 3D des texels d'îlots (par blocs de lignes : pas de copie de la taille de l'atlas)."""
+    lo = np.full(3, np.inf)
+    hi = np.full(3, -np.inf)
+    for r0 in range(0, uv_mask.shape[0], 256):
+        m = uv_mask[r0:r0 + 256]
+        if m.any():
+            p = pos_uv[r0:r0 + 256][m]
+            lo = np.minimum(lo, p.min(axis=0))
+            hi = np.maximum(hi, p.max(axis=0))
+    if not np.isfinite(lo).all():
+        return None
+    dg = float(np.linalg.norm(hi - lo))
+    return dg if dg > 0.0 else None
+
+
+def _decalage(h: int, w: int, dy: int, dx: int) -> tuple[tuple[slice, slice], tuple[slice, slice]]:
+    """Tranches (p, q) telles que q = p + (dy, dx), dy >= 0."""
+    return ((slice(0, h - dy), slice(max(0, -dx), w - max(0, dx))),
+            (slice(dy, h), slice(max(0, dx), w - max(0, -dx))))
+
+
+class _Unions:
+    """Composantes connexes construites arête par arête, par blocs (union-find vectorisé) : la mémoire ne croît
+    pas avec le nombre total d'arêtes (contre-preuve du 21/11/2026 : 38 millions d'arêtes de couture
+    matérialisées d'un coup sur un sujet entièrement sombre, 7,6 Go)."""
+
+    def __init__(self, n: int) -> None:
+        self.racine = np.arange(n, dtype=np.int64)
+
+    def unir(self, i: np.ndarray, j: np.ndarray) -> None:
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        if len(i) == 0:
+            return
+        r = self.racine
+        a, b = r[i], r[j]
+        k = a != b
+        if not k.any():
+            return
+        a, b = a[k], b[k]
+        u, inv = np.unique(np.concatenate([a, b]), return_inverse=True)
+        inv = np.asarray(inv).reshape(-1)
+        m = len(u)
+        g = coo_matrix((np.ones(len(a), dtype=np.int8), (inv[:len(a)], inv[len(a):])), shape=(m, m))
+        n_c, cc = connected_components(g, directed=False)
+        premier = np.unique(cc, return_index=True)[1]       # u est trié : le premier de chaque composante est
+        rep = np.empty(n_c, dtype=np.int64)                  # sa plus petite racine, qui devient la racine
+        rep[cc[premier]] = u[premier]
+        r[u] = rep[cc]
+        r[:] = r[r]
+
+    def etiquettes(self) -> tuple[np.ndarray, int]:
+        u, inv = np.unique(self.racine, return_inverse=True)
+        return np.asarray(inv).reshape(-1).astype(np.int64), int(len(u))
+
+
+def _plages_et_contacts(
+    codes_s: np.ndarray,
+    suspects: np.ndarray,
+    uv_mask: np.ndarray,
+    pos_uv: np.ndarray | None,
+    nrm_uv: np.ndarray | None,
+) -> tuple[np.ndarray, int, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Plages de suspects et contacts avec la matière non suspecte.
+
+    Une PLAGE est un ensemble connexe de texels suspects où deux voisins sont de la même famille de couleur
+    (ΔE2000 <= `MEME_FAMILLE_DE2000`) ; deux texels sont voisins s'ils le sont dans l'atlas (8-connexité) ou, de
+    part et d'autre d'une couture, à moins de `CONTACT_ATLAS_PAS` pas de texel en 3D sur la même face (normales
+    d'accord) : un vêtement découpé en milliers d'îlots par le générateur redevient une seule surface. Un CONTACT
+    est un couple (suspect, texel non suspect) voisin au même sens. `codes_s` : couleurs des suspects
+    (`_codes_rgb`), dans l'ordre de `np.flatnonzero(suspects)`.
+
+    Les arêtes sont traitées par blocs et réunies au fur et à mesure (`_Unions`) : la mémoire suit le nombre de
+    suspects, pas le nombre d'arêtes.
+
+    Rend (plage de chaque suspect, nombre de plages, suspects des contacts, indices plats des voisins, détail).
+    """
+    from scipy.spatial import cKDTree
+
+    h, w = suspects.shape
+    n = int(suspects.sum())
+    look = np.full((h, w), -1, dtype=np.int64)
+    look[suspects] = np.arange(n, dtype=np.int64)
+    ok = uv_mask & ~suspects
+    unions = _Unions(n)
+    ct_i: list[np.ndarray] = []
+    ct_f: list[np.ndarray] = []
+    aretes_atlas = 0
+
+    def _unir_meme_famille(i: np.ndarray, j: np.ndarray) -> int:
+        if len(i) == 0:
+            return 0
+        garde = _de2000_entre_codes(codes_s[i], codes_s[j]) <= MEME_FAMILLE_DE2000
+        unions.unir(i[garde], j[garde])
+        return int(garde.sum())
+
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        (yp, xp), (yq, xq) = _decalage(h, w, dy, dx)
+        sp, sq = suspects[yp, xp], suspects[yq, xq]
+        m = sp & sq
+        aretes_atlas += _unir_meme_famille(look[yp, xp][m], look[yq, xq][m])
+        # (suspect en p, voisin non suspect en q) puis l'inverse ; indice plat du voisin : coordonnées dans la
+        # tranche + origine de sa tranche.
+        for m1, l_s, ys0, xs0 in ((sp & ok[yq, xq], look[yp, xp], yq, xq), (sq & ok[yp, xp], look[yq, xq], yp, xp)):
+            if not m1.any():
+                continue
+            yy, xx = np.nonzero(m1)
+            ct_i.append(l_s[m1])
+            ct_f.append((yy + ys0.start) * w + (xx + xs0.start))
+
+    detail: dict[str, Any] = {"pas_de_texel_3d": None, "rayon_contact_3d": None, "aretes_dans_l_atlas": aretes_atlas,
+                              "aretes_entre_ilots": 0, "contacts_entre_ilots": 0}
+    pas = _pas_de_texel_3d(pos_uv, uv_mask) if pos_uv is not None else None
+    if pas:
+        rayon = CONTACT_ATLAS_PAS * pas
+        detail.update(pas_de_texel_3d=round(pas, 7), rayon_contact_3d=round(rayon, 7))
+        interieur = cv2.erode(uv_mask.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        bord = uv_mask & ~interieur                       # seuls les texels de bord d'îlot touchent une couture
+        sb, ob = suspects & bord, ok & bord
+        del interieur, bord
+        if sb.any():
+            ps = pos_uv[sb].astype(np.float64)
+            ids_s = look[sb]
+            ns = nrm_uv[sb].astype(np.float32) if nrm_uv is not None else None
+            arbre = cKDTree(ps)
+            for c0 in range(0, len(ps), BLOC_POINTS_COUTURES):
+                c1 = min(len(ps), c0 + BLOC_POINTS_COUTURES)
+                sdm = cKDTree(ps[c0:c1]).sparse_distance_matrix(arbre, rayon, output_type="ndarray")
+                gi = sdm["i"].astype(np.int64) + c0
+                gj = sdm["j"].astype(np.int64)
+                del sdm
+                k = gi < gj
+                gi, gj = gi[k], gj[k]
+                if ns is not None and len(gi):
+                    k = (ns[gi] * ns[gj]).sum(axis=1) > 0.0
+                    gi, gj = gi[k], gj[k]
+                detail["aretes_entre_ilots"] += _unir_meme_famille(ids_s[gi], ids_s[gj])
+            del arbre
+            if ob.any():
+                fo = np.flatnonzero(ob.ravel())
+                dist, k = cKDTree(pos_uv[ob].astype(np.float64)).query(ps, k=1, distance_upper_bound=rayon)
+                hit = np.isfinite(dist)
+                if ns is not None and hit.any():
+                    n_o = nrm_uv.reshape(-1, 3)[fo[k[hit]]].astype(np.float32)
+                    hit[hit] = (ns[hit] * n_o).sum(axis=1) > 0.0
+                ct_i.append(ids_s[hit])
+                ct_f.append(fo[k[hit]])
+                detail["contacts_entre_ilots"] = int(hit.sum())
+
+    plage, n_pl = unions.etiquettes()
+    vide = np.zeros(0, dtype=np.int64)
+    return (plage, n_pl, np.concatenate(ct_i).astype(np.int64) if ct_i else vide,
+            np.concatenate(ct_f).astype(np.int64) if ct_f else vide, detail)
+
+
+def _voisinage_de_famille(lab_fam: np.ndarray, plage_fam: np.ndarray) -> Any:
+    """Matrice creuse A (familles × familles) : A[b, b'] = 1 si b et b' sont dans la même plage et de la même
+    famille de couleur (ΔE2000 <= `MEME_FAMILLE_DE2000`), diagonale comprise. Un vote recueilli sur b' compte
+    pour b : l'invisible suit le visible de sa plage, mais seulement pour une couleur de sa famille (pas de
+    chaîne : un pont de mélange entre un noir et un gris rattache les deux à une plage, il ne mêle pas leurs
+    votes)."""
+    from scipy.sparse import csr_matrix
+
+    n_fam = len(plage_fam)
+    rows = [np.arange(n_fam, dtype=np.int64)]
+    cols = [np.arange(n_fam, dtype=np.int64)]
+    ordre = np.argsort(plage_fam, kind="stable")
+    _, debut, compte = np.unique(plage_fam[ordre], return_index=True, return_counts=True)
+    budget = 2_000_000                                  # couples évalués par bloc (budget mémoire)
+    for d0, c in zip(debut, compte):
+        if c < 2:
+            continue
+        ids = ordre[d0:d0 + c]
+        pas_l = max(1, budget // int(c))
+        for r0 in range(0, int(c), pas_l):
+            ri = ids[r0:r0 + pas_l]
+            de = _delta_e2000(lab_fam[ri][:, None, :], lab_fam[ids][None, :, :])
+            a, b = np.nonzero(de <= MEME_FAMILLE_DE2000)
+            garde = ri[a] != ids[b]
+            rows.append(ri[a][garde])
+            cols.append(ids[b][garde])
+    r, c = np.concatenate(rows), np.concatenate(cols)
+    return csr_matrix((np.ones(len(r), dtype=np.float64), (r, c)), shape=(n_fam, n_fam))
+
+
+def _arbitrer_suspects(
+    rgb_tex: np.ndarray,
+    uv_mask: np.ndarray,
+    suspects: np.ndarray,
+    pos_uv: np.ndarray | None,
+    nrm_uv: np.ndarray | None,
+    palette: dict[str, Any] | None,
+    alignements: list[dict[str, Any]],
+) -> tuple[np.ndarray, dict[str, Any], dict[str, np.ndarray] | None]:
+    """Décide quels texels suspects repeindre, FAMILLE DE COULEUR par famille dans chaque plage.
+
+    Unité de décision. Les suspects sont groupés en plages (`_plages_et_contacts` : connexes dans l'atlas et à
+    travers les coutures, de proche en proche dans la même famille de couleur), puis, dans chaque plage, en
+    familles (cases Lab de `PAS_LAB_FAMILLES`). La décision d'une famille recueille les preuves de toutes les
+    familles de sa plage à moins de `MEME_FAMILLE_DE2000` d'elle (`_voisinage_de_famille`). Écarté par la mesure
+    (contre-preuve du 21/11/2026) : décider par composante UV entière repeignait 99,5 % d'un vêtement noir collé
+    à une plaque morte plus grande, et gardait une plaque morte collée à un vêtement plus grand.
+
+    Résolution. Une vue ne juge pas une plage plus petite que `DETAIL_MINIMAL_PX` de ses pixels (diamètre du
+    disque de même aire, aire = texels × pas de texel 3D²) : elle ne peut ni la montrer en surface ni la lire
+    sans mélange. L'échelle de la projection est celle du recalage ; celle de la palette, sans recalage, en est
+    une borne basse (plus grand côté de la silhouette / diagonale 3D du sujet, que nulle vue ne dépasse).
+
+    1. Projection (si la référence se recale sur le maillage) : chaque texel suspect VU depuis la vue de la
+       référence vote « repeindre » si sa couleur n'est pas de la famille de celle que la référence montre à sa
+       projection (ΔE2000 > `MEME_FAMILLE_DE2000`), « garder » sinon, pondéré par la confiance du recalage.
+       L'exposition est corrigée par le gain de lumière linéaire mesuré sur les texels vus non suspects
+       (`_gain_par_correspondance`). Une famille est repeinte si « repeindre » l'emporte strictement. Un texel
+       repeint sur cette preuve prend la couleur que la référence montre à sa projection (ramenée à l'exposition
+       de l'atlas), mêlée au remplissage du voisinage selon la confiance du recalage : repeindre ne l'éloigne
+       jamais de ce que la référence montre (contre-preuve du 21/11/2026 : un trou noir que la référence montre
+       gris sombre, rempli par l'orange voisin, passait de ΔE2000 19,3 à 38,8).
+    2. Palette (famille qu'aucune vue ne juge), couleurs corrigées du gain mesuré par `_gain_par_la_palette` :
+       (a) une couleur qu'aucune vue ne montre en surface est repeinte ;
+       (b) une couleur montrée doit l'être DANS SON CONTEXTE : chaque contact de la famille avec la matière non
+           suspecte voisine (couleur N) témoigne « montré » si la référence montre la couleur au contact de N
+           (`_paires_de_contact`), « non montré » sinon. Un contact s'abstient : si N est de la même famille que
+           le suspect (un contact avec soi n'est pas un contexte : la frange non suspecte d'un trou noir grainé
+           l'acquittait, contre-preuve du 21/11/2026) ; si N n'est montrée par aucune vue (rien à comparer) ; si
+           la référence ne montre la couleur du suspect au contact d'aucune autre famille (elle ne dit pas à côté
+           de quoi elle se trouve). « Non montré » l'emportant strictement, la famille est repeinte. Sans contact
+           mesurable, la couleur montrée suffit à garder.
+    3. Ni l'une ni l'autre : gardée, sans preuve.
+
+    Rend (texels à repeindre, rapport, cibles de la projection : `indices` plats, `rgb` (N, 3) uint8, `poids`).
+    """
+    n_uv = max(1, int(uv_mask.sum()))
+    rapport: dict[str, Any] = {
+        "suspects": int(suspects.sum()),
+        "suspects_part_aire_uv": round(float(suspects.sum()) / n_uv, 6),
+        "unite_de_decision": ("famille de couleur (ΔE2000 <= 11) d'une plage connexe de suspects (îlots UV et "
+                              "coutures 3D)"),
+        "composantes_suspectes": 0,
+        "familles": 0,
+        "jugees_par_projection": {"composantes": 0, "repeintes": 0, "texels_vus": 0, "familles": 0,
+                                  "texels_peints_d_apres_la_reference": 0},
+        "jugees_par_palette": {"composantes": 0, "repeintes": 0, "familles": 0, "couleur_absente": 0,
+                               "contexte_absent": 0, "sans_contexte_mesurable": 0, "contacts_montres": 0,
+                               "contacts_non_montres": 0, "contacts_sans_temoin": 0,
+                               "contacts_avec_sa_propre_famille": 0, "contacts_couleur_sans_contexte_dans_les_vues": 0},
+        "sous_la_resolution_de_la_palette": {"composantes": 0, "texels": 0, "px_par_unite": None,
+                                             "diametre_minimal_px": DETAIL_MINIMAL_PX, "motif": None},
+        "sans_preuve": {"composantes": 0, "texels": 0},
+        "suspects_montres_par_la_reference": 0,
+        "gain_exposition_palette": None,
+        "gain_exposition_projection": [],
+    }
+    repeindre = np.zeros_like(suspects, dtype=bool)
+    if not suspects.any():
+        return repeindre, rapport, None
+
+    rgb_flat = rgb_tex.reshape(-1, 3)
+    sus_flat = np.flatnonzero(suspects.ravel())
+    rgb_s = rgb_flat[sus_flat]
+    codes_s = _codes_rgb(rgb_s)
+    lin_s = _u8_vers_lineaire(rgb_s)
+    del rgb_s
+
+    plage, n_pl, ct_i, ct_f, det_pl = _plages_et_contacts(codes_s, suspects, uv_mask, pos_uv, nrm_uv)
+    rapport.update(det_pl)
+    rapport["composantes_suspectes"] = n_pl
+    rapport["contacts"] = int(len(ct_i))
+
+    # Familles : (plage, case Lab de la couleur), calculées une fois par couleur distincte.
+    uc, inv_c = np.unique(codes_s, return_inverse=True)
+    q_c = np.floor(_lab_des_codes(uc) / PAS_LAB_FAMILLES + 0.5).astype(np.int64)
+    q_c[:, 1:] += 64                                     # a, b ∈ [-128, 128] → cases ∈ [0, 128]
+    code_q = (q_c[:, 0] << 16) | (q_c[:, 1] << 8) | q_c[:, 2]
+    _, fam = np.unique((plage << 24) | code_q[np.asarray(inv_c).reshape(-1)], return_inverse=True)
+    fam = np.asarray(fam).reshape(-1)
+    del uc, inv_c, q_c, code_q
+    n_fam = int(fam.max()) + 1
+    rapport["familles"] = n_fam
+    compte = np.bincount(fam, minlength=n_fam).astype(np.float64)
+    lin_fam = np.stack([np.bincount(fam, weights=lin_s[:, k], minlength=n_fam) for k in range(3)], axis=1)
+    lin_fam /= np.maximum(compte, 1.0)[:, None]
+    plage_fam = np.zeros(n_fam, dtype=np.int64)
+    plage_fam[fam] = plage
+    A = _voisinage_de_famille(_lineaire_vers_lab(lin_fam), plage_fam)
+
+    # Taille de chaque plage : diamètre (unités du modèle) du disque de même aire.
+    pas = det_pl.get("pas_de_texel_3d")
+    texels_plage = np.bincount(plage, minlength=n_pl).astype(np.float64)
+    diam_plage = 2.0 * np.sqrt(texels_plage * float(pas) ** 2 / np.pi) if pas else None
+
+    # 1. Projection
+    vote_rep = np.zeros(n_fam, dtype=np.float64)
+    vote_garde = np.zeros(n_fam, dtype=np.float64)
+    cible_rgb = np.zeros((len(sus_flat), 3), dtype=np.uint8)
+    cible_w = np.zeros(len(sus_flat), dtype=np.float32)
+    if alignements and pos_uv is not None:
+        pos_flat = pos_uv.reshape(-1, 3)
+        for al in alignements:
+            gain, det_g = _gain_par_correspondance(al, rgb_tex, uv_mask & ~suspects, pos_uv, verifier=False)
+            rapport["gain_exposition_projection"].append(det_g.get("gain"))
+            g = 1.0 if gain is None else gain
+            vus, poids, ref_c = _texels_vus(al, pos_flat[sus_flat])
+            px_u = al.get("px_reference_par_unite")
+            if diam_plage is not None and px_u:
+                vus &= (diam_plage * float(px_u) >= DETAIL_MINIMAL_PX)[plage]
+            if not vus.any():
+                continue
+            rapport["jugees_par_projection"]["texels_vus"] += int(vus.sum())
+            iv = np.flatnonzero(vus)
+            code_r = _codes_rgb(ref_c[iv])
+            vote = _de2000_entre_codes(codes_s[iv], code_r, ga=g) > MEME_FAMILLE_DE2000
+            np.add.at(vote_rep, fam[iv], poids[iv] * vote)
+            np.add.at(vote_garde, fam[iv], poids[iv] * (~vote))
+            # Cible : la couleur de la référence à la projection, ramenée à l'exposition de l'atlas (÷ g).
+            meilleur = vote & (poids[iv] > cible_w[iv])
+            if meilleur.any():
+                im = iv[meilleur]
+                lin_r = _u8_vers_lineaire(ref_c[im]) / g
+                cible_rgb[im] = np.clip(np.rint(_linear_to_srgb(np.clip(lin_r, 0.0, 1.0)) * 255.0), 0, 255
+                                        ).astype(np.uint8)
+                cible_w[im] = poids[im].astype(np.float32)
+    rep_t, garde_t = A @ vote_rep, A @ vote_garde
+    juge_proj = (rep_t + garde_t) > 0.0
+    rep_fam = juge_proj & (rep_t > garde_t)
+
+    # 2. Palette et contexte
+    reste = ~juge_proj
+    juge_pal = np.zeros(n_fam, dtype=bool)
+    rp = rapport["jugees_par_palette"]
+    sr = rapport["sous_la_resolution_de_la_palette"]
+    if reste.any() and palette is not None and palette.get("lab") is not None:
+        pal_lab = palette["lab"]
+        # Résolution de la palette (borne basse) : plus grand côté de silhouette / diagonale 3D du sujet.
+        resolu = np.ones(n_fam, dtype=bool)
+        diag = _diagonale_3d(pos_uv, uv_mask) if pos_uv is not None else None
+        cotes = [c for c in (palette.get("cotes_silhouettes_px") or []) if c]
+        if diam_plage is not None and diag and cotes:
+            px_pal = max(cotes) / diag
+            sr["px_par_unite"] = round(px_pal, 3)
+            resolu = (diam_plage * px_pal >= DETAIL_MINIMAL_PX)[plage_fam]
+        else:
+            sr["motif"] = "résolution non mesurée (pas de texel 3D ou silhouette inconnus) : la palette juge tout"
+        a_juger = reste & resolu
+        sous_res = reste & ~resolu
+        ok_flat = np.flatnonzero((uv_mask & ~suspects).ravel())
+        ech_ok = ok_flat[:: max(1, len(ok_flat) // TEXELS_ECHANTILLON_GAIN)]
+        g_mesure, detail_gain = _gain_par_la_palette(_u8_vers_lineaire(rgb_flat[ech_ok]), pal_lab)
+        rapport["gain_exposition_palette"] = detail_gain
+        g_pal = 1.0 if g_mesure is None else g_mesure
+        lab_fam_g = _lineaire_vers_lab(g_pal * lin_fam)
+        couleur_montree = _ecart_a_la_palette(lab_fam_g, pal_lab) <= MEME_FAMILLE_DE2000
+        paires = palette.get("paires")
+        contexte_fam = _couleurs_avec_contexte(lab_fam_g, paires)
+        montre_t = np.zeros(n_fam, dtype=np.float64)
+        non_montre_t = np.zeros(n_fam, dtype=np.float64)
+        if paires is not None and len(ct_i):
+            src = fam[ct_i]
+            cle = (src << 24) | _codes_rgb(rgb_flat[ct_f])
+            uk, inv_k = np.unique(cle, return_inverse=True)
+            inv_k = np.asarray(inv_k).reshape(-1)
+            u_src = uk >> 24
+            lab_un = _lab_des_codes(uk & 0xFFFFFF, g_pal)
+            lab_uc = lab_fam_g[u_src]
+            meme_u = _delta_e2000(lab_uc, lab_un) <= MEME_FAMILLE_DE2000
+            temoin_u = _ecart_a_la_palette(lab_un, pal_lab) <= MEME_FAMILLE_DE2000
+            ctx_u = contexte_fam[u_src]
+            eval_u = temoin_u & ~meme_u & ctx_u & couleur_montree[u_src]
+            montre_u = np.zeros(len(uk), dtype=bool)
+            if eval_u.any():
+                montre_u[eval_u] = _contextes_montres(lab_uc[eval_u], lab_un[eval_u], paires)
+            non_montre_u = eval_u & ~montre_u
+            rp["contacts_montres"] = int(montre_u[inv_k].sum())
+            rp["contacts_non_montres"] = int(non_montre_u[inv_k].sum())
+            rp["contacts_sans_temoin"] = int((~temoin_u & ~meme_u)[inv_k].sum())
+            rp["contacts_avec_sa_propre_famille"] = int(meme_u[inv_k].sum())
+            rp["contacts_couleur_sans_contexte_dans_les_vues"] = int((temoin_u & ~meme_u & ~ctx_u)[inv_k].sum())
+            montre_t = A @ np.bincount(src, weights=montre_u[inv_k].astype(np.float64), minlength=n_fam)
+            non_montre_t = A @ np.bincount(src, weights=non_montre_u[inv_k].astype(np.float64), minlength=n_fam)
+        mesure = (montre_t + non_montre_t) > 0.0
+        contexte_absent = couleur_montree & mesure & (non_montre_t > montre_t)
+        rep_pal = ~couleur_montree | contexte_absent
+        juge_pal = a_juger
+        rep_fam[a_juger] = rep_pal[a_juger]
+        rp["couleur_absente"] = int((a_juger & ~couleur_montree).sum())
+        rp["contexte_absent"] = int((a_juger & contexte_absent).sum())
+        rp["sans_contexte_mesurable"] = int((a_juger & couleur_montree & ~mesure).sum())
+        taille_f = np.bincount(fam, minlength=n_fam)
+        sr["composantes"] = int((np.bincount(plage_fam, weights=sous_res.astype(np.float64), minlength=n_pl) > 0
+                                 ).sum())
+        sr["texels"] = int(taille_f[sous_res].sum())
+
+    sans = reste & ~juge_pal
+    rep_texel = rep_fam[fam]
+    repeindre.ravel()[sus_flat[rep_texel]] = True
+    # Frange : un texel non suspect au contact d'une famille repeinte et de la MÊME famille qu'elle est la même
+    # matière, que le seuil de suspicion a seulement coupée (grain de cuisson) ; il partage le verdict. Sinon il
+    # resterait en mouchetures et nourrirait le remplissage de la couleur du défaut (contre-preuve du 21/11/2026 :
+    # trous noirs grainés repeints à 91 %, ΔE2000 médian 47,9 à la référence après remplissage).
+    frange = 0
+    if len(ct_i) and rep_fam.any():
+        src = fam[ct_i]
+        rf = rep_fam[src]
+        if rf.any():
+            src, f_n = src[rf], ct_f[rf]
+            cle = (src << 24) | _codes_rgb(rgb_flat[f_n])
+            uk, inv_k = np.unique(cle, return_inverse=True)
+            meme = (_delta_e2000(_lineaire_vers_lab(lin_fam[uk >> 24]), _lab_des_codes(uk & 0xFFFFFF))
+                    <= MEME_FAMILLE_DE2000)[np.asarray(inv_k).reshape(-1)]
+            f_m = np.unique(f_n[meme])
+            frange = int(len(f_m))
+            repeindre.ravel()[f_m] = True
+    rapport["frange_de_meme_famille_repeinte"] = frange
+
+    def _plages_ayant(drapeau: np.ndarray) -> int:
+        return int((np.bincount(plage_fam, weights=drapeau.astype(np.float64), minlength=n_pl) > 0).sum())
+
+    taille_fam = np.bincount(fam, minlength=n_fam)
+    sel = rep_texel & (cible_w > 0.0)
+    rapport["jugees_par_projection"].update(
+        composantes=_plages_ayant(juge_proj), repeintes=_plages_ayant(juge_proj & rep_fam),
+        familles=int(juge_proj.sum()), texels_peints_d_apres_la_reference=int(sel.sum()))
+    rp.update(composantes=_plages_ayant(juge_pal), repeintes=_plages_ayant(juge_pal & rep_fam),
+              familles=int(juge_pal.sum()))
+    rapport["sans_preuve"] = {"composantes": _plages_ayant(sans), "texels": int(taille_fam[sans].sum())}
+    rapport["suspects_montres_par_la_reference"] = int(taille_fam[(juge_proj | juge_pal) & ~rep_fam].sum())
+    cibles = None
+    if sel.any():
+        cibles = {"indices": sus_flat[sel], "rgb": cible_rgb[sel], "poids": cible_w[sel]}
+    return repeindre, rapport, cibles
 
 
 def reparer_texels_noirs_hors_grille_glb(
     glb_path: str | Path,
-    ref_rgba: Image.Image | np.ndarray | None = None,
+    ref_rgba: Any = None,
     *,
     cartoon_mode: bool | None = None,
     allow_front_projection: bool = True,
     heal_grey_occlusion: bool = True,
+    ecrire: bool = True,
 ) -> dict[str, Any]:
-    """Répare les texels noirs hors voxels et vérifie normales / doubleSided / AO d'un GLB.
+    """Répare la texture de base d'un GLB sur preuve, puis vérifie normales / doubleSided / AO.
 
-    1. Si l'image de référence ne comporte pas majoritairement du noir pur (`< 25 %`
-       de pixels `max(R,G,B) < 18`), détecte dans `baseColorTexture` tous les texels
-       quasi-noirs (`max(R,G,B) <= 10`) dans ou au bord des îlots UV et les remplit
-       par Voronoï (`cv2.distanceTransformWithLabels`) depuis les texels valides voisins.
-    2. Vérifie l'orientation globale des normales sur l'enveloppe externe, active
-       `doubleSided = True` si une coque fine ou mixte est présente, et plafonne
-       `occlusionTexture.strength <= 0.35` sur les styles cartoon (`AURORA_GALBE_2D == "1"`).
+    `ecrire=False` : diagnostic, tout est mesuré et rapporté, le fichier n'est pas réécrit.
+
+    `ref_rgba` : une vue de référence ou une liste de vues (la première est la vue de face, celle que la
+    projection de face recale) ; images PIL, tableaux ou chemins.
+
+    1. Gouttière : un texel hors des îlots UV n'est couvert par aucun triangle, il n'est jamais vu ; s'il est
+       quasi noir près d'un îlot, toute la gouttière prend la couleur du texel d'îlot le plus proche (la
+       couverture est la preuve, pas la couleur).
+    2. Texels suspects dans les îlots : quasi-noirs (`max(R,G,B) <= 10`) et, si `heal_grey_occlusion`, « gris
+       d'occlusion » (`_detecter_zones_grises_occlusion_6d`). Un suspect n'est repeint que si la référence le
+       prouve faux (`_arbitrer_suspects` : projection sur la vue recalée, sinon palette de surface des vues).
+       Sans référence lisible, rien n'est repeint dans les îlots : une couleur sombre ou neutre peut être une
+       matière réelle (banc du 21/11/2026 : un haut noir repeint en peau). Loi : une couleur que le sujet
+       montre n'est pas un défaut.
+    3. Style dessiné avec référence (`cartoon_mode` et `allow_front_projection`) : gain d'exposition mesuré sur
+       les texels que la vue recalée voit, puis projection de la vue de face (`_align_and_project_cartoon_front_uv`,
+       rapportée dans `repeint.projection_de_face`).
+    4. Orientation globale des normales sur l'enveloppe externe, `doubleSided = True` si une coque fine ou mixte
+       est présente, `occlusionTexture.strength <= 0.35` et ORM mat en style dessiné.
+
+    Le dictionnaire rendu porte `repeint` : texels repeints dans les îlots, leur part de l'aire UV, la preuve
+    utilisée (`projection_de_la_reference`, `palette_de_la_reference`, les deux, ou None), le motif quand rien ne
+    pouvait être prouvé, le détail de l'arbitrage et la gouttière remplie.
     """
     import glb_io
 
@@ -1490,17 +2480,18 @@ def reparer_texels_noirs_hors_grille_glb(
         else (os.environ.get("AURORA_GALBE_2D", "0") == "1")
     )
 
-    ref_arr_rgba: np.ndarray | None = None
+    vues_ref = _vues_de_reference(ref_rgba)
+    ref_arr_rgba: np.ndarray | None = vues_ref[0] if vues_ref else None
     ref_mostly_black = False
     ref_black_ratio = 0.0
-    if ref_rgba is not None:
-        ref_arr_rgba = _to_rgba_uint8(ref_rgba)
+    if ref_arr_rgba is not None:
         fg_r = ref_arr_rgba[..., 3] > 64
         if fg_r.any():
             rgb_r = ref_arr_rgba[..., :3][fg_r]
         else:
             rgb_r = ref_arr_rgba[..., :3].reshape(-1, 3)
         if len(rgb_r) > 0:
+            # Indicateur rapporté seulement (il ne décide plus rien) : part de pixels quasi noirs de la vue de face.
             ref_black_ratio = float((rgb_r.max(axis=1) < 18).mean())
             ref_mostly_black = ref_black_ratio >= 0.25
 
@@ -1509,15 +2500,26 @@ def reparer_texels_noirs_hors_grille_glb(
     black_ratio_before = 0.0
     black_ratio_after = 0.0
     exposure_aligned = False
-    exposure_gamma = 1.0
+    exposure_gain = 1.0
     front_projected = False
     sil_iou = 0.0
+    repeint: dict[str, Any] = {
+        "texels": 0, "part_aire_uv": 0.0, "preuve": None, "motif": None, "gouttiere_remplie": 0,
+        "vues_de_reference": len(vues_ref), "arbitrage": [],
+    }
+    palette: dict[str, Any] | None = None
+    if vues_ref:
+        palette = _palette_de_surface(vues_ref)
+        repeint["palette"] = {k: v for k, v in palette.items() if k not in ("lab", "paires")}
+    texels_uv_total = 0
+    preuves_utilisees: set[str] = set()
+    motifs_refus: list[str] = []
 
     mats = j.get("materials") or []
     texs = j.get("textures") or []
     imgs = j.get("images") or []
 
-    # 1. Réparation 3D des texels quasi-noirs hors voxels & suppression alpha fantôme sur OPAQUE
+    # 1. Gouttière, texels suspects arbitrés par la référence, suppression alpha fantôme sur OPAQUE
     if mats and texs and imgs:
         processed_imgs: set[int] = set()
         for mat in mats:
@@ -1564,67 +2566,122 @@ def reparer_texels_noirs_hors_grille_glb(
             if has_a and all_opaque:
                 tex_changed = True
 
-            if not ref_mostly_black:
-                uv_mask, pos_uv, nrm_uv = _rasterize_uv_islands_and_pos(
-                    j, blob, th, tw, tex_idx, return_norms=True
-                )
-                if not uv_mask.any():
-                    uv_mask = np.ones((th, tw), dtype=bool)
-                uv_dil = cv2.dilate(uv_mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+            uv_mask, pos_uv, nrm_uv = _rasterize_uv_islands_and_pos(
+                j, blob, th, tw, tex_idx, return_norms=True
+            )
+            if not uv_mask.any():
+                uv_mask = np.ones((th, tw), dtype=bool)
+            uv_dil = cv2.dilate(uv_mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+            n_uv = int(uv_mask.sum())
+            texels_uv_total += n_uv
 
-                is_qblack = rgb_tex.max(axis=2) <= 10
-                # Si la référence comporte une petite truffe/pupilles noires légitimes (>= 0.04%),
-                # réparer uniquement les trous morts non initialisés [0..2] sans jamais effacer les pupilles.
-                if ref_arr_rgba is not None and ref_black_ratio >= 0.0004:
-                    black_target = rgb_tex.max(axis=2) <= 2
+            is_qblack = rgb_tex.max(axis=2) <= 10
+            # Indicateur rapporté (ne décide rien) : part des îlots en quasi-noir avant / après.
+            if ref_arr_rgba is not None and ref_black_ratio >= 0.0004:
+                black_metric = rgb_tex.max(axis=2) <= 2
+            else:
+                black_metric = is_qblack
+            black_ratio_before = max(
+                black_ratio_before, float((black_metric & uv_mask).sum()) / float(max(1, n_uv))
+            )
+
+            # Suspects : désignés par la couleur, jugés par la référence.
+            suspects = is_qblack & uv_mask
+            motif_gris = None
+            if heal_grey_occlusion:
+                gris, motif_gris = _detecter_zones_grises_occlusion_6d(rgb_tex, uv_mask, pos_uv, nrm_uv, is_qblack)
+                suspects |= gris & uv_mask
+                del gris
+            arb: dict[str, Any] = {"image": img_idx, "suspects": int(suspects.sum()),
+                                   "motif_detecteur_gris": motif_gris}
+            if motif_gris:
+                motifs_refus.append(f"détecteur de gris d'occlusion sans conclusion ({motif_gris})")
+            a_repeindre = np.zeros_like(suspects)
+            cibles = None
+            if suspects.any():
+                if not vues_ref:
+                    arb["motif"] = ("aucune référence : une couleur sombre ou neutre peut être une matière "
+                                    "réelle, rien n'est repeint dans les îlots")
                 else:
-                    black_target = is_qblack
+                    alignements, motif_al = _alignements_reference(j, blob, rgb_tex, ref_arr_rgba, tex_idx)
+                    try:
+                        a_repeindre, detail, cibles = _arbitrer_suspects(
+                            rgb_tex, uv_mask, suspects, pos_uv, nrm_uv, palette, alignements
+                        )
+                    except Exception as exc:
+                        # L'arbitre n'a pas pu conclure : rien n'est repeint dans les îlots, et c'est DIT ; la
+                        # gouttière (preuve de couverture, pas de couleur) reste remplie.
+                        a_repeindre = np.zeros_like(suspects)
+                        cibles = None
+                        detail = {"jugees_par_projection": {"composantes": 0}, "jugees_par_palette": {"composantes": 0},
+                                  "sans_preuve": {"composantes": 0},
+                                  "erreur_arbitrage": f"{type(exc).__name__}: {str(exc)[:160]}"}
+                        arb["motif"] = (f"arbitrage impossible ({type(exc).__name__}) : rien n'est repeint dans "
+                                        "les îlots")
+                    arb.update(detail)
+                    arb["vues_alignees"] = [
+                        {"orientation_deg": int(a["deg"]), "miroir": a["flip_x"],
+                         "recouvrement": round(float(a["sil_iou"]), 4)} for a in alignements
+                    ]
+                    arb["motif_projection"] = motif_al
+                    arb["motif_palette"] = None if palette is None else palette.get("motif")
+                    if detail["jugees_par_projection"]["composantes"]:
+                        preuves_utilisees.add("projection_de_la_reference")
+                    if detail["jugees_par_palette"]["composantes"]:
+                        preuves_utilisees.add("palette_de_la_reference")
+                    n_sans = int(detail["sans_preuve"]["composantes"])
+                    if n_sans:
+                        sr = detail.get("sous_la_resolution_de_la_palette") or {}
+                        n_sr = int(sr.get("composantes") or 0)
+                        parties = []
+                        if n_sr:
+                            parties.append(f"{n_sr} plages ({sr.get('texels')} texels) plus petites que "
+                                           f"{DETAIL_MINIMAL_PX:g} px de la vue : la référence ne peut pas les juger")
+                        if n_sans > n_sr:
+                            parties.append(f"{n_sans - n_sr} plages sans référence lisible : ni recalage "
+                                           f"({motif_al}) ni palette "
+                                           f"({None if palette is None else palette.get('motif')})")
+                        arb["motif"] = " ; ".join(parties) + " ; gardées sans preuve"
+                if arb.get("motif"):
+                    motifs_refus.append(str(arb["motif"]))
+            n_rep = int(a_repeindre.sum())
+            gouttiere_noire = is_qblack & uv_dil & (~uv_mask)
+            arb["repeints"] = n_rep
+            repeint["arbitrage"].append(arb)
 
-                desat_occ = (
-                    _detecter_zones_grises_occlusion_6d(
-                        rgb_tex, uv_mask, pos_uv, nrm_uv, is_qblack
-                    )
-                    if heal_grey_occlusion
-                    else np.zeros_like(uv_mask)
+            if n_rep or gouttiere_noire.any():
+                avant_g = rgb_tex
+                rgb_tex = _inpaint_black_texels_3d(
+                    rgb_tex, uv_mask, pos_uv, a_repeindre, uv_mask & (~a_repeindre), nrm_uv=nrm_uv, cibles=cibles
                 )
-                fill_target = black_target | desat_occ
-                black_in_uv = black_target & uv_dil
-                black_ratio_before = max(
-                    black_ratio_before,
-                    float((black_target & uv_mask).sum()) / float(max(1, int(uv_mask.sum()))),
-                )
+                tex_changed = True
+                repeint["texels"] += n_rep
+                repeint["texels_peints_d_apres_la_reference"] = (
+                    repeint.get("texels_peints_d_apres_la_reference", 0)
+                    + (0 if cibles is None else int(len(cibles["indices"]))))
+                repeint["gouttiere_remplie"] += int(((avant_g != rgb_tex).any(axis=2) & ~uv_mask).sum())
+                repaired_black_texels += n_rep + int(gouttiere_noire.sum())
+            black_after = (
+                rgb_tex.max(axis=2) <= 2
+                if (ref_arr_rgba is not None and ref_black_ratio >= 0.008)
+                else rgb_tex.max(axis=2) <= 10
+            ) & uv_mask
+            black_ratio_after = max(black_ratio_after, float(black_after.sum()) / float(max(1, n_uv)))
 
-                valid_color = (~fill_target) & (~is_qblack) & uv_mask
-                if not valid_color.any():
-                    valid_color = (~fill_target) & (~is_qblack)
-                if valid_color.any() and (
-                    black_in_uv.any() or (black_target & (~uv_mask)).any() or (desat_occ & uv_mask).any()
-                ):
-                    repaired_black_texels += int((fill_target & uv_dil).sum())
-                    rgb_tex = _inpaint_black_texels_3d(
-                        rgb_tex, uv_mask, pos_uv, fill_target, valid_color, nrm_uv=nrm_uv
-                    )
+            if allow_front_projection and is_cartoon_env and ref_arr_rgba is not None and not ref_mostly_black:
+                rgb_aligned, proj_info = _align_and_project_cartoon_front_uv(
+                    j, blob, rgb_tex, uv_mask, ref_arr_rgba, tex_idx, pos_uv=pos_uv
+                )
+                repeint["projection_de_face"] = {k: v for k, v in proj_info.items()}
+                if "sil_iou" in proj_info:
+                    sil_iou = max(sil_iou, float(proj_info.get("sil_iou", 0.0)))
+                if proj_info.get("exposure_aligned") or proj_info.get("front_projected"):
+                    rgb_tex = rgb_aligned
                     tex_changed = True
-                    black_after = (rgb_tex.max(axis=2) <= 2 if (ref_arr_rgba is not None and ref_black_ratio >= 0.008) else rgb_tex.max(axis=2) <= 10) & uv_mask
-                    black_ratio_after = max(
-                        black_ratio_after, float(black_after.sum()) / float(max(1, int(uv_mask.sum())))
-                    )
-                else:
-                    black_ratio_after = black_ratio_before
-
-                if allow_front_projection and is_cartoon_env and ref_arr_rgba is not None:
-                    rgb_aligned, proj_info = _align_and_project_cartoon_front_uv(
-                        j, blob, rgb_tex, uv_mask, ref_arr_rgba, tex_idx
-                    )
-                    if "sil_iou" in proj_info:
-                        sil_iou = max(sil_iou, float(proj_info.get("sil_iou", 0.0)))
-                    if proj_info.get("exposure_aligned") or proj_info.get("front_projected"):
-                        rgb_tex = rgb_aligned
-                        tex_changed = True
-                        exposure_aligned = exposure_aligned or bool(proj_info.get("exposure_aligned"))
-                        if proj_info.get("exposure_aligned"):
-                            exposure_gamma = float(proj_info.get("exposure_gamma", exposure_gamma))
-                        front_projected = front_projected or bool(proj_info.get("front_projected"))
+                    exposure_aligned = exposure_aligned or bool(proj_info.get("exposure_aligned"))
+                    if proj_info.get("exposure_aligned"):
+                        exposure_gain = float(proj_info.get("exposure_gain") or exposure_gain)
+                    front_projected = front_projected or bool(proj_info.get("front_projected"))
 
             if tex_changed:
                 buf = io.BytesIO()
@@ -1726,21 +2783,31 @@ def reparer_texels_noirs_hors_grille_glb(
                                 replaced_images[m_img_i] = b_orm.getvalue()
                                 orm_cartoon_sanitized = True
 
-    if replaced_images or replaced_accessors or double_sided_set or occlusion_capped:
+    if ecrire and (replaced_images or replaced_accessors or double_sided_set or occlusion_capped):
         _repack_glb_with_replaced_images(
             p, j, blob, replaced_images, replaced_accessors=replaced_accessors
         )
 
     out_norm_avg = float(np.mean(outward_fracs)) if outward_fracs else 1.0
+    repeint["part_aire_uv"] = round(float(repeint["texels"]) / float(max(1, texels_uv_total)), 6)
+    if len(preuves_utilisees) == 2:
+        repeint["preuve"] = "projection_et_palette_de_la_reference"
+    elif preuves_utilisees:
+        repeint["preuve"] = next(iter(preuves_utilisees))
+    if motifs_refus:
+        repeint["motif"] = " | ".join(dict.fromkeys(motifs_refus))
+    elif not any(a.get("suspects") for a in repeint["arbitrage"]):
+        repeint["motif"] = "aucun texel suspect dans les îlots"
     return {
         "ok": True,
+        "repeint": repeint,
         "repaired_black_texels": int(repaired_black_texels),
         "black_texel_ratio_before": round(black_ratio_before, 5),
         "black_texel_ratio_after": round(black_ratio_after, 5),
         "ref_mostly_black": ref_mostly_black,
         "ref_black_ratio": round(ref_black_ratio, 5),
         "exposure_aligned": exposure_aligned,
-        "exposure_gamma": round(exposure_gamma, 4),
+        "exposure_gain": round(exposure_gain, 4),
         "front_projected": front_projected,
         "sil_iou": round(sil_iou, 4),
         "outward_normal_fraction": round(out_norm_avg, 4),
@@ -1750,3 +2817,49 @@ def reparer_texels_noirs_hors_grille_glb(
         "occlusion_capped": occlusion_capped,
         "orm_cartoon_sanitized": orm_cartoon_sanitized,
     }
+
+
+def main(arguments: list[str] | None = None) -> int:
+    """Diagnostic de la réparation de texture sur un GLB réel : `--glb`, `--reference` (une ou plusieurs vues),
+    `--cartoon`, `--sortie` (JSON). Sans `--ecrire`, le GLB n'est pas modifié."""
+    import argparse
+    import json
+
+    a = argparse.ArgumentParser(description="Réparation de texture sur preuve (diagnostic)")
+    a.add_argument("--glb", required=True)
+    a.add_argument("--reference", nargs="*", default=[])
+    a.add_argument("--cartoon", action="store_true")
+    a.add_argument("--sans-gris", action="store_true", help="ne pas désigner les gris d'occlusion comme suspects")
+    a.add_argument("--ecrire", action="store_true")
+    a.add_argument("--sortie", default=None)
+    o = a.parse_args(arguments)
+    rep = reparer_texels_noirs_hors_grille_glb(
+        o.glb, ref_rgba=(o.reference or None), cartoon_mode=o.cartoon, allow_front_projection=False,
+        heal_grey_occlusion=not o.sans_gris, ecrire=o.ecrire,
+    )
+    rep = {"glb": str(o.glb), "references": list(o.reference), "ecrit": bool(o.ecrire), **rep}
+    vues = _vues_de_reference(o.reference or None)
+    if vues:
+        # Quels gris neutres (sRGB 0 à 255) le sujet montre-t-il en surface ? ΔE2000 à la palette, tels quels.
+        pal = _palette_de_surface(vues)
+        if pal.get("lab") is not None:
+            niveaux = np.arange(256)
+            ecarts = _ecart_a_la_palette(
+                _lineaire_vers_lab(_u8_vers_lineaire(np.repeat(niveaux[:, None], 3, axis=1))), pal["lab"])
+            montres = niveaux[ecarts <= MEME_FAMILLE_DE2000]
+            rep["gris_neutres_montres"] = {
+                "niveaux_srgb_montres": [int(montres.min()), int(montres.max())] if len(montres) else None,
+                "part_des_niveaux_montres": round(float(len(montres)) / 256.0, 4),
+                "ecart_par_niveau_tous_les_16": {int(n): round(float(e), 2) for n, e in
+                                                 zip(niveaux[::16], ecarts[::16])},
+            }
+    texte = json.dumps(rep, indent=2, ensure_ascii=False, default=str)
+    if o.sortie:
+        Path(o.sortie).parent.mkdir(parents=True, exist_ok=True)
+        Path(o.sortie).write_text(texte, encoding="utf-8")
+    print(texte)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

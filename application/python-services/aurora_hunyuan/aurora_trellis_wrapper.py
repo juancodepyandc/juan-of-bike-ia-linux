@@ -870,8 +870,9 @@ def _try_generate_multi_entity_glb(
             _mc_cart = os.environ.get("AURORA_GALBE_2D") == "1"
             _rep_tex_mc(
                 out_glb_str,
-                ref_rgba=(image if _mc_black else None),
+                ref_rgba=image,
                 cartoon_mode=(_mc_cart and not _mc_black),
+                allow_front_projection=False,
             )
         except Exception as _rep_mc_exc:
             log.warning("[trellis2] multi-entity reparer_texels warning: %r", _rep_mc_exc)
@@ -2399,7 +2400,7 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                     _ref_mostly_black = False
                 _rep_info = _rep_tex_glb(
                     out_glb,
-                    ref_rgba=(image if (_ref_mostly_black or not _effective_extra_views or is_cartoon_2d) else None),
+                    ref_rgba=([image] + (list(run_input[1:]) if isinstance(run_input, list) else [])),
                     cartoon_mode=(is_cartoon_2d and not _ref_mostly_black),
                     allow_front_projection=(raw_is_cartoon_2d and (not is_canon_hero_3d) and (not _effective_extra_views)),
                     heal_grey_occlusion=(not _effective_extra_views) and (not is_canon_hero_3d),
