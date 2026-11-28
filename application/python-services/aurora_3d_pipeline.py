@@ -2152,6 +2152,10 @@ def run_motion_bake(rescued_mesh: Path, motion_prompt: str, run_id: str,
         # collecte puis JETE: les echecs d'etapes intermediaires devenaient
         # invisibles dans le retour. Borne pour ne pas gonfler le JSON.
         "audit_animation": audit[-20:],
+        # BVH source remis au rig (mouvement appris, vidéo, HY-Motion) : l'instrument de fidélité du transfert
+        # le compare au fichier livré. None : le BVH, s'il existe, a été produit DANS le sous-processus du rig
+        # (MoMask, `rigify_autorig._apply_mia_motion`) sans être rendu au pipeline.
+        "source_bvh": hymotion_bvh if hymotion_bvh and os.path.isfile(hymotion_bvh) else None,
         **_compose,
     }
 
@@ -3124,27 +3128,24 @@ def _character_visual_desc(name: str) -> tuple[str, bool]:
     try:
         if str(REPO_ROOT) not in sys.path:
             sys.path.insert(0, str(REPO_ROOT))
-        from agi_core.prompt_intelligence import (
-            CANONICAL_CHARACTER_LORE,
-            _normalize,
-            resolve_open_world_entity,
-            _select_available_ollama_model,
-        )
-        norm_name = _normalize(name or "")
-        matched_lore = []
-        for k, desc in CANONICAL_CHARACTER_LORE.items():
-            if re.search(rf"\b{re.escape(k)}\b", norm_name):
-                if desc not in matched_lore:
-                    matched_lore.append(desc)
-        if matched_lore:
-            return "; ".join(matched_lore)[:220], False
-
+        # Import mort retiré (21/11/2026) : `CANONICAL_CHARACTER_LORE` (descriptions par nom codées en dur) et
+        # `_normalize` n'existent plus dans agi_core.prompt_intelligence ; leur import faisait échouer tout le bloc,
+        # si bien que la recherche ouverte et le choix du modèle n'étaient jamais atteints.
+        from agi_core.prompt_intelligence import _select_available_ollama_model
+    except Exception as exc:  # noqa: BLE001 — sans sélecteur, le modèle de repli est dit
+        _select_available_ollama_model = None  # type: ignore[assignment]
+        print("PROGRESS:reference:choix du modèle de langage indisponible (%r) — modèle de repli" % (exc,), flush=True)
+    # La recherche ouverte (Wikipédia, réseau) est indépendante du choix du modèle : sa panne ne doit pas le désarmer
+    # (contre-preuve D6) ; elle est dite, et la description se fait sans contexte.
+    try:
+        from agi_core.prompt_intelligence import resolve_open_world_entity
         ow = resolve_open_world_entity(name or "")
         if ow and ow.get("summary_extract"):
             ow_summary = str(ow["summary_extract"])
             is_ow_real = ow.get("inferred_ontology") == "real_human_subject"
-    except Exception:  # noqa: BLE001
-        _select_available_ollama_model = None  # type: ignore[assignment]
+    except Exception as exc:  # noqa: BLE001
+        print("PROGRESS:reference:recherche ouverte indisponible (%r) — description sans contexte web" % (exc,),
+              flush=True)
 
     try:
         import urllib.request as _url
@@ -3677,6 +3678,112 @@ def _emission_demandee(*textes: str) -> tuple[bool, str]:
 # séparé, elles doivent retrouver le mouvement lu dans la demande d'origine.
 _LECTURES_DEMANDE: dict[str, dict] = {}
 
+# Champs du contrat de lecture recopiés dans l'étape d'audit `lecture_demande`. Les cinq derniers portent ce dont
+# dépendent l'échelle, le tri de visibilité et la cible d'export (mesuré le 21/11/2026 : deux échelles perdues sans
+# trace, faute de les voir dans l'audit ou au journal).
+CHAMPS_AUDIT_LECTURE = ("source", "demande", "sujet", "sujet_en", "mouvement", "exemplaires", "corps_articule",
+                        "raison", "usages", "cote_m", "taille_usuelle_m", "voit_au_travers", "style")
+
+
+def decider_tri_visibilite(lecture: dict | None, interrupteur: str | None = None) -> dict:
+    """Le générateur doit-il ne garder que la paroi vue de l'extérieur (`AURORA_PAROI_EXTERIEURE=1`) ?
+
+    Mesuré le 21/11/2026 (`paroi_exterieure`) : 19 à 40 % seulement des triangles livrés se voient de l'extérieur.
+    Le tri n'est demandé que si la lecture dit le sujet OPAQUE (`voit_au_travers.present is False` : rien dont on
+    voie l'intérieur à travers ; inconnu ne vaut pas opaque, un contenu visible effacé ne se rattrape pas) ET si
+    l'interrupteur `AURORA_TRI_VISIBILITE` vaut « 1 ». Son défaut est « 0 » : la branche de l'export sans
+    remaillage n'est pas encore prouvée (chantier en cours) ; l'orchestrateur basculera le défaut.
+    Rend {"demande": bool, "raison": str, "interrupteur": str, "voit_au_travers": bool | None}.
+    """
+    inter = str(os.environ.get("AURORA_TRI_VISIBILITE", "0") if interrupteur is None else interrupteur).strip()
+    lue = isinstance(lecture, dict) and lecture.get("source") == "llm"
+    vat = (lecture or {}).get("voit_au_travers") if lue else None
+    present = vat.get("present") if isinstance(vat, dict) else None
+    base = {"interrupteur": inter, "voit_au_travers": present}
+    if not lue:
+        return {**base, "demande": False, "raison": "aucune lecture valide de la demande : opacité du sujet inconnue"}
+    if present is True:
+        return {**base, "demande": False, "raison": "le sujet laisse voir au travers (%s) : rien n'est retiré comme "
+                "caché" % (vat.get("justification") or "lecture de la demande")}
+    if present is not False:
+        return {**base, "demande": False, "raison": "la lecture ne dit pas si l'on voit au travers du sujet : opacité "
+                "inconnue, rien n'est retiré"}
+    if inter != "1":
+        return {**base, "demande": False, "raison": "sujet opaque, mais AURORA_TRI_VISIBILITE vaut « %s » (défaut 0 : "
+                "l'export sans remaillage n'est pas encore prouvé)" % inter}
+    return {**base, "demande": True, "raison": "sujet opaque (rien dont on voie l'intérieur à travers) et "
+            "AURORA_TRI_VISIBILITE=1 : seule la paroi vue de l'extérieur est gardée"}
+
+
+def cible_triangles_usage(lecture: dict | None) -> dict | None:
+    """Cible de triangles de l'export quand la demande dit l'usage « jeu » ; None sans cet usage (rien ne change).
+
+    La cible n'est pas recopiée : c'est le seuil EFFECTIF du contrôle `jeu.triangles` du juge mesuré (base du
+    registre `juge_3d.controles`, resserrée par le cliquet `juge_3d.seuils` s'il l'a été), lu au moment du run.
+    Le générateur l'applique par AURORA_TRELLIS2_DECIMATION (`aurora_trellis_wrapper.py`, decimation_target).
+    Rend {"usage", "cle", "cible", "origine"} ou, si le registre est illisible, {"usage", "cle", "cible": None,
+    "motif"} : une cible qu'on ne peut pas lire est dite, jamais devinée.
+    """
+    usages = (lecture or {}).get("usages") if isinstance(lecture, dict) else None
+    if not any(isinstance(u, dict) and u.get("usage") == "jeu" for u in usages or []):
+        return None
+    cle = "jeu.triangles"
+    try:
+        from juge_3d import controles as _controles_juge  # noqa: F401 — inscrit les seuils au registre
+        from juge_3d import seuils as _seuils_juge
+        cible = int(_seuils_juge.valeur(cle))
+        origine = _seuils_juge.BASE[cle][2]
+    except Exception as exc:  # noqa: BLE001
+        return {"usage": "jeu", "cle": cle, "cible": None,
+                "motif": "seuil %s illisible au registre du juge (%r) : cible d'export inchangée" % (cle, exc)}
+    return {"usage": "jeu", "cle": cle, "cible": cible, "origine": origine}
+
+
+# MARQUE D'UNE PIÈCE DE SCÈNE (27/11/2026). `--no-scene` (allow_scene=False) ne dit QUE « ne relance pas
+# l'orchestrateur de scène » : l'interface le pose pour tout sujet isolé (ModelView.tsx, referenceFraming
+# 'isolated_subject'), l'orchestrateur pour chacune de ses pièces. Lire « pièce de scène » dans allow_scene=False
+# privait de cote et de sol tout objet demandé seul (contre-preuve D1). La marque est posée par le pipeline autour
+# de son appel à `scene_orchestrator.orchestrate_scene` : elle passe aux pièces, qu'elles tournent en sous-processus
+# (environnement hérité) ou dans ce processus, et elle est retirée au retour.
+MARQUE_PIECE_DE_SCENE = "AURORA_PIECE_DE_SCENE"
+
+
+def _est_piece_de_scene() -> bool:
+    """Vrai seulement pour un appel lancé par l'orchestrateur de scène du pipeline (marque `MARQUE_PIECE_DE_SCENE`)."""
+    return os.environ.get(MARQUE_PIECE_DE_SCENE) == "1"
+
+
+def _orchestrer_la_scene(orchestrate_scene, prompt: str, run_id: str, output_dir: Path) -> dict:
+    """Appelle l'orchestrateur de scène avec la marque de pièce posée pour ses pièces, puis la rend à son état."""
+    avant = os.environ.get(MARQUE_PIECE_DE_SCENE)
+    os.environ[MARQUE_PIECE_DE_SCENE] = "1"
+    try:
+        return orchestrate_scene(prompt, run_id, output_dir)
+    finally:
+        if avant is None:
+            os.environ.pop(MARQUE_PIECE_DE_SCENE, None)
+        else:
+            os.environ[MARQUE_PIECE_DE_SCENE] = avant
+
+
+def _racine_du_run(output_dir: Path, run_id: str) -> Path:
+    """Dossier racine du run (celui qui contient `journal/`, `modele/`…) : même loi que `_reference_par_identite`."""
+    output_dir = Path(output_dir)
+    return (output_dir.parent if output_dir.name in {"models", "work"} and output_dir.parent.name == run_id
+            else output_dir)
+
+
+def _ecrire_lecture_au_journal(lecture: dict, racine: Path) -> str | None:
+    """Écrit le contrat de lecture ENTIER (avec `reponse_modele`) dans `<run>/journal/lecture.json`, dès qu'il est
+    connu. Rend le chemin écrit ; une écriture impossible est rendue comme motif (« panne : … »), jamais tue."""
+    try:
+        chemin = Path(racine) / "journal" / "lecture.json"
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        chemin.write_text(json.dumps(lecture, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        return str(chemin)
+    except Exception as exc:  # noqa: BLE001 — l'audit dit que le journal manque, et pourquoi
+        return "panne : écriture de journal/lecture.json impossible (%r)" % (exc,)
+
 
 def _conception_assemblage(demande: str, run_id: str, output_dir: Path, audit: list, started_at: float) -> dict | None:
     """Conçoit l'objet comme un assemblage (moteur `application/engineering_assembly_pipeline.py`).
@@ -3874,8 +3981,19 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
                 "planche_identite": str(planche_path) if planche_path.is_file() else None,
                 "error": "identite_non_etablie : " + raisons[:300]}
     architecture = (contrat.get("lieu") or {}).get("type") == "architecture"
-    animer = not architecture and (animation == "on" or (
-        animation == "auto" and any(s.get("mouvement") for s in contrat.get("sujets") or [])))
+    # Une seule loi « une animation sera-t-elle appliquée ? » pour le pipeline et pour ses preuves
+    # (`reference_identite.animation_appliquee`, 21/11/2026) : la copie locale de la règle est retirée.
+    animer = reference_identite.animation_appliquee(animation, contrat.get("sujets") or [],
+                                                    architecture=architecture)
+    # Noms propres de TOUS les sujets (contrat et dossier) : une action qui nomme un autre sujet n'envoie pas
+    # ce nom au dessin (`reference_identite.pose_sans_noms`, troisième contre-preuve du 21/11/2026).
+    _noms_sujets = [str(n) for n in ([s.get("nom") for s in contrat.get("sujets") or [] if isinstance(s, dict)]
+                                     + [e.get("nom") for e in dossier.get("sujets") or []
+                                        if isinstance(e, dict) and e.get("etabli")])
+                    if n]  # un nom-catégorie (sujet générique, retiré du contrat ci-dessus) n'est pas un nom propre
+    # Journal des synthèses de face par sujet (prompts, graines, verdicts d'identité et de pose) : écrit tel quel,
+    # accepté ou non, pour que le nombre d'essais et les votes soient lus, pas affirmés.
+    _journal_f3d: list[dict] = []
     _galbe_2d = os.environ.get("AURORA_GALBE_2D", "0") == "1"
     _toutes_ancres = _collecter_ancres_dossier(dossier)
     if (
@@ -3916,14 +4034,41 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
                 _anat_m = _av3d.analyser_anatomie_et_vue_sujet(
                     _ancs_m, nom=_nom_m, nature=_nat_m, work_dir=journal,
                 )
-                if _av3d.necessite_normalisation_3d(_anat_m):
+                # CONTRAT DE POSE (21/11/2026, banc « Asterix qui brandit son glaive », animation désactivée : la
+                # référence montrait le personnage bras le long du corps, sans glaive). Animation appliquée →
+                # repos de rig ; statique avec action → pose de l'action, objets tenus ; sinon pose neutre.
+                _pose_m = reference_identite.pose_de_reference(_suj_m, animation=animer, noms=_noms_sujets)
+                if _pose_m.get("mode") == "repos":
+                    _pose_m["reperes_repos"] = REST_POSE_CUES
+                # Une ancre déjà de face n'est recopiée telle quelle que si la pose n'a rien à changer : en pose
+                # d'action, la recopie livrerait l'ancre sans l'action demandée.
+                if _av3d.necessite_normalisation_3d(_anat_m) or _pose_m.get("mode") == "action":
                     _any_norm = True
-                    print(f"PROGRESS:reference:synthèse face 3D canonique A-pose ({_nom_m or f'sujet {_idx_m + 1}'})...", flush=True)
+                    print(f"PROGRESS:reference:synthèse face 3D, pose {_pose_m.get('mode')} "
+                          f"({_nom_m or f'sujet {_idx_m + 1}'})...", flush=True)
                     _f3d = _av3d.synthetiser_face_3d_canonique(
                         _ancs_m, _anat_m, output_dir, f"{run_id}_sujet_{_idx_m}",
+                        identite_par_image=True, pose=_pose_m,
+                        verifier_identite=reference_identite.verificateur_identite(
+                            contrat, dossier, _idx_m, pose=_pose_m,
+                            dossier_decoupes=journal / f"juge_reference_sujet_{_idx_m}",
+                            run_id=f"{run_id}_sujet_{_idx_m}"),
                     )
                     _f3d_png = _f3d.get("face_3d_png")
-                    if _f3d_png and Path(str(_f3d_png)).is_file():
+                    _essais_f3d = list(_f3d.get("essais") or [])
+                    _journal_f3d.append({"sujet": _idx_m, "nom": _nom_m or None, "pose": _f3d.get("pose") or _pose_m,
+                                         "statut": _f3d.get("statut"), "motif": _f3d.get("motif"),
+                                         "verdict": _f3d.get("verdict"), "essais": _essais_f3d})
+                    if not (_f3d.get("ok") and _f3d_png and Path(str(_f3d_png)).is_file()):
+                        # Refus ou indisponibilité DITS : le sujet n'entre pas dans la composition, la chaîne
+                        # suivante (planche, puis rendu FLUX jugé) reprend. Jamais un succès silencieux.
+                        audit.append({"stage": "anatomie_vues_3d", "ok": False, "sujet": _idx_m,
+                                      "statut": _f3d.get("statut"),
+                                      "motif": _f3d.get("motif") or _f3d.get("error"),
+                                      "essais": len(_essais_f3d), "pose": _pose_m.get("mode")})
+                        print(f"PROGRESS:reference:synthèse face 3D refusée ({_nom_m or f'sujet {_idx_m + 1}'}) : "
+                              f"{str(_f3d.get('motif') or _f3d.get('error') or _f3d.get('statut'))[:200]}", flush=True)
+                    else:
                         print(f"PROGRESS:reference:multi-vues 360° anatomiques ({_nom_m or f'sujet {_idx_m + 1}'})...", flush=True)
                         _mv3d = _av3d.generer_multivues_anatomiques_3d(
                             str(_f3d_png),
@@ -3932,12 +4077,18 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
                             output_dir,
                             f"{run_id}_sujet_{_idx_m}",
                             face_y_range=tuple(_f3d["y_range"]) if _f3d.get("y_range") else None,
+                            pose=_pose_m,
+                            identite_par_image=True,
                         )
                         _per_sujet[_idx_m] = {
                             "face_3d": str(_f3d_png),
                             "extra_views": list(_mv3d.get("extra_views") or []),
                             "anatomie": _anat_m,
                             "face_verdict": _f3d.get("verdict"),
+                            "face_statut": _f3d.get("statut"),
+                            "face_motif": _f3d.get("motif"),
+                            "face_essais": len(_essais_f3d),
+                            "pose": _pose_m.get("mode"),
                             "mv_verdicts": _mv3d.get("verdicts"),
                         }
                         _decoupes_anat[_idx_m] = str(_f3d_png)
@@ -3948,9 +4099,16 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
                         "face_3d": str(_canon_p),
                         "extra_views": [],
                         "anatomie": _anat_m,
+                        # Ancre déjà de face et pose sans action à dessiner : recopiée, rien n'a été jugé.
+                        "face_statut": "recopie_ancre",
+                        "face_essais": 0,
+                        "pose": _pose_m.get("mode"),
                     }
                     _decoupes_anat[_idx_m] = str(_canon_p)
 
+            if _journal_f3d:
+                (journal / "anatomie_vues_3d_essais.json").write_text(
+                    json.dumps(_journal_f3d, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
             if _any_norm and len(_decoupes_anat) == len(_sujets_c) and len(_sujets_c) >= 1:
                 _front_cible = output_dir / f"{run_id}_reference.png"
                 if callable(_composeur_anat):
@@ -3974,30 +4132,47 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
                     except Exception:
                         pass
                     _ATTRIBUTION_IDENTITE[run_id] = list(range(len(_sujets_c)))
+                    # Le VRAI verdict : statut de chaque synthèse (accepte, accepte_sans_action, recopie_ancre),
+                    # motif et nombre d'essais lus dans le journal, jamais « accepte » ni « 1 essai » écrits d'office.
+                    _statuts_m = [str(v.get("face_statut") or "") for v in _per_sujet.values()]
+                    _statut_g = "accepte_sans_action" if "accepte_sans_action" in _statuts_m else "accepte"
+                    _motifs_m = [str(v.get("face_motif")) for v in _per_sujet.values() if v.get("face_motif")]
+                    _essais_g = sum(int(v.get("face_essais") or 0) for v in _per_sujet.values())
                     (journal / "identite_verdicts.json").write_text(
                         json.dumps([{
-                            "essai": 0,
+                            "essai": _essais_g,
                             "mode": "anatomie_vues_3d",
-                            "verdict": "accepte",
+                            "verdict": "accepte",  # l'identité ; la demande entière se lit dans `statut`
+                            "statut": _statut_g,
+                            "motif": " ; ".join(_motifs_m) or None,
                             "image": _front_res_path,
                             "sujets": _per_sujet,
-                        }], ensure_ascii=False, indent=2),
+                            "journal_essais": _journal_f3d,
+                        }], ensure_ascii=False, indent=2, default=str),
                         encoding="utf-8",
                     )
                     audit.append({
                         "stage": "anatomie_vues_3d",
                         "ok": True,
+                        "statut": _statut_g,
                         "sujets": {
                             str(k): {
                                 "face_3d": v.get("face_3d"),
                                 "extra_views": v.get("extra_views"),
                                 "angle_vue_ancre": (v.get("anatomie") or {}).get("angle_vue_ancre"),
                                 "est_cartoon_2d_plat": (v.get("anatomie") or {}).get("est_cartoon_2d_plat"),
+                                "statut": v.get("face_statut"),
+                                "motif": v.get("face_motif"),
+                                "verdict": v.get("face_verdict"),
+                                "essais": v.get("face_essais"),
+                                "pose": v.get("pose"),
                             }
                             for k, v in _per_sujet.items()
                         },
                     })
-                    audit.append({"stage": "reference_identite", "ok": True, "essais": 1, "mode": "anatomie_vues_3d"})
+                    audit.append({"stage": "reference_identite", "ok": True, "essais": _essais_g,
+                                  "mode": "anatomie_vues_3d", "statut": _statut_g,
+                                  "motif": " ; ".join(_motifs_m) or None})
                     return {
                         "ok": True,
                         "front_ref": _front_res_path,
@@ -4293,10 +4468,21 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
                 and Path(repli["reference_path"]).is_file()):
             print("PROGRESS:reference:identité — repli propre sur l'asset vérifié de la planche d'identité", flush=True)
             _ATTRIBUTION_IDENTITE[run_id] = list(range(len(contrat.get("sujets") or [])))
+            # L'asset de la planche est une ancre telle qu'elle a été trouvée : une action demandée en livraison
+            # statique n'y est pas dessinée. L'identité est acceptée, la demande en partie seulement, et c'est dit.
+            _actions_non_dessinees = [
+                str(s.get("nom") or f"sujet {i + 1}") for i, s in enumerate(contrat.get("sujets") or [])
+                if isinstance(s, dict) and reference_identite.pose_de_reference(
+                    s, animation=animer, noms=_noms_sujets).get("mode") == "action"]
+            _statut_repli = "accepte_sans_action" if _actions_non_dessinees else "accepte"
+            _motif_repli = (("repli sur l'asset de la planche : l'action demandée n'est pas dessinée (%s)"
+                             % ", ".join(_actions_non_dessinees)) if _actions_non_dessinees else None)
             verdicts.append({
                 "essai": essais + 1,
                 "mode": "repli_planche",
-                "verdict": "accepte",
+                "verdict": "accepte",  # l'identité ; la demande entière se lit dans `statut`
+                "statut": _statut_repli,
+                "motif": _motif_repli,
                 "image": repli["reference_path"],
                 "assets_utilises": repli.get("assets_utilises", []),
             })
@@ -4306,6 +4492,8 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
                 "ok": True,
                 "essais": essais,
                 "mode": "repli_planche",
+                "statut": _statut_repli,
+                "motif": _motif_repli,
                 "assets_utilises": repli.get("assets_utilises", []),
             })
             return {
@@ -4322,12 +4510,18 @@ def _reference_par_identite(contrat: dict, run_id: str, output_dir: Path, animat
             except Exception:  # noqa: BLE001
                 pass
     (journal / "identite_verdicts.json").write_text(json.dumps(verdicts, ensure_ascii=False, indent=2), encoding="utf-8")
-    audit.append({"stage": "reference_identite", "ok": False, "essais": essais})
+    # Les refus de la synthèse de face (voie anatomie) sont dits avec ceux du rendu FLUX : aucun motif perdu.
+    _motifs_f3d = ["sujet %s : %s" % (j.get("sujet"), j.get("motif") or j.get("statut"))
+                   for j in _journal_f3d if j.get("statut") not in ("accepte", "accepte_sans_action")]
+    audit.append({"stage": "reference_identite", "ok": False, "essais": essais,
+                  **({"refus_anatomie_vues_3d": _motifs_f3d} if _motifs_f3d else {})})
     dernier = next((v for v in reversed(verdicts) if v.get("verdict")), {})
     return {"ok": False, "identite": str(journal / "identite.json"),
             "planche_identite": str(planche_path) if planche_path.is_file() else None,
-            "error": f"identité refusée après {essais} essai(s) : "
-                     + ("; ".join(r for s in dernier.get("sujets") or [] for r in s.get("raisons") or []) or str(dernier.get("raison") or "rendu impossible"))[:300]}
+            "error": (f"identité refusée après {essais} essai(s) : "
+                      + ("; ".join(r for s in dernier.get("sujets") or [] for r in s.get("raisons") or [])
+                         or str(dernier.get("raison") or "rendu impossible"))[:300]
+                      + ((" ; synthèse de face : " + " ; ".join(_motifs_f3d))[:300] if _motifs_f3d else ""))}
 
 
 def _verifier_architecture(mesh: Path, run_root: Path, contrat: dict, dossier: dict | None) -> dict:
@@ -4520,6 +4714,33 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
     result = _run_pipeline_core(prompt, run_id, **options)
     lecture = _LECTURES_DEMANDE.get(run_id) or {}
+    _piece = _est_piece_de_scene()
+    # Étapes déjà rendues par le cœur : celles qui suivent (échelle, sol, matières, juge des autres voies) sont
+    # ajoutées au journal à la fin (contre-preuve D3 : elles manquaient à journal/audit.json).
+    _n_audit_coeur = len(result.get("audit_trail") or []) if isinstance(result, dict) else 0
+    # ÉCHELLE ET SOL SUR LES AUTRES VOIES (21/11/2026). La voie principale les applique avant son juge ; une scène,
+    # un lieu, un assemblage, une voie procédurale ou photogrammétrique rendaient leur fichier sans l'une ni l'autre,
+    # et sans le dire. Ils passent ici, avant les matières et le juge des autres voies.
+    try:
+        if (isinstance(result, dict) and result.get("ok") and result.get("final_mesh")
+                and not any(isinstance(e, dict) and e.get("stage") == "echelle_reelle"
+                            for e in result.get("audit_trail") or [])):
+            _liv_av = result.get("livraison") if isinstance(result.get("livraison"), dict) else None
+            _statique_av = result.get("final_mesh") if not result.get("rigged_mesh") else None
+            if _liv_av is not None and not any(_liv_av.get(k) for k in FICHIERS_LIVRES_A_POSER):
+                # Livraison d'une scène ou d'un lieu : son fichier composé est le fichier livré.
+                _statique_av = result.get("final_mesh")
+            _echelle_et_sol(_liv_av, _statique_av, result.get("rigged_mesh"), lecture,
+                            result.setdefault("audit_trail", []),
+                            scene=bool(result.get("is_scene")), assemblage=result.get("kind") == "assemblage",
+                            piece_de_scene=_piece,
+                            # même loi que `_photos_utilisateur` de la voie principale : une référence synthétisée
+                            # par le pipeline ou l'interface n'est pas une photo de l'utilisateur
+                            photo_utilisateur=bool([im for im in (options.get("images") or []) if str(im) not in set(
+                                os.environ.get("AURORA_SYNTHETIC_REFERENCES", "").split("::")) - {""}]))
+    except Exception as exc:  # noqa: BLE001 — une panne est dite, le juge mesurera l'écart
+        result.setdefault("audit_trail", []).append({"stage": "echelle_reelle", "ok": False,
+                                                     "error": "panne de l'échelle des autres voies : %r" % (exc,)})
     # Les matières sont composées sur le fichier final, après les transformations et l'articulation.
     try:
         livraison = result.get("livraison") or {}
@@ -4539,7 +4760,13 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
                 result["contrat_matieres"] = str(chemin)
             elif effets:
                 source = Path(livraison.get("mouvement_couleurs") or result.get("rigged_mesh") or modele)
-                sortie = Path(modele).with_name("matieres_couleurs.glb")
+                # Le fichier composé garde la nature de sa source : composé depuis le fichier ANIMÉ, il va dans
+                # mouvement/ (arborescence de la livraison), jamais dans modele/ qui est statique (contre-preuve D4).
+                if source != Path(modele):
+                    sortie = racine_run / "mouvement" / "matieres_couleurs.glb"
+                    sortie.parent.mkdir(parents=True, exist_ok=True)
+                else:
+                    sortie = Path(modele).with_name("matieres_couleurs.glb")
                 rapport = composer(source, sortie, effets, racine=racine_run,
                                    reference=livraison.get("reference_face") or result.get("front_reference"))
                 result.setdefault("audit_trail", []).append({"stage": "matieres", **rapport})
@@ -4559,7 +4786,8 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
             import juge_livraison
             _exig_av, _ctx_av = juge_livraison.exigences_d_une_autre_voie(
                 scene=bool(result.get("is_scene")), assemblage=result.get("kind") == "assemblage",
-                cote_m=lecture.get("cote_m"), usages=lecture.get("usages"))
+                # une pièce de scène n'est pas mise à la cote ni posée seule : ni cote ni usage ne la jugent
+                cote_m=None if _piece else lecture.get("cote_m"), usages=None if _piece else lecture.get("usages"))
             _fichier_av = Path(str(result["final_mesh"]))
             print("PROGRESS:juge:mesure de la livraison (%s)" % ", ".join(_exig_av), flush=True)
             _juge_av = juge_livraison.juger_la_livraison(
@@ -4578,11 +4806,63 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
     except Exception as _exc_jav:  # noqa: BLE001 — une panne du juge est dite, elle ne passe pas pour un refus
         result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False,
                                                      "error": "panne du juge mesuré : %r" % (_exc_jav,)})
+    if isinstance(result, dict):
+        _ajouter_au_journal_d_audit(result, _n_audit_coeur, _dossier_de_travail_du_run(
+            options.get("output_dir", DEFAULT_OUTPUT_DIR), _strip_internal_ui_diagnostics(prompt), run_id), run_id)
     demande = lecture.get("demande")
     if isinstance(result, dict) and lecture.get("source") == "llm" and demande and result.get("prompt") != demande:
         result["sujet_reference"] = result.get("prompt")
         result["prompt"] = demande
     return result
+
+
+def _dossier_de_travail_du_run(output_dir, prompt: str, run_id: str) -> Path:
+    """Dossier de travail du run, même loi pour le cœur et pour `run_pipeline` (qui complète son journal) : un
+    appel qui cible output/3d hors de conversations/ reçoit output/3d/conversations/<sujet>_<run_id>/<run_id>/work ;
+    un dossier qui ne porte pas le run reçoit un sous-dossier <run_id>."""
+    output_dir = Path(output_dir)
+    try:
+        _out_res = output_dir.resolve()
+        _def_res = DEFAULT_OUTPUT_DIR.resolve()
+        if "conversations" not in output_dir.parts and (_out_res == _def_res or _out_res.parent == _def_res):
+            _topic_slug = re.sub(r"[^a-zA-Z0-9]+", "_", (prompt or run_id).lower()).strip("_")[:42] or "session_3d"
+            output_dir = DEFAULT_OUTPUT_DIR / "conversations" / f"{_topic_slug}_{run_id}" / run_id / "work"
+        elif output_dir.name not in {"models", "work"} and run_id not in output_dir.parts:
+            output_dir = output_dir / run_id
+    except Exception:
+        if output_dir.name != "models" and run_id not in output_dir.parts:
+            output_dir = output_dir / run_id
+    return output_dir
+
+
+def _ajouter_au_journal_d_audit(result: dict, deja: int, output_dir, run_id: str) -> None:
+    """Range dans `<run>/journal/audit.json` les étapes que `run_pipeline` a ajoutées après le cœur.
+
+    Le journal écrit par le cœur est gardé tel quel et complété des étapes `audit_trail[deja:]` ; sans journal (une
+    voie qui rend avant la fin du cœur : scène, lieu…), l'audit entier est écrit. Une écriture impossible est dite
+    dans l'audit (étape `journal_audit`), jamais tue."""
+    audit = result.get("audit_trail")
+    if not isinstance(audit, list):
+        return
+    try:
+        chemin = _racine_du_run(Path(output_dir), run_id) / "journal" / "audit.json"
+        ecrit = None
+        if chemin.is_file():
+            try:
+                ecrit = json.loads(chemin.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 — un journal illisible est remplacé par l'audit entier
+                ecrit = None
+        # Le journal du cœur est écrit depuis la même liste d'audit : plus court que les étapes rendues par le cœur,
+        # il a été écrit avant ses dernières étapes, et l'audit rendu (qui le contient) le remplace.
+        complet = isinstance(ecrit, list) and len(ecrit) >= deja
+        if complet and not audit[deja:]:
+            return
+        contenu = (ecrit + audit[deja:]) if complet else audit
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        chemin.write_text(json.dumps(contenu, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        audit.append({"stage": "journal_audit", "ok": False,
+                      "error": "journal/audit.json non complété après le cœur : %r" % (exc,)})
 
 
 def _run_pipeline_core(prompt: str, run_id: str, *,
@@ -4599,6 +4879,10 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                  contrat: dict | None = None,
                  _vlm_retry: bool = False) -> dict:
     prompt = _strip_internal_ui_diagnostics(prompt)
+    # Appel en pièce d'une scène composée : lu à la marque posée par l'orchestrateur du pipeline (`_est_piece_de_scene`),
+    # jamais à `allow_scene=False`, que l'interface pose aussi pour un sujet isolé. Une pièce n'est ni mise à
+    # l'échelle ni posée au sol seule : l'orchestrateur la place dans l'ensemble.
+    _piece_de_scene = _est_piece_de_scene()
     animation = str(animation or "auto").lower()
     if animation not in {"auto", "on", "off"}:
         return {"ok": False, "error": f"animation inconnue : {animation!r} (auto, on, off)"}
@@ -4611,17 +4895,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # (runPaths.work = .../output/3d/conversations/<sujet>/<run_id>/work). Si l'appelant
     # cible output/3d sans passer par conversations/, on cree automatiquement
     # output/3d/conversations/<sujet_slug>/<run_id>/work pour une parite 100 % avec l'UI.
-    try:
-        _out_res = output_dir.resolve()
-        _def_res = DEFAULT_OUTPUT_DIR.resolve()
-        if "conversations" not in output_dir.parts and (_out_res == _def_res or _out_res.parent == _def_res):
-            _topic_slug = re.sub(r"[^a-zA-Z0-9]+", "_", (prompt or run_id).lower()).strip("_")[:42] or "session_3d"
-            output_dir = DEFAULT_OUTPUT_DIR / "conversations" / f"{_topic_slug}_{run_id}" / run_id / "work"
-        elif output_dir.name not in {"models", "work"} and run_id not in output_dir.parts:
-            output_dir = output_dir / run_id
-    except Exception:
-        if output_dir.name != "models" and run_id not in output_dir.parts:
-            output_dir = output_dir / run_id
+    output_dir = _dossier_de_travail_du_run(output_dir, prompt, run_id)
 
     started_at = time.time()
     started_at_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at))
@@ -4645,8 +4919,8 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         _LECTURES_DEMANDE[run_id] = _lecture
     if _lecture is not None:
         audit.append({"stage": "lecture_demande", "animation": animation, **{k: _lecture.get(k) for k in
-                      ("source", "demande", "sujet", "sujet_en", "mouvement", "exemplaires", "corps_articule",
-                       "raison") if k in _lecture}})
+                      CHAMPS_AUDIT_LECTURE if k in _lecture},
+                      "journal": _ecrire_lecture_au_journal(_lecture, _racine_du_run(output_dir, run_id))})
     _choix_ref = reference_selon_animation(_lecture, prompt, animation, motion_prompt, subject_kind_hint)
     if _choix_ref["message"]:
         print("PROGRESS:comprehension:" + _choix_ref["message"], flush=True)
@@ -4943,13 +5217,13 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             # Lance sur une machine chargee, il rend un 500 et la scene part
             # en objet unique. On fait de la place AVANT de demander.
             _free_gpu_before_shape(audit)
-            _sc = orchestrate_scene(prompt, run_id, output_dir)
+            _sc = _orchestrer_la_scene(orchestrate_scene, prompt, run_id, output_dir)
             if _sc.get("error"):
                 print("PROGRESS:scene:analyse indisponible (%s) — liberation "
                       "memoire et 2e tentative" % str(_sc.get("error"))[:80],
                       flush=True)
                 _free_gpu_before_shape(audit)
-                _sc = orchestrate_scene(prompt, run_id, output_dir)
+                _sc = _orchestrer_la_scene(orchestrate_scene, prompt, run_id, output_dir)
             if _sc.get("error"):
                 audit.append({"stage": "scene_orchestrator", "ok": False,
                               "error": str(_sc.get("error")),
@@ -6761,6 +7035,22 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                 if _framing_type:
                     _tr_env["AURORA_FRAMING_TYPE"] = _framing_type
                 _tr_env["AURORA_IS_REAL_HUMAN"] = "1" if _is_real_human else "0"
+                # TRI DE VISIBILITÉ (21/11/2026) : décidé par la lecture de la demande et l'interrupteur, jamais
+                # hérité en silence de l'environnement (un « 1 » résiduel effacerait le contenu d'un verre).
+                _lecture_gen = _LECTURES_DEMANDE.get(run_id) or _lecture
+                _tri_vis = decider_tri_visibilite(_lecture_gen)
+                _tr_env["AURORA_PAROI_EXTERIEURE"] = "1" if _tri_vis["demande"] else "0"
+                audit.append({"stage": "tri_visibilite", **_tri_vis})
+                print("PROGRESS:shape:tri de visibilité %s — %s" % ("demandé" if _tri_vis["demande"] else "non demandé",
+                                                                    _tri_vis["raison"][:160]), flush=True)
+                # USAGE JEU : la cible de triangles de l'export est le seuil du contrôle jeu.triangles du juge.
+                _cible_usage = cible_triangles_usage(_lecture_gen)
+                if _cible_usage is not None:
+                    if _cible_usage.get("cible"):
+                        _tr_env["AURORA_TRELLIS2_DECIMATION"] = str(int(_cible_usage["cible"]))
+                    audit.append({"stage": "cible_usage", "ok": bool(_cible_usage.get("cible")), **_cible_usage})
+                    print("PROGRESS:shape:usage jeu — cible d'export %s triangles (%s)"
+                          % (_cible_usage.get("cible"), _cible_usage.get("cle")), flush=True)
                 _tr = {}
                 try:
                     _free_req = urllib.request.Request(
@@ -6913,6 +7203,15 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                             "AURORA_TRELLIS2_TEXTURE": os.environ.get("AURORA_TRELLIS2_MC_TEXTURE", "4096"),
                             "AURORA_TRELLIS2_DECIMATION": os.environ.get("AURORA_TRELLIS2_MC_DECIMATION", "500000"),
                         }
+                        if _cible_usage is not None and _cible_usage.get("cible"):
+                            # Le juge compte les triangles du fichier COMPOSÉ : la cible se partage entre les
+                            # personnages (définition : la somme des parts ne dépasse pas la cible).
+                            _part_mc = max(1, int(_cible_usage["cible"]) // len(_multi_chars))
+                            _mc_reglee = str(_mc_env["AURORA_TRELLIS2_DECIMATION"]).strip()
+                            _mc_env["AURORA_TRELLIS2_DECIMATION"] = str(min(
+                                _part_mc, int(_mc_reglee) if _mc_reglee.isdigit() else _part_mc))
+                            audit.append({"stage": "cible_usage", "ok": True, "par_personnage": _part_mc,
+                                          "personnages": len(_multi_chars), "cle": _cible_usage.get("cle")})
                         for _ci in _multi_chars:
                             _c_idx = _ci["index"] + 1
                             if not force and os.path.isfile(_ci["glb_path"]) and os.path.getsize(_ci["glb_path"]) > 100_000:
@@ -7155,7 +7454,9 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                                   "faces": _tr.get("faces"), "verts": _tr.get("verts"),
                                   "peak_vram_gb": _tr.get("peak_vram_gb"), "quality": _tr.get("quality"),
                                   # dépliage : rapport des axes de l'atlas mesuré, et ce qui a été corrigé
-                                  "atlas": _tr.get("atlas")})
+                                  "atlas": _tr.get("atlas"),
+                                  # tri de visibilité : bilan de la paroi extérieure rendu par l'export
+                                  "paroi": _tr.get("paroi")})
                     print(f"PROGRESS:shape:geometrie native posee — {_tr.get('faces') or '?'} faces ({_tr.get('quality')})", flush=True)
                     _atlas_tr = _tr.get("atlas") if isinstance(_tr.get("atlas"), dict) else None
                     if _atlas_tr and _atlas_tr.get("rapport_des_axes"):
@@ -7788,6 +8089,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                       **motion_res})
         if motion_res.get("ok"):
             rigged_mesh = motion_res["rigged_mesh"]
+            _bvh_source_mouvement = motion_res.get("source_bvh")
             try:
                 from pbr_cartography import transfer_pbr_from_source_glb as _tpbr_anim
                 _tpbr_anim(str(final_mesh_path), str(rigged_mesh), prompt_context=prompt)
@@ -8624,27 +8926,37 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     _liv_dict = (livraison.get("livraison") if isinstance(livraison, dict) else None)
     if isinstance(_liv_dict, dict) and _liv_dict.get("planche_identite"):
         _planche_identite_out = _liv_dict["planche_identite"]
-    # ÉCHELLE RÉELLE (21/11/2026). Quand la demande donne une dimension (« 15 cm de haut »), les fichiers livrés
-    # la portent : glTF compte en mètres, et un modèle reconstruit sort à une taille arbitraire.
+    # ÉCHELLE RÉELLE PUIS POSE AU SOL (21/11/2026) : cote de la demande, sinon taille usuelle estimée ; puis point le
+    # plus bas à y = 0, emprise centrée. Chaque cas où l'une ou l'autre ne s'applique pas est DIT dans l'audit.
     _lecture_fin = locals().get("_lecture") if isinstance(locals().get("_lecture"), dict) else {}
-    _cote_m = _lecture_fin.get("cote_m")
-    if _cote_m:
-        _mettre_a_la_cote(_liv_dict, final_mesh_path, rigged_mesh, _cote_m, audit)
-    else:
-        # Sans cote dans la demande : la taille habituelle du sujet, estimée par la lecture, donne l'échelle par
-        # défaut (un personnage à 1,7 m plutôt qu'à la taille arbitraire de la reconstruction). Seulement pour une
-        # demande en texte : une photo peut ne montrer qu'un buste, que la lecture ne voit pas. L'échelle est dite
-        # ESTIMÉE et le juge ne la tient pas pour une exigence de la demande.
-        _usuelle = _lecture_fin.get("taille_usuelle_m")
-        if isinstance(_usuelle, dict) and not locals().get("_photos_utilisateur"):
-            _estimee = {_usuelle["axe"]: round(float(_usuelle["min"] * _usuelle["max"]) ** 0.5, 6)}
-            _mettre_a_la_cote(_liv_dict, final_mesh_path, rigged_mesh, _estimee, audit, estimee=_usuelle)
+    # Une pièce de scène est laissée à l'orchestrateur (ni cote ni sol) : le juge ne lui demande donc ni la cote
+    # ni les exigences de l'usage, qui portent sur l'ensemble composé (contre-preuve D7).
+    _cote_m = None if _piece_de_scene else _lecture_fin.get("cote_m")
+    _usages_juge = None if _piece_de_scene else _lecture_fin.get("usages")
+    _echelle_et_sol(_liv_dict, final_mesh_path, rigged_mesh, _lecture_fin, audit,
+                    photo_utilisateur=bool(locals().get("_photos_utilisateur")),
+                    piece_de_scene=_piece_de_scene,
+                    personnages=locals().get("_personnages_livres") or None)
+    if rigged_mesh:
+        # FIDÉLITÉ DU TRANSFERT (21/11/2026, `transfert_mouvement`) : mesurée sur le fichier animé LIVRÉ, après
+        # l'échelle et la pose au sol, et rangée dans l'audit. Aucun seuil : il ne se pose qu'après étalonnage
+        # sur des livraisons acceptées (cliquet juge_3d).
+        _mesurer_transfert_mouvement(locals().get("_bvh_source_mouvement"),
+                                     (_liv_dict or {}).get("mouvement_couleurs") or rigged_mesh,
+                                     _racine_du_run(output_dir, run_id), audit)
     _juge = _juger_la_livraison_mesuree(
         _liv_dict, final_mesh_path, rigged_mesh, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
-        cote_m=_cote_m, usages=_lecture_fin.get("usages"),
+        cote_m=_cote_m, usages=_usages_juge,
         etre_vivant=bool(locals().get("_is_real_human") or locals().get("_corps_articule")),
         sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1),
         mouvement_demande=bool(motion_prompt or locals().get("_mouvement_reference")), kind=kind)
+    # journal/audit.json était écrit AVANT l'échelle, la pose au sol et le juge : ces étapes manquaient au journal
+    # du run (banc du 21/11/2026). Il est réécrit ici, complet.
+    try:
+        (_racine_du_run(output_dir, run_id) / "journal" / "audit.json").write_text(
+            json.dumps(audit, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    except Exception as _exc_aj:  # noqa: BLE001
+        audit.append({"stage": "journal_audit", "ok": False, "error": repr(_exc_aj)})
     _mouvement_refuse = None
     if _juge and _juge.get("decide") and _juge["verdict"] == "refuse":
         _fichiers_refuses = {m.get("fichier") for m in _juge["manques"]}
@@ -8700,17 +9012,154 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     }
 
 
-def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, audit: list,
-                      estimee: dict | None = None) -> None:
-    """Applique la cote à chaque fichier livré (couleurs et géométrie, modèle et mouvement). `estimee` : la
-    fourchette dont la cote est tirée quand elle n'est pas donnée par la demande ; l'audit le dit."""
+# Fichiers livrés que l'échelle et la pose au sol traitent, dans l'ordre de la livraison (`pipeline_delivery`).
+FICHIERS_LIVRES_A_POSER = ("modele_couleurs", "modele_geometrie", "mouvement_couleurs", "mouvement_geometrie")
+
+
+def _fichiers_livres(livraison: dict | None, statique, anime) -> dict:
+    """Les fichiers livrés (clé de livraison → chemin), le statique et l'animé servant quand la livraison les tait."""
     livraison = livraison if isinstance(livraison, dict) else {}
-    fichiers = {cle: livraison.get(cle) for cle in ("modele_couleurs", "modele_geometrie", "mouvement_couleurs",
-                                                    "mouvement_geometrie")}
+    fichiers = {cle: livraison.get(cle) for cle in FICHIERS_LIVRES_A_POSER}
     if not fichiers["modele_couleurs"] and statique:
         fichiers["modele_couleurs"] = str(statique)
     if not fichiers["mouvement_couleurs"] and anime:
         fichiers["mouvement_couleurs"] = str(anime)
+    return fichiers
+
+
+def _echelle_et_sol(livraison: dict | None, statique, anime, lecture: dict | None, audit: list, *,
+                    photo_utilisateur: bool = False, scene: bool = False, piece_de_scene: bool = False,
+                    assemblage: bool = False, personnages=None) -> None:
+    """Met chaque fichier livré à l'échelle réelle, puis le pose au sol. Une seule loi pour toutes les voies.
+
+    Échelle (`echelle_reelle.appliquer`) : la cote de la demande (`lecture.cote_m`) ; sinon la taille usuelle
+    ESTIMÉE par la lecture (`taille_usuelle_m`, moyenne géométrique de la fourchette), pour une demande en texte
+    seulement (une photo peut ne montrer qu'un buste, que la lecture ne voit pas). Mesuré le 21/11/2026 : « un verre
+    a pied rempli de limonade » et « une escrimeuse … » sont arrivés au juge sans étape `echelle_reelle` ni trace du
+    pourquoi. Chaque cas où l'échelle ne s'applique pas est maintenant écrit (`skipped`, `motif`).
+    Sol (`echelle_reelle.poser_au_sol`), APRÈS l'échelle (l'échelle déplace le point bas) : le fichier ENTIER, jamais
+    pièce par pièce — une scène composée se pose d'un bloc, une pièce de scène est laissée à l'orchestrateur qui la
+    place, et des personnages livrés à part (pièces de la composition) ne sont pas reposés un par un.
+    """
+    lecture = lecture if isinstance(lecture, dict) else {}
+    cote_m = lecture.get("cote_m")
+    motif = None
+    if piece_de_scene:
+        motif = "pièce d'une scène composée : l'orchestrateur de scène la met à l'échelle et la place dans l'ensemble"
+    elif assemblage:
+        motif = "assemblage d'ingénierie : conçu à ses cotes réelles (mm → m) par le moteur d'assemblage"
+    elif scene:
+        # La lecture définit la cote comme la dimension donnée POUR LE SUJET, et la taille usuelle comme celle d'un
+        # sujet : ni l'une ni l'autre n'est celle de l'ensemble (un homme de 1,80 m assis sur une chaise : la scène
+        # est plus basse que lui debout ; la mettre à 1,80 m l'agrandirait, contre-preuve D8).
+        motif = (("scène composée : la cote de la demande (%s) est celle du sujet, pas de l'ensemble" % (cote_m,))
+                 if cote_m else
+                 "scène composée sans cote dans la demande : la taille usuelle estimée est celle d'un sujet, pas de "
+                 "l'ensemble")
+    elif cote_m:
+        _mettre_a_la_cote(livraison, statique, anime, cote_m, audit)
+    elif photo_utilisateur:
+        motif = ("photo de l'utilisateur sans cote dans la demande : la photo peut ne montrer qu'une partie du sujet, "
+                 "la taille usuelle estimée n'est pas appliquée")
+    elif lecture.get("source") != "llm":
+        motif = ("aucune lecture valide de la demande (source : %s) : ni cote ni taille usuelle connue"
+                 % (lecture.get("source") or "absente"))
+    elif not isinstance(lecture.get("taille_usuelle_m"), dict):
+        motif = "la demande ne donne pas de cote et la lecture n'estime aucune taille usuelle"
+    else:
+        usuelle = lecture["taille_usuelle_m"]
+        try:
+            estimee = {usuelle["axe"]: round(float(usuelle["min"] * usuelle["max"]) ** 0.5, 6)}
+        except Exception as exc:  # noqa: BLE001 — une estimation illisible est dite, pas devinée
+            motif = "taille usuelle illisible (%r) : échelle non appliquée" % (exc,)
+        else:
+            _mettre_a_la_cote(livraison, statique, anime, estimee, audit, estimee=usuelle)
+    if motif:
+        audit.append({"stage": "echelle_reelle", "ok": False, "skipped": True, "applique": False, "motif": motif,
+                      "cote_m": cote_m or None})
+        print("PROGRESS:livraison:échelle réelle non appliquée — %s" % motif, flush=True)
+    if piece_de_scene:
+        audit.append({"stage": "pose_au_sol", "ok": False, "skipped": True, "applique": False,
+                      "motif": "pièce d'une scène composée : posée par l'orchestrateur dans l'ensemble, pas seule"})
+        return
+    _poser_au_sol(livraison, statique, anime, audit, scene=scene, personnages=personnages)
+
+
+def _poser_au_sol(livraison: dict | None, statique, anime, audit: list, *, scene: bool = False,
+                  personnages=None) -> None:
+    """`echelle_reelle.poser_au_sol` sur chaque fichier livré (modèle et mouvement, couleurs et géométrie)."""
+    rapports: dict = {}
+    try:
+        import echelle_reelle
+        for cle, chemin in _fichiers_livres(livraison, statique, anime).items():
+            if chemin and Path(str(chemin)).is_file():
+                r = echelle_reelle.poser_au_sol(str(chemin))
+                rapports[cle] = {k: r.get(k) for k in ("modifie", "plus_bas_avant", "plus_bas_apres", "centre_avant",
+                                                       "deplacement_m", "motif") if k in r}
+    except Exception as exc:  # noqa: BLE001 — une pose en panne est dite ; le juge mesurera l'écart au sol
+        rapports["panne"] = repr(exc)
+    entree = {"stage": "pose_au_sol",
+              "ok": bool(rapports) and "panne" not in rapports and all(
+                  r.get("modifie") or "déjà" in str(r.get("motif")) for r in rapports.values() if isinstance(r, dict)),
+              "portee": "scène entière, d'un bloc" if scene else "fichier entier", "fichiers": rapports}
+    if not rapports:
+        entree["motif"] = "aucun fichier livré à poser"
+    if personnages:
+        entree["personnages"] = ("livrés à part, pièces de la composition : non reposés un par un "
+                                 "(le fichier composé l'est)")
+    audit.append(entree)
+    print("PROGRESS:livraison:pose au sol — %s" % ", ".join(
+        "%s %s" % (cle, "posé" if r.get("modifie") else r.get("motif")) for cle, r in rapports.items()
+        if isinstance(r, dict)) or entree.get("motif") or rapports.get("panne"), flush=True)
+
+
+def _mesurer_transfert_mouvement(bvh, glb, racine: Path, audit: list) -> dict:
+    """`transfert_mouvement.mesurer_fidelite(bvh, glb)` dans l'audit (étape `transfert_mouvement`), rapport entier
+    au journal (`journal/transfert_mouvement.json`). Sans BVH source connu, l'étape dit pourquoi elle ne mesure pas.
+    Rend l'entrée d'audit."""
+    entree: dict = {"stage": "transfert_mouvement", "bvh": str(bvh) if bvh else None,
+                    "glb": str(glb) if glb else None, "mesurable": False}
+    if not bvh or not Path(str(bvh)).is_file():
+        entree.update({"ok": False, "motif": (
+            "BVH source inconnu du pipeline : l'étape du mouvement n'en a rendu aucun (mouvement produit dans le "
+            "sous-processus du rig — MoMask, rigify_autorig._apply_mia_motion — ou animation de repli sans BVH) ; "
+            "fidélité du transfert non mesurée")})
+    elif not glb or not Path(str(glb)).is_file():
+        entree.update({"ok": False, "motif": "fichier animé livré introuvable : fidélité du transfert non mesurée"})
+    else:
+        try:
+            import transfert_mouvement
+            rapport = transfert_mouvement.mesurer_fidelite(str(bvh), str(glb))
+        except Exception as exc:  # noqa: BLE001 — une mesure en panne est dite, elle ne passe pas pour un accord
+            entree.update({"ok": False, "motif": "panne de l'instrument de fidélité : %r" % (exc,)})
+        else:
+            chemin = None
+            try:
+                chemin = Path(racine) / "journal" / "transfert_mouvement.json"
+                chemin.parent.mkdir(parents=True, exist_ok=True)
+                chemin.write_text(json.dumps(rapport, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+            except Exception as exc:  # noqa: BLE001
+                entree["journal_motif"] = "rapport non écrit : %r" % (exc,)
+                chemin = None
+            entree.update({
+                "ok": bool(rapport.get("mesurable")), "mesurable": bool(rapport.get("mesurable")),
+                "motif": rapport.get("motif"), "conclusion": rapport.get("conclusion"),
+                "temps": rapport.get("temps"),
+                "global": (rapport.get("par_le_temps") or {}).get("global"),
+                "racine": {k: v for k, v in ((rapport.get("par_le_temps") or {}).get("racine") or {}).items()},
+                "limites": list(rapport.get("limites") or [])[:12],
+                "journal": str(chemin) if chemin else None})
+    audit.append(entree)
+    print("PROGRESS:animation:fidélité du transfert — %s" % (
+        entree.get("conclusion") or entree.get("motif") or "mesurée")[:240], flush=True)
+    return entree
+
+
+def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, audit: list,
+                      estimee: dict | None = None) -> None:
+    """Applique la cote à chaque fichier livré (couleurs et géométrie, modèle et mouvement). `estimee` : la
+    fourchette dont la cote est tirée quand elle n'est pas donnée par la demande ; l'audit le dit."""
+    fichiers = _fichiers_livres(livraison, statique, anime)
     rapports = {}
     try:
         import echelle_reelle
@@ -8720,9 +9169,14 @@ def _mettre_a_la_cote(livraison: dict | None, statique, anime, cote_m: dict, aud
                 rapports[cle] = {k: r.get(k) for k in ("modifie", "avant_m", "apres_m", "facteur", "motif")}
     except Exception as _exc_cote:  # noqa: BLE001 - une mise à l'échelle en panne est dite ; le juge mesurera l'écart
         rapports["panne"] = repr(_exc_cote)
-    audit.append({"stage": "echelle_reelle", "ok": "panne" not in rapports and all(
+    entree = {"stage": "echelle_reelle", "ok": bool(rapports) and "panne" not in rapports and all(
         r.get("modifie") or "déjà" in str(r.get("motif")) for r in rapports.values()), "cote_m": cote_m,
-        "estimee": estimee, "fichiers": rapports})
+        "estimee": estimee, "fichiers": rapports}
+    if not rapports:
+        # un instrument qui n'a rien trouvé à mesurer ne conclut pas (contre-preuve D2 : all([]) passait pour un succès)
+        entree["motif"] = "aucun fichier livré trouvé à mettre à la cote (%s)" % (
+            ", ".join(str(c) for c in fichiers.values() if c) or "aucun chemin")
+    audit.append(entree)
     print("PROGRESS:livraison:échelle réelle %s%s — %s" % (cote_m, " (estimée)" if estimee else "", ", ".join(
         "%s %s m" % (cle, r.get("apres_m")) for cle, r in rapports.items() if isinstance(r, dict))), flush=True)
 
