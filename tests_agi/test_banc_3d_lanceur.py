@@ -155,3 +155,18 @@ def test_une_scene_a_plusieurs_sujets_est_trouvee_dans_son_dossier(tmp_path):
     _cube_glb(run / "premier" / "modele" / "modele_couleurs.glb")
     livres = lanceur.fichiers_livres(run)
     assert lanceur._modele_principal(livres).endswith("scene/scene_couleurs.glb")
+
+
+def test_synthese_du_banc_compte_separement_annonces_verdicts_et_rendus():
+    bilans = [
+        {"creneau": "a", "etat": "annonce_ok", "verdict": {"verdict": "refuse"}},
+        {"creneau": "b", "etat": "annonce_ok", "verdict": {"verdict": "accepte"}},
+        {"creneau": "c", "etat": "annonce_refus", "verdict": {"verdict": "accepte"},
+         "mesures": {"planche": {"ok": True}}},
+        {"creneau": "d", "verdict": {"verdict": "incomplet"}},
+        {"creneau": "e"},
+    ]
+    synthese = lanceur.synthese_du_banc(bilans, tour=1)
+    assert synthese["annonces_ok"] == 2
+    assert synthese["acceptes_et_rendus"] == 1
+    assert synthese["verdicts"] == {"accepte": 2, "refuse": 1, "incomplet": 1, "non_mesure": 1}

@@ -81,7 +81,8 @@ def test_unknown_generation_reconciles_only_matching_completed_bytes_without_rep
     target=tmp_path/'.transfer_to_client'/a.mission_id/'old_generation';target.mkdir(parents=True)
     path=target/'scene.glb';trimesh.creation.icosphere().export(path)
     run_id='saved_scene_run'
-    report={'ok':True,'run_id':run_id,'final_mesh':str(path)}
+    juge = {'verdict': 'incomplet', 'resume': 'cohérence non mesurée', 'non_jugees': ['scene_coherente']}
+    report={'ok':True,'run_id':run_id,'final_mesh':str(path),'juge':juge}
     write_receipt(target,run_id,a.request_text,'previous_engine_sha',report,[path])
     a.state['generation_3d_attempts']={'old':{'status':previous_status,'prompt':a.request_text,
         'directory':str(target),'run_id':run_id,'producer_sha256':'previous_engine_sha'}}
@@ -95,6 +96,7 @@ def test_unknown_generation_reconciles_only_matching_completed_bytes_without_rep
         result=asyncio.run(execute_generation(a,{'prompt':a.request_text}))
         assert result['recovered'] and result['reused']
         assert result['changed'] is False
+        assert result['juge'] == juge
         assert not result['physical_fit_validated']
         assert a.state['generation_3d_attempts']['old']['status']=='completed'
 
@@ -104,10 +106,11 @@ def test_terminal_receipt_survives_truncated_stdout_and_cannot_be_bypassed(tmp_p
     from agi_core.operation_receipts import write_receipt,sha256_file,receipt_path
     a=agent(tmp_path);script=tmp_path/'engine.py';script.write_text('# producer')
     a.tools.script=lambda name:script
+    juge = {"verdict": "incomplet", "resume": "cohérence non mesurée", "non_jugees": ["scene_coherente"]}
     async def run(argv,**kwargs):
         target=Path(argv[argv.index('--output-dir')+1]);path=target/'complete.glb'
         trimesh.creation.box().export(path);run_id=argv[argv.index('--run-id')+1]
-        report={'ok':True,'run_id':run_id,'final_mesh':str(path)}
+        report={'ok':True,'run_id':run_id,'final_mesh':str(path),'juge':juge}
         write_receipt(target,run_id,a.request_text,sha256_file(script),report,[path])
         if corrupt_receipt:
             receipt=receipt_path(target,run_id);data=json.loads(receipt.read_text());data['producer_sha256']='wrong producer';receipt.write_text(json.dumps(data))
@@ -120,3 +123,10 @@ def test_terminal_receipt_survives_truncated_stdout_and_cannot_be_bypassed(tmp_p
     else:
         result=asyncio.run(execute_generation(a,{'prompt':a.request_text}))
         assert result['status']=='completed' and not result['physical_fit_validated']
+        assert result['juge'] == juge
+
+        async def no_replay(*args, **kwargs):
+            raise AssertionError('An unchanged delivery must be reused')
+        a._run_process = no_replay
+        result = asyncio.run(execute_generation(a, {'prompt': a.request_text}))
+        assert result['reused'] and result['juge'] == juge

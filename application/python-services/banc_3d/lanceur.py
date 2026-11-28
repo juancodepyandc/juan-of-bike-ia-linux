@@ -70,6 +70,7 @@ def planche(glb: Path, sortie: Path, cote: int = 640) -> dict[str, Any]:
     """Quatre rendus f3d (face, flanc gauche, dos, flanc droit) du fichier livré, assemblés côte à côte."""
     from PIL import Image
 
+    sortie.parent.mkdir(parents=True, exist_ok=True)
     rendus, images = {}, []
     for nom, direction in VUES.items():
         png = sortie.with_name("%s_%s.png" % (sortie.stem, nom))
@@ -247,7 +248,7 @@ def mesurer_la_livraison(dossier_run: Path, creneau: dict[str, Any]) -> dict[str
                                           for nom, v in complet["fichiers"].items()}}
     principal = anime or statique
     try:
-        bilan["mesures"]["planche"] = planche(Path(principal), dossier_run / "banc_planche.png")
+        bilan["mesures"]["planche"] = planche(Path(principal), dossier_run / "apercus" / "banc_planche.png")
     except Exception as erreur:  # noqa: BLE001
         bilan["mesures"]["planche"] = {"ok": False, "motif": "%s: %s" % (type(erreur).__name__, str(erreur)[:300])}
     return bilan
@@ -304,6 +305,22 @@ def rejuger(sortie: Path, corpus: dict[str, Any]) -> list[dict[str, Any]]:
         chemin.write_text(json.dumps(ancien, ensure_ascii=False, indent=1), encoding="utf-8")
         bilans.append(ancien)
     return bilans
+
+
+def synthese_du_banc(bilans: list[dict[str, Any]], tour: int) -> dict[str, Any]:
+    """Compte séparément les annonces, les verdicts mesurés et leurs preuves de rendu."""
+    verdicts = dict.fromkeys(("accepte", "refuse", "incomplet", "non_mesure"), 0)
+    acceptes_rendus = 0
+    for bilan in bilans:
+        verdict = (bilan.get("verdict") or {}).get("verdict")
+        verdicts[verdict if verdict in verdicts else "non_mesure"] += 1
+        planche_f3d = (bilan.get("mesures") or {}).get("planche") or {}
+        if verdict == "accepte" and planche_f3d.get("ok") is True:
+            acceptes_rendus += 1
+    return {"schema": SCHEMA, "tour": tour, "creneaux": len(bilans), "verdicts": verdicts,
+            "acceptes_et_rendus": acceptes_rendus,
+            "annonces_ok": sum(b.get("etat") == "annonce_ok" for b in bilans),
+            "lignes": [_ligne(b) for b in bilans]}
 
 
 def _ligne(bilan: dict[str, Any]) -> str:
@@ -372,11 +389,11 @@ def main(arguments: list[str] | None = None) -> int:
                 print("BANC:fin   %s" % _ligne(bilan), flush=True)
         finally:
             verrou.unlink(missing_ok=True)
-    synthese = {"schema": SCHEMA, "tour": a.tour, "creneaux": len(bilans),
-                "annonces_ok": sum(1 for b in bilans if b.get("etat") == "annonce_ok"),
-                "lignes": [_ligne(b) for b in bilans]}
+    synthese = synthese_du_banc(bilans, a.tour)
     (sortie / "bilan_banc.json").write_text(json.dumps(synthese, ensure_ascii=False, indent=1), encoding="utf-8")
     print("\n".join(synthese["lignes"]))
+    print("BANC:total %d annoncé(s), %d accepté(s) par le juge, %d accepté(s) avec planche f3d" % (
+        synthese["annonces_ok"], synthese["verdicts"]["accepte"], synthese["acceptes_et_rendus"]))
     return 0
 
 
