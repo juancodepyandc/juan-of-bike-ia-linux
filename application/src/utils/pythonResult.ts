@@ -29,3 +29,13 @@ export function parsePythonResult<T = Record<string, unknown>>(output: string): 
   }
   return outcome ?? last
 }
+
+
+/** Prefer the explicit engine failure over progress written to stderr. */
+export function pythonFailureDetail(output: string, stderr: string): string {
+  const result = parsePythonResult<{ ok?: boolean; error?: unknown }>(output)
+  if (result?.ok === false && typeof result.error === 'string' && result.error.trim()) {
+    return result.error.trim()
+  }
+  return stderr
+}

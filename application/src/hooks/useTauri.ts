@@ -19,6 +19,7 @@ import {
   toBrowserFileUrl,
 } from '../utils/runtime.ts'
 import { getErrorMessage, safeParseJson } from '../utils/errors.ts'
+import { pythonFailureDetail } from '../utils/pythonResult.ts'
 import { createFirstByteWatchdog, isCallerCancellation } from '../services/ollamaFirstByteWatchdog.ts'
 import { readOllamaStream } from '../services/ollamaStream.ts'
 
@@ -1579,7 +1580,8 @@ export async function runPythonScript(scriptPath: string, args: string[], option
     .join('\n')
     .trim()
   if (result.exitCode !== 0 && filteredError) {
-    throw Object.assign(new Error(`Script echoue (code ${result.exitCode}): ${filteredError.slice(0, 1200)}`),
+    const detail = pythonFailureDetail(result.output, filteredError)
+    throw Object.assign(new Error(`Script echoue (code ${result.exitCode}): ${detail.slice(0, 1200)}`),
       { output: result.output, exitCode: result.exitCode })
   }
   return result.output

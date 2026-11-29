@@ -50,7 +50,7 @@ async function recover(job, exists = true, httpStatus = 200) {
       'pushMessage', 'clearResumableJob', 'setPendingJobBanner',
     ].map(name => [name, record(name)])),
   }
-  const run = vm.runInNewContext(transpile(parserSource.replace('export function', 'function')
+  const run = vm.runInNewContext(transpile(parserSource.replaceAll('export function', 'function')
     + '\nconst recovererResultat = ' + recoverSource + '\nrecovererResultat'), context)
   await run('scene-job')
   return calls
@@ -89,3 +89,14 @@ const unavailable = await recover({ error: 'unauthorized' }, true, 401)
 assert.equal(unavailable.has('clearResumableJob'), false)
 assert.equal(unavailable.has('completeThreeDMission'), false)
 console.log('Viewer recovery: only a positive terminal result with an existing mesh completes the mission')
+
+
+const failureDetail = vm.runInNewContext(transpile(
+  parserSource.replaceAll('export function', 'function') + '\npythonFailureDetail'
+))
+assert.equal(failureDetail(
+  'PROGRESS:reference:identité établie\n' + JSON.stringify({ ok: false, error: "moteur d’images indisponible" }),
+  '[identite_visuelle] ancres établies',
+), "moteur d’images indisponible")
+assert.equal(failureDetail('', 'Traceback: erreur non structurée'), 'Traceback: erreur non structurée')
+console.log('Python error reporting: the engine outcome takes precedence over progress logs')
