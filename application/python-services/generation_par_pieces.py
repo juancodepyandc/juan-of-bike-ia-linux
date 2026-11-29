@@ -307,12 +307,16 @@ def mesurer_piece(maillage) -> dict:
     aretes = m.edges_sorted
     _, compte = np.unique(aretes, axis=0, return_counts=True)
     composantes = trimesh.graph.connected_components(m.face_adjacency, nodes=np.arange(len(m.faces)))
+    aires = m.area_faces
+    aire_totale = float(aires.sum())
+    part_principale = max(float(aires[c].sum()) for c in composantes) / aire_totale if aire_totale > 0 else None
     fermee = bool((compte == 1).sum() == 0)
     return {
         "faces": int(len(m.faces)),
         "fermee": fermee,
         "variete": bool((compte > 2).sum() == 0),
         "composantes": int(len(composantes)),
+        "part_aire_composante_principale": part_principale,
         "aretes_bord": int((compte == 1).sum()),
         "aretes_non_varietes": int((compte > 2).sum()),
         "volume": float(abs(m.volume)) if fermee else None,

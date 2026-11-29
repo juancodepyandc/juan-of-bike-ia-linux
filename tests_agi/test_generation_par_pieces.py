@@ -143,6 +143,14 @@ def test_mesure_piece_fermee_et_ouverte():
     assert not m["fermee"] and m["aretes_bord"] > 0 and m["volume"] is None
 
 
+def test_mesure_de_fragmentation_ponderee_par_aire():
+    principale = _boite((0, 0, 0), 2.0)
+    fragment = _boite((5, 0, 0), 1.0)
+    mesures = gp.mesurer_piece(trimesh.util.concatenate([principale, fragment]))
+    assert mesures["composantes"] == 2
+    assert mesures["part_aire_composante_principale"] == pytest.approx(0.8)
+
+
 def test_penetrations_mesurees_ou_dites_non_mesurables():
     a, dedans = _boite((0, 0, 0), 2.0), _boite((0, 0, 0), 1.0)
     p = gp.penetrations([a, dedans], taille=1.0, n=400)
