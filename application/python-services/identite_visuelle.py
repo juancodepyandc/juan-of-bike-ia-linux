@@ -959,20 +959,30 @@ _QUESTION_MEME_INDIVIDU = (
     "Image 1 and image 2 each show a {nature}. Question: do they show the SAME individual (the same specific "
     "person, the same specific character, the same specific object), and not merely two different individuals "
     "of the same kind, type or outfit? A different drawing style, pose, angle or lighting of one individual is "
-    "still the same individual. Two different people dressed alike are NOT the same individual.\n"
-    'Reply STRICTLY in JSON: {{"meme_individu": true | false | null, "justification": "..."}} '
-    "(null if you cannot tell)."
+    "still the same individual. A physical subject can change over time: damage, repair, growth, clothing, "
+    "renovation and changes to its surroundings are compatible with the same identity. Separate photographs "
+    "are not separate individuals. Compare stable identifying features visible in both images. "
+    "Use false only for positive evidence of a distinct identity, never for a different state or an "
+    "unobservable feature. Use null if the evidence cannot distinguish identity from state or viewpoint.\n"
+    'Reply STRICTLY in JSON: {{"meme_individu": true | false | null, '
+    '"fondement": "same_identity" | "distinct_identity" | "state_or_view_only" | "insufficient", '
+    '"justification": "..."}}.'
 )
 
 
 def _lire_vote_meme_individu(reponse: Any) -> bool | None:
     """Le vote d'une réponse de vision : un booléen JSON (ou son écriture littérale), sinon None."""
-    valeur = reponse.get("meme_individu") if isinstance(reponse, dict) else None
-    if isinstance(valeur, (bool, np.bool_)):
-        return bool(valeur)
+    if not isinstance(reponse, dict):
+        return None
+    valeur = reponse.get("meme_individu")
+    fondement = reponse.get("fondement")
     if isinstance(valeur, str) and valeur.strip().casefold() in ("true", "false"):
-        return valeur.strip().casefold() == "true"
-    return None
+        valeur = valeur.strip().casefold() == "true"
+    if not isinstance(valeur, (bool, np.bool_)):
+        return None
+    if valeur:
+        return True if fondement in (None, "same_identity") else None
+    return False if fondement == "distinct_identity" else None
 
 
 def majorite_stricte(votes: Sequence[bool | None]) -> bool | None:

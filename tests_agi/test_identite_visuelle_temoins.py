@@ -525,8 +525,8 @@ class TestDefaultSameIndividualJudge(unittest.TestCase):
 
     def test_majority_of_votes_with_alternated_order_and_raw_votes(self):
         import vlm_judge
-        reponses = iter([{"meme_individu": False, "justification": "deux visages"},
-                         {"meme_individu": True}, {"meme_individu": "false"}])
+        reponses = iter([{"meme_individu": False, "fondement": "distinct_identity", "justification": "deux visages"},
+                         {"meme_individu": True}, {"meme_individu": "false", "fondement": "distinct_identity"}])
         vues = []
 
         def faux_vlm(images, question, timeout=90):
@@ -734,7 +734,7 @@ class TestVisionDelays(unittest.TestCase):
 
     def test_a_warm_expiry_is_a_null_vote_never_a_yes(self):
         import vlm_judge
-        reponses = iter([{"meme_individu": True}, ReadTimeout("read timed out"), {"meme_individu": False}])
+        reponses = iter([{"meme_individu": True}, ReadTimeout("read timed out"), {"meme_individu": False, "fondement": "distinct_identity"}])
 
         def mixte(images, question, timeout=None):
             r = next(reponses)
@@ -752,8 +752,8 @@ class TestVisionDelays(unittest.TestCase):
     def test_an_out_of_memory_failure_frees_the_card_and_retries_once(self):
         import memoire_gpu
         import vlm_judge
-        reponses = iter([RuntimeError("CUDA error: out of memory"), {"meme_individu": False},
-                         {"meme_individu": False}, {"meme_individu": False}])
+        reponses = iter([RuntimeError("CUDA error: out of memory"), {"meme_individu": False, "fondement": "distinct_identity"},
+                         {"meme_individu": False, "fondement": "distinct_identity"}, {"meme_individu": False, "fondement": "distinct_identity"}])
         liberations = []
 
         def faux_vlm(images, question, timeout=None):
@@ -786,3 +786,11 @@ class TestVisionDelays(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_un_etat_different_ne_prouve_pas_une_identite_distincte():
+    assert iv._lire_vote_meme_individu({"meme_individu": False}) is None
+    assert iv._lire_vote_meme_individu({"meme_individu": False, "fondement": "state_or_view_only"}) is None
+    assert iv._lire_vote_meme_individu({"meme_individu": False, "fondement": "same_identity"}) is None
+    assert iv._lire_vote_meme_individu({"meme_individu": False, "fondement": "distinct_identity"}) is False
+    assert iv._lire_vote_meme_individu({"meme_individu": True, "fondement": "same_identity"}) is True
