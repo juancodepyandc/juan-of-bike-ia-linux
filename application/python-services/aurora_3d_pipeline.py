@@ -4066,28 +4066,41 @@ def _doit_normaliser_anatomie_3d(chemins: list[str], *, galbe_2d: bool = False) 
 
 
 def _assurer_comfyui(delai_s: float = 240.0) -> bool:
-    """ComfyUI doit répondre avant un rendu conditionné : la voie déléguée par l'interface ne le démarre
-    plus elle-même. Demande au pont de le lancer (route /api/comfyui/start) puis attend qu'il réponde."""
+    """Attend le moteur, même si la requête de démarrage du pont reste ouverte."""
+    import threading
     import urllib.request
-    try:
-        from comfy_client import check_comfy_health
-    except Exception:  # noqa: BLE001
-        return True
+
+    from comfy_client import check_comfy_health
+
     if check_comfy_health().get("online"):
         return True
-    print("PROGRESS:reference:démarrage du moteur d'images (ComfyUI)...", flush=True)
-    try:
+    if delai_s <= 0:
+        return False
+
+    def demander_demarrage() -> None:
         req = urllib.request.Request("http://127.0.0.1:3001/api/comfyui/start", data=b"{}",
                                      headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=delai_s) as rep:
-            rep.read()
-    except Exception:  # noqa: BLE001 — on attend quand même : il peut être en train de démarrer
-        pass
-    fin = time.time() + delai_s
-    while time.time() < fin:
+        try:
+            with urllib.request.urlopen(req, timeout=delai_s):
+                pass
+        except OSError:
+            # Une autre demande peut déjà avoir lancé le moteur. Seule sa disponibilité directe décide.
+            pass
+
+    debut = time.monotonic()
+    fin = debut + delai_s
+    prochain_bilan = debut + 15.0
+    print("PROGRESS:reference:démarrage du moteur d'images (ComfyUI)...", flush=True)
+    threading.Thread(target=demander_demarrage, name="comfyui-start", daemon=True).start()
+    while (restant := fin - time.monotonic()) > 0:
+        time.sleep(min(3.0, restant))
         if check_comfy_health().get("online"):
             return True
-        time.sleep(3)
+        maintenant = time.monotonic()
+        if maintenant >= prochain_bilan:
+            print("PROGRESS:reference:attente de disponibilité de ComfyUI (%d s)..." % (maintenant - debut),
+                  flush=True)
+            prochain_bilan = maintenant + 15.0
     return False
 
 

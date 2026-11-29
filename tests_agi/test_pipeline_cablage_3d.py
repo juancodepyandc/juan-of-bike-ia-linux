@@ -1152,3 +1152,33 @@ def test_les_tailles_lues_des_entites_du_banc_du_matin_mettent_le_verre_dans_sa_
         "sans_les_tailles": {"scene_couleurs_etendue": echelle_reelle.etendue(base / "scene" / "scene_couleurs.glb")
                              .tolist()}})
     assert 0.15 <= plus_grande <= 0.26
+
+
+def test_demarrage_comfy_ne_bloque_pas_la_sonde_directe(monkeypatch):
+    import threading
+    import urllib.request
+    import comfy_client
+
+    debut = threading.Event()
+    terminer = threading.Event()
+    fin = threading.Event()
+    appels = []
+
+    def demarrage(req, *, timeout):
+        appels.append((req.get_method(), req.full_url))
+        debut.set()
+        try:
+            terminer.wait(5)
+            raise TimeoutError("pont encore occupé")
+        finally:
+            fin.set()
+
+    monkeypatch.setattr(urllib.request, "urlopen", demarrage)
+    monkeypatch.setattr(comfy_client, "check_comfy_health", lambda: {"online": debut.is_set()})
+    try:
+        assert pipeline._assurer_comfyui(delai_s=1)
+        assert not fin.is_set()
+        assert appels == [("POST", "http://127.0.0.1:3001/api/comfyui/start")]
+    finally:
+        terminer.set()
+        assert fin.wait(2)
