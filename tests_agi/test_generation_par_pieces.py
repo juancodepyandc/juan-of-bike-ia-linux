@@ -254,6 +254,21 @@ def test_completion_verifie_le_glb_effectivement_annonce(tmp_path, exporter):
         assert "absente" in verification["motif"]
 
 
+def test_completion_refuse_deux_coques_soudees_par_une_arete(tmp_path):
+    patch = trimesh.creation.box()
+    source = tmp_path / "patchs.glb"
+    gp.preparer_entree_holopart(patch, np.zeros(len(patch.faces), dtype=int), source)
+    voisin = patch.copy().apply_translation([1, 1, 0])
+    glb = tmp_path / "complete_piece_00.glb"
+    trimesh.util.concatenate([patch, voisin]).export(glb)
+    moteur = gp._rapport(True, {"fichiers": [str(glb)]}, "rendu")
+    rapport = gp.verifier_completion(source, tmp_path, moteur)
+    mesure = rapport["mesures"]["pieces"][0]
+    assert mesure["fermee"] and mesure["aretes_non_varietes"] == 1
+    assert not rapport["ok"]
+    assert rapport["mesures"]["pieces_a_aretes_non_varietes"] == {"piece_00": 1}
+
+
 def test_ancien_rapport_jamais_relu(tmp_path):
     dossier = tmp_path / "s"
     dossier.mkdir()

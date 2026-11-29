@@ -633,7 +633,17 @@ def verifier_completion(scene: str | Path, dossier: str | Path, rapport_moteur: 
         verification = _mesurer_fichiers(chemins, None, str(scene))
     except (OSError, ValueError, TypeError) as erreur:
         return _rapport(False, {}, f"complétion illisible : {erreur}")
-    verification["mesures"]["fichiers_verifies"] = [str(chemin) for chemin in chemins]
+    mesures = verification["mesures"]
+    mesures["fichiers_verifies"] = [str(chemin) for chemin in chemins]
+    aretes_invalides = {nom: piece["aretes_non_varietes"]
+                        for nom, piece in zip(mesures.get("noms_pieces", ()), mesures.get("pieces", ()))
+                        if piece.get("aretes_non_varietes", 0) > 0}
+    if aretes_invalides:
+        mesures["pieces_a_aretes_non_varietes"] = aretes_invalides
+        motif = "arêtes non variétés dans : " + ", ".join(aretes_invalides)
+        if not verification["ok"]:
+            motif = f'{verification["motif"]} ; {motif}'
+        verification.update(ok=False, motif=motif)
     return verification
 
 
