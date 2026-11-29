@@ -73,6 +73,18 @@ class JobEchoue(unittest.TestCase):
                 frs.poll_history("abc", comfy_base=COMFY_FERME, timeout_s=1, interval_s=0.01)
 
 
+    def test_attente_longue_visible_sans_afficher_un_pourcentage_invente(self):
+        fini = repondre(b'{"abc":{"status":{"completed":true}}}')
+        vide = repondre(b'{}')
+        stdout = io.StringIO()
+        with patch.object(frs.time, "monotonic", side_effect=[100, 101, 132]), \
+                patch.object(frs.time, "sleep"), patch.object(frs, "_job_known", return_value=True), \
+                patch("urllib.request.urlopen", side_effect=[vide(""), fini("")]), \
+                contextlib.redirect_stdout(stdout):
+            self.assertTrue(frs.poll_history("abc")["status"]["completed"])
+        self.assertEqual(stdout.getvalue().strip(), "PROGRESS:reference:attente du rendu ComfyUI (32 s)")
+
+
 class SynthApresEchec(unittest.TestCase):
     def rendre(self, echecs: list[frs.JobFailedError]):
         soumissions, liberations = [], []

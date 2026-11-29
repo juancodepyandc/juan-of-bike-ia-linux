@@ -560,9 +560,13 @@ def poll_history(prompt_id: str, *, comfy_base: str = COMFY_BASE,
     # "lent" de "bloque". AURORA_FLUX_TIMEOUT_S permet de borner l'attente sans
     # toucher au code. 0 = defaut.
     timeout_s = timeout_s or float(os.environ.get("AURORA_FLUX_TIMEOUT_S", "1800"))
-    deadline = time.time() + timeout_s
+    debut = time.monotonic()
+    prochaine_nouvelle = 30.0
     lost_checks = 0
-    while time.time() < deadline:
+    while (attente := time.monotonic() - debut) < timeout_s:
+        if attente >= prochaine_nouvelle:
+            print(f"PROGRESS:reference:attente du rendu ComfyUI ({attente:.0f} s)", flush=True)
+            prochaine_nouvelle = attente + 30.0
         try:
             with urllib.request.urlopen(
                 f"{comfy_base}/history/{prompt_id}", timeout=10,
