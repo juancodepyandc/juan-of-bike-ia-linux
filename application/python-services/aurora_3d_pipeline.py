@@ -4913,6 +4913,21 @@ def _avancement_sur_la_sortie_standard():
     return avancement_vers(lambda ligne: print(ligne, flush=True))
 
 
+def _vues_des_images_fournies(images: list[str], classement: dict | None) -> dict[str, str]:
+    if not images:
+        return {}
+    tags = classement.get("tags") if isinstance(classement, dict) and classement.get("ok") is True else None
+    if len(images) == 1 or not isinstance(tags, dict):
+        return {"front": images[0]}
+    face = tags.get("front")
+    vues = {"front": face if face in images else images[0]}
+    for orientation in ("back", "left", "right", "top", "bottom"):
+        image = tags.get(orientation)
+        if image in images and image not in vues.values():
+            vues[orientation] = image
+    return vues
+
+
 def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
     """Pipeline 3D complet. Le résultat garde la demande de l'utilisateur comme `prompt` ;
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
@@ -6043,31 +6058,19 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
         except Exception:  # noqa: BLE001
             pass
 
-        # 1. AUTO-TAGGING via CLIP
+        # En l'absence de classement valide, la première image reste la référence
+        # principale. L'ordre de dépôt ne justifie aucune vue latérale ou arrière.
         try:
             tag_cmd = [sys.executable, str(Path(__file__).parent / "auto_tag_images.py"), "--images"] + requested_images
             tag_res = subprocess.run(tag_cmd, capture_output=True, text=True, timeout=600)
-            tag_data = extract_json(tag_res.stdout)
-            tagged_images = tag_data.get("tags", {})
-        except Exception:
-            # Fallback to simple zipping if tagging fails
-            tagged_images = {k: v for k, v in zip(["front", "back", "left", "right"], requested_images)}
-
-        if "front" not in tagged_images and requested_images:
-            tagged_images["front"] = requested_images[0] # ensure front exists
-
-        # UNE image = UNE vue, et c'est la FACE. Le tagger classe volontiers
-        # une photo unique sous un autre angle ("right" sur un selfie de face
-        # legerement tourne); on obtenait alors la MEME image rangee en face ET
-        # en cote, puis dupliquee en vue supplementaire pour TRELLIS. Rien ne
-        # peut sortir de plus d'une image que ce qu'elle montre.
-        if len(requested_images) == 1:
-            _ecartees = [k for k in tagged_images if k != "front"]
-            if _ecartees:
-                audit.append({"stage": "input_reference_policy",
-                              "vues_ecartees": _ecartees,
-                              "raison": "une seule photo fournie = face uniquement"})
-            tagged_images = {"front": requested_images[0]}
+            tag_data = extract_json(tag_res.stdout) if tag_res.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            tag_data = None
+        tagged_images = _vues_des_images_fournies(requested_images, tag_data)
+        if len(requested_images) > len(tagged_images):
+            audit.append({"stage": "input_reference_policy", "vues_fournies": len(requested_images),
+                          "vues_retenues": list(tagged_images),
+                          "raison": "aucune direction déduite de l’ordre des images"})
 
         # 2. Photo unique fournie: trois strategies possibles, choisies selon
         # ce que le sujet permet — jamais une vue inventee sans validation.

@@ -1289,6 +1289,8 @@ Sur le cas connu de la coque double à lèvre, le volume est passé de 516,0889 
 
 **Avis visuel et verdict mesuré sur Notre-Dame.** Le premier essai du rejeu a produit et texturé un maillage de 100 000 faces. Le juge visuel a donné 95/100. Le juge mesuré a ensuite refusé `volume_ferme` : forme de plaque, avec une ouverture arrière visible dans la planche `f3d`. Le pipeline a archivé cet essai et engagé le suivant. Les preuves locales sont sous `application/output/3d/juge/rejeu_architecture/20261129/continuite_TnVXJA/`. Le journal de progression nomme désormais le score « avis visuel ». Le contrôle mesuré et le rejet gardent leurs conditions actuelles.
 
+**Orientation des vues fournies.** En cas d’échec du classificateur, le pipeline garde la première image comme référence principale. L’ordre des fichiers ne désigne aucune vue arrière ou latérale. Un classement valide ne peut fournir que des chemins d’entrée et une image ne peut occuper deux orientations. Le test couvre la réponse absente ou en échec ainsi qu’une image dupliquée entre la référence et une vue secondaire. Les angles ainsi retenus restent des classifications, dont la justesse doit être vérifiée sur de vraies vues.
+
 Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses tests, sauf mention « observé » (mesure sur des fichiers réels) ou « non prouvé de bout en bout » (logique testée, chaîne complète pas encore rejouée sur la carte graphique).
 
 **Banc de référence du 21/11 (observé, avant les corrections de cette section).** `python -m banc_3d.lanceur --sortie application/output/3d/banc/20261121_base --tour 0 --essais 1`. Sur les douze premiers créneaux, six annonçaient un succès et six un refus ; aucun ne tient toutes ses exigences une fois mesuré :

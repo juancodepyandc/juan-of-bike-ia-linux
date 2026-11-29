@@ -1190,3 +1190,15 @@ def test_moteur_de_repli_hunyuan_publie_sa_progression():
     assert any(isinstance(appel.func, ast.Name) and appel.func.id == "run_neural_process"
                and any(arg.arg == "timeout" for arg in appel.keywords)
                for appel in ast.walk(moteur) if isinstance(appel, ast.Call))
+
+
+@pytest.mark.parametrize("classement", [None, {"error": "offline"}, {"ok": False, "tags": {"back": "profil.png"}}])
+def test_multivue_ne_deduit_pas_les_angles_de_l_ordre_des_photos(classement):
+    assert pipeline._vues_des_images_fournies(["face.png", "profil.png"], classement) == {"front": "face.png"}
+
+
+def test_multivue_ne_reutilise_pas_la_reference_comme_autre_angle():
+    vues = pipeline._vues_des_images_fournies(["face.png", "profil.png"], {
+        "ok": True, "tags": {"back": "face.png", "left": "profil.png", "right": "profil.png", "top": "inconnue.png"},
+    })
+    assert vues == {"front": "face.png", "left": "profil.png"}

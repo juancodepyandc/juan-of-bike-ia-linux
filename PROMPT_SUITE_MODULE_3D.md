@@ -180,6 +180,29 @@ les quatre usages produisent leur fichier ; les trois voies (application, web, l
 options et le même verdict ; `ARCHITECTURE_MAITRE.md` dit l'état réel ; aucun modèle installé ne reste sans emploi
 ni sans décision. Tant que ce n'est pas vrai, il reste du travail : continue.
 
+### Reprise Claude et publication du chantier 3D
+
+- Inspecter `git status`, `git fetch origin main` et les derniers commits avant d’éditer. Une session peut
+  reprendre `/home/juan/AuroraIA-claude-notredame` si ce worktree existe et que son agent a terminé. Garder
+  les changements locaux de `/home/juan/AuroraIA` et les preuves des tentatives.
+- Notre-Dame : le rejeu local sous `application/output/3d/juge/rejeu_architecture/20261129/continuite_TnVXJA/`
+  a produit un premier Hunyuan3D à 100 000 faces. Le juge visuel a donné 95/100, puis `volume_ferme` a
+  refusé le fichier. Le large manque arrière est visible dans `apercus/notre-dame-essai1-refuse.png`. Les
+  preuves `apres_identite/epreuve_vues_alternatives.json` identifient deux vraies vues latérales qui montrent
+  la flèche absente de la référence synthétique. Vérifier la couverture angulaire et les éléments visibles
+  dans les ancres réelles avant de retenir une référence. Mesurer le volume et les détails documentés sur le
+  fichier livré. Une vue arrière sans preuve reste à établir.
+- Qualité maximale : exécuter le pipeline natif `--max-precision` dans le budget mesuré du poste. Documenter
+  la résolution **effectivement embarquée** de chaque texture, les détails réellement présents dans la
+  géométrie, la fidélité multi-angle et les limites dues aux références. Viser 8K à 16K de texture lorsque
+  le moteur et la mémoire le permettent. Un agrandissement seul n’ajoute aucun détail mesuré. Toute annonce
+  de précision géométrique doit indiquer l’unité, la référence et l’erreur mesurée.
+- La demande du propriétaire autorise Claude comme Codex à committer et pousser sur `main` les correctifs
+  validés. Rejouer les tests concernés et vérifier le verdict mesuré et les planches `f3d` avant d’annoncer
+  qu’une génération est validée. Pousser uniquement des fichiers relus, sans secrets ni traces privées,
+  en avance rapide sur `origin/main` (`git push origin HEAD:refs/heads/main`). Vérifier la référence distante.
+  En cas de divergence, intégrer les nouveaux commits et refaire les contrôles avant de pousser.
+
 ## 9. Chantiers à ouvrir après le § 5 (non commencés)
 
 Choix du moteur de forme par la mesure quand une forme est refusée ; noms d'os des quadrupèdes et créatures par la
