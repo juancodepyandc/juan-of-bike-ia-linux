@@ -540,10 +540,13 @@ def _job_known(prompt_id: str, comfy_base: str) -> bool:
     try:
         with urllib.request.urlopen(f"{comfy_base}/queue", timeout=10) as r:
             q = json.loads(r.read().decode("utf-8"))
-        for key in ("queue_running", "queue_pending"):
-            for item in q.get(key) or []:
+        cles = ("queue_running", "queue_pending")
+        if not isinstance(q, dict) or any(not isinstance(q.get(cle), list) for cle in cles):
+            return True  # une réponse incomplète ne prouve pas que le job a disparu
+        for cle in cles:
+            for item in q[cle]:
                 # format: [number, prompt_id, workflow, ...]
-                if len(item) > 1 and item[1] == prompt_id:
+                if not isinstance(item, list) or len(item) < 2 or item[1] == prompt_id:
                     return True
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
         return True  # doute -> on ne conclut pas a la perte
@@ -565,13 +568,15 @@ def poll_history(prompt_id: str, *, comfy_base: str = COMFY_BASE,
                 f"{comfy_base}/history/{prompt_id}", timeout=10,
             ) as r:
                 data = json.loads(r.read().decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("historique ComfyUI mal formé")
             entry = data.get(prompt_id)
-            statut = (entry or {}).get("status") or {}
-            if entry and statut.get("completed"):
-                return entry
-            # Un job termine en erreur ne sera jamais « completed » : le dire tout de suite.
-            if entry and statut.get("status_str") == "error":
-                raise _echec_execution(statut)
+            statut = (entry or {}).get("status") if isinstance(entry, dict) else None
+            if isinstance(statut, dict):
+                if statut.get("status_str") == "error":
+                    raise _echec_execution(statut)
+                if statut.get("completed") is True:
+                    return entry
             # Job absent de l'historique: encore en queue ? Si ComfyUI a ete
             # tue/redemarre (OOM...), sa queue est VIDE et le job n'existera
             # JAMAIS -> attendre 1h en silence est un faux gel. 5 constats
@@ -586,8 +591,8 @@ def poll_history(prompt_id: str, *, comfy_base: str = COMFY_BASE,
                 lost_checks = 0
         except (JobLostError, JobFailedError):
             raise
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
-            pass
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            lost_checks = 0
         time.sleep(interval_s)
     raise TimeoutError(f"FLUX prompt {prompt_id} did not finish in {timeout_s}s")
 

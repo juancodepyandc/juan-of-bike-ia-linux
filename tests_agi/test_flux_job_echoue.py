@@ -59,6 +59,20 @@ class JobEchoue(unittest.TestCase):
         self.assertFalse(erreur.exception.memoire)
 
 
+    def test_une_file_mal_formee_ne_prouve_pas_la_perte_du_job(self):
+        for corps in (b'{}', b'[]', b'{"queue_running":[null],"queue_pending":[]}'):
+            with patch("urllib.request.urlopen", repondre(corps)):
+                self.assertTrue(frs._job_known("abc", COMFY_FERME))
+        with patch("urllib.request.urlopen", repondre(b'{"queue_running":[],"queue_pending":[]}')):
+            self.assertFalse(frs._job_known("abc", COMFY_FERME))
+
+    def test_historique_errone_reste_un_echec_meme_si_marque_termine(self):
+        corps = historique("abc", "decoder failed").replace(b'"completed": false', b'"completed": true')
+        with patch("urllib.request.urlopen", repondre(corps)):
+            with self.assertRaisesRegex(frs.JobFailedError, "decoder failed"):
+                frs.poll_history("abc", comfy_base=COMFY_FERME, timeout_s=1, interval_s=0.01)
+
+
 class SynthApresEchec(unittest.TestCase):
     def rendre(self, echecs: list[frs.JobFailedError]):
         soumissions, liberations = [], []
