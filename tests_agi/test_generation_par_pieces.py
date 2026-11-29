@@ -303,6 +303,7 @@ def test_holopart_diffusion_native_puis_decodage_etage(tmp_path, monkeypatch):
     monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda _: None)
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda _: 0)
     monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda _: 0)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch, "Generator", lambda *, device: SimpleNamespace(manual_seed=lambda n: (device, n)))
 
     piece = trimesh.creation.box()
@@ -313,7 +314,12 @@ def test_holopart_diffusion_native_puis_decodage_etage(tmp_path, monkeypatch):
     def deplacable(nom):
         return SimpleNamespace(to=lambda cible: placements.append((nom, cible)))
 
-    def decode(latent, *, sampled_points):
+    lots = []
+
+    def decode(latent, *, sampled_points, num_chunks):
+        lots.append(num_chunks)
+        if len(lots) == 1:
+            raise torch.cuda.OutOfMemoryError("fixture")
         assert not torch.is_grad_enabled()
         assert sampled_points == "points"
         assert latent in (1, 2)
@@ -368,6 +374,7 @@ def test_holopart_diffusion_native_puis_decodage_etage(tmp_path, monkeypatch):
                         SimpleNamespace(hierarchical_extract_geometry=extraire))
 
     resultat = gp._moteur_holopart(SimpleNamespace(scene="scene.glb", sortie=tmp_path, graine=42))
+    assert lots == [gp.HOLOPART_POINTS_PAR_LOT, gp.HOLOPART_POINTS_PAR_LOT // 2, gp.HOLOPART_POINTS_PAR_LOT // 2]
     assert appels == ["offload", "diffusion", "diffusion", "retrait des hooks", "extraction", "extraction"]
     assert not resultat["ok"]
     assert resultat["mesures"]["pieces_vides"] == ["b"]

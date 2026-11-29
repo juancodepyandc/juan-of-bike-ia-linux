@@ -66,6 +66,7 @@ HOLOPART_ECHELLE_LOCALE = 0.7
 HOLOPART_PAS = 50
 HOLOPART_GUIDAGE = 3.5
 HOLOPART_BORNES = 1.05
+HOLOPART_POINTS_PAR_LOT = 50_000  # valeur native du VAE HoloPart
 
 # Recalage : les 24 rotations du groupe du cube couvrent toute convention d'axes entre deux écrivains (définition) ;
 # l'ICP s'arrête quand l'écart moyen bouge de moins d'un millionième de la taille (précision float32 des nuages).
@@ -852,11 +853,25 @@ def _moteur_holopart(args) -> dict:
     vae.embedder.to(device)
     fichiers, vides = [], []
     b = HOLOPART_BORNES
+    points_par_lot = HOLOPART_POINTS_PAR_LOT
+
+    def evaluer_points(points):
+        nonlocal points_par_lot
+        while True:
+            try:
+                return vae.decode(lat, sampled_points=points, num_chunks=points_par_lot).sample
+            except torch.cuda.OutOfMemoryError:
+                if points_par_lot == 1:
+                    raise
+            # Sortir du gestionnaire libère la trace et ses tenseurs avant le nouvel essai.
+            points_par_lot = max(1, points_par_lot // 2)
+            torch.cuda.empty_cache()
+
     with torch.no_grad():
         for i, lat_cpu in enumerate(latents):
             lat = lat_cpu.to(device)
             ((v, f),) = hierarchical_extract_geometry(
-                lambda x: vae.decode(lat, sampled_points=x).sample, device,
+                evaluer_points, device,
                 bounds=(-b, -b, -b, b, b, b), dense_octree_depth=8,
                 hierarchical_octree_depth=9,
             )
@@ -872,6 +887,7 @@ def _moteur_holopart(args) -> dict:
             fichiers.append(str(chemin))
     mesures = {"fichiers": fichiers, "pieces_vides": vides, "chargement_s": chargement,
                "diffusion_s": diffusion, "decodage_s": time.time() - debut - diffusion,
+               "points_par_lot_decodage": points_par_lot,
                "carte_pic_alloue_mio": torch.cuda.max_memory_allocated(device) / 2 ** 20,
                "carte_pic_reserve_mio": torch.cuda.max_memory_reserved(device) / 2 ** 20}
     return _rapport(not vides, mesures, f"pièces non décodées : {vides}" if vides else f"{len(fichiers)} complétées")
