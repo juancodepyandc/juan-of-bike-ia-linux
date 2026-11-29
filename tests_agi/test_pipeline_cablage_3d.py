@@ -1182,3 +1182,11 @@ def test_demarrage_comfy_ne_bloque_pas_la_sonde_directe(monkeypatch):
     finally:
         terminer.set()
         assert fin.wait(2)
+
+
+def test_moteur_de_repli_hunyuan_publie_sa_progression():
+    moteur = next(noeud for noeud in ast.walk(_fonction("_run_pipeline_core"))
+                  if isinstance(noeud, ast.FunctionDef) and noeud.name == "_run_hunyuan3d_engine")
+    assert any(isinstance(appel.func, ast.Name) and appel.func.id == "run_neural_process"
+               and any(arg.arg == "timeout" for arg in appel.keywords)
+               for appel in ast.walk(moteur) if isinstance(appel, ast.Call))

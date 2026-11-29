@@ -6800,7 +6800,7 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             _hy_cmd = [hunyuan_python(), _hy_wrapper, str(front_ref_path), str(out_mesh_path), "--octree", str(octree_res), "--steps", str(steps), "--device", "cuda"]
             _timeout = int(os.environ.get("AURORA_HUNYUAN_TIMEOUT_S", "3600"))
             try:
-                _p = subprocess.run(_hy_cmd, capture_output=True, text=True, timeout=_timeout)
+                _p = run_neural_process(_hy_cmd, timeout=_timeout, progress_label="Reconstruction Hunyuan3D en cours")
                 _res = {}
                 for _line in reversed((_p.stdout or "").splitlines()):
                     if _line.startswith("AURORA_HUNYUAN_RESULT:"):

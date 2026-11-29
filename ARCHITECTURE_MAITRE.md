@@ -1285,6 +1285,8 @@ Sur le cas connu de la coque double à lèvre, le volume est passé de 516,0889 
 
 **Continuité au démarrage de ComfyUI pour le 3D (29 novembre 2026).** Une demande de démarrage au pont est lancée pendant que le pipeline sonde directement le moteur. Le passage au rendu dépend de la réponse du moteur, même si le pont travaille encore. Une seule fenêtre d’attente est ouverte et son temps écoulé est envoyé dans la progression. Ce contrat vaut pour les voies utilisant cette préparation de référence. Le test bloque volontairement la réponse du pont et vérifie que le moteur devenu disponible débloque le pipeline. L’essai de Notre-Dame sur une référence déjà validée reprend après cette étape et ne mesure donc pas un démarrage à froid.
 
+**Progression du moteur de secours Hunyuan3D.** Le rejeu de Notre-Dame a atteint ce moteur et son processus utilisait la carte alors que le journal restait silencieux. Hunyuan3D publie désormais le temps écoulé via le même exécuteur que TRELLIS.2. Son délai d’exécution reste configurable avec `AURORA_HUNYUAN_TIMEOUT_S`. Ces messages attestent que le sous-processus est encore attendu ; la livraison dépend du résultat du moteur et du juge.
+
 Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses tests, sauf mention « observé » (mesure sur des fichiers réels) ou « non prouvé de bout en bout » (logique testée, chaîne complète pas encore rejouée sur la carte graphique).
 
 **Banc de référence du 21/11 (observé, avant les corrections de cette section).** `python -m banc_3d.lanceur --sortie application/output/3d/banc/20261121_base --tour 0 --essais 1`. Sur les douze premiers créneaux, six annonçaient un succès et six un refus ; aucun ne tient toutes ses exigences une fois mesuré :
