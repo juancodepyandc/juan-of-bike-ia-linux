@@ -9006,9 +9006,9 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                                     preserve_native=bool(_keep_native or _texture_du_service))
                     audit.append({"stage": "perfection_gate",
                                   "fichier": Path(str(_cible)).name, **_v})
-                    print("PROGRESS:perfection:%s — score %s, %s"
+                    print("PROGRESS:perfection:%s — avis visuel %s, %s"
                           % (Path(str(_cible)).name, _v.get("score"),
-                             ("PARFAIT" if _v.get("parfait")
+                             ("aucun défaut signalé par le juge visuel" if _v.get("parfait")
                               else "defauts: " + "; ".join(_v.get("defauts") or [])[:160]),
                              ), flush=True)
                     # JUGE MESURÉ (21/11/2026). La porte de vision répare et donne son AVIS ; la décision
