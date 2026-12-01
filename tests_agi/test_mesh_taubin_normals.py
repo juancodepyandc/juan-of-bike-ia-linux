@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -6,6 +7,7 @@ import trimesh
 from PIL import Image
 
 MODULE = Path(__file__).resolve().parents[1] / "application/python-services/mesh_taubin.py"
+sys.path.insert(0, str(MODULE.parent))
 spec = importlib.util.spec_from_file_location("taubin_normals_test", MODULE)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -117,3 +119,28 @@ def test_local_fold_is_repaired_in_place_and_reported(tmp_path, monkeypatch):
     n0 = np.cross(before[:, 1] - before[:, 0], before[:, 2] - before[:, 0])
     n1 = np.cross(after[:, 1] - after[:, 0], after[:, 2] - after[:, 0])
     assert np.all(np.einsum('ij,ij->i', n0, n1) > 0)
+
+
+def test_opposing_uv_island_normals_use_incident_face_direction(tmp_path):
+    from monde import glb_lecture
+    from juge_3d import fichier
+
+    # UV islands with matching positions and opposite winding cancel exactly
+    # when Taubin computes angle-weighted normals on the welded topology.
+    vertices = [[0, 0, 0], [1, 0, 0], [0, 0, 1]] * 2
+    faces = [[0, 1, 2], [3, 5, 4]]
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    mesh.visual = trimesh.visual.texture.TextureVisuals(
+        uv=[[0, 0], [.5, 0], [0, 1], [.5, 0], [1, 0], [1, 1]],
+        material=trimesh.visual.material.PBRMaterial(baseColorTexture=Image.new("RGB", (4, 4))),
+    )
+    source, output = tmp_path / "source.glb", tmp_path / "smooth.glb"
+    mesh.export(source)
+    result = module.taubin_smooth(source, output, iterations=1, lamb=0.2)
+    assert result["ok"], result
+    assert fichier.mesurer(output)["validite"]["nombre_erreurs"] == 0
+    gltf, blob = glb_lecture.lire(output)
+    attrs = gltf["meshes"][0]["primitives"][0]["attributes"]
+    normals = glb_lecture.accesseur(gltf, blob, attrs["NORMAL"])
+    expected = np.repeat(mesh.face_normals, 3, axis=0)
+    np.testing.assert_allclose(normals, expected, atol=1e-6)

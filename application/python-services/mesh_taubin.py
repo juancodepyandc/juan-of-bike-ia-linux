@@ -141,8 +141,25 @@ def taubin_smooth(in_path: str | Path, out_path: str | Path, *,
     # per-vertex UVs still map 1:1; trimesh keeps mesh.visual but we re-assert it).
     if visual is not None:
         mesh.visual = visual
-    if not np.all(np.isfinite(smooth_normals)):
-        return {"ok": False, "error": "Invalid shading normals after smoothing"}
+    # Opposing faces can cancel in the welded average. Recover the direction
+    # from the largest nondegenerate incident face on the original UV island,
+    # using the final positions after fold repair. Valid smooth normals stay intact.
+    lengths = np.linalg.norm(smooth_normals, axis=1)
+    missing = ~np.isclose(lengths, 1.0, rtol=0.0, atol=1e-8)
+    if missing.any():
+        face_ids, corners = np.nonzero(missing[faces])
+        vertices = faces[face_ids, corners]
+        areas = np.linalg.norm(after_cross[face_ids], axis=1)
+        usable = np.isfinite(areas) & (areas > 0)
+        face_ids, vertices, areas = face_ids[usable], vertices[usable], areas[usable]
+        largest = np.zeros(len(v1))
+        np.maximum.at(largest, vertices, areas)
+        preferred = areas == largest[vertices]
+        selected = np.full(len(v1), len(faces), dtype=np.intp)
+        np.minimum.at(selected, vertices[preferred], face_ids[preferred])
+        if np.any(selected[missing] == len(faces)):
+            return {"ok": False, "error": "Shading normal has no nondegenerate incident face"}
+        smooth_normals[missing] = after_cross[selected[missing]] / largest[missing, None]
     mesh.vertex_normals = smooth_normals
     out_path.parent.mkdir(parents=True, exist_ok=True)
     src_j = None
