@@ -3811,7 +3811,7 @@ def _personnages_a_cote(fichiers: dict, personnages=None) -> dict:
         dossier = Path(str(chemin)).parent / DOSSIER_DES_PERSONNAGES
         if dossier.is_dir():
             for glb in sorted(dossier.glob("*.glb")):
-                if not glb.stem.endswith("_dense"):
+                if not glb.stem.endswith(("_dense", "_jeu")):
                     vus.setdefault(glb.resolve(), glb)
     rendus = {}
     for chemin in vus.values():
@@ -3851,6 +3851,7 @@ def _tenir_les_usages(livraison: dict | None, statique, anime, lecture: dict | N
         audit.append({**etape, "ok": False, "error": "module budget_d_usage illisible : %r" % (exc,)})
         return
     denses = usages_a_densite_propre(lecture)
+    jeu_implicite = not servis["dits"] and os.environ.get("AURORA_NATIVE_PRECISION") == "1"
     rapports: dict = {}
     if cles:
         fichiers = {cle: (livraison or {}).get(cle) for cle in cles}
@@ -3863,14 +3864,23 @@ def _tenir_les_usages(livraison: dict | None, statique, anime, lecture: dict | N
             continue
         chemin = Path(str(chemin))
         try:
-            if denses and budget_d_usage.compter(chemin)["triangles_dessines"] > int(cible["cible"]):
-                dense = chemin.with_name(chemin.stem + "_dense.glb")
-                shutil.copy2(chemin, dense)
-                if isinstance(livraison, dict) and cle in fichiers:
-                    livraison[cle + "_dense"] = str(dense)
-                rapports.setdefault(cle, {})["dense"] = {"fichier": str(dense), "usages": denses}
-            r = budget_d_usage.tenir(chemin, int(cible["cible"]),
+            cible_jeu = chemin
+            if (denses or jeu_implicite) and budget_d_usage.compter(chemin)["triangles_dessines"] > int(cible["cible"]):
+                if jeu_implicite:
+                    cible_jeu = chemin.with_name(chemin.stem + "_jeu.glb")
+                    shutil.copy2(chemin, cible_jeu)
+                else:
+                    dense = chemin.with_name(chemin.stem + "_dense.glb")
+                    shutil.copy2(chemin, dense)
+                    if isinstance(livraison, dict) and cle in fichiers:
+                        livraison[cle + "_dense"] = str(dense)
+                    rapports.setdefault(cle, {})["dense"] = {"fichier": str(dense), "usages": denses}
+            r = budget_d_usage.tenir(cible_jeu, int(cible["cible"]),
                                      dire=lambda m: print("PROGRESS:livraison:%s" % m, flush=True))
+            if cible_jeu != chemin:
+                rapports.setdefault(cle, {})["fichier_jeu"] = str(cible_jeu)
+                if r.get("atteint") and isinstance(livraison, dict) and cle in fichiers:
+                    livraison[cle + "_jeu"] = str(cible_jeu)
         except Exception as exc:  # noqa: BLE001 — une panne est dite, le juge mesurera le fichier tel quel
             r = {"atteint": False, "motif": "panne de la réduction : %r" % (exc,)}
         rapports.setdefault(cle, {}).update({k: r.get(k) for k in (

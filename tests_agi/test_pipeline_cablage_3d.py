@@ -406,7 +406,7 @@ def test_l_interrupteur_du_tri_vaut_0_par_defaut(monkeypatch):
 def test_le_drapeau_est_pose_au_lancement_du_generateur_et_la_paroi_rangee():
     corps = ast.unparse(_fonction("_run_pipeline_core"))
     i_flag = corps.index("_tr_env['AURORA_PAROI_EXTERIEURE'] = '1' if _tri_vis['demande'] else '0'")
-    assert i_flag < corps.index("run_neural_process(")
+    assert i_flag < corps.index("run_neural_process(_tr_cmd, env=_single_tr_env")
     assert "'stage': 'tri_visibilite'" in corps and "'paroi': _tr.get('paroi')" in corps
     # les tirages par personnage héritent de l'environnement du générateur
     assert "_mc_env = {**_tr_env" in corps
@@ -820,6 +820,19 @@ def test_sans_usage_dit_la_livraison_sert_les_quatre_usages_et_tient_le_budget_d
     assert set(etape["fichiers"]) == {"modele_couleurs", "mouvement_couleurs"}
     assert all(c <= budget_reduit for c in comptes.values())
     assert not any(k.endswith("_dense") for k in livraison)       # aucun usage dense DIT : pas d'exemplaire dense
+
+
+def test_precision_maximale_preserve_le_natif_et_fournit_la_variante_jeu(tmp_path, budget_reduit, monkeypatch):
+    livraison = _livraison_dense(tmp_path)
+    avant = {cle: Path(chemin).read_bytes() for cle, chemin in livraison.items()}
+    monkeypatch.setenv("AURORA_NATIVE_PRECISION", "1")
+    audit = []
+    pipeline._tenir_les_usages(livraison, None, None, lecture(), audit)
+    assert audit[-1]["ok"]
+    for cle, octets in avant.items():
+        assert Path(livraison[cle]).read_bytes() == octets
+        variante = livraison[cle + "_jeu"]
+        assert budget_d_usage.compter(variante)["triangles_dessines"] <= budget_reduit
 
 
 def test_le_film_dit_avec_le_jeu_garde_un_exemplaire_dense(tmp_path, budget_reduit):
