@@ -38,10 +38,13 @@ def scene_artifacts(result):
 
 
 def receipt_artifacts(result):
-    """Bind every delivered scene variant to the same operation receipt."""
+    """Bind the primary asset and its announced scene and game variants."""
     paths = [result.get("final_mesh")]
     if result.get("is_scene"):
         paths.extend(scene_artifacts(result).values())
+    delivery = result.get("livraison")
+    if isinstance(delivery, dict):
+        paths.extend(path for role, path in delivery.items() if isinstance(role, str) and role.endswith("_jeu"))
     artifacts = []
     for value in paths:
         if not value:

@@ -73,3 +73,20 @@ def test_recu_de_scene_detecte_la_modification_d_une_variante(tmp_path):
     _un_glb(maquette, 3)
     with pytest.raises(ValueError, match="bytes no longer match"):
         read_receipt(tmp_path, "run", "une scène", "producteur")
+
+
+def test_recu_du_modele_dense_couvre_aussi_la_variante_jeu(tmp_path):
+    import pytest
+    from agi_core.operation_receipts import read_receipt, write_receipt
+
+    dense = _un_glb(tmp_path / "modele_couleurs.glb", 1)
+    jeu = _un_glb(tmp_path / "modele_couleurs_jeu.glb", 2)
+    resultat = {"ok": True, "final_mesh": str(dense),
+                "livraison": {"modele_couleurs": str(dense), "modele_couleurs_jeu": str(jeu)}}
+    artifacts = pipeline_delivery.receipt_artifacts(resultat)
+    assert artifacts == [dense, jeu]
+    write_receipt(tmp_path, "run", "un modèle", "producteur", resultat, artifacts)
+    read_receipt(tmp_path, "run", "un modèle", "producteur")
+    _un_glb(jeu, 3)
+    with pytest.raises(ValueError, match="bytes no longer match"):
+        read_receipt(tmp_path, "run", "un modèle", "producteur")
