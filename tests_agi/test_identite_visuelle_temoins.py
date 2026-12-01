@@ -784,6 +784,109 @@ class TestVisionDelays(unittest.TestCase):
         self.assertEqual(delais, [iv.DELAI_VISION_FROID_S])
 
 
+class TestVuesAlternatives(unittest.TestCase):
+    def setUp(self):
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        self.cache = Path(cache.name)
+        self.image = Image.new("RGBA", (16, 16))
+        self.noeuds = [
+            iv.Noeud(str(m), self.image, f"image-{m}", [0, 0, 16, 16], 1.0, False,
+                     f"site-{m}.org", f"https://site-{m}.org/image.png", "", sujet=0)
+            for m in range(7)
+        ]
+        self.similarites = np.full((7, 7), 0.45)
+        self.similarites[:4, :4] = 0.94
+        self.similarites[4:, 4:] = 0.91
+        np.fill_diagonal(self.similarites, 1)
+        self.temoins = np.full((7, 6), 0.2)
+        self.vote = iv.choisir_tete(list(range(7)), self.noeuds, self.similarites)
+        self.racines = (0, 1)
+        self.ancres = [str(iv._ecrire_png(self.image, self.cache / f"{m}.png")) for m in self.racines]
+        self.journal = {}
+
+    def corroborer(self, juge):
+        return iv._corroborer_vues_alternatives(
+            0, self.vote, {0: self.vote["tete"]}, self.noeuds, self.similarites, self.temoins,
+            self.racines, self.ancres, "character", juge, self.cache, CONTRAT_HEROS, self.journal)
+
+    @staticmethod
+    def reponse(fondement="same_identity", decision=True):
+        return {"reponse": {"meme_individu": decision, "fondement": fondement,
+                            "justification": "Same distinctive outline and junction visible in both images."}}
+
+    def juge_affirmatif(self, a, b, nature, *, votes):
+        votes.extend([self.reponse()] * iv.VOTES_MEME_INDIVIDU)
+        return True
+
+    def test_triangle_uses_two_direct_links_and_admits_the_less_dense_component(self):
+        self.assertEqual(self.vote["rivales"], [])
+        juge = mock.Mock(side_effect=self.juge_affirmatif)
+        vues = self.corroborer(juge)
+        self.assertEqual(len(vues), 1)
+        vue = vues[0]
+        self.assertEqual(vue["statut"], "verifiee")
+        self.assertTrue(Path(vue["chemin"]).is_file())
+        a, b = vue["chemin"], vue["corroboration"]["chemin"]
+        self.assertEqual([appel.args[:2] for appel in juge.call_args_list],
+                         [(a, b), (a, self.ancres[0]), (b, self.ancres[1])])
+        trace, = self.journal["vues_alternatives"][NOM_HEROS]
+        self.assertEqual(trace["cohesion"], 0.91)
+        self.assertEqual(trace["reference_mediane"], 0.2)
+        self.assertEqual(trace["paires_reference"], 18)
+
+    def test_missing_foundation_or_distinct_identity_breaks_the_triangle(self):
+        for fondement, decision in ((None, True), ("distinct_identity", False)):
+            with self.subTest(fondement=fondement):
+                self.journal = {}
+
+                def doute(a, b, nature, *, votes):
+                    if b == self.ancres[1]:
+                        votes.extend([self.reponse(), self.reponse(), self.reponse(fondement, decision)])
+                        if fondement is None:
+                            votes[1] = self.reponse(None)
+                        return True
+                    return self.juge_affirmatif(a, b, nature, votes=votes)
+
+                self.assertEqual(self.corroborer(doute), [])
+                trace, = self.journal["vues_alternatives"][NOM_HEROS]
+                self.assertEqual(trace["statut"], "triangle_non_verifie")
+                self.assertEqual(len(trace["epreuves"]), 3)
+
+    def test_timeout_and_legacy_boolean_never_promote(self):
+        for juge in (mock.Mock(side_effect=TimeoutError), lambda a, b, nature: True):
+            with self.subTest(juge=juge):
+                self.journal = {}
+                self.assertEqual(self.corroborer(juge), [])
+                trace, = self.journal["vues_alternatives"][NOM_HEROS]
+                self.assertEqual(trace["statut"], "triangle_non_verifie")
+                self.assertEqual(len(trace["epreuves"]), 1)
+
+    def test_mirrors_across_domains_are_not_independent(self):
+        for noeud in self.noeuds[4:]:
+            noeud.domaines_miroirs = ["agence.org"]
+        juge = mock.Mock(side_effect=self.juge_affirmatif)
+        self.assertEqual(self.corroborer(juge), [])
+        juge.assert_not_called()
+        trace, = self.journal["vues_alternatives"][NOM_HEROS]
+        self.assertEqual(trace["statut"], "sources_non_independantes")
+
+    def test_establish_exposes_only_verified_output_and_requires_opt_in_and_verified_root(self):
+        monde, _, _ = monde_concordant()
+        vue = {"chemin": "/view.png", "statut": "verifiee"}
+        cas = [(False, True, []), (True, None, []), (True, True, [vue])]
+        for actif, racine, attendu in cas:
+            with self.subTest(actif=actif, racine=racine):
+                with mock.patch.object(iv, "_corroborer_vues_alternatives", return_value=[vue]) as produire:
+                    dossier = etablir(monde, CONTRAT_HEROS, self.cache,
+                                       meme_individu=lambda a, b, nature: racine,
+                                       corroborer_alternatives=actif)
+                sujet, = dossier["sujets"]
+                self.assertTrue(sujet["etabli"])
+                self.assertEqual(sujet["vues_alternatives"], attendu)
+                self.assertEqual(produire.call_count, bool(attendu))
+
+
 if __name__ == "__main__":
     unittest.main()
 

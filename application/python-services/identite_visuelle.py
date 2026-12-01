@@ -2095,6 +2095,119 @@ def _epreuve_des_ancres(meme_individu: MemeIndividu | None, ancres: Sequence[str
     return rapport
 
 
+def _sources_distinctes(a: Noeud, b: Noeud) -> bool:
+    """Indépendance observable après fusion des images et des découpes."""
+    return (
+        bool(a.domaine and b.domaine and a.source_url and b.source_url)
+        and a.source_url != b.source_url
+        and not ({a.image_id, *a.images} & {b.image_id, *b.images})
+        and not ({a.domaine, *a.domaines_miroirs} & {b.domaine, *b.domaines_miroirs})
+    )
+
+
+def _affirmation_alternative(rapport: dict) -> bool:
+    votes = rapport["votes"]
+    if rapport["resultat"] != EPREUVE_MEME or len(votes) != VOTES_MEME_INDIVIDU:
+        return False
+
+    def preuve(vote: Any) -> bool | None:
+        reponse = vote.get("reponse") if isinstance(vote, dict) else None
+        if not isinstance(reponse, dict):
+            return None
+        lu = _lire_vote_meme_individu(reponse)
+        if lu is False:
+            return False
+        justification = reponse.get("justification")
+        if lu is True and reponse.get("fondement") == "same_identity" and isinstance(justification, str):
+            return True if justification.strip() else None
+        return None
+
+    preuves = [preuve(vote) for vote in votes]
+    return False not in preuves and majorite_stricte(preuves) is True
+
+
+def _corroborer_vues_alternatives(
+    i: int, vote: dict, groupes: dict[int, list[int]], noeuds: list[Noeud], similarites: np.ndarray,
+    similarites_temoins: np.ndarray | None, racines: tuple[int, int], ancres: list[str], nature: str,
+    meme_individu: MemeIndividu | None, dossier_sujet: Path, contrat: dict, journal: dict,
+) -> list[dict]:
+    nom = _texte(contrat["sujets"][i].get("nom"))
+    tentatives = journal.setdefault("vues_alternatives", {}).setdefault(nom, [])
+    indices = {n.id: m for m, n in enumerate(noeuds)}
+    autres_groupes = {j: g for j, g in groupes.items() if j != i}
+    composantes_a_juger = []
+    for composante in vote["composantes"]:
+        membres = [indices[identifiant] for identifiant in composante["decoupes"]]
+        if set(membres).intersection(vote["tete"]):
+            continue
+        membres = _exclure_croisement({i: membres, **autres_groupes}, similarites, noeuds, contrat,
+                                      {"exclusions": []})[i]
+        mesure = _decrire_composante(membres, noeuds, similarites)
+        trace = {"decoupes": composante["decoupes"], "images": mesure["images"],
+                 "domaines": mesure["domaines"], "cohesion": _arrondi(mesure["densite"]),
+                 "epreuves": []}
+        tentatives.append(trace)
+        if len(mesure["images"]) < MIN_DECOUPES_GROUPE or len(mesure["domaines"]) < MIN_DOMAINES_GROUPE:
+            trace["statut"] = "support_insuffisant"
+            continue
+
+        # La silhouette ordonne les essais. L'identité exige les trois épreuves visuelles.
+        statistiques = valider_tete({"tete": membres, "cohesion": trace["cohesion"]}, similarites,
+                                     [*groupes.values(), membres], vote["tete"] + membres,
+                                     similarites_temoins=similarites_temoins)
+        for cle in ("reference", "reference_mediane", "paires_reference", "silhouette"):
+            trace[cle] = statistiques.get(cle)
+        candidats_ordonnes = sorted(membres, key=lambda m: (
+            not noeuds[m].corps_entier, noeuds[m].bord, -noeuds[m].score_completude,
+            -float(np.mean([similarites[m, n] for n in membres if n != m])), noeuds[m].id))
+        paire = next(((a, b) for a in candidats_ordonnes for b in candidats_ordonnes
+                      if _sources_distinctes(noeuds[a], noeuds[b])
+                      and _sources_distinctes(noeuds[a], noeuds[racines[0]])
+                      and _sources_distinctes(noeuds[b], noeuds[racines[1]])), None)
+        if paire is None:
+            trace["statut"] = "sources_non_independantes"
+            continue
+        composantes_a_juger.append((trace, paire))
+
+    def provenance(m: int, chemin: str) -> dict:
+        n = noeuds[m]
+        return {"chemin": chemin, "decoupe": n.id, "image": n.image_id, "domaine": n.domaine,
+                "domaines_miroirs": n.domaines_miroirs, "source_url": n.source_url, "page": n.page,
+                "corps_entier": n.corps_entier}
+
+    composantes_a_juger.sort(key=lambda c: (c[0]["silhouette"] is not None, c[0]["silhouette"] or 0.0),
+                              reverse=True)
+    alternatives = []
+    for rang, (trace, (a, b)) in enumerate(composantes_a_juger):
+        if rang >= 2:
+            trace["statut"] = "budget_epuise"
+            continue
+        try:
+            chemins = []
+            for m in (a, b):
+                chemin = dossier_sujet / "vues_alternatives" / f"{noeuds[m].id}.png"
+                if not chemin.is_file():
+                    _ecrire_png(noeuds[m].rgba, chemin)
+                chemins.append(str(chemin))
+        except OSError as exc:
+            trace.update(statut="ecriture_impossible", erreur=str(exc))
+            continue
+        for gauche, droite, p, q in ((a, b, *chemins), (a, racines[0], chemins[0], ancres[0]),
+                                     (b, racines[1], chemins[1], ancres[1])):
+            rapport = _epreuve_des_ancres(meme_individu, [p, q],
+                                          [noeuds[gauche].domaine, noeuds[droite].domaine], nature)
+            trace["epreuves"].append(rapport)
+            if not _affirmation_alternative(rapport):
+                trace["statut"] = "triangle_non_verifie"
+                break
+        else:
+            trace["statut"] = "verifiee"
+            alternatives.append({**provenance(a, chemins[0]), "statut": "verifiee",
+                                 "corroboration": provenance(b, chemins[1]),
+                                 "ancres_identite": list(ancres)})
+    return alternatives
+
+
 # ---------------------------------------------------------------------------
 #  Point d'entrée
 # ---------------------------------------------------------------------------
@@ -2104,7 +2217,8 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             decouper: Decouper | None = None, embarquer: Embarquer | None = None,
             scorer_texte: ScorerTexte | None = None, decrire: Decrire | None = None,
             meme_individu: MemeIndividu | None = None, max_par_sujet: int = 16,
-            max_temoins: int = TEMOINS_PAR_SUJET) -> dict:
+            max_temoins: int = TEMOINS_PAR_SUJET,
+            corroborer_alternatives: bool | None = None) -> dict:
     """Établit le dossier d'identité (`aurora.identite-visuelle.v1`) des sujets nommés du contrat.
 
     Ne lève pas pour une panne de réseau ou de modèle : chaque sujet touché reçoit `etabli=false` et la
@@ -2117,7 +2231,10 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
     différents » du juge, l'ancienne référence décide (voir la table de décision de l'en-tête).
     L'appelant traite une catégorie comme un sujet générique au lieu de questionner l'utilisateur.
     `meme_individu(chemin_a, chemin_b, nature_en) -> bool | None` : voir `meme_individu_par_defaut`.
+    Les vues alternatives sont expérimentales et désactivées par défaut.
     """
+    if corroborer_alternatives is None:
+        corroborer_alternatives = os.environ.get("AURORA_IDENTITE_VUES_ALTERNATIVES") == "1"
     debut = time.monotonic()
     cache_dir = Path(cache_dir).expanduser().resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -2403,6 +2520,10 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
                     compte[noeuds[m].domaine] = compte.get(noeuds[m].domaine, 0) + 1
                 etats[i].update({"etabli": True, "raison": None, "ancres": ancres, "retenues": retenues,
                                  "domaines": sorted(compte, key=lambda d: (-compte[d], d))})
+                if corroborer_alternatives and epreuve["resultat"] == EPREUVE_MEME:
+                    etats[i]["vues_alternatives"] = _corroborer_vues_alternatives(
+                        i, vote_i, groupes, noeuds, similarites, (temoins.get(i) or {}).get("similarites"),
+                        (medoide, second), ancres, nature_sujet, meme_individu, dossier_sujet, contrat, journal)
                 journal["ancres"][nom] = [{"decoupe": noeuds[m].id, "chemin": chemin, "domaine": noeuds[m].domaine,
                                            "nettete": round(nettete[m], 4), "centralite": round(centralite[m], 4),
                                            "corps_entier": bool(noeuds[m].corps_entier)}
@@ -2457,6 +2578,7 @@ def etablir(contrat: dict, cache_dir: Path, journal_dir: Path | None = None, *,
             "raison": etats[i]["raison"],
             "ancres": etats[i]["ancres"],
             "retenues": etats[i]["retenues"],
+            "vues_alternatives": etats[i].get("vues_alternatives", []),
             "attributs": etats[i]["attributs"],
             "requetes": requetes[i],
             "domaines": etats[i]["domaines"],
