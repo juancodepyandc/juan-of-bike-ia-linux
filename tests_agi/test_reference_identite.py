@@ -108,6 +108,26 @@ class LiaisonImageSujet(AvecAncres):
         self.assertNotIn("Character", sortie["positif"])
         self.assertNotIn(REPOS, sortie["positif"])
 
+    def test_architecture_prend_une_vue_complementaire_verifiee_des_le_premier_essai(self):
+        face, autre_face, profil, candidat = (self.ancre(f"tour/{nom}.png")
+                                               for nom in ("face", "autre", "profil", "candidat"))
+        c = contrat(sujet("Tour", "tour", "tower", ""), texte="", cible=None)
+        c["lieu"] = {"type": "architecture"}
+        e = entree(0, "Tour", "tower", [face, autre_face])
+        e["vues_alternatives"] = [
+            {"chemin": str(candidat), "statut": "en_attente"},
+            {"chemin": str(profil.with_name("absente.png")), "statut": "verifiee"},
+            {"chemin": str(face), "statut": "verifiee"},
+            {"chemin": str(profil), "statut": "verifiee"},
+        ]
+        for renforts in ((), (0,)):
+            sortie = self.prompt(c, dossier(e), renforces=iter(renforts))
+            self.assertEqual(sortie["references"], [str(face), str(profil)])
+            self.assertIn("it is the same structure", sortie["roles"][1])
+            self.assertEqual(sortie["renforces"], list(renforts))
+        c["lieu"] = {"type": "aucun"}
+        self.assertEqual(self.prompt(c, dossier(e))["references"], [str(face)])
+
     def test_le_sujet_k_est_le_personnage_de_l_image_de_reference_k(self):
         c, d, a, b = self.duo()
         sortie = self.prompt(c, d)

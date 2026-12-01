@@ -674,7 +674,28 @@ def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, 
     if manquants and not accepter_non_etablis:
         raise IdentiteNonEtablie(manquants)
 
-    plan = dict(_repartir([(lu["rang"], lu["ancres"]) for lu in lus if lu["ancres"]], renforces))
+    renforts = {int(i) for i in renforces}
+    vues_alternatives: dict[int, str] = {}
+    if architecture:
+        chemins_reserves = {Path(ancre).resolve() for lu in lus for ancre in lu["ancres"]}
+        for lu in lus:
+            if not lu["ancres"]:
+                continue
+            for vue in (lu["entree"] or {}).get("vues_alternatives") or []:
+                if not isinstance(vue, dict) or vue.get("statut") != "verifiee":
+                    continue
+                chemin = vue.get("chemin")
+                if not isinstance(chemin, str) or not Path(chemin).is_file():
+                    continue
+                canonique = Path(chemin).resolve()
+                if canonique in chemins_reserves:
+                    continue
+                chemins_reserves.add(canonique)
+                vues_alternatives[lu["rang"]] = chemin
+                lu["ancres"] = [lu["ancres"][0], chemin, *lu["ancres"][1:]]
+                break
+    plan = dict(_repartir([(lu["rang"], lu["ancres"]) for lu in lus if lu["ancres"]],
+                          renforts | vues_alternatives.keys()))
     references: list[str] = []
     roles: list[str] = []
     total = len(lus)
@@ -693,6 +714,8 @@ def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, 
             roles.append("reference image %d shows %s %d%s" % (
                 numero, "structure" if architecture else "character", position,
                 " (%s)" % nature_txt if nature_txt else ""))
+            if chemin == vues_alternatives.get(rang):
+                roles[-1] += " from a complementary viewpoint; it is the same structure"
         attributs = entree.get("attributs") if isinstance(entree.get("attributs"), dict) else {}
         evalues = bool(chemins) and attributs.get("source") == "vision"
         # L'identité passe par les PIXELS des ancres, jamais par du texte (relecture du 15/11/2026) : décrire
@@ -851,7 +874,7 @@ def prompt_reference_identite(contrat: dict, dossier: dict, *, animation: bool, 
         "references": references,
         "roles": roles,
         "sujets": traces,
-        "renforces": sorted({int(i) for i in renforces}),
+        "renforces": sorted(renforts),
         "ecartes": ecartes,
         "decisions": decisions,
         "convention": CONVENTION_MULTI_REFERENCES,
