@@ -22,7 +22,7 @@ from application.engineering_assembly import (ErreurConception, Piece, boite_eng
                                               matrice_vers_3x4, union, volume, vers_trimesh)
 
 TOL_VOLUME = 0.02          # mm³ : en dessous, contact numérique
-TYPES_VERROU = ("aimant",)
+TYPES_VERROU = ("aimant", "loquet")
 
 
 # --------------------------------------------------------------------------- construction
@@ -41,7 +41,8 @@ def construire(pieces: dict[str, Piece], resultats) -> None:
             continue
         s = union([p.solide] + ajouts.get(p.id, []))
         if retraits.get(p.id):
-            s = s - union(retraits[p.id])
+            p.usinages = union(retraits[p.id])
+            s = s - p.usinages
         p.final = s
 
 
@@ -227,14 +228,20 @@ def pieces_flottantes(pieces: dict[str, Piece], resultats, racine: str) -> list[
     return sorted(p for p in pieces if p not in vus)
 
 
+def _ouvert(p: Piece):
+    return p.pose_defaite if getattr(p, "pose_defaite", None) is not None else p.final
+
+
 def balayage_charnieres(pieces: dict[str, Piece], cinematique: dict[str, Any], reg: dict, pas_deg: float = 2.0) -> list[dict[str, Any]]:
     sortie = []
     for art in cinematique["articulations"]:
         mobiles = set(cinematique["corps"][art["corps_mobile"]])
         # tout le sous-arbre porté par le corps mobile bouge avec lui
         obstacles = [p for p in pieces.values() if p.id not in mobiles]
-        mob = union([pieces[i].final for i in mobiles])
-        fixe = union([p.final for p in obstacles])
+        # un organe de fermeture pivotant (patte, levier, crochet de loquet) est balayé DÉFAIT : c'est la position
+        # qu'il a quand on ouvre ; s'il gêne l'ouverture dans cette position, le balayage le voit
+        mob = union([_ouvert(pieces[i]) for i in mobiles])
+        fixe = union([_ouvert(p) for p in obstacles])
         axe, pivot = np.asarray(art["axe"]), np.asarray(art["pivot"])
         demande = float(art["amplitude_demandee_deg"])
         limite = min(180.0, demande + 5.0)
@@ -307,9 +314,49 @@ def _trajet_libre(groupe, obstacles, autorise: dict[str, float], u: np.ndarray, 
 
 NORMES_PREMONTEES = ("aimant N42", "insert à chaud", "pièce rapportée")
 NORMES_VIS = ("ISO 4762", "ISO 10642", "ISO 7380", "ISO 4017", "DIN 7997")
+NORMES_SOUPLES = ("sangle auto-agrippante",)      # se posent ouvertes et se referment : aucun trajet rectiligne
+
+
+RAISONS_SOUS_ENSEMBLE = ("trajet d'insertion bloqué", "outil sans accès")
 
 
 def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: int = 400) -> dict[str, Any]:
+    """Ordre de montage réalisable ; recourt aux sous-ensembles quand une fixation est inaccessible une fois en place.
+
+    Un atelier visse le moteur sur son support AVANT de coller le support sur le bras : si la tête d'une fixation
+    est barrée par une pièce posée plus tôt (trajet ou outil), les pièces de sa liaison sont prémontées à l'établi
+    (avec leurs fixations internes, outil contrôlé sans les autres pièces), puis le sous-ensemble entier rejoint sa
+    place par une translation libre. La gamme gardée est celle qui laisse le moins de blocages.
+    """
+    gamme = _gamme(pieces, resultats, racine, reg, budget, [])
+    if gamme["ok"]:
+        return gamme
+    par_liaison = {r.id: r for r in resultats}
+    groupes: list[set[str]] = []
+    for b in gamme["blocages"]:
+        q = pieces.get(b.get("piece") or "")
+        if q is None or not q.est_quincaillerie or b["raison"] not in RAISONS_SOUS_ENSEMBLE:
+            continue
+        r = par_liaison.get(q.liaison or "")
+        if r is None:
+            continue
+        membres = {x for x in r.entre if x in pieces and not pieces[x].est_quincaillerie and x != racine}
+        if len(membres) < 2:
+            continue
+        for g in [g for g in groupes if g & membres]:
+            membres |= g
+            groupes.remove(g)
+        groupes.append(membres)
+    if not groupes:
+        return gamme
+    autre = _gamme(pieces, resultats, racine, reg, budget, [frozenset(g) for g in groupes])
+    if len(autre["blocages"]) <= len(gamme["blocages"]):
+        return autre
+    return gamme
+
+
+def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: int,
+           sous_ensembles: list[frozenset]) -> dict[str, Any]:
     """Ordre de montage réalisable, trouvé par recherche avec retour arrière.
 
     Après chaque pièce de structure, la quincaillerie dont toutes les pièces sont posées est mise en
@@ -414,6 +461,14 @@ def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict
                     dirs = [u]
                 elif not all(x in poses for x in r.entre):
                     continue
+                elif art.get("norme") in NORMES_SOUPLES:
+                    poses.append(q.id)
+                    etat["approches"][q.id] = np.asarray(q.approche, dtype=float).tolist()
+                    etat["support"][q.id] = q.hote
+                    etapes.append({"pieces": [q.id], "type": "fixation", "approche": etat["approches"][q.id], "liaison": r.id,
+                                   "texte": f"Enfiler la {art.get('designation')} dans ses fentes et la refermer en tension."})
+                    progres = True
+                    continue
                 elif r.type == "soudure":
                     poses.append(q.id)
                     etat["approches"][q.id] = [0.0, 0.0, 0.0]
@@ -485,6 +540,88 @@ def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict
         return {"poses": list(etat["poses"]), "etapes": list(etat["etapes"]), "approches": dict(etat["approches"]),
                 "support": dict(etat["support"]), "blocages": list(etat["blocages"]), "restant": set(etat["restant"])}
 
+    groupe_de = {m: g for g in sous_ensembles for m in g}
+
+    def monter_sous_ensemble(etat, groupe, liens, echecs):
+        """Prémontage à l'établi (seules les pièces du groupe font obstacle), puis le groupe entier rejoint sa place."""
+        ordre_banc = sorted(groupe, key=lambda m: (-volume(pieces[m].final), m))
+        assise = ordre_banc[0]
+        banc = {"poses": [assise] + [q.id for q in quinc if q.id in premonte and q.hote == assise],
+                "approches": {assise: [0.0, 0.0, 0.0]}, "support": {}, "blocages": [], "restant": set(),
+                "etapes": []}
+        for qid in banc["poses"][1:]:
+            banc["approches"][qid] = np.asarray(pieces[qid].approche).tolist()
+            banc["support"][qid] = assise
+        a_poser = [m for m in ordre_banc[1:]]
+        while a_poser:
+            avance = False
+            for m in list(a_poser):
+                appuis = [y for (y, _) in voisins[m] if y in banc["poses"] and contact(y, m) is not None]
+                if not appuis:
+                    continue
+                dirs = directions(m, banc["poses"])
+                ids = [m] + [q.id for q in quinc if q.id in premonte and q.hote == m]
+                u, info = essayer(banc["poses"], ids, dirs) if dirs else (None, None)
+                if u is None:
+                    echecs.append({"piece": m, "raison": "sous-ensemble : pièce impossible à prémonter", **(info or {})})
+                    return None
+                principal = max(appuis, key=lambda y: volume(pieces[y].final))
+                banc["poses"].extend(ids)
+                for i in ids:
+                    banc["approches"][i] = u.tolist()
+                    banc["support"][i] = principal if i == m else m
+                types = sorted({r.type for (y, r) in voisins[m] if y in banc["poses"]})
+                banc["etapes"].append({"pieces": [m], "type": "piece", "approche": u.tolist(), "trajet": info,
+                                       "sous_ensemble": True,
+                                       "texte": f"À l'établi, monter {pieces[m].nom} sur {pieces[principal].nom} ({', '.join(types)})."})
+                a_poser.remove(m)
+                avance = True
+            if not avance:
+                echecs.append({"pieces": sorted(a_poser), "raison": "sous-ensemble sans appui interne"})
+                return None
+        poser_quincaillerie(banc)
+        if banc["blocages"]:
+            echecs.append({"pieces": sorted(groupe), "raison": "sous-ensemble : fixation interne bloquée",
+                           "blocages": banc["blocages"]})
+            return None
+        dirs, vus_d = [], []
+        for m in sorted(groupe):
+            if any(y in etat["poses"] and contact(y, m) is not None for (y, _) in voisins[m]):
+                for d in directions(m, etat["poses"]):
+                    if not any(float(d @ e) > 0.999 for e in vus_d):
+                        vus_d.append(d)
+                        dirs.append(d)
+        ids = list(banc["poses"])
+        u, info = essayer(etat["poses"], ids, dirs) if dirs else (None, None)
+        if u is None:
+            echecs.append({"pieces": sorted(groupe), "raison": "sous-ensemble : aucune translation libre vers sa place",
+                           **(info or {})})
+            return None
+        suite = copie(etat)
+        noms = ", ".join(pieces[m].nom for m in ordre_banc)
+        suite["etapes"].append({"pieces": [], "type": "sous_ensemble", "approche": None, "sous_ensemble": True,
+                                "texte": f"Prémonter à l'établi le sous-ensemble : {noms} (fixations accessibles avant pose)."})
+        for e in banc["etapes"]:
+            suite["etapes"].append(dict(e, sous_ensemble=True,
+                                        texte=e["texte"] if e["texte"].startswith("À l'établi") else
+                                        "À l'établi, " + e["texte"][:1].lower() + e["texte"][1:]))
+        appuis = [y for (y, r) in liens if y in etat["poses"]]
+        principal = max(appuis, key=lambda y: volume(pieces[y].final))
+        types = sorted({r.type for (_, r) in liens})
+        suite["etapes"].append({"pieces": [assise], "type": "piece", "approche": u.tolist(), "trajet": info,
+                                "texte": f"Monter le sous-ensemble ({noms}) sur {pieces[principal].nom} ({', '.join(types)})."})
+        suite["poses"].extend(ids)
+        for i in ids:
+            suite["approches"][i] = banc["approches"].get(i, u.tolist())
+            suite["support"][i] = banc["support"].get(i, assise)
+        # le groupe arrive d'un bloc : son assise s'écarte selon la direction du groupe, au-delà de la pièce qui le porte
+        suite["approches"][assise] = u.tolist()
+        suite["support"][assise] = principal
+        for m in groupe:
+            suite["restant"].discard(m)
+        poser_quincaillerie(suite)
+        return suite
+
     meilleur = {"etat": None}
 
     def recherche(etat):
@@ -495,15 +632,36 @@ def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict
         if compteur["essais"] > budget:
             return None
         candidats = []
+        vus_groupes = set()
         for pid in etat["restant"]:
+            groupe = groupe_de.get(pid)
+            if groupe is not None and groupe <= etat["restant"]:
+                if groupe in vus_groupes:
+                    continue
+                vus_groupes.add(groupe)
+                liens = [(y, r) for m in groupe for (y, r) in voisins[m] if y in etat["poses"] and contact(y, m) is not None]
+                if liens:
+                    bas = min(float(boite_englobante(pieces[m].final)[0][2]) for m in groupe)
+                    candidats.append((round(bas, 0), -len(liens), -sum(volume(pieces[m].final) for m in groupe),
+                                      "~" + "+".join(sorted(groupe)), groupe, liens))
+                continue
             liens = [(y, r) for (y, r) in voisins[pid] if y in etat["poses"]]
             # une pièce se monte en s'appuyant sur une pièce déjà posée : jamais « en l'air »
             if liens and any(contact(y, pid) is not None for y in {y for y, _ in liens}):
-                candidats.append((len(liens), volume(pieces[pid].final), pid, liens))
+                candidats.append((round(float(boite_englobante(pieces[pid].final)[0][2]), 0), -len(liens),
+                                  -volume(pieces[pid].final), pid, None, liens))
         # de bas en haut (on pose sur ce qui est déjà en place), puis la plus liée, puis la plus grosse
-        candidats.sort(key=lambda c: (round(float(boite_englobante(pieces[c[2]].final)[0][2]), 0), -c[0], -c[1], c[2]))
+        candidats.sort(key=lambda c: c[:4])
         echecs = []
-        for _, _, pid, liens in candidats:
+        for _, _, _, pid, groupe, liens in candidats:
+            if groupe is not None:
+                suite = monter_sous_ensemble(etat, groupe, liens, echecs)
+                if suite is None:
+                    continue
+                fin = recherche(suite)
+                if fin is not None:
+                    return fin
+                continue
             dirs = directions(pid, etat["poses"])
             if not dirs:
                 echecs.append({"piece": pid, "raison": "emmanchements dans des sens contraires"})
@@ -665,3 +823,39 @@ def masse_et_stabilite(pieces: dict[str, Piece]) -> dict[str, Any]:
     return {"masse_totale_g": round(total, 1), "centre_gravite_mm": [round(float(x), 2) for x in cg],
             "stable_au_repos": marge is not None and marge > 0, "marge_stabilite_mm": None if marge is None else round(marge, 2),
             "masses_g": {p.id: round(m, 2) for p, m in zip(pieces.values(), masses)}}
+
+
+# --------------------------------------------------------------------------- volumes balayés
+
+def controle_volumes_balayes(pieces: dict[str, Piece], resultats) -> dict[str, Any]:
+    """Une pièce tournante (hélice) réserve son volume balayé élargi du jeu radial : aucune autre pièce ni aucun autre
+    volume balayé n'y entre, hors les pièces et articles de ses propres liaisons (moteur porteur, écrou d'arbre)."""
+    import copy as _copy
+    from application.engineering_assembly import conflits_de_rotors, solide_de_forme, _chevauchent
+    from application.engineering_composants import TOURNANTES, jeu_rotor
+    paires = conflits_de_rotors(pieces)
+    deja = {frozenset(c["pieces"]) for c in paires}
+    touches = []
+    for p in pieces.values():
+        if p.est_quincaillerie or p.categorie not in TOURNANTES or p.forme not in ("cylindre", "tube"):
+            continue
+        jeu = jeu_rotor(p.dims[0])
+        e = _copy.copy(p)
+        e.dims = list(p.dims)
+        e.dims[0] = float(p.dims[0]) + 2.0 * jeu
+        balaye = solide_de_forme(e)
+        liaisons = {r.id for r in resultats if p.id in r.entre}
+        exempts = {x for r in resultats if r.id in liaisons for x in r.entre} | {
+            q.id for q in pieces.values() if q.est_quincaillerie and q.liaison in liaisons}
+        bp = boite_englobante(balaye)
+        for q in pieces.values():
+            if q.id == p.id or q.id in exempts or frozenset((p.id, q.id)) in deja or q.categorie in TOURNANTES:
+                continue
+            s = q.final if q.final is not None else q.solide
+            if s is None or not _chevauchent(bp, boite_englobante(s)):
+                continue
+            v = volume(balaye ^ s)
+            if v > TOL_VOLUME:
+                touches.append({"piece": p.id, "gene": q.id, "volume_mm3": round(v, 2), "jeu_mm": round(jeu, 2)})
+    return {"ok": not paires and not touches, "paires": paires, "obstacles": touches,
+            "regle_jeu": "jeu radial = max(3 mm, R/10) — règle de conception (flexion, battement, tolérance)"}

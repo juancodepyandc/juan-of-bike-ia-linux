@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from application import engineering_standards as normes
-from application.engineering_assembly import (COTES, ErreurConception, Interface, Piece, cone,
+from application.engineering_assembly import (COTES, ErreurConception, Interface, Piece, boite_englobante, cone,  # noqa: E501
                                               cylindre, extrusion_profil, interface_principale, prisme_hexagonal,
                                               profondeur, union, volume)
 
@@ -173,8 +173,17 @@ def repartir(region, n: int) -> list[tuple[float, float]]:
     anneau = region.geom_type == "Polygon" and len(region.interiors) > 0
     if anneau or (largeur_moyenne < 0.2 * L and l > 0.5 * L):
         # anneau ou cadre : abscisse curviligne le long du contour extérieur
-        contour = region.exterior
-        pts = [contour.interpolate((k + 0.5) / n, normalized=True) for k in range(n)]
+        # région d'un seul tenant ou morcelée par les zones déjà occupées : contours mis bout à bout
+        contours = [g.exterior for g in getattr(region, "geoms", [region]) if g.geom_type == "Polygon"]
+        total = sum(c.length for c in contours)
+        pts = []
+        for k in range(n):
+            reste = (k + 0.5) / n * total
+            for c in contours:
+                if reste <= c.length or c is contours[-1]:
+                    pts.append(c.interpolate(min(reste, c.length)))
+                    break
+                reste -= c.length
         sortie = []
         for q in pts:
             if not region.contains(q):
@@ -481,8 +490,10 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
     else:
         ep_a = min(profondeur(a.solide, itf.monde(u, v), -n) for u, v in points)
     ep_b = min(profondeur(b.solide, itf.monde(u, v, itf.ecart), n) for u, v in points)
-    if ep_a < noyage + paroi_sous_tete * (1.0 if noyage else 0.0) + 0.2:
-        return {"ok": False, "raison": f"{a.nom} trop mince sous la tête ({ep_a:.1f} mm)"}
+    exige_a = noyage + paroi_sous_tete * (1.0 if noyage else 0.0) + 0.2
+    if ep_a < exige_a:
+        return {"ok": False, "raison": f"{a.nom} trop mince sous la tête ({ep_a:.1f} mm, au moins {exige_a:.1f} mm pour "
+                                       f"loger la tête M{d:g}) : épaissis {a.nom} ou pose la tête sur une face plus épaisse"}
     disponible_b = ep_b + itf.ecart
     if mode == "bois":
         e_min, e_cible = 3.0 * d, 5.0 * d
@@ -523,6 +534,18 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
         serie, plage = normes.SERIE_LONGUEURS, normes.PLAGE_LONGUEURS[norme].get(d)
     L = normes.longueur_normalisee(serie, prise + e_cible, prise + e_max, plage) or \
         normes.longueur_normalisee(serie, prise + e_min, prise + e_max, plage)
+    if L is None and tete == "ISO 4762" and noyage > 0 and mode != "bois":
+        # aucune longueur normalisée pour cette prise : on approfondit le lamage (la tête descend dans A) jusqu'à
+        # la première longueur de la série qui tient, en gardant la paroi minimale sous la tête
+        noyage_max = ep_a - paroi_sous_tete - 0.2
+        essai = noyage
+        while L is None and essai + 0.1 <= noyage_max:
+            essai += 0.1
+            p_ = ep_a - essai
+            L = normes.longueur_normalisee(serie, p_ + e_cible, p_ + e_max, plage) or \
+                normes.longueur_normalisee(serie, p_ + e_min, p_ + e_max, plage)
+        if L is not None:
+            noyage, prise = round(essai, 2), ep_a - essai
     if L is None:
         return {"ok": False, "raison": f"aucune longueur de la série entre {prise + e_min:.1f} et {prise + e_max:.1f} mm"}
     engagement = L - prise
@@ -1192,6 +1215,146 @@ def liaison_aimant(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, 
     return r
 
 
+# --------------------------------------------------------------------------- sangle (composant tenu sans usinage)
+
+def _etendue_selon(solide, u: np.ndarray) -> tuple[float, float]:
+    from application.engineering_assembly import vers_trimesh
+    x = np.asarray(vers_trimesh(solide).vertices, dtype=float) @ np.asarray(u, dtype=float)
+    return float(x.min()), float(x.max())
+
+
+def _pave(origine, x, y, z, xs, ys, zs):
+    """Pavé orienté : x ∈ xs, y ∈ ys, z ∈ zs dans le repère (origine ; x, y, z) orthonormé direct."""
+    M = np.eye(4)
+    M[:3, 0], M[:3, 1], M[:3, 2] = x, y, z
+    M[:3, 3] = np.asarray(origine, dtype=float) + z * zs[0]
+    rect = [(xs[0], ys[0]), (xs[1], ys[0]), (xs[1], ys[1]), (xs[0], ys[1])]
+    return extrusion_profil(rect, zs[1] - zs[0], M)
+
+
+def liaison_sangle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
+    """Sangle auto-agrippante : A (souvent un composant acheté sans trous : batterie, réservoir, module) est plaqué sur
+    B par une boucle qui passe sur A, traverse B par deux fentes juste à côté de A et se referme sous B.
+
+    Seul B est usiné (deux fentes par sangle, ligament contrôlé jusqu'au bord de la face) ; A n'est jamais entamé.
+    La direction de la boucle et sa position sont choisies pour ne toucher aucune autre pièce ni les zones déjà
+    occupées par d'autres fixations ; la sangle se pose souple (enfilée puis refermée), sans trajet rectiligne.
+    """
+    from shapely.geometry import box as rectangle
+    r = Resultat(liaison["id"], "sangle", [a.id, b.id])
+    n = np.asarray(itf.normale, dtype=float)            # de A (tenu) vers B (porteur)
+    ep, jeu, jeu_fente = normes.SANGLE_EPAISSEUR, 0.5, 0.5
+    autres = [p for p in pieces.values() if not p.est_quincaillerie and p.id not in (a.id, b.id) and p.solide is not None]
+    exclusions = list(liaison.get("_exclusions") or [])
+    lig = ligament_min(b, ep + 2 * jeu_fente)
+    face_b = itf.face_b if itf.face_b is not None else itf.polygone
+    o = itf.origine
+    w0, w1 = _etendue_selon(a.solide, -n)               # hauteur de A au-dessus de la face (vers -n)
+    hauteur_a = w1 + float(o @ n)
+    essais = []
+    for d in (itf.e1, itf.e2):
+        d = np.asarray(d, dtype=float)
+        t = np.cross(d, -n)                               # repère direct (d, -n, t) : -n monte vers A
+        d0, d1 = _etendue_selon(a.solide, d)
+        t0, t1 = _etendue_selon(a.solide, t)
+        od, ot = float(o @ d), float(o @ t)
+        d0, d1, t0, t1 = d0 - od, d1 - od, t0 - ot, t1 - ot
+        portee_t = t1 - t0
+        nombre = 2 if portee_t >= 60.0 else 1
+        largeurs = [L for L in normes.SANGLE_LARGEURS if L <= (0.3 if nombre == 2 else 0.6) * portee_t]
+        if not largeurs:
+            essais.append(f"{a.nom} trop étroit ({portee_t:.0f} mm) pour la plus petite sangle ({normes.SANGLE_LARGEURS[0]} mm)")
+            continue
+        # fentes de part et d'autre de A, dans la face de B
+        xi0, xi1 = d0 - jeu, d1 + jeu                   # intérieur de la boucle
+        xe0, xe1 = xi0 - ep, xi1 + ep                   # extérieur
+        # la bande libre se cherche : largeurs de la plus large à la plus étroite, sangles écartées ou rapprochées
+        # symétriquement puis décalées ensemble, pour passer entre les pièces voisines (bras, supports)
+        if nombre == 2:
+            ecarts_f = sorted((0.1 + 0.025 * i for i in range(13)), key=lambda f_: (abs(f_ - 0.25), f_))
+            positions = [[t0 + f_ * portee_t + dc, t1 - f_ * portee_t + dc]
+                         for f_ in ecarts_f for dc in (0.0, 0.08 * portee_t, -0.08 * portee_t, 0.16 * portee_t, -0.16 * portee_t)]
+        else:
+            positions = [[0.5 * (t0 + t1) + (k_ // 2) * 0.08 * portee_t * (1 if k_ % 2 else -1)] for k_ in range(9)]
+        candidats_s = [(lg, c_) for lg in reversed(largeurs) for c_ in positions]
+        for largeur, centres in candidats_s:
+            if any(c - largeur / 2 < t0 - 1e-6 or c + largeur / 2 > t1 + 1e-6 for c in centres):
+                continue
+            if len(centres) == 2 and centres[1] - centres[0] < largeur + 2 * jeu_fente + lig:
+                continue
+            # le plan d'interface a pour coordonnées (e1, e2) ; d vaut e1 ou e2 : passer en coordonnées du polygone
+            def plan(xd, xt):
+                P = o + d * xd + t * xt
+                return itf.plan(P)
+            fentes_ok, raison = True, ""
+            for c in centres:
+                for xa, xb in ((xe0 - jeu_fente, xi0 + jeu_fente), (xi1 - jeu_fente, xe1 + jeu_fente)):
+                    coins = [plan(xa, c - largeur / 2 - jeu_fente), plan(xb, c + largeur / 2 + jeu_fente)]
+                    us, vs = zip(*coins)
+                    fente = rectangle(min(us), min(vs), max(us), max(vs))
+                    if not face_b.buffer(-lig + 0.05).contains(fente):
+                        fentes_ok, raison = False, (f"{b.nom} ne dépasse pas assez de {a.nom} pour y percer les fentes de la "
+                                                     f"sangle : il faut {ep + 2 * jeu_fente + lig:.1f} mm de face libre de "
+                                                     "chaque côté de la pièce tenue")
+            if not fentes_ok:
+                essais.append(raison)
+                continue
+            # épaisseur de B au droit des fentes (traversée complète)
+            epaisseurs = [profondeur(b.solide, o + d * x + t * c + n * 1e-3, n)
+                          for c in centres for x in (0.5 * (xe0 + xi0), 0.5 * (xi1 + xe1))]
+            e_b = max(epaisseurs) + 1e-3                  # mesurée depuis 1 µm sous la face
+            if e_b <= 0 or e_b > 120.0:
+                essais.append(f"{b.nom} n'a pas de traversée nette au droit des fentes")
+                continue
+            bas, haut = -(e_b + ep), hauteur_a + ep        # selon -n, origine sur la face de contact
+            boucles, fentes = [], []
+            for c in centres:
+                ts = (c - largeur / 2, c + largeur / 2)
+                ext = _pave(o, d, -n, t, (xe0, xe1), (bas, haut), ts)
+                inte = _pave(o, d, -n, t, (xi0, xi1), (bas + ep, haut - ep), (ts[0] - 1, ts[1] + 1))
+                boucles.append(ext - inte)
+                for xa, xb in ((xe0 - jeu_fente, xi0 + jeu_fente), (xi1 - jeu_fente, xe1 + jeu_fente)):
+                    fentes.append(_pave(o, d, -n, t, (xa, xb), (-(e_b + 1.0), 1.0),
+                                        (ts[0] - jeu_fente, ts[1] + jeu_fente)))
+            gene = None
+            for boucle in boucles:
+                bb = boite_englobante(boucle)
+                for p in autres:
+                    pb = boite_englobante(p.solide)
+                    if np.all(bb[0] <= pb[1]) and np.all(pb[0] <= bb[1]) and volume(boucle ^ p.solide) > 0.01:
+                        gene = p.nom
+                for x in exclusions:
+                    if volume(boucle ^ x) > 0.01:
+                        gene = gene or "une fixation déjà posée"
+            if gene:
+                essais.append(f"la sangle toucherait {gene}")
+                continue
+            if volume(boucles[0] ^ a.solide) > 0.01:
+                essais.append(f"la sangle pénètre {a.nom}")
+                continue
+            longueur_dev = 2 * ((xe1 - xe0) + (haut - bas)) + 40.0       # boucle + recouvrement auto-agrippant
+            for k, (boucle, c) in enumerate(zip(boucles, centres)):
+                art = article(f"sangle auto-agrippante {largeur} mm, polyamide, longueur ≥ {math.ceil(longueur_dev / 10) * 10:.0f} mm",
+                              "sangle auto-agrippante", float(largeur), float(math.ceil(longueur_dev / 10) * 10), e=ep)
+                r.quincaillerie.append(quincaillerie(f"{liaison['id']}_sangle_{k + 1}", f"sangle {largeur} mm", boucle,
+                                                     "nylon_pa12", art, b.id, -n, liaison["id"]))
+            for f in fentes:
+                r.retirer(b.id, f)
+            F, source_F = effort(liaison, a)
+            r.calculs.update({"sangles": len(centres), "largeur_mm": largeur, "epaisseur_mm": ep,
+                              "longueur_developpee_mm": round(longueur_dev, 1), "fentes": len(fentes),
+                              "fente_mm": [round(ep + 2 * jeu_fente, 2), round(largeur + 2 * jeu_fente, 2)],
+                              "ligament_fente_mm": round(lig, 2), "effort_N": round(F, 1), "source_effort": source_F,
+                              "capacite": "à vérifier sur la fiche de la sangle (aucune valeur supposée)"})
+            r.decisions.append({"sujet": liaison["id"], "decision": f"{len(centres)} sangle(s) auto-agrippante(s) de {largeur} mm",
+                                "raison": f"{a.nom} est tenu sans être usiné ; la boucle traverse {b.nom} par {len(fentes)} fente(s) "
+                                          f"de {ep + 2 * jeu_fente:.1f} × {largeur + 2 * jeu_fente:.1f} mm"})
+            r.etapes.append(f"Enfiler la sangle dans les fentes de {b.nom}, la passer sur {a.nom} et la refermer en tension.")
+            r.interface = _resume_interface(itf)
+            return r
+    raise ErreurConception(f"{liaison['id']} : aucune sangle possible — " + " ; ".join(dict.fromkeys(essais)))
+
+
 # --------------------------------------------------------------------------- clip (crochet en porte-à-faux)
 
 def liaison_clip(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
@@ -1456,6 +1619,365 @@ def liaison_charniere(liaison: dict[str, Any], fixe: Piece, mobile: Piece, itf: 
     return r
 
 
+# --------------------------------------------------------------------------- fermeture à loquet
+
+VARIANTES_LOQUET = ("moraillon", "grenouillere", "crochet")
+PROPORTION_LOQUET = 0.3
+ANGLE_DEFAIT_DEG = {"moraillon": 110.0, "grenouillere": 120.0, "crochet": 120.0}
+
+
+def _borne(x: float, bas: float, haut: float) -> float:
+    return max(bas, min(haut, x))
+
+
+class _Facade:
+    """Repère local d'une fermeture posée sur le joint de deux pièces : t le long du joint, f vers l'extérieur
+    (normale de la façade), n de la pièce fixe A vers la pièce mobile B. Origine : sur le joint, au nu de la
+    façade la plus saillante."""
+
+    def __init__(self, a: Piece, b: Piece, itf: Interface, bord: str, t_centre: float | None = None):
+        self.a, self.b, self.itf = a, b, itf
+        n = itf.normale / np.linalg.norm(itf.normale)
+        d2 = direction_plan(itf, bord)
+        if d2 is None:
+            raise ErreurConception(f"le bord « {bord} » n'est pas dans le plan du joint")
+        f = itf.e1 * d2[0] + itf.e2 * d2[1]
+        f = f - n * float(f @ n)
+        f /= np.linalg.norm(f)
+        t = np.cross(n, f)
+        self.n, self.f, self.t = n, f, t / np.linalg.norm(t)
+        c = itf.monde(*_centre(itf))
+        xs = [itf.monde(*q) for poly in getattr(itf.polygone, "geoms", [itf.polygone]) for q in poly.exterior.coords]
+        ts = [float((x - c) @ self.t) for x in xs]
+        self.t_min, self.t_max = min(ts), max(ts)
+        if t_centre is not None:
+            c = c + self.t * t_centre
+        f0 = max(float(v @ f) for v in np.vstack([_sommets(a.solide), _sommets(b.solide)]))
+        self.O = c + f * (f0 - float(c @ f))
+        # nu de chaque façade et hauteur de façade disponible de part et d'autre du joint
+        self.fa, self.fb = self.nu(a, -1.0), self.nu(b, 1.0 + itf.ecart)
+        if self.fa is None or self.fb is None:
+            raise ErreurConception("pas de façade au droit du joint")
+        self.ha = profondeur(a.solide, self.P(0.0, self.fa - 0.3, -0.05), -n)
+        self.hb = profondeur(b.solide, self.P(0.0, self.fb - 0.3, itf.ecart + 0.05), n)
+
+    def P(self, tt: float, ff: float, nn: float) -> np.ndarray:
+        return self.O + self.t * tt + self.f * ff + self.n * nn
+
+    def nu(self, piece: Piece, nn: float, tt: float = 0.0) -> float | None:
+        p0 = self.P(tt, 80.0, nn)
+        p1 = self.P(tt, -400.0, nn)
+        hits = piece.solide.ray_cast(tuple(map(float, p0)), tuple(map(float, p1)))
+        return None if not hits else 80.0 - float(hits[0].distance) * 480.0
+
+    def pave(self, ts, fs, ns):
+        return _pave(self.O, self.f, self.t, self.n, fs, ts, ns)
+
+    def cyl_t(self, t0: float, t1: float, ff: float, nn: float, r: float):
+        return cyl_entre(self.P(t0, ff, nn), self.P(t1, ff, nn), r)
+
+    def cyl_f(self, f0: float, f1: float, tt: float, nn: float, r: float):
+        return cyl_entre(self.P(tt, f0, nn), self.P(tt, f1, nn), r)
+
+
+def _vis_de_platine(fa: _Facade, hote: Piece, cote: float, tt: float, nn: float, nu: float, e: float,
+                    ligne: tuple[float, float], largeur: float, hauteur: float) -> dict[str, Any]:
+    """Vis à tête fraisée qui tient une platine de fermeture sur sa pièce : bois → vis à bois DIN 7997, sinon
+    ISO 10642 dans un taraudage. Diamètre le plus fort que la platine (tête) et la pièce (ligament aux bords de la
+    façade, profondeur disponible) acceptent."""
+    bois = famille(hote) == "bois"
+    S = fa.P(tt, nu + e, nn)
+    profond = profondeur(hote.solide, fa.P(tt, nu, nn), -fa.f)
+    bord = min(abs(nn - ligne[0]), abs(ligne[1] - nn))
+    tables = sorted(normes.DIN7997.items(), reverse=True) if bois else \
+        sorted(((d, v[0]) for d, v in normes.ISO10642.items()), reverse=True)
+    for d, dk in tables:
+        if dk > min(largeur, hauteur) - 0.6 or bord < d / 2.0 + ligament_min(hote, d):
+            continue
+        k = (dk - d) / 2.0
+        if bois:
+            serie = [L for L in normes.SERIE_VIS_BOIS if e + 2.0 * d <= L <= e + profond - 1.5]
+            L = next((x for x in serie if x - e >= 4.0 * d), serie[-1] if serie else None)
+        else:
+            lo, hi = normes.PLAGE_LONGUEURS["ISO 10642"].get(d, (0, 0))
+            serie = [L for L in normes.SERIE_LONGUEURS if lo <= L <= hi and e + 1.5 * d <= L <= e + profond - 1.0]
+            L = next((x for x in serie if x - e >= 2.0 * d), serie[-1] if serie else None)
+        if L is None:
+            continue
+        tete = cone(dk / 2.0, d / 2.0, k, -fa.f, S)
+        tige = cyl_entre(S - fa.f * (k - 0.01), S - fa.f * L, d / 2.0)
+        vis = union([tete, tige])
+        logement = union([cone(dk / 2.0 + 0.15, d / 2.0 + 0.05, k + 0.15, -fa.f, S + fa.f * 0.15),
+                          cyl_entre(S + fa.f * 0.2, S - fa.f * L, (d + 0.1) / 2.0)])
+        if bois:
+            art = article(f"vis à bois tête fraisée Ø{normes.format_mm(d)}×{L} (DIN 7997)", "DIN 7997", d, L)
+        else:
+            art = article(f"vis à tête fraisée ISO 10642 – M{normes.format_mm(d)} × {L} – 8.8", "ISO 10642", d, L,
+                          classe="8.8")
+        trou = {"piece": hote.id, "centre": fa.P(tt, nu, nn).tolist(), "axe": (-fa.f).tolist(), "rayon": (d + 0.1) / 2.0,
+                "de": 0.0, "a": L - e, "taraude": not bois}
+        return {"vis": vis, "logement": logement, "article": art, "trou": trou, "d": d, "L": L, "dk": dk}
+    raise ErreurConception(f"aucune vis ne tient la platine sur {hote.nom} (façade de {hauteur:.1f} mm, {profond:.1f} mm "
+                           "de matière)")
+
+
+def _tete_min(hote: Piece) -> float:
+    return min(normes.DIN7997.values()) if famille(hote) == "bois" else min(v[0] for v in normes.ISO10642.values())
+
+
+def _moraillon(fa: _Facade, S: float) -> dict[str, Any]:
+    """Patte à fente articulée sur une platine vissée à B, qui coiffe un piton vissé à A (cadenassable)."""
+    e = _borne(0.03 * S, 1.0, 2.5)
+    j, ja = 0.4, 0.3
+    # anse et fente d'abord (elles fixent la largeur utile), puis la patte assez large pour garder deux montants
+    # pleins de part et d'autre de la fente
+    rl = _borne(0.06 * S, 1.2, 3.5)
+    ws = _borne(0.1 * S, 4.0, 14.0)
+    montant = max(2.5, 1.5 * e)
+    wl = max(_borne(0.32 * S, 12.0, 40.0), ws + 4 * rl + 2 * j + 2 * montant)
+    lk = wl / 4.0
+    fl0 = max(fa.fa + e, fa.fb) + j                     # dos de la patte : devant la platine du piton
+    f_ax = fl0 + e / 2.0
+    rp = max(1.2 * e + 0.2, f_ax - fa.fb - e + 0.2)
+    if f_ax - rp < max(fa.fa, fa.fb) + 0.15:
+        raise ErreurConception("les façades sont trop décalées pour l'enroulement de la patte")
+    n_ax = rp + 0.3
+    n_haut = fa.hb - 0.5
+    ww = _tete_min(fa.b) + 2.0
+    if n_haut - (n_ax + rp + j) < 1.0 or n_haut - 0.3 < _tete_min(fa.b) + 1.0:
+        raise ErreurConception(f"façade de {fa.b.nom} trop basse ({fa.hb:.1f} mm) pour la platine")
+    rpin = 0.45 * rp
+    t_c = wl / 2.0 - lk - ja
+    # platine (B) : ailes vissées hors de la patte, bandeau au-dessus des nœuds, nœud central et broche
+    platine = union([fa.pave((-(wl / 2 + ja + ww), -(wl / 2 + ja)), (fa.fb, fa.fb + e), (0.3, n_haut)),
+                     fa.pave((wl / 2 + ja, wl / 2 + ja + ww), (fa.fb, fa.fb + e), (0.3, n_haut)),
+                     fa.pave((-(wl / 2 + ja), wl / 2 + ja), (fa.fb, fa.fb + e), (n_ax + rp + j, n_haut)),
+                     fa.pave((-t_c + 0.05, t_c - 0.05), (fa.fb, f_ax - 0.6 * rp), (n_ax + 0.6 * rp, n_ax + rp + j)),
+                     fa.cyl_t(-t_c, t_c, f_ax, n_ax, rp)])
+    platine = platine - fa.cyl_t(-t_c - 1, t_c + 1, f_ax, n_ax, rpin + 0.05)
+    broche = fa.cyl_t(-wl / 2 + 0.2, wl / 2 - 0.2, f_ax, n_ax, rpin)
+    # piton (A) : platine et anse en U qui traverse la fente
+    n_s = n_ax - 0.68 * S
+    hb = max(_tete_min(fa.a) + 2.0, 0.22 * S, 2 * rl + 2.0)
+    f_out = fl0 + e + rl + 2.5
+    piton = union([fa.pave((-(wl / 2 + ja + ww), wl / 2 + ja + ww), (fa.fa, fa.fa + e), (n_s - hb / 2, n_s + hb / 2)),
+                   fa.cyl_f(fa.fa + e - 0.2, f_out, -(ws / 2 + rl), n_s, rl),
+                   fa.cyl_f(fa.fa + e - 0.2, f_out, ws / 2 + rl, n_s, rl),
+                   fa.cyl_t(-(ws / 2 + rl), ws / 2 + rl, f_out, n_s, rl)])
+    # patte (B, mobile) : fente dimensionnée pour que l'anse la traverse pendant toute la rotation
+    n_bas = n_ax - S
+    r_min = (n_ax - n_s) - rl - j
+    r_max = math.hypot(f_out + rl - f_ax, n_ax - n_s + rl) + j
+    if n_ax - r_max - n_bas < 0.12 * wl:
+        raise ErreurConception("patte trop courte pour sa fente")
+    fente = fa.pave((-(ws / 2 + 2 * rl + j), ws / 2 + 2 * rl + j), (fl0 - 1, fl0 + e + 1), (n_ax - r_max, n_ax - r_min))
+    # les voiles qui relient un nœud à sa plaque s'arrêtent avant l'axe et en retrait de ses joues : aucune face ne
+    # passe par l'axe du perçage ni ne coïncide avec la joue du nœud (sinon arêtes non variétés à l'export)
+    patte = union([fa.pave((-wl / 2, wl / 2), (fl0, fl0 + e), (n_bas, n_ax - 0.6 * rp)),
+                   fa.cyl_t(-wl / 2, -wl / 2 + lk, f_ax, n_ax, rp), fa.cyl_t(wl / 2 - lk, wl / 2, f_ax, n_ax, rp)])
+    patte = patte - fa.pave((-(t_c + ja), t_c + ja), (fl0 - 1, f_ax + rp + 1), (n_ax - rp - j, n_ax + rp + 1)) - fente
+    patte = patte - fa.cyl_t(-wl / 2 - 1, wl / 2 + 1, f_ax, n_ax, rpin + 0.15)
+    if n_bas < -(fa.ha - 0.5) or n_s - hb / 2 < -(fa.ha - 0.5):
+        raise ErreurConception(f"façade de {fa.a.nom} trop basse ({fa.ha:.1f} mm) pour le piton")
+    vis = [(fa.b, 1.0, s_ * (wl / 2 + ja + ww / 2), (0.3 + n_haut) / 2, fa.fb, (0.0, fa.hb), ww, n_haut - 0.3, "platine")
+           for s_ in (-1, 1)]
+    vis += [(fa.a, -1.0, s_ * (wl / 2 + ja + ww / 2), n_s, fa.fa, (-fa.ha, 0.0), ww, hb, "piton") for s_ in (-1, 1)]
+    return {"fixe": [("piton", piton)], "mobile_porte": [("platine", platine)], "pivotant": ("patte", patte),
+            "broche": broche, "porteur": "platine", "hote_pivotant": fa.b, "pivot": (f_ax, n_ax), "sonde": -10.0, "vis": vis, "e": e,
+            "cotes": {"patte_mm": round(S, 1), "largeur_mm": round(wl, 1), "anse_mm": round(ws, 1)}}
+
+
+def _levier(fa: _Facade, S: float, variante: str) -> dict[str, Any]:
+    """Levier (grenouillère) ou crochet articulé sur une platine vissée à A, qui coiffe le bec d'un crampon vissé à B."""
+    if variante == "grenouillere":
+        wh, eh, e = _borne(0.4 * S, 8.0, 30.0), _borne(0.07 * S, 1.5, 3.5), _borne(0.05 * S, 1.0, 2.0)
+    else:
+        wh, eh, e = _borne(0.14 * S, 3.0, 7.0), _borne(0.06 * S, 1.2, 2.5), _borne(0.04 * S, 1.0, 1.8)
+    j, ja = 0.4, 0.3
+    lp, tl = max(1.5, 0.1 * S), max(1.5, 0.07 * S)
+    ww_b, ww_a = _tete_min(fa.b) + 2.0, _tete_min(fa.a) + 2.0
+    # crampon (B) : platine à ailes et bec en saillie
+    nc0, nc1 = 0.3, fa.hb - 0.5
+    if nc1 - nc0 < max(tl + 0.5, _tete_min(fa.b) + 1.0):
+        raise ErreurConception(f"façade de {fa.b.nom} trop basse ({fa.hb:.1f} mm) pour le crampon")
+    nl0 = nc0
+    crampon = union([fa.pave((-(wh / 2 + 0.5 + ww_b), wh / 2 + 0.5 + ww_b), (fa.fb, fa.fb + e), (nc0, nc1)),
+                     fa.pave((-(wh / 2 + 0.5), wh / 2 + 0.5), (fa.fb + e - 0.1, fa.fb + e + lp), (nl0, nl0 + tl))])
+    # crochet ou levier (A, pivotant) : barre devant le bec, bout replié par-dessus
+    f_bar0 = max(fa.fb + e + lp, fa.fa + e) + j
+    n_tt = nl0 + tl + j + eh
+    n_p = n_tt - S
+    f_ax = f_bar0 + eh / 2.0
+    rp = max(eh / 2.0 + 0.8, 1.5)
+    rpin = 0.45 * rp
+    levier = union([fa.pave((-wh / 2 + 0.05, wh / 2 - 0.05), (f_bar0, f_bar0 + eh), (n_p + 0.6 * rp, n_tt)),
+                    fa.pave((-wh / 2, wh / 2), (fa.fb + e + j, f_bar0 + eh), (nl0 + tl + j, n_tt)),
+                    fa.cyl_t(-wh / 2, wh / 2, f_ax, n_p, rp)])
+    if variante == "grenouillere":
+        levier = union([levier, fa.pave((-wh / 2, wh / 2), (f_bar0 + eh - 0.1, f_bar0 + 1.8 * eh), (n_p + 0.15 * S, n_p + 0.45 * S))])
+    levier = levier - fa.cyl_t(-wh / 2 - 1, wh / 2 + 1, f_ax, n_p, rpin + 0.15)
+    # platine (A) : chape de deux oreilles, broche, ailes vissées
+    lg = max(1.5, e)
+    hbp = max(2 * rp + 2.0, ww_a)
+    t_o = wh / 2 + ja + lg
+    base = union([fa.pave((-(t_o + ww_a), t_o + ww_a), (fa.fa, fa.fa + e), (n_p - hbp / 2, n_p + hbp / 2)),
+                  fa.pave((-t_o + 0.05, -(wh / 2 + ja) - 0.05), (fa.fa + e - 0.1, f_ax - 0.6 * rp), (n_p - rp, n_p + rp)),
+                  fa.pave((wh / 2 + ja + 0.05, t_o - 0.05), (fa.fa + e - 0.1, f_ax - 0.6 * rp), (n_p - rp, n_p + rp)),
+                  fa.cyl_t(-t_o, -(wh / 2 + ja), f_ax, n_p, rp), fa.cyl_t(wh / 2 + ja, t_o, f_ax, n_p, rp)])
+    base = base - fa.cyl_t(-t_o - 1, t_o + 1, f_ax, n_p, rpin + 0.05)
+    broche = fa.cyl_t(-t_o + 0.2, t_o - 0.2, f_ax, n_p, rpin)
+    if n_p - hbp / 2 < -(fa.ha - 0.5) or n_p + hbp / 2 > -0.3:
+        raise ErreurConception(f"{'levier' if variante == 'grenouillere' else 'crochet'} de {S:g} mm : la platine ne tient "
+                               f"pas sur la façade de {fa.a.nom} ({fa.ha:.1f} mm sous le joint)")
+    nom_mob, nom_fixe = ("levier", "platine du levier") if variante == "grenouillere" else ("crochet", "platine du crochet")
+    vis = [(fa.b, 1.0, s_ * (wh / 2 + 0.5 + ww_b / 2), (nc0 + nc1) / 2, fa.fb, (0.0, fa.hb), ww_b, nc1 - nc0, "crampon")
+           for s_ in (-1, 1)]
+    vis += [(fa.a, -1.0, s_ * (t_o + ww_a / 2), n_p, fa.fa, (-fa.ha, 0.0), ww_a, hbp, nom_fixe) for s_ in (-1, 1)]
+    return {"fixe": [(nom_fixe, base)], "mobile_porte": [("crampon", crampon)], "pivotant": (nom_mob, levier),
+            "broche": broche, "porteur": nom_fixe, "hote_pivotant": fa.a, "pivot": (f_ax, n_p), "sonde": 10.0, "vis": vis, "e": e,
+            "cotes": {"levier_mm": round(S, 1), "largeur_mm": round(wh, 1), "bec_mm": round(lp, 1)}}
+
+
+def _ordre_variantes(liaison: dict[str, Any], a: Piece) -> list[str]:
+    voulue = liaison.get("variante")
+    if famille(a) == "bois":
+        ordre = ["moraillon", "crochet", "grenouillere"]
+    elif famille(a) == "metal":
+        ordre = ["grenouillere", "crochet", "moraillon"]
+    else:
+        ordre = ["crochet", "grenouillere", "moraillon"]
+    return ([voulue] if voulue in VARIANTES_LOQUET else []) + [v for v in ordre if v != voulue]
+
+
+def liaison_loquet(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
+    """Fermeture à loquet VISIBLE en façade, à cheval sur le joint de A (fixe) et B (mobile), du côté `bord`
+    (à l'opposé de la charnière). Moraillon, grenouillère ou loquet à crochet, choisi selon la matière (le bois
+    prend un moraillon, le métal une grenouillère) puis la taille du commerce proportionnée à l'objet que les façades
+    acceptent. L'élément pivotant (patte, levier, crochet) est vérifié sur toute sa course de défait : il ne
+    heurte ni les pièces ni sa contrepartie, et sa position défaite est celle que le balayage d'ouverture
+    utilise ; il ne doit pas gêner l'ouverture."""
+    r = Resultat(liaison["id"], "loquet", [a.id, b.id])
+    if itf.ecart > 1e-3:
+        raise ErreurConception(f"{liaison['id']} : les pièces doivent être en contact")
+    bord = liaison.get("bord") or "avant"
+    if a.origine == "achete" or b.origine == "achete":
+        raise ErreurConception(f"{liaison['id']} : un loquet se visse sur des pièces fabriquées")
+    fa0 = _Facade(a, b, itf, bord)
+    longueur = fa0.t_max - fa0.t_min
+    positions = [0.0] if longueur <= 450.0 else [-longueur / 4.0, longueur / 4.0]
+    echecs: list[str] = []
+    # taille proportionnée à l'objet : la taille du commerce la plus proche de 30 % de la plus petite de ses
+    # dimensions au droit du joint (longueur du joint, hauteur des deux façades) ; les autres en repli
+    cible = PROPORTION_LOQUET * min(longueur, fa0.ha + fa0.hb)
+    for variante in _ordre_variantes(liaison, a):
+        tailles = sorted(normes.LOQUETS[variante], key=lambda x: (abs(x - cible), -x))
+        for S in tailles:
+            if S > 0.35 * longueur:
+                continue
+            try:
+                plans = [_plan_loquet(_Facade(a, b, itf, bord, tc), variante, float(S), liaison) for tc in positions]
+            except ErreurConception as exc:
+                echecs.append(f"{variante} {S} mm : {exc}")
+                continue
+            matiere = "laiton" if famille(a) == "bois" else "acier_zingue"
+            vis_mat = "laiton" if matiere == "laiton" else "acier_zingue"
+            for k_l, (fa, plan) in enumerate(plans):
+                suffixe = f"_{k_l + 1}" if len(plans) > 1 else ""
+                noms_fixes = {nom for nom, _ in plan["fixe"]}
+                nom_piv, piv = plan["pivotant"]
+                # platines et contreparties (rang 0), organe pivotant (rang 1, posé sur sa platine), broche enfilée
+                # le long de l'axe (rang 2), vis des platines (rang 1)
+                elements = [(nom, so, fa.a if nom in noms_fixes else fa.b, fa.f, 0) for nom, so in plan["fixe"] + plan["mobile_porte"]]
+                elements += [(nom_piv, piv, plan["hote_pivotant"], fa.f, 1),
+                             (f"broche de {nom_piv}", plan["broche"], plan["hote_pivotant"], fa.t, 2)]
+                for nom, solide, hote, approche, rang in elements:
+                    for v in plan["vis_calc"]:
+                        if v["partie"] == nom:
+                            solide = solide - v["logement"]
+                    art = article(f"{variante} {S:g} mm en {normes.MATIERES[matiere]['nom']} — {nom}", "loquet", float(S),
+                                  variante=variante)
+                    q = quincaillerie(f"{liaison['id']}{suffixe}_{_slug_local(nom)}", f"{nom} ({variante} {S:g})", solide,
+                                      matiere, art, hote.id, approche, liaison["id"],
+                                      groupe=f"{liaison['id']}{suffixe}_{hote.id}", rang=rang)
+                    if nom == nom_piv:
+                        q.pose_defaite = plan["defait"]
+                    r.quincaillerie.append(q)
+                for k_v, v in enumerate(plan["vis_calc"]):
+                    r.retirer(v["hote"].id, v["logement"])
+                    r.trous.append({**v["trou"], "liaison": liaison["id"]})
+                    r.quincaillerie.append(quincaillerie(f"{liaison['id']}{suffixe}_vis_{k_v + 1}", v["article"]["designation"],
+                                                         v["vis"], vis_mat, v["article"], v["hote"].id, fa.f, liaison["id"],
+                                                         groupe=f"{liaison['id']}{suffixe}_{v['hote'].id}", rang=1))
+            plan0 = plans[0][1]
+            vis0 = plan0["vis_calc"][0]["article"]["designation"]
+            r.calculs.update({"variante": variante, "taille_mm": S, "loquets": len(plans), **plan0["cotes"],
+                              "angle_defait_deg": ANGLE_DEFAIT_DEG[variante], "course_libre": True, "vis": vis0,
+                              "matiere": matiere})
+            if echecs:
+                r.calculs["tailles_ecartees"] = echecs[:6]
+            r.decisions.append({"sujet": liaison["id"], "decision": f"{len(plans)} {variante}(s) de {S:g} mm en "
+                                                                    f"{normes.MATIERES[matiere]['nom']}, sur le joint côté {bord}",
+                                "raison": f"fermeture visible demandée ; {variante} pour {famille(a)}, taille du commerce la plus "
+                                          f"proche de {PROPORTION_LOQUET:.0%} de l'objet au droit du joint ({cible:.0f} mm : "
+                                          f"{fa0.ha:.0f} mm sous le joint, {fa0.hb:.0f} mm au-dessus, joint de {longueur:.0f} mm) ; "
+                                          f"{plan0['pivotant'][0]} libre sur {ANGLE_DEFAIT_DEG[variante]:g}° de course, "
+                                          "défait il laisse l'ouverture libre"})
+            r.etapes.append(f"Visser le {variante} sur le joint côté {bord} : {plan0['pivotant'][0]} et sa platine sur "
+                            f"{plan0['hote_pivotant'].nom}, la contrepartie en face ({vis0}).")
+            r.interface = _resume_interface(itf)
+            return r
+    raise ErreurConception(f"{liaison['id']} : aucune fermeture à loquet ne tient sur ce joint — " + " | ".join(echecs[-4:]))
+
+
+def _slug_local(texte: str) -> str:
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKD", texte).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+
+
+def _plan_loquet(fa: _Facade, variante: str, S: float, liaison: dict[str, Any]) -> tuple[_Facade, dict[str, Any]]:
+    """Géométrie d'un loquet dans sa façade, vis comprises, vérifiée au repos et sur sa course de défait."""
+    from application.engineering_assembly import matrice_vers_3x4, rotation_axe
+    plan = _moraillon(fa, S) if variante == "moraillon" else _levier(fa, S, variante)
+    calc = []
+    for hote, cote_, tt, nn, nu, ligne, largeur, hauteur, partie in plan["vis"]:
+        v = _vis_de_platine(fa, hote, cote_, tt, nn, nu, plan["e"], ligne, largeur, hauteur)
+        v.update({"hote": hote, "partie": partie})
+        calc.append(v)
+    plan["vis_calc"] = calc
+    nom_piv, pivotant = plan["pivotant"]
+    for nom, so in plan["fixe"] + plan["mobile_porte"] + [plan["pivotant"], ("broche", plan["broche"])]:
+        if len(so.decompose()) != 1:
+            raise ErreurConception(f"{nom} en {len(so.decompose())} morceaux")
+    statiques = [so for _, so in plan["fixe"] + plan["mobile_porte"]]
+    obstacles = union([fa.a.solide, fa.b.solide] + statiques + [plan["broche"]] + [v["vis"] for v in calc])
+    if volume(pivotant ^ obstacles) > 0.05:
+        raise ErreurConception(f"{nom_piv} en interférence au repos")
+    for so in statiques:
+        if volume(so ^ union([fa.a.solide, fa.b.solide])) > 0.05:
+            raise ErreurConception("platine en interférence avec la façade")
+    f_ax, n_ax = plan["pivot"]
+    axe, pivot = fa.t, fa.P(0.0, f_ax, n_ax)
+    sonde = fa.P(0.0, f_ax, n_ax + plan["sonde"])
+    M = rotation_axe(axe, math.radians(5.0), pivot)
+    tourne = M[:3, :3] @ sonde + M[:3, 3]
+    signe = 1.0 if float((tourne - sonde) @ fa.f) > 0 else -1.0
+    angle = ANGLE_DEFAIT_DEG[variante]
+    pas = 4.0
+    theta = pas
+    while theta <= angle + 1e-9:
+        M = rotation_axe(axe, math.radians(signe * theta), pivot)
+        v = volume(pivotant.transform(matrice_vers_3x4(M)) ^ obstacles)
+        if v > 0.05:
+            raise ErreurConception(f"{nom_piv} heurte la façade ou sa contrepartie à {theta:.0f}° de sa course "
+                                   f"({v:.1f} mm³)")
+        theta += pas
+    M = rotation_axe(axe, math.radians(signe * angle), pivot)
+    plan["defait"] = pivotant.transform(matrice_vers_3x4(M))
+    return fa, plan
+
+
 def _sommets(solide) -> np.ndarray:
     m = solide.to_mesh64()
     return np.asarray(m.vert_properties, dtype=float)[:, :3]
@@ -1497,12 +2019,12 @@ def _resume_interface(itf: Interface) -> dict[str, Any]:
 # --------------------------------------------------------------------------- répartiteur
 
 # Repli d'un ingénieur quand une liaison est impossible ici : même fonction, autre moyen.
-REPLIS = {"clip": ["aimant", "vis"], "queue_aronde": ["emmanchement"], "soudure": ["boulon_ecrou", "vis"],
+REPLIS = {"loquet": ["clip"], "clip": ["aimant", "vis"], "queue_aronde": ["emmanchement"], "soudure": ["boulon_ecrou", "vis"],
           "aimant": ["clip", "vis"], "emmanchement": ["vis"], "vis": ["boulon_ecrou"], "boulon_ecrou": ["vis"],
-          "colle": [], "charniere": []}
+          "colle": [], "charniere": [], "sangle": []}
 GENERATEURS = {"vis": liaison_vis, "emmanchement": liaison_emmanchement, "colle": liaison_colle,
                "soudure": liaison_soudure, "queue_aronde": liaison_queue_aronde, "aimant": liaison_aimant,
-               "clip": liaison_clip, "charniere": liaison_charniere}
+               "clip": liaison_clip, "charniere": liaison_charniere, "sangle": liaison_sangle, "loquet": liaison_loquet}
 
 
 def profondeur_arbre(pid: str, pieces: dict[str, Piece], memo: dict[str, int] | None = None) -> int:
@@ -1560,7 +2082,14 @@ def _roles(type_: str, x: Piece, y: Piece, pieces: dict[str, Piece]) -> tuple[Pi
         if x.forme == "bac" and y.forme != "bac":
             return y, x
         return enfant, parent
-    if type_ in ("queue_aronde", "charniere", "soudure", "emmanchement", "colle", "aimant"):
+    if type_ == "sangle":
+        # A = la pièce tenue (un composant acheté s'il y en a un), B = la pièce qui porte la sangle
+        if x.origine == "achete" and y.origine != "achete":
+            return x, y
+        if y.origine == "achete" and x.origine != "achete":
+            return y, x
+        return enfant, parent
+    if type_ in ("queue_aronde", "charniere", "soudure", "emmanchement", "colle", "aimant", "loquet"):
         return parent, enfant
     return x, y
 
@@ -1608,6 +2137,12 @@ def _generer_avec_replis(liaison: dict[str, Any], pieces: dict[str, Piece]) -> R
     essais = [liaison["type"]] + REPLIS.get(liaison["type"], [])
     if not liaison.get("demontable"):
         essais = [t for t in essais if t != "aimant" or t == liaison["type"]]
+    membres = [pieces[e] for e in liaison["entre"] if e in pieces]
+    if liaison.get("demontable") and "sangle" not in essais and len(membres) == 2 and \
+            any(p.origine == "achete" and not p.trous_existants for p in membres) and \
+            any(p.origine == "fabrique" for p in membres):
+        # un composant acheté sans trous déclarés ne se visse, ne se perce ni ne se poche : démontable, il se sangle
+        essais.append("sangle")
     echecs = []
     for type_ in essais:
         l = {**liaison, "type": type_}
@@ -1641,7 +2176,10 @@ def liaison_fournisseur(liaison: dict[str, Any], membres: list[Piece]) -> Result
 def _generer_type(liaison: dict[str, Any], pieces: dict[str, Piece]) -> Resultat:
     type_ = liaison["type"]
     membres = [pieces[e] for e in liaison["entre"]]
-    if all(p.origine == "achete" for p in membres) and not any(p.trous_existants for p in membres[1:]):
+    from application.engineering_composants import SUR_ARBRE
+    if all(p.origine == "achete" for p in membres) and (
+            not any(p.trous_existants for p in membres[1:]) or any(p.categorie in SUR_ARBRE for p in membres)):
+        # une hélice se monte sur l'arbre de son moteur (écrou d'arbre), pas dans ses trous de fixation d'embase
         return liaison_fournisseur(liaison, membres)
     if type_ == "boulon_ecrou":
         pile = list(membres)

@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 from application import engineering_standards as normes
 from application.engineering_assembly import TYPES_LIAISON, ErreurConception, normaliser
+from application.engineering_composants import CATEGORIES
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 SCHEMA = "aurora.exigences-assemblage.v1"
@@ -32,6 +33,7 @@ PREFERENCES = ("orcarouter/Qwen3.8-27B-Uncensored:latest", "qwen3-coder:30b", "q
                "qwen3-vl:8b-instruct", "qwen3-vl:8b")
 
 MATIERES = sorted(normes.MATIERES)
+CATEGORIES_COMPOSANTS = sorted(CATEGORIES) + ["autre"]
 PROCEDES = sorted(normes.PROCEDES)
 
 SCHEMA_JSON: dict[str, Any] = {
@@ -56,6 +58,9 @@ SCHEMA_JSON: dict[str, Any] = {
                 "procede": {"type": "string", "enum": PROCEDES},
                 "origine": {"type": "string", "enum": ["fabrique", "achete"]},
                 "reference": {"type": "string"},
+                "categorie": {"type": "string", "enum": CATEGORIES_COMPOSANTS},
+                "parametres": {"type": "object", "properties": {"pas_mm": {"type": "number"},
+                                                                 "nombre_pales": {"type": "integer"}}},
                 "axe": {"type": "string", "enum": ["x", "y", "z"]},
                 "position": {"type": "object", "properties": {
                     "par_rapport_a": {"type": "string"},
@@ -91,6 +96,7 @@ SCHEMA_JSON: dict[str, Any] = {
                 "entre": {"type": "array", "items": {"type": "string"}},
                 "type": {"type": "string", "enum": list(TYPES_LIAISON)},
                 "bord": {"type": "string", "enum": ["avant", "arriere", "gauche", "droite", "dessus", "dessous"]},
+                "variante": {"type": "string", "enum": ["moraillon", "grenouillere", "crochet"]},
                 "demontable": {"type": "boolean"}, "effort_N": {"type": "number"},
                 "amplitude_deg": {"type": "number"}, "justification": {"type": "string"},
                 "axe": {"type": "string", "enum": ["x", "y", "z"]}, "course_mm": {"type": "number"},
@@ -124,6 +130,13 @@ CONSIGNE = (
     "- Un composant acheté (moteur, carte électronique, batterie, roulement, capteur) a origine achete, une forme "
     "enveloppe simple et ses dimensions usuelles ; si son motif de fixation est connu, renseigne trous_existants "
     "(vis « M3 », entraxe_mm ou diametre_cercle_mm et nombre, profondeur_mm du filet, degagement_central_mm si un axe dépasse).\n"
+    "- Un composant acheté a aussi une categorie quand il en a une : " + ", ".join(sorted(CATEGORIES)) + " (sinon autre). "
+    "Ses dimensions sont son enveloppe réelle : moteur_brushless et roulement [diamètre, hauteur] axe z, helice "
+    "[diamètre, hauteur du moyeu] posée sur l'axe du moteur (cote dessus du moteur, liée au moteur), batterie_lipo, "
+    "carte_electronique, moteur_pas_a_pas et servomoteur [X, Y, Z]. Le moteur dessine le composant réel dans cette "
+    "enveloppe : n'invente pas de pièces pour ses détails (cloche, pales, fils). Pour une hélice, donne sa "
+    "désignation dans reference (« 5045 », « 10x4.5 ») ou parametres pas_mm et nombre_pales : le moteur cale ses "
+    "pales à ce pas réel ; camera [X, Y, Z] objectif vers l'avant ; roue [diamètre, largeur] avec son axe.\n"
     "- La première pièce est la base : sans position. Chaque autre pièce a une position par rapport à une pièce déjà "
     "décrite : cote (dessus, dessous, avant, arriere, gauche, droite, dedans pour l'intérieur d'un bac avec "
     "hauteur_mm au-dessus du fond) ; centre_sur pour se centrer sur une autre pièce que celle du contact ; alignement "
@@ -139,17 +152,22 @@ CONSIGNE = (
     "lineaire avec nombre, pas_mm, direction). Une pièce posée sur une pièce répétée est répétée avec elle.\n"
     "- liaisons : une par paire de pièces assemblées. Types : vis ; boulon_ecrou (peut traverser plusieurs pièces "
     "empilées, liste-les de haut en bas) ; emmanchement (goupilles ou tourillons) ; clip (encliquetage élastique) ; "
-    "charniere (couvercle ou porte qui pivote sur un bord) ; colle ; soudure ; queue_aronde ; aimant (fermeture "
-    "magnétique) ; et les liaisons de MOUVEMENT : glissiere (une pièce coulisse sur une autre ou sur une tige : axe et "
+    "charniere (couvercle ou porte qui pivote sur un bord) ; colle ; soudure ; queue_aronde ; loquet (fermeture "
+    "VISIBLE posée en façade sur le joint de la pièce mobile et de son support, du côté qui s'ouvre : variante "
+    "moraillon, grenouillere ou crochet si la demande la nomme, sinon le moteur la choisit selon la matière et la place) ; "
+    "aimant (fermeture magnétique cachée, seulement si la demande veut une fermeture invisible ou aimantée) ; sangle (sangle auto-agrippante qui plaque une pièce sur une autre sans l'usiner : le moyen démontable de "
+    "tenir un composant acheté SANS trous de fixation, batterie, réservoir, module ; la pièce porteuse doit dépasser de "
+    "quelques millimètres de chaque côté pour ses fentes) ; et les liaisons de MOUVEMENT : glissiere (une pièce coulisse sur une autre ou sur une tige : axe et "
     "course_mm obligatoires), pivot (une tige tourne dans la pièce qu'elle traverse ; arret_axial true par défaut, le "
     "moteur pose épaulement et goupille), helicoidale (une vis traverse la pièce taraudée : un tour avance d'un pas ; "
     "pas_mm et filetage facultatifs, le moteur prend la norme, trapézoïdale par défaut). Une tige serrée dans une pièce "
     "qu'elle traverse : emmanchement. Une vis qui fait avancer une pièce : la vis traverse la pièce taraudée "
     "(helicoidale) et la pièce entraînée (pivot), la pièce entraînée coulisse sur son guidage (glissiere) ; ces axes sont "
     "parallèles, et la course de la vis doit couvrir celle de la pièce. Choisis selon la "
-    "fonction et justifie : démontable ou non, pièce mobile ou non, matières, effort, aspect. Une fermeture (loquet) est "
-    "une liaison démontable entre la pièce mobile et son support qui s'ouvre SANS OUTIL : clip ou aimant, jamais vis ni "
-    "boulon. bord : côté de l'objet où se trouve la liaison "
+    "fonction et justifie : démontable ou non, pièce mobile ou non, matières, effort, aspect. Une fermeture est une "
+    "liaison démontable entre la pièce mobile et son support qui s'ouvre SANS OUTIL, jamais vis ni boulon : un loquet, "
+    "un fermoir, un verrou, un moraillon, une grenouillère ou un crochet demandés sont une liaison loquet (visible) ; "
+    "aimant seulement pour une fermeture invisible, cachée ou magnétique ; clip pour un encliquetage. bord : côté de l'objet où se trouve la liaison "
     "(une charnière de couvercle est en général à l'arrière, un loquet à l'avant). effort_N seulement si la demande "
     "permet de l'estimer.\n"
     "- Toute pièce doit être reliée aux autres par au moins une liaison.\n"
@@ -237,6 +255,29 @@ def choisir_modele(prefere: str | None = None) -> dict[str, Any]:
             "memoire_libre_go": round(libre, 1)}
 
 
+MARGE_CALCUL_MO = 3000.0      # tampons de calcul, cache des clés/valeurs et projecteur d'image restés sur la carte
+
+
+def _couches_sur_carte(modele: str, essai: int) -> int | None:
+    """Nombre de couches à poser sur la carte quand la répartition automatique d'Ollama l'a fait déborder : la
+    mémoire graphique libre, moins une marge pour les tampons de calcul, divisée par la taille d'une couche ;
+    15 % de moins à chaque nouvel essai. None si la carte ou le modèle ne se lisent pas."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{OLLAMA_URL}/api/show",
+                                                           data=json.dumps({"model": modele}).encode()), timeout=15) as r:
+            info = json.loads(r.read().decode()).get("model_info", {})
+        couches = next(int(v) for k, v in info.items() if k.endswith(".block_count"))
+    except Exception:  # noqa: BLE001 — sans le nombre de couches, la répartition reste celle d'Ollama
+        return None
+    tailles, _ = _modeles()
+    vram = _memoire_gpu()._lire_vram()
+    if modele not in tailles or not vram or couches <= 0:
+        return None
+    par_couche = tailles[modele] * 1024 / (couches + 1)
+    n = int((vram["libre_mo"] - MARGE_CALCUL_MO) / par_couche * 0.85 ** essai)
+    return max(0, min(couches + 1, n))
+
+
 def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 1200.0) -> str:
     # Mesuré le 14/11/2026 (Ollama 0.31.1) : avec « think: false », le modèle 27B ignore entièrement le
     # schéma imposé et répond en prose ; sans ce paramètre il réfléchit puis respecte le schéma. On
@@ -251,6 +292,7 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
         corps = {"model": modele, "stream": False, "format": SCHEMA_JSON,
                  "options": {"temperature": 0.1, "num_predict": 14000, "num_ctx": 20480}, "messages": messages}
     sans_reflexion_retiree = place_refaite = False
+    reparti = 0
     while True:
         requete = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(corps).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})
@@ -271,6 +313,18 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
                 print("PROGRESS:memoire:manque de mémoire graphique pendant la conception, %s Mo rendus — nouvel essai"
                       % ("?" if bilan.get("apres_mo") is None else round(bilan["apres_mo"])), flush=True)
                 continue
+            if place_refaite and reparti < 3 and _memoire_gpu().est_un_manque_de_memoire(texte):
+                # La carte est libre et le modèle déborde encore : la répartition automatique d'Ollama est trop
+                # juste pour cette carte (mesuré le 05/12 : 38 couches sur 66, puis 177 Mo de tampon refusés).
+                # Couches posées explicitement d'après la mémoire libre mesurée, de moins en moins.
+                couches = _couches_sur_carte(modele, reparti)
+                reparti += 1
+                if couches is not None:
+                    _memoire_gpu().faire_place()
+                    corps["options"]["num_gpu"] = couches
+                    print(f"PROGRESS:memoire:répartition d'Ollama trop juste, {couches} couches sur la carte — nouvel essai",
+                          flush=True)
+                    continue
             raise RuntimeError(f"Ollama HTTP {exc.code} : {texte}") from exc
 
 
@@ -313,9 +367,21 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
     for tour in range(reparations + 1):
         try:
             texte = interroger(messages)
+            brut = _extraire(texte)
+            if brut is None:
+                # Prose au lieu de l'objet (observé au 4e tour du run réel du 5/12, malgré format=json : Ollama ignore
+                # la contrainte de sortie quand la réflexion est coupée). Ce n'est pas un défaut de conception : le
+                # tour n'est pas consommé, le modèle est relancé une fois pour l'objet seul, son explication gardée.
+                journal.append({"tour": tour + 1, "relance_json": True, "reponse": texte[:2000]})
+                texte_prose = texte
+                texte = interroger(messages + [
+                    {"role": "assistant", "content": texte_prose[:12000]},
+                    {"role": "user", "content": "Ta réponse n'est pas l'objet JSON demandé. Applique exactement ce que tu "
+                                                "viens d'expliquer et renvoie UNIQUEMENT l'objet JSON complet (toutes les "
+                                                "pièces et toutes les liaisons), sans aucun texte avant ni après."}])
+                brut = _extraire(texte)
         except Exception as exc:  # noqa: BLE001 — panne du modèle : dite, pas maquillée
             return {"ok": False, "raison": f"modèle indisponible : {exc}", "schema": SCHEMA, "modele": choix.get("modele")}
-        brut = _extraire(texte)
         journal.append({"tour": tour + 1, "reponse": brut if brut is not None else texte[:2000]})
         if brut is None:
             ecart = "la réponse n'est pas un objet JSON"
