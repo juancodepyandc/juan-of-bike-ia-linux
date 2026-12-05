@@ -349,3 +349,63 @@ def test_derive_verticale_et_penetration_distinguees(tmp_path):
     assert set(range(42, 48)) <= set(r["mesures"]["sol"]["penetration"]["images"])
     r = sm.mesurer(ecrire_bvh(tmp_path / "lisse.bvh", mouvement_lisse(n=n)))
     assert not {"derive_verticale", "penetration"} & {d["type"] for d in r["defauts"]}
+
+
+def _sol_synthetique(vitesse_appui_m_s, vitesse_oscillation_m_s, n=60, pas=1.0 / 30.0, h=1.7):
+    """Deux articulations : un pied posé (hauteur 0) qui glisse à `vitesse_appui_m_s`, et un pied qui oscille à
+    1 cm du sol (sous la tolérance de contact) à `vitesse_oscillation_m_s` ; plus une tête à `h` (taille)."""
+    t = np.arange(n) * pas
+    p = np.zeros((n, 3, 3))
+    p[:, 0, 0] = vitesse_appui_m_s * t
+    p[:, 1, 0] = vitesse_oscillation_m_s * t
+    p[:, 1, 1] = 0.01
+    p[:, 2, 1] = h
+    return sm._sol({"positions": p, "noms": ["appui", "oscillation", "tete"]}, h, pas)
+
+
+def test_contact_vrai_glissement_lent_toujours_vu():
+    """Un appui qui glisse à 0,2 m/s (0,12 taille/s) reste un contact qui glisse, au-dessus du seuil notable, même
+    quand l'autre pied passe bas et vite à côté."""
+    g = _sol_synthetique(0.2, 3.0)["glissement"]
+    assert g["vitesse_moyenne_tailles_s"] > sm.GLISSEMENT_NOTABLE
+    assert "appui" in g["articulations_d_appui"]
+
+
+def test_contact_pied_rapide_bas_n_est_pas_un_appui():
+    """Un pied qui passe bas à 3 m/s (oscillation qui rase le sol) n'est pas en appui : il ne compte pas comme
+    glissement (avant le 05/12/2026, il était compté et faisait monter le glissement de 0,05 à 0,17 taille/s)."""
+    r = _sol_synthetique(0.0, 3.0)["glissement"]
+    assert "oscillation" not in r["articulations_d_appui"]
+    assert (r["vitesse_moyenne_tailles_s"] or 0.0) < 1e-9
+    assert r["temps_bas_et_rapide_s"] > 1.0
+
+
+def test_vitesse_de_contact_du_juge_egale_celle_des_appuis():
+    import appuis_mouvement as am
+    assert sm.VITESSE_CONTACT == am.VITESSE_APPUI
+
+
+def _pied(vitesses_m_s, pas=1.0 / 30.0, h=1.7):
+    """Un pied au sol dont la vitesse horizontale suit `vitesses_m_s` (une valeur par image), et une tête à `h`."""
+    n = len(vitesses_m_s)
+    p = np.zeros((n, 2, 3))
+    p[1:, 0, 0] = np.cumsum(np.asarray(vitesses_m_s[1:]) * pas)
+    p[:, 1, 1] = h
+    return sm._patinage({"positions": p, "noms": ["pied", "tete"]}, h, pas)
+
+
+def test_patinage_vu_sur_un_pied_qui_ne_s_arrete_jamais():
+    r = _pied([1.5] * 45)                                   # 1,5 s bas à 1,5 m/s : jamais posé
+    assert r["plages"] and r["plages"][0]["articulation"] == "pied"
+    assert r["plages"][0]["duree_s"] >= sm.PATINAGE_FENETRE_S
+
+
+def test_patinage_absent_quand_le_pied_s_arrete_a_chaque_pas():
+    """Un pied bas et rapide qui s'arrête toutes les 0,4 s (un pas qui rase le sol) ne patine pas."""
+    cycle = [1.5] * 12 + [0.0] * 6                           # 0,4 s rapide, 0,2 s posé
+    assert not _pied(cycle * 4)["plages"]
+
+
+def test_portee_d_appui_du_juge_egale_celle_des_appuis():
+    import appuis_mouvement as am
+    assert abs(sm.PORTEE_APPUI_SOURCE - am.PORTEE_APPUI) < 1e-12
