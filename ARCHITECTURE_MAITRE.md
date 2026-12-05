@@ -1466,7 +1466,13 @@ Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc au
 
 **Vérifié le 5 décembre.** Drone complet (plateau, bras, supports, 4 moteurs, 4 hélices 5", batterie 3S sanglée) conforme sur les 9 contrôles. GLB relu : 93 maillages, tous fermés. Rendus f3d regardés. `tests_agi/test_engineering_composants.py` : 24 tests (chaque modèle dans son enveloppe et fermé à trois échelles, catégories et synonymes, drone multi-matières avec hélice sur l'arbre, arêtes adoucies). Les suites d'assemblage passent (89 tests) ; deux attendus mis à jour pour les coins adoucis (volume de collision mesuré sur le contour réel).
 
-**Limites.** Catégories non couvertes rendues comme leur enveloppe. Proportions génériques par catégorie, pas le modèle exact d'une référence. La lecture doit remplir `categorie` : vérifié seulement avec des exigences écrites à la main, pas encore avec le modèle local.
+**Limites.** Catégories non couvertes rendues comme leur enveloppe. Proportions génériques par catégorie, pas le modèle exact d'une référence.
+
+**Complément du même jour : pas réel, sens de rotation, catégorie déduite.**
+- **Hélice.** Le pas fixe P ≈ 0,45 D était faux pour une petite hélice : une 5045 a P/D = 0,9. Le pas est désormais lu dans la désignation (`pas_de_designation` : « 5045 », « 10x4.7 », « 1045 », retenu seulement si le diamètre annoncé concorde avec l'enveloppe) ou dans `parametres.pas_mm`. À défaut, il suit `rapport_pas_diametre` : P/D = 0,9 jusqu'à 7 pouces, interpolé jusqu'à 0,45 à 15 pouces et au-delà. Chaque section est calée à β = atan(P / 2πr), avec un profil NACA cambré (extrados vers la poussée) maillé en loft fermé. L'ancienne enveloppe convexe de deux sections effaçait la cambrure. Quand la hauteur de l'enveloppe est trop faible, c'est la corde qui est réduite, jamais le calage. Les pales sont 3 jusqu'à 7,2 pouces, 2 au-delà (ou `parametres.nombre_pales`). Une hélice sur deux d'une couronne tourne en sens inverse (pales en miroir, couples de réaction annulés).
+- **Catégorie déduite.** Quand la lecture n'a pas rempli `categorie`, `deduire_categorie` lit le vocabulaire technique du nom, de la référence puis de la fonction, toujours avec une forme compatible. « Support » et « platine » désignent la pièce porteuse et ne sont jamais pris pour le composant.
+- **Nouvelles catégories.** `camera` (boîtier moulé, objectif strié vers −Y, bague, verre) et `roue` (pneu sculpté, jante à rayons, moyeu).
+- **Vérifié.** Le calage est mesuré sur le maillage à 0,75 R (écart de moins de 8° avec atan(P/2πr)), le sens inverse des hélices voisines est mesuré par la corrélation tangentielle/axiale des sommets, et chaque modèle reste dans son enveloppe à trois échelles. 33 tests dans `test_engineering_composants.py` ; 165 tests d'assemblage passent. Planche f3d regardée (hélices 5045 tripale et 1045 bipale, caméra, roue, moteur, LiPo).
 
 ## 2. Vue d’ensemble
 

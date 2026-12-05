@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 
 import pytest
 
@@ -20,7 +21,7 @@ from application.engineering_assembly import boite_englobante, normaliser, vers_
 
 ENVELOPPES = {"moteur_brushless": [28, 25], "helice": [127, 8], "batterie_lipo": [75, 35, 25],
               "carte_electronique": [36, 36, 8], "moteur_pas_a_pas": [42, 42, 48], "servomoteur": [40, 20, 38],
-              "roulement": [22, 8]}
+              "roulement": [22, 8], "camera": [19, 22, 19], "roue": [60, 25]}
 
 
 @pytest.mark.parametrize("categorie", sorted(composants.CATEGORIES))
@@ -98,3 +99,56 @@ def test_arete_adoucie_selon_le_procede_mais_pas_sur_les_panneaux():
     assert rayon_d_arete(panneau) == 0.0
     achat = Piece(id="r", nom="r", forme="bloc", dims=[75, 35, 25], matiere="composant", procede="achat", origine="achete")
     assert rayon_d_arete(achat) == 0.0
+
+
+def _pente_pales(parties, d: float) -> float:
+    """Corrélation entre position tangentielle et hauteur des sommets des pales (signe = sens du vrillage)."""
+    m = vers_trimesh(parties[0][0])
+    v = m.vertices
+    r = np.hypot(v[:, 0], v[:, 1])
+    sel = (r > 0.45 * d / 2) & (r < 0.85 * d / 2)
+    theta = np.arctan2(v[sel, 1], v[sel, 0])
+    secteur = 2 * np.pi / 3
+    tang = r[sel] * np.sin(theta - np.round(theta / secteur) * secteur)
+    return float(np.corrcoef(tang, v[sel, 2])[0, 1])
+
+
+def test_helice_au_pas_reel_et_sens_alterne():
+    d = 127.0
+    droite = composants.helice([d, 8], nombre_pales=3, pas=4.5 * 25.4)
+    gauche = composants.helice([d, 8], nombre_pales=3, pas=4.5 * 25.4, gauche=True)
+    a, b = _pente_pales(droite, d), _pente_pales(gauche, d)
+    assert abs(a) > 0.3 and abs(b) > 0.3 and np.sign(a) == -np.sign(b), (a, b)
+    # calage mesuré sur le maillage à 0,75 R : atan(P / 2πr) à quelques degrés près (corde non bridée à ce rayon)
+    m = vers_trimesh(droite[0][0])
+    v = m.vertices
+    r = np.hypot(v[:, 0], v[:, 1])
+    bande = v[(np.abs(r - 0.75 * d / 2) < 1.0) & (v[:, 0] > 0) & (np.abs(v[:, 1]) < d / 4)]
+    largeur = np.ptp(bande[:, 1])
+    hauteur = np.ptp(bande[:, 2])
+    calage = math.degrees(math.atan2(hauteur, largeur))
+    attendu = math.degrees(math.atan(4.5 * 25.4 / (2 * math.pi * 0.75 * d / 2)))
+    assert abs(calage - attendu) < 8.0, (calage, attendu)
+
+
+def test_pas_lu_dans_la_designation():
+    assert composants.pas_de_designation("HQ 5045", 127.0) == pytest.approx(4.5 * 25.4)
+    assert composants.pas_de_designation("10x4.7", 254.0) == pytest.approx(4.7 * 25.4)
+    assert composants.pas_de_designation("1045", 254.0) == pytest.approx(4.5 * 25.4)
+    assert composants.pas_de_designation("5045", 254.0) is None            # diamètre annoncé incompatible
+    assert composants.rapport_pas_diametre(127.0) == pytest.approx(0.9)
+    assert composants.rapport_pas_diametre(400.0) == pytest.approx(0.45)
+
+
+def test_categorie_deduite_du_vocabulaire_si_la_lecture_l_oublie():
+    assert composants.deduire_categorie("cylindre", "Moteur brushless 2306") == "moteur_brushless"
+    assert composants.deduire_categorie("cylindre", "Hélice tripale") == "helice"
+    assert composants.deduire_categorie("bloc", "Batterie LiPo 4S") == "batterie_lipo"
+    assert composants.deduire_categorie("bloc", "Support moteur") is None
+    assert composants.deduire_categorie("bloc", "Moteur brushless") is None              # forme incompatible
+    g = normaliser({"titre": "x", "pieces": [
+        {"id": "a", "nom": "A", "forme": "plaque", "dimensions_mm": [80, 80, 3]},
+        {"id": "h", "nom": "Hélice 5 pouces", "forme": "cylindre", "dimensions_mm": [127, 8], "origine": "achete",
+         "reference": "5045", "position": {"par_rapport_a": "a", "cote": "dessus"}}],
+        "liaisons": [{"entre": ["h", "a"], "type": "colle"}]})
+    assert {p["id"]: p for p in g["pieces"]}["h"]["categorie"] == "helice"

@@ -241,6 +241,7 @@ class Piece:
     liaison: str | None = None           # liaison qui a créé la quincaillerie
     teinte: float = 1.0
     traversees: dict[str, dict[str, Any]] = field(default_factory=dict)   # pièce traversée ou traversante → alésage
+    parametres: dict[str, Any] = field(default_factory=dict)   # composant acheté : pas_mm, nombre_pales…
     categorie: str | None = None         # composant acheté : type du commerce (rendu détaillé, engineering_composants)
     arrondi: bool = True                 # arêtes verticales adoucies selon le procédé (pas les panneaux d'un bac)
     usinages: Any = None                 # union des retraits de la pièce (pour usiner aussi son modèle de rendu)
@@ -455,10 +456,15 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             hypotheses_moteur.append(f"{pid} : {quantite} exemplaires sans disposition précisée, "
                                      + ("en couronne" if piece["motif"]["type"] == "polaire" else "alignés"))
         if origine == "achete":
-            from application.engineering_composants import resoudre_categorie
-            categorie = resoudre_categorie(brut.get("categorie"), forme)
+            from application.engineering_composants import deduire_categorie, resoudre_categorie
+            categorie = resoudre_categorie(brut.get("categorie"), forme) or deduire_categorie(
+                forme, piece["nom"], piece["reference"], piece["fonction"])
             if categorie:
                 piece["categorie"] = categorie
+            par = brut.get("parametres")
+            if isinstance(par, dict):
+                piece["parametres"] = {str(k)[:30]: float(v) for k, v in par.items() if isinstance(v, (int, float))
+                                       and not isinstance(v, bool) and math.isfinite(v) and v > 0}
         trous = brut.get("trous_existants")
         if origine == "achete" and isinstance(trous, dict) and (
                 (isinstance(trous.get("entraxe_mm"), list) and len(trous["entraxe_mm"]) == 2 and all(
@@ -819,7 +825,7 @@ def _vers_piece(d: dict[str, Any]) -> Piece:
               reference=d.get("reference", ""), paroi=d.get("paroi"), fond=d.get("fond"),
               ouverture=d.get("ouverture", "dessus"), axe=d.get("axe", "z"), position=d.get("position"),
               trous_existants=d.get("trous_existants"), base_id=d.get("base_id"), instance=d.get("instance"),
-              categorie=d.get("categorie"), arrondi=d.get("arrondi", True))
+              categorie=d.get("categorie"), arrondi=d.get("arrondi", True), parametres=dict(d.get("parametres") or {}))
     return p
 
 

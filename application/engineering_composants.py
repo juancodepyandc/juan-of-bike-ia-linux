@@ -42,6 +42,7 @@ MATIERES_RENDU: dict[str, dict[str, Any]] = {
     "puce": {"nom": "boîtier de circuit", "couleur": (26, 26, 28), "metal": 0.0, "rugosite": 0.4},
     "etain": {"nom": "étain", "couleur": (196, 196, 200), "metal": 1.0, "rugosite": 0.3},
     "caoutchouc": {"nom": "caoutchouc", "couleur": (30, 30, 30), "metal": 0.0, "rugosite": 0.8},
+    "verre": {"nom": "verre optique traité", "couleur": (28, 38, 52), "metal": 0.0, "rugosite": 0.05},
 }
 
 Partie = tuple[Any, str]          # (solide local, clé de MATIERES_RENDU)
@@ -133,55 +134,109 @@ def moteur_brushless(dims: list[float]) -> list[Partie]:
 
 # --------------------------------------------------------------------------- hélice
 
-def _profil_pale(corde: float, epaisseur: float, n: int = 14) -> list[tuple[float, float]]:
-    """Profil mince cambré (bord d'attaque arrondi, bord de fuite fin) dans le plan (corde, épaisseur)."""
-    pts_haut, pts_bas = [], []
-    for i in range(n + 1):
-        x = i / n
-        e = 5 * epaisseur * (0.2969 * math.sqrt(x) - 0.126 * x - 0.3516 * x ** 2 + 0.2843 * x ** 3 - 0.1036 * x ** 4)
-        cambrure = 0.04 * corde * 4 * x * (1 - x)
-        pts_haut.append(((x - 0.35) * corde, cambrure + max(e, 0.05)))
-        pts_bas.append(((x - 0.35) * corde, cambrure - max(e, 0.05)))
-    return pts_haut + pts_bas[::-1][1:-1]
+def _profil_naca(n: int, epaisseur_rel: float, cambrure: float = 0.04, p_c: float = 0.4) -> np.ndarray:
+    """Profil NACA 4 chiffres (corde unité, bord d'attaque en x = 0) : contour fermé, extrados puis intrados."""
+    beta = np.linspace(0.0, math.pi, n)
+    x = 0.5 * (1 - np.cos(beta))                       # points resserrés aux bords d'attaque et de fuite
+    yt = 5 * epaisseur_rel * (0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x ** 2 + 0.2843 * x ** 3 - 0.1036 * x ** 4)
+    yc = np.where(x < p_c, cambrure / p_c ** 2 * (2 * p_c * x - x ** 2),
+                  cambrure / (1 - p_c) ** 2 * ((1 - 2 * p_c) + 2 * p_c * x - x ** 2))
+    dyc = np.where(x < p_c, 2 * cambrure / p_c ** 2 * (p_c - x), 2 * cambrure / (1 - p_c) ** 2 * (p_c - x))
+    th = np.arctan(dyc)
+    xu, yu = x - yt * np.sin(th), yc + yt * np.cos(th)
+    xl, yl = x + yt * np.sin(th), yc - yt * np.cos(th)
+    return np.concatenate([np.stack([xu[::-1], yu[::-1]], 1), np.stack([xl[1:-1], yl[1:-1]], 1)])
 
 
-def helice(dims: list[float], nombre_pales: int = 2) -> list[Partie]:
-    """Moyeu et pales vrillées à pas constant (P ≈ 0,45 D), corde maximale vers 30 % du rayon, profil mince cambré.
-    Enveloppe : cylindre [diamètre, hauteur du moyeu]."""
+def rapport_pas_diametre(d: float) -> float:
+    """Pas usuel rapporté au diamètre quand la désignation ne le donne pas : les petites hélices rapides (≤ 7 pouces)
+    sont « carrées » (P/D ≈ 0,9), les grandes hélices lentes de multirotor sont à faible pas (P/D ≈ 0,45 vers 15
+    pouces et au-delà) ; interpolation linéaire entre les deux."""
+    pouces = d / 25.4
+    if pouces <= 7.0:
+        return 0.9
+    if pouces >= 15.0:
+        return 0.45
+    return 0.9 - 0.45 * (pouces - 7.0) / 8.0
+
+
+def pas_de_designation(reference: str, d: float) -> float | None:
+    """Pas (mm) lu dans la désignation usuelle d'une hélice : « 5045 », « 5x4.5 », « 10x4.7 », « 1045 »… Retenu
+    seulement si le diamètre qu'elle annonce concorde avec l'enveloppe (à ±60 %)."""
+    import re
+    t = str(reference or "").lower().replace(",", ".")
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)", t):
+        d_in, p_in = float(m.group(1)), float(m.group(2))
+        if 0.6 < d_in * 25.4 / d < 1.6:
+            return p_in * 25.4
+    for m in re.finditer(r"(?<!\d)(\d{2})(\d{2})(?!\d)", t):
+        for d_in, p_in in ((int(m.group(1)) / 10.0, int(m.group(2)) / 10.0), (float(m.group(1)), int(m.group(2)) / 10.0)):
+            if 0.6 < d_in * 25.4 / d < 1.6:
+                return p_in * 25.4
+    return None
+
+
+def _loft_ferme(sections: np.ndarray):
+    """Sections fermées de même nombre de points (stations × points × 3) → solide fermé, bouts bouchés."""
     m3 = manifold()
+    ns, npt, _ = sections.shape
+    sommets = sections.reshape(-1, 3)
+    faces = []
+    for i in range(ns - 1):
+        for j in range(npt):
+            a0, a1 = i * npt + j, i * npt + (j + 1) % npt
+            b0, b1 = (i + 1) * npt + j, (i + 1) * npt + (j + 1) % npt
+            faces += [[a0, b0, a1], [a1, b0, b1]]
+    c0, c1 = len(sommets), len(sommets) + 1
+    sommets = np.vstack([sommets, sections[0].mean(0), sections[-1].mean(0)])
+    for j in range(npt):
+        faces.append([c0, j, (j + 1) % npt])
+        faces.append([c1, (ns - 1) * npt + (j + 1) % npt, (ns - 1) * npt + j])
+    v = np.ascontiguousarray(sommets, dtype=np.float32)
+    f = np.ascontiguousarray(np.asarray(faces), dtype=np.uint32)
+    a, b, c = v[f[:, 0]].astype(float), v[f[:, 1]].astype(float), v[f[:, 2]].astype(float)
+    if float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum()) < 0:
+        f = np.ascontiguousarray(f[:, ::-1])
+    return m3.Manifold(m3.Mesh(vert_properties=v, tri_verts=f))
+
+
+def helice(dims: list[float], nombre_pales: int | None = None, pas: float | None = None,
+           gauche: bool = False) -> list[Partie]:
+    """Moyeu et pales vrillées au pas géométrique réel : à chaque rayon r la corde est calée à β = atan(P / 2πr),
+    profil NACA cambré (extrados vers la poussée) qui s'amincit vers le bout, corde maximale vers 45 % du rayon,
+    flèche arrière douce. `gauche` donne l'hélice de sens inverse (pales en miroir) : sur un multirotor, deux
+    moteurs voisins tournent en sens opposés. Enveloppe : cylindre [diamètre, hauteur du moyeu]."""
     d, h = dims[0], dims[-1]
     R = d / 2.0
+    pales = max(2, min(6, int(nombre_pales or (3 if d <= 7.2 * 25.4 else 2))))
+    P = float(pas or rapport_pas_diametre(d) * d)
     r_moyeu = max(0.075 * d, 1.6)
-    pas = 0.45 * d
-    corde_max = min(0.12 * d, 2.6 * h)
-    stations = np.linspace(r_moyeu * 0.85, 0.985 * R, 12)
+    stations = np.linspace(0.85 * r_moyeu, R, 26)
     sections = []
     for r in stations:
-        u = (r - r_moyeu) / (R - r_moyeu)
-        corde = corde_max * (0.55 + 1.6 * u - 1.9 * u ** 2) if u < 0.92 else corde_max * 0.35
-        corde = max(corde, 0.18 * corde_max)
-        beta = math.atan(pas / (2 * math.pi * max(r, 1e-3)))
-        ep = max(0.10 * corde * (1.0 - 0.5 * u), 0.35)
-        pts = _profil_pale(corde, ep)
-        # section dans le plan (y, z) au rayon r, tournée de beta autour de l'axe radial x
-        cb, sb = math.cos(beta), math.sin(beta)
-        sec3 = [(r, y * cb - z * sb, y * sb + z * cb) for (y, z) in pts]
-        dz = max(abs(p[2]) for p in sec3)
-        if dz > h / 2.0 * 0.98:
-            # l'enveloppe donnée est la hauteur du moyeu : on aplatit l'inclinaison pour y rester
-            k = (h / 2.0 * 0.98) / dz
-            sec3 = [(x, y, z * k) for (x, y, z) in sec3]
-        sections.append(sec3)
-    pale = None
-    for a, b in zip(sections, sections[1:]):
-        morceau = m3.Manifold.hull_points([*a, *b])
-        pale = morceau if pale is None else pale + morceau
-    moyeu = _cyl(r_moyeu, -h / 2.0, h / 2.0) - _cyl(min(0.45 * r_moyeu, 2.6), -h, h)
-    corps = moyeu
-    for k in range(nombre_pales):
-        corps = corps + _rot_z(pale, 360.0 * k / nombre_pales)
-    corps = corps ^ _cyl(R, -h / 2.0, h / 2.0)
-    # écrou d'hélice (écrou d'arbre à embase) posé sur le moyeu : il est dans l'enveloppe, au-dessus des pales
+        x = r / R
+        corde = R * (0.10 + 0.16 * math.sin(math.pi * min(1.0, 1.05 * x)) ** 0.8)
+        corde = max(corde * (0.92 * math.sqrt(max(0.0, 1.0 - x ** 8)) + 0.08 * (1.0 - x)), 0.035 * R)
+        beta = math.atan(P / (2 * math.pi * max(r, 1e-3)))
+        e_rel = 0.16 - 0.09 * x
+        # la hauteur de l'enveloppe borne la projection axiale de la section : on réduit la corde, jamais le calage
+        proj = corde * math.sin(beta) + e_rel * corde * math.cos(beta)
+        if proj > 0.94 * h:
+            corde *= 0.94 * h / proj
+        prof = _profil_naca(22, e_rel)
+        s_ = (prof[:, 0] - 0.35) * corde
+        t_ = prof[:, 1] * corde
+        tang = s_ * math.cos(beta) + t_ * math.sin(beta)
+        axial = -s_ * math.sin(beta) + t_ * math.cos(beta)
+        tang = (tang + 0.08 * R * x ** 2) * (-1.0 if gauche else 1.0)
+        sections.append(np.stack([np.full_like(tang, r), tang, axial], 1))
+    pale = _loft_ferme(np.stack(sections))
+    r_alesage = min(0.45 * r_moyeu, 2.6)
+    corps = _cyl(r_moyeu, -h / 2.0, h / 2.0)
+    for k in range(pales):
+        corps = corps + _rot_z(pale, 360.0 * k / pales)
+    corps = (corps ^ _cyl(R, -h / 2.0, h / 2.0)) - _cyl(r_alesage, -h, h)
+    # écrou d'hélice (écrou d'arbre à embase) posé sur le moyeu, dans l'enveloppe
     h_ecrou = 0.35 * h
     corps = corps - _cyl(r_moyeu * 1.05, h / 2.0 - h_ecrou, h)
     ecrou = _cyl(0.9 * r_moyeu, h / 2.0 - h_ecrou, h / 2.0 - 0.6 * h_ecrou, n=48) + \
@@ -306,6 +361,44 @@ def roulement(dims: list[float]) -> list[Partie]:
             (_cyl(D / 2 - e, -B / 2 + 0.1, B / 2 - 0.1) - _cyl(d / 2 + e, -B, B), "caoutchouc")]
 
 
+def camera(dims: list[float]) -> list[Partie]:
+    """Caméra embarquée : boîtier moulé, objectif cylindrique strié vers l'avant (−Y, face avant du repère de
+    conception), bague et verre. Enveloppe : pavé [X, Y, Z]."""
+    x, y, z = dims[:3]
+    l_corps = 0.62 * y
+    yc = y / 2.0 - l_corps / 2.0                         # le boîtier occupe l'arrière, l'objectif sort vers −Y
+    corps = _coussin(x, l_corps, z, 0.12 * min(x, z), (0.0, yc, 0.0))
+    r_obj = 0.34 * min(x, z)
+    y0, y1 = y / 2.0 - l_corps + 0.5, -y / 2.0
+    longueur = y0 - y1
+    objectif = _cyl(r_obj, 0.0, 0.8 * longueur, 0.92 * r_obj)
+    stries = [_rot_z(_boite(0.5, 0.25, 0.5 * longueur, (r_obj, 0.0, 0.3 * longueur)), 15.0 * k) for k in range(24)]
+    m3 = manifold()
+    objectif = objectif - m3.Manifold.batch_boolean(stries, m3.OpType.Add)
+    bague = _cyl(0.92 * r_obj, 0.8 * longueur, longueur) - _cyl(0.6 * r_obj, 0.8 * longueur - 1.0, longueur + 1.0)
+    verre = _cyl(0.6 * r_obj, longueur - 0.6, longueur - 0.3)
+    # axe local z → −Y, base de l'objectif contre le boîtier
+    pose = lambda s_: s_.rotate((90.0, 0.0, 0.0)).translate((0.0, y0, 0.0))   # noqa: E731
+    return [(corps, "plastique_noir"), (pose(objectif), "anodise_noir"), (pose(bague), "plastique_gris"),
+            (pose(verre), "verre")]
+
+
+def roue(dims: list[float]) -> list[Partie]:
+    """Roue : pneu sculpté sur jante à rayons et moyeu. Enveloppe : cylindre [diamètre, largeur], axe de la pièce."""
+    d, h = dims[0], dims[-1]
+    R = d / 2.0
+    e_pneu = 0.22 * R
+    m3 = manifold()
+    pneu = _cyl(R, -0.46 * h, 0.46 * h) - _cyl(R - e_pneu, -h, h)
+    n = max(16, int(2 * math.pi * R / 6.0))
+    sculptures = [_rot_z(_boite(1.2, 0.35 * 2 * math.pi * R / n, 0.7 * h, (R, 0.0, 0.0)), 360.0 * k / n) for k in range(n)]
+    pneu = (pneu - m3.Manifold.batch_boolean(sculptures, m3.OpType.Add)) + (_cyl(R - 0.6, -h / 2, h / 2) - _cyl(R - e_pneu, -h, h))
+    jante = _cyl(R - e_pneu, -0.44 * h, 0.44 * h) - _cyl(R - e_pneu - 0.08 * R, -h, h)
+    moyeu = _cyl(0.22 * R, -h / 2, h / 2)
+    rayons = [_rot_z(_boite(0.62 * R, 0.10 * R, 0.4 * h, (0.5 * R, 0.0, 0.0)), 72.0 * k) for k in range(5)]
+    return [(pneu, "caoutchouc"), (m3.Manifold.batch_boolean([jante, moyeu, *rayons], m3.OpType.Add), "aluminium")]
+
+
 # --------------------------------------------------------------------------- registre
 
 CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie]]]] = {
@@ -317,6 +410,8 @@ CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie
     "moteur_pas_a_pas": (("bloc",), moteur_pas_a_pas),
     "servomoteur": (("bloc",), servomoteur),
     "roulement": (("cylindre", "tube"), roulement),
+    "camera": (("bloc",), camera),
+    "roue": (("cylindre",), roue),
 }
 # Composants qui se montent sur l'arbre d'un autre composant acheté (écrou d'arbre du fabricant), jamais dans ses trous
 SUR_ARBRE = {"helice"}
@@ -326,6 +421,7 @@ SYNONYMES_CATEGORIES = {
     "accumulateur": "batterie_lipo", "carte": "carte_electronique", "pcb": "carte_electronique",
     "controleur_de_vol": "carte_electronique", "controleur": "carte_electronique", "esc": "carte_electronique",
     "nema": "moteur_pas_a_pas", "stepper": "moteur_pas_a_pas", "servo": "servomoteur", "roulement_a_billes": "roulement",
+    "camera_fpv": "camera", "objectif": "camera", "webcam": "camera", "pneu": "roue", "wheel": "roue",
 }
 
 
@@ -341,6 +437,46 @@ def resoudre_categorie(valeur: Any, forme: str) -> str | None:
     if t in CATEGORIES and forme in CATEGORIES[t][0]:
         return t
     return None
+
+
+# Vocabulaire technique des catégories, lu dans le nom, la référence puis la fonction d'un composant acheté quand la
+# lecture n'a pas rempli `categorie`. L'hélice passe avant le moteur qui la porte ; « support moteur » n'est jamais
+# un moteur (ce mot désigne une pièce qui le porte).
+_VOCABULAIRE = (("helice", ("helice", "propeller", "prop")),
+                ("servomoteur", ("servo", "servomoteur")),
+                ("moteur_pas_a_pas", ("pas a pas", "stepper", "nema")),
+                ("moteur_brushless", ("brushless", "sans balais", "bldc", "outrunner", "moteur")),
+                ("batterie_lipo", ("lipo", "batterie", "battery", "accu", "accumulateur")),
+                ("carte_electronique", ("carte", "controleur", "esc", "pcb", "variateur", "recepteur", "flight")),
+                ("roulement", ("roulement", "bearing")),
+                ("camera", ("camera", "objectif", "webcam")),
+                ("roue", ("roue", "pneu", "wheel")))
+
+
+def deduire_categorie(forme: str, *textes: Any) -> str | None:
+    """Catégorie d'un composant acheté par son vocabulaire (premier texte qui en contient un), compatible avec sa forme."""
+    import re
+    import unicodedata
+    for texte in textes:
+        t = unicodedata.normalize("NFKD", str(texte or "").lower()).encode("ascii", "ignore").decode()
+        t = " " + re.sub(r"[^a-z0-9]+", " ", t) + " "
+        if " support " in t or " platine " in t:
+            continue
+        for cat, mots in _VOCABULAIRE:
+            if any(f" {m} " in t for m in mots) and forme in CATEGORIES[cat][0]:
+                return cat
+    return None
+
+
+def options_de_rendu(p) -> dict[str, Any]:
+    """Paramètres réels d'un composant lus sur la pièce : pas et nombre de pales d'une hélice, sens de rotation."""
+    par = getattr(p, "parametres", None) or {}
+    if p.categorie != "helice":
+        return {}
+    pas = par.get("pas_mm") or pas_de_designation(p.reference, float(p.dims[0]))
+    pales = par.get("nombre_pales")
+    # une hélice sur deux d'une couronne tourne en sens inverse (couples de réaction annulés)
+    return {"pas": pas, "nombre_pales": int(pales) if pales else None, "gauche": bool((p.instance or 0) % 2)}
 
 
 def _vers_axe(axe: str) -> np.ndarray:
@@ -359,7 +495,7 @@ def parties_de_rendu(p) -> list[Partie] | None:
     if not cat or cat not in CATEGORIES:
         return None
     try:
-        locales = CATEGORIES[cat][1](list(p.dims))
+        locales = CATEGORIES[cat][1](list(p.dims), **options_de_rendu(p))
     except Exception:  # noqa: BLE001 — un modèle de rendu raté ne bloque jamais l'assemblage : enveloppe rendue
         return None
     M = p.repere() @ (_vers_axe(p.axe) if p.forme in ("cylindre", "tube") else np.eye(4))

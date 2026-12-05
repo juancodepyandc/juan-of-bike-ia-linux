@@ -59,6 +59,8 @@ SCHEMA_JSON: dict[str, Any] = {
                 "origine": {"type": "string", "enum": ["fabrique", "achete"]},
                 "reference": {"type": "string"},
                 "categorie": {"type": "string", "enum": CATEGORIES_COMPOSANTS},
+                "parametres": {"type": "object", "properties": {"pas_mm": {"type": "number"},
+                                                                 "nombre_pales": {"type": "integer"}}},
                 "axe": {"type": "string", "enum": ["x", "y", "z"]},
                 "position": {"type": "object", "properties": {
                     "par_rapport_a": {"type": "string"},
@@ -131,7 +133,9 @@ CONSIGNE = (
     "Ses dimensions sont son enveloppe réelle : moteur_brushless et roulement [diamètre, hauteur] axe z, helice "
     "[diamètre, hauteur du moyeu] posée sur l'axe du moteur (cote dessus du moteur, liée au moteur), batterie_lipo, "
     "carte_electronique, moteur_pas_a_pas et servomoteur [X, Y, Z]. Le moteur dessine le composant réel dans cette "
-    "enveloppe : n'invente pas de pièces pour ses détails (cloche, pales, fils).\n"
+    "enveloppe : n'invente pas de pièces pour ses détails (cloche, pales, fils). Pour une hélice, donne sa "
+    "désignation dans reference (« 5045 », « 10x4.5 ») ou parametres pas_mm et nombre_pales : le moteur cale ses "
+    "pales à ce pas réel ; camera [X, Y, Z] objectif vers l'avant ; roue [diamètre, largeur] avec son axe.\n"
     "- La première pièce est la base : sans position. Chaque autre pièce a une position par rapport à une pièce déjà "
     "décrite : cote (dessus, dessous, avant, arriere, gauche, droite, dedans pour l'intérieur d'un bac avec "
     "hauteur_mm au-dessus du fond) ; centre_sur pour se centrer sur une autre pièce que celle du contact ; alignement "
