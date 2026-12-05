@@ -147,6 +147,23 @@ def attention_par_tetes(classe_attention, groupe: int = 2) -> None:
     classe_attention.forward = forward
 
 
+def cubes_sur_le_processeur(module_mc) -> None:
+    """`sparse_mc_infer` (extraction de la surface et bouche-trou) exécuté sur le processeur : même algorithme, mêmes
+    entiers ; sur la carte, son `torch.unique` manquait de place à la fin de l'étage 1024 (05/12/2026, débruiteur
+    encore présent)."""
+    d_infer = module_mc.sparse_mc_infer
+    if getattr(d_infer, "processeur", False):
+        return
+
+    def infer(latent_sdf, latent_index, *reste, **options):
+        lieu = latent_sdf.device
+        sommets, faces = d_infer(latent_sdf.float().cpu(), latent_index.cpu(), *reste, **options)
+        return sommets.to(lieu), faces.to(lieu)
+
+    infer.processeur = True
+    module_mc.sparse_mc_infer = infer
+
+
 def raffiner(args: argparse.Namespace) -> dict:
     debut = time.monotonic()
     rapport: dict = {"schema": SCHEMA, "ok": False, "entree": {"maillage": args.mesh, "image": args.image}}
@@ -181,6 +198,8 @@ def raffiner(args: argparse.Namespace) -> dict:
     reperes = suivre_les_reperes(vox)
     mlp_par_blocs(attention.MLP, args.bloc_jetons)
     attention_par_tetes(attention.Attention, args.groupe_tetes)
+    import direct3d.utils.sparse_mc as cubes_creux
+    cubes_sur_le_processeur(cubes_creux)
     import direct3d.models.sparse_dit as dit_creux
     sauts_sur_le_processeur(dit_creux.SparseDiT)
 
