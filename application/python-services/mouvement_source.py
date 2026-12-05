@@ -115,6 +115,9 @@ VOIES_COMPLETES = ("phrase", "segments", "suite_latente")   # candidats qui port
 #                                 seule, voie « actionK », n'en est qu'un morceau : elle ne sert qu'au raccord)
 DELAI_VISION_S = 270.0          # s : chargement à froid du modèle de vision compris (mesure du 21/11/2026,
 #                                 identite_visuelle.DELAI_VISION_FROID_S)
+BANDE_DISTANCE_PHRASE = 0.1    # unité de l'évaluateur de HumanML3D : écart de « MM-Dist » qui sépare les méthodes
+#                                 publiées (MoMask 2,958, T2M-GPT 3,118, vrai 2,974 : Guo et al., CVPR 2024, tableau 1) ;
+#                                 en dessous, deux candidats sont à égalité de fidélité à la phrase
 DELAI_TEXTE_S = 240.0           # s : lecture_demande.DELAI_S (27B chargé à froid sur une carte occupée)
 
 
@@ -704,11 +707,13 @@ class GenerateurHYMotion:
                     "duree_s": round(time.time() - t0, 1)}
         cands = []
         for k, f in enumerate(sorted(x for x in r.get("files", []) if x.endswith(".npz"))):
-            sortie = dossier / ("hymotion_g%d_t%d_rotations.bvh" % (graine, k))
+            # hymotion_to_bvh écrit le BVH depuis les POSITIONS des articulations par la cinématique inverse de MoMask
+            # (visualization/joints2bvh.py) : ses torsions sont choisies, pas celles du modèle — variante « ik »
+            sortie = dossier / ("hymotion_g%d_t%d_ik.bvh" % (graine, k))
             p = subprocess.run([sys.executable, str(Path(__file__).with_name("hymotion_to_bvh.py")), "--npz", f,
                                 "--output", str(sortie), "--fps", "30"], capture_output=True, text=True, timeout=600)
             if sortie.is_file():
-                cands.append({"generateur": self.nom, "graine": int(graine), "tirage": k, "variante": "rotations",
+                cands.append({"generateur": self.nom, "graine": int(graine), "tirage": k, "variante": "ik",
                               "bvh": str(sortie), "texte": texte})
         return {"ok": bool(cands), "motif": None if cands else "conversion HY-Motion → BVH impossible",
                 "candidats": cands, "duree_s": round(time.time() - t0, 1)}
@@ -1167,6 +1172,7 @@ def classer(candidats: list[dict[str, Any]], actions: dict[str, Any] | None = No
                       "deplacement_net_sur_taille": rac.get("deplacement_net_sur_taille"),
                       "chemin_sur_taille": rac.get("chemin_horizontal_sur_taille"),
                       "saut_max_deg": sauts.get("angle_max_deg"),
+                      "distance_phrase": (c.get("correspondance") or {}).get("distance"),
                       "duree_s": (mesure.get("description") or {}).get("duree_s")})
         tableau.append(ligne)
     # Phrase qui enchaîne plusieurs actions, respect non vu : la voie « segments » passe devant. Chacun de ses
@@ -1178,14 +1184,20 @@ def classer(candidats: list[dict[str, Any]], actions: dict[str, Any] | None = No
     for l in tableau:
         l["rang_de_voie"] = 0 if (enchaine and l.get("voie") == "segments") else 1
     tenus = [l for l in tableau if l["mesurable"] and not l["francs"]]
+    # Distance texte↔mouvement (évaluateur de HumanML3D), par bandes de BANDE_DISTANCE_PHRASE : deux candidats dans
+    # la même bande sont départagés par le coût de leurs défauts ; un candidat sans distance passe après.
+    def bande(l: dict[str, Any]) -> float:
+        d = l.get("distance_phrase")
+        return math.inf if d is None else math.floor(d / BANDE_DISTANCE_PHRASE)
     tenus.sort(key=lambda l: (rang_phrase.get(l["phrase"], 1), 0 if l["phrase"] == "respecte" else l["rang_de_voie"],
-                              l["cout"]))
+                              bande(l), l["cout"]))
     sortie: dict[str, Any] = {"schema": SCHEMA + ".choix", "candidats": len(tableau), "tenus": len(tenus),
                               "tableau": tableau,
                               "loi_de_classement": "phrase respectée, puis non jugée ; à phrase non vue et actions "
-                                                   "enchaînées, la voie « segments » d'abord ; puis le coût des "
-                                                   "défauts notables" if enchaine else
-                                                   "phrase respectée, puis non jugée ; puis le coût des défauts notables"}
+                                                   "enchaînées, la voie « segments » d'abord ; puis la distance "
+                                                   "texte↔mouvement par bandes ; puis le coût des défauts notables" if enchaine else
+                                                   "phrase respectée, puis non jugée ; puis la distance texte↔mouvement "
+                                                   "par bandes ; puis le coût des défauts notables"}
     if tenus:
         sortie.update({"meilleur": tenus[0], "aucun_ne_tient": False, "motif": None,
                        "phrase_verifiee": tenus[0]["phrase"] == "respecte",
@@ -1327,7 +1339,7 @@ def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str]
                       vision: Callable[[list[str], str], Any] | None = None,
                       generateurs: list[Any] | None = None, graines: tuple[int, ...] = (1, 2),
                       tirages: int = 2, segments: bool = True,
-                      lecture: dict[str, Any] | None = None) -> dict[str, Any]:
+                      lecture: dict[str, Any] | None = None, evaluateur_phrase: Any | None = None) -> dict[str, Any]:
     """De la demande au BVH source choisi. Rend le rapport complet (lecture, actions, candidats, mesures, jugements,
     classement) et l'écrit dans `dossier/choix.json`. `meilleur.bvh` est le fichier à transférer ; quand aucun
     candidat ne tient, `meilleur` est None et `moins_mauvais` dit lequel et pourquoi. `lecture` : le contrat de
@@ -1390,6 +1402,9 @@ def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str]
                         c["id"] = "%s_suite_%s" % (g.nom, Path(c["bvh"]).stem)
                         candidats.append(c)
     mesures = mesurer_candidats(candidats, dossier)
+    # distance texte↔mouvement de l'évaluateur de HumanML3D (juge_3d/phrase_mouvement.py) : chaque candidat
+    # utilisable contre la phrase entière ; sans évaluateur installé, le motif est rendu et rien n'est classé par elle
+    rapport["correspondance"] = _correspondance(mesures, texte, evaluateur_phrase)
     for c in mesures:
         if c["mesure"].get("utilisable"):
             c["phrase"] = _sm().juger_phrase(c["bvh"], texte, actions.get("actions") or [], dossier / "planches",
@@ -1401,6 +1416,23 @@ def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str]
                                                      "reparation", "bvh_avant_appuis", "appuis")} for c in mesures]})
     _ecrire_json(dossier / "choix.json", rapport)
     return rapport
+
+
+def _correspondance(candidats: list[dict[str, Any]], texte: str, evaluateur: Any | None) -> dict[str, Any]:
+    """Distance de chaque candidat utilisable à la phrase (évaluateur de HumanML3D), écrite dans le candidat."""
+    from juge_3d import phrase_mouvement as pm
+    utiles = {c["id"]: c["bvh"] for c in candidats if (c.get("mesure") or {}).get("utilisable")}
+    if not utiles:
+        return {"mesurable": False, "motif": "aucun candidat utilisable"}
+    try:
+        r = pm.classer_par_la_phrase(utiles, texte, evaluateur)
+    except Exception as exc:  # noqa: BLE001 - un évaluateur en panne ne retire aucun candidat
+        r = {"mesurable": False, "motif": "%s: %s" % (type(exc).__name__, exc)}
+    if r.get("mesurable"):
+        for c in candidats:
+            if c["id"] in r["distance"]:
+                c["correspondance"] = {"distance": r["distance"][c["id"]], "rang": r["rang"][c["id"]]}
+    return r
 
 
 # --------------------------------------------------------------------------- ligne de commande

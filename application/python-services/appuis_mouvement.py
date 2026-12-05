@@ -70,7 +70,13 @@ TROU_MAX = 2                              # images : un appui interrompu une ou 
 FONDU_APPUI_S = 0.2                       # s : entrée et sortie d'un verrou ; borne basse des transitions de Bollo
 #                                           (« Inertialization », GDC 2016 : 0,2 à 0,5 s), bornée à la moitié du vol
 HYPEREXTENSION_MAX = 15.0                 # ° : membre « droit au repos » (juge_3d.source_mouvement, Norkin & White 2016)
-PLI_LISIBLE = 2.0                         # ° : en dessous, le plan de flexion d'un membre presque tendu est du bruit
+PLI_LISIBLE = 5.0                         # ° : en dessous, le plan de flexion d'un membre presque tendu est du bruit
+#                                           (banc du 05/12/2026 : à 2° et en bascule franche, 35 réparations sur 195
+#                                           ajoutaient un saut de rotation à l'entrée ou à la sortie d'un verrou)
+DESCENTE_MAX = 0.05                       # × taille : le bassin ne descend jamais plus que cela pour mettre une cible
+#                                           à portée (5 % de la taille, la pénétration franche du juge : un corps entier
+#                                           déplacé de plus se voit). Banc du 05/12/2026 : sans borne, des pompes faisaient
+#                                           descendre le bassin de 44 cm ; au-delà, le reste hors de portée est rendu
 EPS = 1e-9
 
 
@@ -237,13 +243,14 @@ def _deux_os(hanche: np.ndarray, cible: np.ndarray, pole: np.ndarray, l1: float,
     p = pole - hanche
     n = p - np.einsum("ti,ti->t", p, u)[:, None] * u
     nn = np.linalg.norm(n, axis=1)
-    # membre tendu (pli de moins de PLI_LISIBLE) : le plan de flexion de l'image ne se lit pas ; on prend la
-    # direction de flexion par défaut du membre (`flexion`), rendue orthogonale à la cible
-    tendu = nn <= math.sin(math.radians(PLI_LISIBLE)) * l1
-    if np.any(tendu):
-        f = flexion[tendu] - np.einsum("ti,ti->t", flexion[tendu], u[tendu])[:, None] * u[tendu]
-        n[tendu] = f
-        nn[tendu] = np.linalg.norm(f, axis=1)
+    # Plan de flexion : celui de la source, régularisé par la direction de flexion du membre (`flexion`) avec le poids
+    # d'un pli de PLI_LISIBLE. Membre plié : la source domine ; membre presque tendu, dont le plan de l'image n'est que
+    # du bruit et peut basculer d'une image à l'autre : la direction du membre domine. La somme varie continûment —
+    # aucun basculement du genou à l'entrée ou à la sortie d'un verrou.
+    f = flexion - np.einsum("ti,ti->t", flexion, u)[:, None] * u
+    f = f / np.maximum(np.linalg.norm(f, axis=1), EPS)[:, None]
+    n = n + math.sin(math.radians(PLI_LISIBLE)) * l1 * f
+    nn = np.linalg.norm(n, axis=1)
     n = n / np.maximum(nn, EPS)[:, None]
     genou = hanche + l1 * (a[:, None] * u + np.sqrt(1.0 - a ** 2)[:, None] * n)
     atteinte = hanche + dc[:, None] * u
@@ -359,7 +366,7 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
             disc = ve ** 2 - (dist ** 2 - portee ** 2)
             dy = np.where(disc >= 0, ve + np.sqrt(np.clip(disc, 0, None)), ve)     # ≤ 0 : le bassin descend
             besoin = np.maximum(besoin, np.where(hors, np.clip(-dy, 0.0, None), 0.0))
-    descente = _dilater_lisser(besoin, max(1, int(round(FONDU_APPUI_S / pas))))
+    descente = np.minimum(_dilater_lisser(besoin, max(1, int(round(FONDU_APPUI_S / pas)))), DESCENTE_MAX * h)
     decalage = -descente[:, None] * HAUT                                          # (T, 3)
     w2 = w.copy()
     residus = {}
@@ -397,6 +404,20 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
             np.allclose(tm.cinematique_bvh(tm.lire_bvh(sortie))["rotations"][:, a], w[:, a], atol=1e-4)
             for a in chaines)),
     })
+    # pas angulaire de chaque articulation touchée (rotation locale d'une image à la suivante) : avant, après, et où
+    loc0 = tm.locales_depuis_monde(w, parents)
+    pas_angulaires = {}
+    for a, (hh, kk, _) in chaines.items():
+        for j in (hh, kk, a):
+            r0 = np.swapaxes(loc0[:-1, j], -1, -2) @ loc0[1:, j]
+            r1 = np.swapaxes(locales[:-1, j], -1, -2) @ locales[1:, j]
+            g0 = np.degrees(tm.angle_de_rotation(r0))
+            g1 = np.degrees(tm.angle_de_rotation(r1))
+            t = int(np.argmax(g1 - g0))
+            pas_angulaires[b["noms"][j]] = {"avant_max_deg": round(float(g0.max()), 2),
+                                            "apres_max_deg": round(float(g1.max()), 2),
+                                            "hausse_max_deg": round(float((g1 - g0)[t]), 2), "image": t + 1}
+    rapport["pas_angulaires"] = pas_angulaires
     francs_avant = {d["type"] for d in avant.get("defauts", []) if d.get("gravite") == "franc"}
     francs_apres = {d["type"] for d in apres.get("defauts", []) if d.get("gravite") == "franc"}
     nouveaux = sorted(francs_apres - francs_avant)
