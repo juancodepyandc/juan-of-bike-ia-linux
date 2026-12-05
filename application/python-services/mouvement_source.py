@@ -1635,6 +1635,8 @@ def main(arguments: list[str] | None = None) -> int:
     s.add_argument("--dossier", required=True)
     s.add_argument("--actions", required=True)
     s.add_argument("--fiabilite", help="fiabilite.json : un juge qui ne sépare pas rend la phrase « non jugé »")
+    s.add_argument("--correspondance", action="store_true",
+                   help="distance texte↔mouvement de l'évaluateur de HumanML3D (processeur) avant le classement")
     s = sous.add_parser("bilan", help="tableau par générateur et par voie sur plusieurs demandes")
     s.add_argument("dossiers", nargs="+")
     s.add_argument("--sortie", required=True)
@@ -1800,7 +1802,15 @@ def main(arguments: list[str] | None = None) -> int:
             if not fi.get("separe"):
                 for c in mesures:
                     c["phrase"] = {"verdict": "non_juge", "motif": fi.get("motif")}
+        correspondance = None
+        if a.correspondance:
+            texte = actions.get("texte_en") or actions.get("texte")
+            correspondance = _correspondance(mesures, texte, None) if texte else {
+                "mesurable": False, "motif": "aucun texte de demande"}
+            _ecrire_json(dossier / "mesures.json", mesures)
         choix = classer(mesures, actions)
+        if correspondance is not None:
+            choix["correspondance"] = correspondance
         _ecrire_json(dossier / "choix.json", choix)
         print(json.dumps({k: choix.get(k) for k in ("candidats", "tenus", "aucun_ne_tient", "phrase_verifiee", "motif")} |
                          {"meilleur": (choix.get("meilleur") or {}).get("id"),

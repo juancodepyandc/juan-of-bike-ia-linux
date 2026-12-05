@@ -410,6 +410,21 @@ def test_lignes_de_commande_convertir_puis_choisir_sans_fiabilite(tmp_path, monk
     assert choix["meilleur"] is not None
     assert {l["phrase"] for l in choix["tableau"]} == {"non_juge"}
     assert "non mesurée" in choix["motif"]
+    # avec l'évaluateur texte↔mouvement : la distance de chaque candidat utilisable entre dans le choix
+    vus = {}
+
+    def correspondance(mesures, texte, evaluateur):
+        vus["texte"] = texte
+        for k, c in enumerate(m for m in mesures if m["mesure"].get("utilisable")):
+            c["correspondance"] = {"distance": 3.0 + k, "rang": k + 1}
+        return {"mesurable": True}
+
+    monkeypatch.setattr(ms, "_correspondance", correspondance)
+    assert ms.main(["choisir", "--dossier", str(dossier), "--actions", str(actions), "--correspondance"]) == 0
+    choix = json.loads((dossier / "choix.json").read_text(encoding="utf-8"))
+    assert vus["texte"] == "a person salutes" and choix["correspondance"]["mesurable"]
+    assert choix["meilleur"]["distance_phrase"] == 3.0
+    assert any(c.get("correspondance") for c in json.loads((dossier / "mesures.json").read_text(encoding="utf-8")))
 
 
 def test_actions_enchainees_non_jugees_la_voie_segments_passe_devant(tmp_path):
