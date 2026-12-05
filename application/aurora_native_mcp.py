@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -82,10 +83,26 @@ def generate_3d_model(prompt: str, image_path: str = "", run_id: str = "") -> di
         cmd = [sys.executable, str(script), "--prompt", prompt, "--output-dir", str(out_dir), "--engine", "trellis", "--force"]
         if image_path and os.path.isfile(image_path):
             cmd += ["--image", image_path]
-        if run_id:
-            cmd += ["--run-id", run_id]
+        # Le pipeline exige --run-id : sans lui, l'outil échouait toujours sur l'erreur d'arguments.
+        cmd += ["--run-id", run_id or "mcp_%d" % int(time.time())]
         r = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=3600, check=False)
-        return {"ok": r.returncode == 0, "output": (r.stdout or r.stderr)[-3000:]}
+        reponse: dict[str, Any] = {"ok": r.returncode == 0, "output": (r.stdout or r.stderr)[-3000:]}
+        # Les 3 000 derniers caractères coupaient le JSON final (l'audit est long) : le verdict du juge mesuré et
+        # le sort de la forme raffinée sont lus sur la sortie entière et rendus tels quels.
+        from pipeline_delivery import verdict_de_livraison
+        resultat = None
+        for ligne in reversed((r.stdout or "").splitlines()):
+            if ligne.strip().startswith("{"):
+                try:
+                    resultat = json.loads(ligne)
+                    break
+                except ValueError:
+                    continue
+        if isinstance(resultat, dict):
+            reponse.update(verdict_de_livraison(resultat))
+            if resultat.get("error"):
+                reponse["error"] = resultat["error"]
+        return reponse
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

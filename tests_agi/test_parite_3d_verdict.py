@@ -1,0 +1,286 @@
+"""Parité des trois parcours 3D : options du pipeline et verdict du juge mesuré.
+
+Le pont HTTP, la ligne de commande (`scripts/aurora 3d`, `aurora_3d_pipeline.py --pretty`, outil MCP natif) et
+l'interface rendent le même `juge` (inchangé) et le même résumé de l'étape `raffinage_forme`. Aucun test ne lance
+de génération : chaque pipeline est un script factice qui rend un résultat écrit à la main.
+"""
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from flask import Flask
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICES = ROOT / 'application/python-services'
+if str(SERVICES) not in sys.path:
+    sys.path.insert(0, str(SERVICES))
+
+import pipeline_delivery  # noqa: E402
+
+
+def load_module(name, path, loader=None):
+    spec = importlib.util.spec_from_file_location(name, path, loader=loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+with patch.dict(sys.modules, {'flask_cors': SimpleNamespace(CORS=lambda app, **kwargs: None)}):
+    BRIDGE = load_module('_test_parite_bridge', ROOT / 'application/bridge_server.py')
+with patch.dict(sys.modules, {'bridge_server': BRIDGE}), patch.dict(os.environ, {'AURORA_VITE_SUPERVISOR': '0'}):
+    VITE = load_module('_test_parite_routes', ROOT / 'application/routes/vite_bp_routes.py')
+CLI = load_module('_test_parite_cli', ROOT / 'application/scripts/aurora',
+                  loader=importlib.machinery.SourceFileLoader('_test_parite_cli', str(ROOT / 'application/scripts/aurora')))
+
+JUGE = {
+    'decide': True, 'verdict': 'refuse', 'regenerable': True, 'controles_manques': 1,
+    'resume': 'statique : solidite : ouverture — mesuré 0.031, attendu au plus 0.01',
+    'manques': [{'fichier': 'statique', 'exigence': 'solidite', 'cle': 'ouverture', 'libelle': 'ouverture',
+                 'statut': 'manque', 'mesure': 0.031, 'seuil': 0.01, 'sens': 'max'}],
+    'non_jugees': ['scene_coherente'],
+}
+RAFFINAGE = {'stage': 'raffinage_forme', 'ok': True, 'adopte': False, 'moteur': 'direct3d_v3',
+             'motif': "le juge préfère l'original", 'maillage': '/x.glb', 'candidats': []}
+REFUS = {'ok': False, 'schema': 'aurora.pipeline.v1', 'run_id': 'run_current', 'prompt': 'fixture',
+         'error': 'juge_mesure: ' + JUGE['resume'], 'juge': JUGE, 'regenerable': True,
+         'audit_trail': [{'stage': 'raffinage_forme', 'ok': True, 'adopte': True, 'moteur': 'ancien'},
+                         {'stage': 'echelle_reelle', 'ok': True}, RAFFINAGE]}
+RAFFINAGE_ATTENDU = {'ok': True, 'adopte': False, 'moteur': 'direct3d_v3', 'motif': "le juge préfère l'original"}
+
+# Script factice : écrit ses arguments à côté de lui et rend le refus ci-dessus, code de sortie 1 comme le vrai.
+FAUX_PIPELINE = (
+    'import json, sys\n'
+    'from pathlib import Path\n'
+    'Path(__file__).with_name("argv.json").write_text(json.dumps(sys.argv[1:]))\n'
+    'print("PROGRESS:juge:livraison REFUSÉE")\n'
+    'print(json.dumps(json.loads(%r)))\n'
+    'sys.exit(1)\n'
+) % json.dumps(REFUS)
+
+
+class VerdictDeLivraison(unittest.TestCase):
+    def test_judge_is_passed_unchanged_and_last_shape_stage_is_summarized(self):
+        v = pipeline_delivery.verdict_de_livraison(REFUS)
+        self.assertIs(v['juge'], JUGE)
+        self.assertEqual(v['raffinage_forme'], RAFFINAGE_ATTENDU)
+        self.assertEqual(pipeline_delivery.verdict_de_livraison({'ok': True}), {'juge': None, 'raffinage_forme': None})
+        self.assertEqual(pipeline_delivery.verdict_de_livraison(None), {'juge': None, 'raffinage_forme': None})
+
+    def test_command_line_sentences_say_verdict_motive_misses_and_shape(self):
+        texte = '\n'.join(pipeline_delivery.lignes_du_verdict(REFUS))
+        self.assertIn('verdict du juge mesuré : refusé', texte)
+        self.assertIn('motif : ' + JUGE['resume'], texte)
+        self.assertIn('manque : [statique] solidite — ouverture (mesuré 0.031, seuil au plus 0.01)', texte)
+        self.assertIn('non jugées : scene_coherente', texte)
+        self.assertIn('régénérable : oui', texte)
+        self.assertIn("raffinage de forme : non adopté — le juge préfère l'original", texte)
+        self.assertEqual(pipeline_delivery.lignes_du_verdict({'ok': True}), ['verdict du juge mesuré : absent du résultat'])
+
+
+class OptionsDuPont(unittest.TestCase):
+    def test_options_map_to_pipeline_flags(self):
+        args, erreur = BRIDGE.options_3d_en_arguments({
+            'engine': 'Trellis', 'animation': 'on', 'allow_scene': False, 'defer_motion': True,
+            'raffinage_forme': False, 'raffinage_moteurs': ['direct3d_v3', 'ultrashape']})
+        self.assertIsNone(erreur)
+        self.assertEqual(args, ['--engine', 'trellis', '--animation', 'on', '--no-scene', '--defer-motion',
+                                '--raffinage-forme', 'off', '--raffinage-moteurs', 'direct3d_v3,ultrashape'])
+        self.assertEqual(BRIDGE.options_3d_en_arguments({}), ([], None))
+        self.assertEqual(BRIDGE.options_3d_en_arguments({'raffinage_forme': 'on'})[0], ['--raffinage-forme', 'on'])
+
+    def test_unknown_values_are_refused_with_their_motive(self):
+        for corps in ({'engine': 'meshy'}, {'animation': 'peut-etre'}, {'raffinage_forme': 'parfois'},
+                      {'raffinage_moteurs': 'direct3d; rm -rf /'}):
+            with self.subTest(corps=corps):
+                args, erreur = BRIDGE.options_3d_en_arguments(corps)
+                self.assertEqual(args, [])
+                self.assertTrue(erreur)
+
+
+class RoutesDuPont(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.workspace = Path(folder.name) / 'application'
+        self.services = self.workspace / 'python-services'
+        self.services.mkdir(parents=True)
+        (self.services / 'aurora_3d_pipeline.py').write_text(FAUX_PIPELINE, encoding='utf-8')
+        for module, attribut, valeur in ((VITE, 'WORKSPACE', str(self.workspace)),
+                                         (BRIDGE, 'WORKSPACE', str(self.workspace)),
+                                         (BRIDGE, '_EXT_3D_DIR', str(self.workspace / 'output/3d')),
+                                         (BRIDGE, '_EXT_3D_JOBS', {})):
+            p = patch.object(module, attribut, valeur)
+            p.start()
+            self.addCleanup(p.stop)
+        real_run = subprocess.run
+
+        def fixture_command(argv, *args, **kwargs):
+            self.assertEqual(Path(argv[1]).resolve().parent, self.services.resolve(), 'Only fixture scripts may run')
+            return real_run(argv, *args, **kwargs)
+        for module in (VITE, BRIDGE):
+            p = patch.object(module.subprocess, 'run', side_effect=fixture_command)
+            p.start()
+            self.addCleanup(p.stop)
+        self.app = Flask(__name__)
+        self.app.register_blueprint(VITE.vite_bp)
+        self.client = self.app.test_client()
+
+    def argv(self):
+        return json.loads((self.services / 'argv.json').read_text())
+
+    def test_run_pipeline_refusal_passes_judge_and_shape_stage_through(self):
+        r = self.client.post('/api/3d/run-pipeline', json={
+            'prompt': 'fixture', 'run_id': 'run_current', 'engine': 'trellis', 'animation': 'off',
+            'raffinage_forme': 'off', 'allow_scene': False})
+        self.assertEqual(r.status_code, 500)
+        self.assertFalse(r.json['ok'])
+        self.assertEqual(r.json['juge'], JUGE)
+        self.assertEqual(r.json['raffinage_forme'], RAFFINAGE_ATTENDU)
+        self.assertEqual(r.json['error'], REFUS['error'])
+        self.assertEqual(r.json['pipeline_partiel']['juge'], JUGE)
+        argv = self.argv()
+        for attendu in (['--engine', 'trellis'], ['--animation', 'off'], ['--raffinage-forme', 'off']):
+            i = argv.index(attendu[0])
+            self.assertEqual(argv[i:i + 2], attendu)
+        self.assertIn('--no-scene', argv)
+
+    def test_run_pipeline_success_also_carries_the_verdict(self):
+        accepte = {**REFUS, 'ok': True, 'error': None, 'juge': {**JUGE, 'verdict': 'accepte', 'manques': []}}
+        (self.services / 'aurora_3d_pipeline.py').write_text(
+            'import json\nprint(json.dumps(json.loads(%r)))\n' % json.dumps(accepte), encoding='utf-8')
+        r = self.client.post('/api/3d/run-pipeline', json={'prompt': 'fixture', 'run_id': 'run_ok'})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual(r.json['juge'], accepte['juge'])
+        self.assertEqual(r.json['raffinage_forme'], RAFFINAGE_ATTENDU)
+
+    def test_run_pipeline_refuses_an_unknown_engine_without_spawning(self):
+        with patch.object(VITE.subprocess, 'run') as commande:
+            r = self.client.post('/api/3d/run-pipeline', json={'prompt': 'fixture', 'run_id': 'x', 'engine': 'meshy'})
+        commande.assert_not_called()
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('engine', r.json['error'])
+
+    def test_cowork_3d_reads_the_refusal_from_stdout_not_only_stderr(self):
+        with self.app.app_context():
+            reponse, statut = VITE._aurora_3d('generate', {'prompt': 'fixture', 'run_id': 'cw', 'raffinage_forme': 'on'})
+        self.assertEqual(statut, 500)
+        self.assertEqual(reponse.json['juge'], JUGE)
+        self.assertEqual(reponse.json['raffinage_forme'], RAFFINAGE_ATTENDU)
+        self.assertEqual(reponse.json['error'], REFUS['error'])
+        self.assertIn('--raffinage-forme', self.argv())
+
+    def test_external_job_status_carries_the_verdict(self):
+        BRIDGE._EXT_3D_JOBS['fixture'] = {'run_id': 'run_current', 'prompt': 'fixture', 'force': False,
+                                          'subject_kind': None, 'options_args': ['--engine', 'trellis'],
+                                          'state': 'queued', 'started': 0, 'finished': None, 'step': '',
+                                          'attempts': 0}
+        (self.workspace / 'output/3d').mkdir(parents=True)
+        BRIDGE._ext_3d_worker('fixture')
+        job = BRIDGE._EXT_3D_JOBS['fixture']
+        self.assertEqual(job['state'], 'failed')
+        self.assertEqual(job['juge'], JUGE)
+        self.assertEqual(job['raffinage_forme'], RAFFINAGE_ATTENDU)
+        self.assertIn('juge_mesure', job['error'])
+        self.assertEqual(self.argv()[self.argv().index('--engine') + 1], 'trellis')
+
+
+class LigneDeCommande(unittest.TestCase):
+    def args(self):
+        return SimpleNamespace(prompt='un vase', purpose='visual_preview', engine='trellis', animation='off',
+                             subject_kind=None, motion_prompt=None, images=['a.png', 'b.png'], contrat=None,
+                             vues='unique', max_precision=True, no_scene=True, defer_motion=False, force=False,
+                             raffinage_forme='off', raffinage_moteurs='direct3d_v3,ultrashape')
+
+    def test_aurora_3d_forwards_every_option_under_the_pipeline_names(self):
+        cmd = CLI.arguments_3d(self.args(), 'un_vase', Path('/sortie'))
+        self.assertTrue(cmd[1].endswith('aurora_3d_pipeline.py'))
+        texte = ' '.join(cmd)
+        for attendu in ('--engine trellis', '--animation off', '--image a.png --image b.png', '--single-view',
+                        '--max-precision', '--no-scene', '--raffinage-forme off',
+                        '--raffinage-moteurs direct3d_v3,ultrashape', '--purpose visual_preview'):
+            self.assertIn(attendu, texte)
+        self.assertNotIn('--defer-motion', cmd)
+
+    def test_aurora_3d_prints_pipeline_output_unchanged_then_the_verdict(self):
+        sortie_pipeline = 'PROGRESS:juge:livraison REFUSÉE\n' + json.dumps(REFUS) + '\n'
+
+        class FauxProcessus:
+            def __init__(self, *a, **k):
+                self.stdout = io.StringIO(sortie_pipeline)
+
+            def wait(self):
+                return 1
+        tampon = io.StringIO()
+        with tempfile.TemporaryDirectory() as dossier, \
+                patch.object(CLI, 'get_module_output_dir', return_value=Path(dossier)), \
+                patch.object(CLI.subprocess, 'Popen', FauxProcessus), patch.object(sys, 'stdout', tampon):
+            code = CLI.cmd_3d(SimpleNamespace(**{**vars(self.args()), 'projet': 'vase'}))
+        self.assertEqual(code, 1)
+        texte = tampon.getvalue()
+        self.assertIn(json.dumps(REFUS), texte)
+        self.assertIn('verdict du juge mesuré : refusé', texte)
+        self.assertIn("raffinage de forme : non adopté — le juge préfère l'original", texte)
+        self.assertEqual(CLI.resultat_final(sortie_pipeline), REFUS)
+
+
+class OutilMcpNatif(unittest.TestCase):
+    def test_generate_3d_model_returns_the_verdict_and_always_names_a_run(self):
+        import aurora_native_mcp
+        vu = {}
+
+        def faux_run(cmd, **kwargs):
+            vu['cmd'] = cmd
+            return SimpleNamespace(returncode=1, stdout='PROGRESS:x\n' + json.dumps(REFUS) + '\n', stderr='')
+        with patch.object(aurora_native_mcp.subprocess, 'run', faux_run):
+            r = aurora_native_mcp.generate_3d_model('un vase')
+        self.assertIn('--run-id', vu['cmd'])
+        self.assertTrue(vu['cmd'][vu['cmd'].index('--run-id') + 1])
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['juge'], JUGE)
+        self.assertEqual(r['raffinage_forme'], RAFFINAGE_ATTENDU)
+        self.assertEqual(r['error'], REFUS['error'])
+
+
+class PipelineEnLigneDeCommande(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import aurora_3d_pipeline
+        cls.P = aurora_3d_pipeline
+
+    def test_pretty_output_states_the_refusal_motive(self):
+        texte = self.P.render_pretty(REFUS)
+        self.assertTrue(texte.startswith('FAIL: juge_mesure:'))
+        self.assertIn('manque : [statique] solidite', texte)
+        self.assertIn('raffinage de forme : non adopté', texte)
+
+    def test_shape_refinement_flags_set_the_switches_of_raffinage_geometrie(self):
+        import raffinage_geometrie
+        sortie = io.StringIO()
+        argv = ['aurora_3d_pipeline.py', '--check-runtime', '--raffinage-forme', 'off',
+                '--raffinage-moteurs', 'direct3d_v3,ultrashape']
+        with patch.dict(os.environ, {}, clear=False), patch.object(sys, 'argv', argv), \
+                patch.object(self.P, 'check_neural_runtime', return_value={'ok': True}), \
+                patch.object(sys, 'stdout', sortie):
+            self.assertEqual(self.P.main(), 0)
+            self.assertFalse(raffinage_geometrie.active())
+            self.assertEqual(raffinage_geometrie.moteurs_demandes(), ('direct3d_v3', 'ultrashape'))
+        with patch.dict(os.environ, {'AURORA_RAFFINAGE_FORME': '0'}), \
+                patch.object(sys, 'argv', ['aurora_3d_pipeline.py', '--check-runtime', '--raffinage-forme', 'on']), \
+                patch.object(self.P, 'check_neural_runtime', return_value={'ok': True}), \
+                patch.object(sys, 'stdout', io.StringIO()):
+            self.P.main()
+            self.assertTrue(raffinage_geometrie.active())
+
+
+if __name__ == '__main__':
+    unittest.main()
