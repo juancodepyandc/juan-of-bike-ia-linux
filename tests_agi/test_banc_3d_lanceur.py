@@ -135,6 +135,19 @@ def test_le_contexte_donne_au_verdict_la_reference_detouree_la_verite_et_sa_cote
     contexte = lanceur.contexte_du_creneau(run, creneau, lanceur.fichiers_livres(run))
     assert contexte["reference"].endswith("_vue_face.png") and contexte["verite"].endswith("verite.glb")
     assert contexte["plus_grande_dimension_m"] > 0
+    assert contexte["cote_m"] == {"hauteur": lanceur.hauteur_de_la_verite(tmp_path / "_entrees" / "objet_t0" / "verite.glb")}
+
+
+def test_la_demande_du_banc_annonce_la_hauteur_que_le_juge_exige():
+    """Des photos rendues ne montrent pas l'échelle : la demande dit la hauteur, la lecture la valide comme cote, et
+    c'est cette même valeur que le contexte du juge attend."""
+    import lecture_demande
+
+    demande = lanceur.demande_verite(0.827)
+    assert demande.startswith(lanceur.DEMANDE_VERITE) and "82,7 cm" in demande
+    cote, raison = lecture_demande._valider_cote(
+        {"valeur": "82,7", "unite": "cm", "axe": "hauteur", "justification": "haut de 82,7 cm"}, demande)
+    assert cote == {"hauteur": 0.827} and not raison
 
 
 def test_un_verrou_orphelin_ne_bloque_pas_et_un_verrou_vivant_si(tmp_path, monkeypatch):
