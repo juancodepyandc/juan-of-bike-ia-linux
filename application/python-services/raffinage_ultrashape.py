@@ -215,6 +215,91 @@ def lire_sommets_faces(chemin: str | Path):
     return np.concatenate(sommets), np.concatenate(faces)
 
 
+def _cellules(v, pas, origine):
+    import numpy as np
+
+    c = np.floor((v - origine) / pas).astype(np.int64)
+    dims = c.max(axis=0) + 1
+    return (c[:, 0] * dims[1] + c[:, 1]) * dims[2] + c[:, 2]
+
+
+def regrouper_par_quadriques(v, f, sommets_vises: int, *, bloc: int = 4_000_000, iterations: int = 3):
+    """Regroupement de sommets par grille guidé par les quadriques (Lindstrom, « Out-of-core simplification of
+    large polygonal models », SIGGRAPH 2000) : chaque cellule de la grille devient un sommet, placé au point qui
+    minimise la somme des quadriques (plans pondérés par l'aire) des faces qui la touchent — sur un pli, il tombe
+    sur l'arête, pas au centre de la cellule. Mémoire linéaire et faible (faces traitées par blocs), là où une
+    décimation par contraction d'arêtes tient des structures de plusieurs dizaines d'octets par face (28 M de faces
+    dépassaient 10 Go, 05/12/2026). Le pas de grille est ajusté pour ~`sommets_vises` cellules occupées.
+
+    La résolution n'est perdue qu'en dessous de la cellule : utilisé comme première passe vers un multiple du
+    budget final, la passe quadrique finale fixe la surface livrée."""
+    import numpy as np
+
+    v = np.asarray(v, dtype=np.float64)
+    f = np.asarray(f, dtype=np.int64)
+    origine = v.min(axis=0) - 1e-9
+    aire = 0.0
+    for d in range(0, len(f), bloc):
+        t = v[f[d:d + bloc]]
+        aire += 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum()
+    pas = float(np.sqrt(aire / max(sommets_vises, 1)))
+    for _ in range(iterations):
+        occupees = len(np.unique(_cellules(v, pas, origine)))
+        pas *= float(np.sqrt(occupees / sommets_vises))
+    cle = _cellules(v, pas, origine)
+    cles, sommet_vers_cellule = np.unique(cle, return_inverse=True)
+    del cle
+    n = len(cles)
+    # Quadrique par cellule : A (3×3 symétrique, 6 termes), b (3), et moyenne des sommets en repli.
+    Q = np.zeros((n, 9))
+    for d in range(0, len(f), bloc):
+        fb = f[d:d + bloc]
+        t = v[fb]
+        nrm = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        aires = np.linalg.norm(nrm, axis=1)
+        ok = aires > 0
+        u = np.zeros_like(nrm)
+        u[ok] = nrm[ok] / aires[ok, None]
+        dd = -(u * t[:, 0]).sum(axis=1)
+        w = 0.5 * aires
+        termes = np.stack([u[:, 0] * u[:, 0], u[:, 0] * u[:, 1], u[:, 0] * u[:, 2], u[:, 1] * u[:, 1],
+                           u[:, 1] * u[:, 2], u[:, 2] * u[:, 2], u[:, 0] * dd, u[:, 1] * dd, u[:, 2] * dd], axis=1)
+        termes *= w[:, None]
+        for k in range(3):
+            idx = sommet_vers_cellule[fb[:, k]]
+            for j in range(9):
+                Q[:, j] += np.bincount(idx, weights=termes[:, j], minlength=n)
+        del t, nrm, termes
+    moyenne = np.stack([np.bincount(sommet_vers_cellule, weights=v[:, j], minlength=n) for j in range(3)], axis=1)
+    moyenne /= np.bincount(sommet_vers_cellule, minlength=n)[:, None]
+    A = np.empty((n, 3, 3))
+    A[:, 0, 0], A[:, 0, 1], A[:, 0, 2] = Q[:, 0], Q[:, 1], Q[:, 2]
+    A[:, 1, 0], A[:, 1, 1], A[:, 1, 2] = Q[:, 1], Q[:, 3], Q[:, 4]
+    A[:, 2, 0], A[:, 2, 1], A[:, 2, 2] = Q[:, 2], Q[:, 4], Q[:, 5]
+    b = Q[:, 6:9]
+    del Q
+    # x = moyenne + pseudo-inverse tronquée de A appliquée au résidu : les directions mal déterminées (plan, arête)
+    # gardent la moyenne, et le point ne sort pas de sa cellule.
+    val, vec = np.linalg.eigh(A)
+    seuil = 1e-3 * np.maximum(val[:, 2:3], 1e-30)
+    inv = np.where(val > seuil, 1.0 / np.where(val > seuil, val, 1.0), 0.0)
+    residu = -(b + np.einsum("nij,nj->ni", A, moyenne))
+    coeffs = np.einsum("nji,nj->ni", vec, residu) * inv
+    x = moyenne + np.einsum("nij,nj->ni", vec, coeffs)
+    bas = origine + np.floor((moyenne - origine) / pas) * pas
+    x = np.minimum(np.maximum(x, bas), bas + pas)
+    del A, val, vec
+    nf = sommet_vers_cellule[f]
+    nf = nf[(nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 0] != nf[:, 2])]
+    # Une même face peut naître de plusieurs faces fines : elle n'est gardée qu'une fois par orientation.
+    rot = np.argmin(nf, axis=1)
+    nf = np.stack([nf[np.arange(len(nf)), rot], nf[np.arange(len(nf)), (rot + 1) % 3],
+                   nf[np.arange(len(nf)), (rot + 2) % 3]], axis=1)
+    nf = np.unique(nf, axis=0)
+    utilises, nf = np.unique(nf, return_inverse=True)
+    return x[utilises], nf.reshape(-1, 3), float(pas)
+
+
 def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, *, materiau=None,
                       facteur_premiere_passe: int = 10) -> dict[str, Any]:
     """Le maillage raffiné décimé au nombre de faces du maillage qu'il remplace : un raffineur rend des millions de
@@ -222,10 +307,10 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
     budget de l'export. La comparaison avant → après se fait donc à budget égal, par la même décimation quadrique que
     le nettoyage du pipeline (`mesh_sanitize._soft_clean` : normales et bords préservés), sans rien retirer d'autre.
 
-    Au-delà de `facteur_premiere_passe` fois le budget, une première passe quadrique légère (fast_simplification,
-    même erreur de Garland-Heckbert, quelques dizaines d'octets par face) ramène d'abord à ce multiple : MeshLab
-    tient une centaine d'octets par face et par sommet plus une quadrique par sommet, et 28 M de faces dépassaient
-    le plafond de 10 Go. La passe finale, celle qui fixe la surface livrée, reste celle de MeshLab."""
+    Au-delà de `facteur_premiere_passe` fois le budget, une première passe à mémoire linéaire
+    (`regrouper_par_quadriques`) ramène d'abord à ce multiple : MeshLab comme fast_simplification tiennent des
+    structures de plusieurs dizaines d'octets par face, et 28 M de faces dépassaient le plafond de 10 Go (mesuré le
+    05/12/2026 : lecture 2,3 Go, fast_simplification au-delà de 10 Go). La passe finale, celle qui fixe la surface livrée, reste celle de MeshLab."""
     import gc
 
     import numpy as np
@@ -239,12 +324,10 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
         return {"ok": True, "faces_avant": avant, "faces_apres": avant, "decime": False}
     passes = []
     if avant > facteur_premiere_passe * faces_cible:
-        import fast_simplification
-
         intermediaire = facteur_premiere_passe * faces_cible
-        v, f = fast_simplification.simplify(v.astype(np.float32), f.astype(np.int32),
-                                            target_reduction=1.0 - intermediaire / avant, agg=7)
-        passes.append({"methode": "fast_simplification (quadrique)", "faces": int(len(f))})
+        v, f, pas = regrouper_par_quadriques(v, f, intermediaire // 2)
+        passes.append({"methode": "regroupement par quadriques (Lindstrom 2000)", "faces": int(len(f)),
+                       "pas_de_grille": pas})
         gc.collect()
     ms = pymeshlab.MeshSet()
     ms.add_mesh(pymeshlab.Mesh(vertex_matrix=np.asarray(v, dtype=np.float64), face_matrix=np.asarray(f, dtype=np.int32)))

@@ -386,8 +386,27 @@ def test_la_premiere_passe_legere_ne_deforme_pas(tmp_path):
 
     trimesh.creation.icosphere(6).export(str(tmp_path / "brut.glb"))       # 81 920 faces
     r = ru.ramener_au_budget(tmp_path / "brut.glb", 2000, tmp_path / "b.glb", facteur_premiere_passe=4)
-    assert [p["methode"].split()[0] for p in r["passes"]] == ["fast_simplification", "pymeshlab"]
+    assert [p["methode"].split()[0] for p in r["passes"]] == ["regroupement", "pymeshlab"]
     m = trimesh.load(str(tmp_path / "b.glb"), force="mesh", process=False)
     assert abs(len(m.faces) - 2000) <= 20
     rayon = np.linalg.norm(m.vertices, axis=1)
     assert np.abs(rayon - 1.0).max() < 0.01
+
+
+def test_le_regroupement_par_quadriques_garde_la_surface_et_les_aretes_vives():
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    sphere = trimesh.creation.icosphere(6)                          # 40 962 sommets
+    v, f, pas = ru.regrouper_par_quadriques(sphere.vertices, sphere.faces, 4000, bloc=10_000)
+    assert 3000 < len(v) < 5000
+    assert np.abs(np.linalg.norm(v, axis=1) - 1.0).max() < 0.25 * pas      # sur la surface, pas au centre des cellules
+    m = trimesh.Trimesh(v, f, process=False)
+    assert abs(m.area / sphere.area - 1) < 0.02
+    # Un cube finement maillé : les sommets des cellules de coin tombent sur le coin (point de la quadrique).
+    cube = trimesh.creation.box(extents=[1, 1, 1]).subdivide().subdivide().subdivide().subdivide().subdivide()
+    v, f, pas = ru.regrouper_par_quadriques(cube.vertices, cube.faces, 2000)
+    assert np.abs(np.abs(v).max(axis=0) - 0.5).max() < 1e-6
+    coins = np.abs(np.abs(v) - 0.5).max(axis=1) < 1e-6
+    assert coins.sum() >= 8
