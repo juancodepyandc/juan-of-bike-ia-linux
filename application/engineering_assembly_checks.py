@@ -270,7 +270,8 @@ def _etendue(solide, u: np.ndarray) -> tuple[float, float]:
 
 
 def _trajet_libre(groupe, obstacles, autorise: dict[str, float], u: np.ndarray, elastiques_contre: set[str],
-                  noms_obstacles: list[str], course: float | None = None) -> tuple[bool, dict[str, Any]]:
+                  noms_obstacles: list[str], course: float | None = None, tout=None,
+                  etendue_tout=None) -> tuple[bool, dict[str, Any]]:
     """Le groupe part de +D·u et rejoint sa place ; échantillonnage plus fin que les épaisseurs.
 
     Une pièce de structure vient de l'extérieur de tout ce qui est déjà posé ; un petit article
@@ -279,9 +280,9 @@ def _trajet_libre(groupe, obstacles, autorise: dict[str, float], u: np.ndarray, 
     """
     if not obstacles:
         return True, {"distance_mm": 0.0, "echantillons": 0}
-    tout = union(obstacles)
+    tout = union(obstacles) if tout is None else tout
     gmin, gmax = _etendue(groupe["solide"], u)
-    omin, omax = _etendue(tout, u)
+    omin, omax = etendue_tout(u) if etendue_tout is not None else _etendue(tout, u)
     D = course if course is not None else max(2.0, omax - gmin + 2.0)
     epaisseur = max(0.6, min(gmax - gmin, 6.0))
     pas = max(0.3, min(2.0, 0.45 * epaisseur))
@@ -312,6 +313,11 @@ NORMES_SOUPLES = ("sangle auto-agrippante",)      # se posent ouvertes et se ref
 
 
 RAISONS_SOUS_ENSEMBLE = ("trajet d'insertion bloqué", "outil sans accès")
+
+
+def _est_habillage(pieces: dict[str, Piece], pid: str) -> bool:
+    p = pieces.get(pid)
+    return bool(p is not None and (p.parametres or {}).get("habillage"))
 
 
 def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: int = 400) -> dict[str, Any]:
@@ -380,6 +386,22 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
     premonte = {q.id for q in quinc if (q.article or {}).get("norme") in NORMES_PREMONTEES}
     chevilles = {q.id for q in quinc if q.liaison in par_liaison and par_liaison[q.liaison].type == "emmanchement"}
     cache_trajets: dict[tuple, tuple] = {}
+    # union des pièces posées et son étendue par direction : calculées une fois par ensemble de pièces posées (la
+    # recherche teste de nombreux trajets contre le même ensemble)
+    cache_unions: dict[tuple, Any] = {}
+    cache_etendues: dict[tuple, tuple[float, float]] = {}
+
+    def union_posee(ids):
+        cle = tuple(sorted(ids))
+        if cle not in cache_unions:
+            cache_unions[cle] = union([pieces[i].final for i in ids])
+        return cle, cache_unions[cle]
+
+    def etendue_posee(cle, u):
+        k = cle + (tuple(np.round(u, 6)),)
+        if k not in cache_etendues:
+            cache_etendues[k] = _etendue(cache_unions[cle], u)
+        return cache_etendues[k]
     cache_contacts: dict[tuple, Any] = {}
     compteur = {"essais": 0}
 
@@ -421,8 +443,10 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
                 if court:
                     lo, hi = _etendue(g["solide"], u)
                     course = hi - lo + 2.0
+                cle_u, tout = union_posee(obstacles_ids) if obstacles_ids else (None, None)
                 cache_trajets[cle] = _trajet_libre(g, [pieces[i].final for i in obstacles_ids], autorises(ids), u,
-                                                   contre, obstacles_ids, course)
+                                                   contre, obstacles_ids, course, tout=tout,
+                                                   etendue_tout=(lambda v, c=cle_u: etendue_posee(c, v)) if cle_u else None)
             ok, info = cache_trajets[cle]
             if ok:
                 return u, info
@@ -480,7 +504,8 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
                     u_ok = dirs[0]
                 acces = None
                 if art.get("norme") in NORMES_VIS:
-                    acces = acces_outil(q, [pieces[i].final for i in poses], u_ok)
+                    acces = acces_outil(q, [pieces[i].final for i in poses], u_ok,
+                                        tout=union_posee(poses)[1] if poses else None)
                     if not acces["ok"]:
                         etat["blocages"].append({"piece": q.id, "raison": "outil sans accès", **acces})
                 poses.append(q.id)
@@ -644,8 +669,9 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
             if liens and any(contact(y, pid) is not None for y in {y for y, _ in liens}):
                 candidats.append((round(float(boite_englobante(pieces[pid].final)[0][2]), 0), -len(liens),
                                   -volume(pieces[pid].final), pid, None, liens))
-        # de bas en haut (on pose sur ce qui est déjà en place), puis la plus liée, puis la plus grosse
-        candidats.sort(key=lambda c: c[:4])
+        # un carénage (engineering_style.habiller) se pose en dernier : il couvre des fixations qu'il faut serrer avant ;
+        # sinon de bas en haut (on pose sur ce qui est déjà en place), puis la plus liée, puis la plus grosse
+        candidats.sort(key=lambda c: (_est_habillage(pieces, c[3]),) + tuple(c[:4]))
         echecs = []
         for _, _, _, pid, groupe, liens in candidats:
             if groupe is not None:
@@ -718,7 +744,7 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
             "trajets_calcules": compteur["essais"]}
 
 
-def acces_outil(q: Piece, obstacles, u: np.ndarray) -> dict[str, Any]:
+def acces_outil(q: Piece, obstacles, u: np.ndarray, tout=None) -> dict[str, Any]:
     """Rayons depuis la tête vers l'extérieur : la clé ou le tournevis doit passer sur 40 mm."""
     b = boite_englobante(q.final)
     centre = b.mean(axis=0)
@@ -727,7 +753,7 @@ def acces_outil(q: Piece, obstacles, u: np.ndarray) -> dict[str, Any]:
     longueur = 40.0
     if not obstacles:
         return {"ok": True, "longueur_mm": longueur}
-    tout = union(obstacles)
+    tout = union(obstacles) if tout is None else tout
     hits = tout.ray_cast(tuple(map(float, depart)), tuple(map(float, depart + u * longueur)))
     if hits:
         return {"ok": False, "obstacle_a_mm": round(float(hits[0].distance) * longueur, 2), "longueur_mm": longueur}
