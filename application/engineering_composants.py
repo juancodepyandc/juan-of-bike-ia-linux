@@ -43,6 +43,7 @@ MATIERES_RENDU: dict[str, dict[str, Any]] = {
     "etain": {"nom": "étain", "couleur": (196, 196, 200), "metal": 1.0, "rugosite": 0.3},
     "caoutchouc": {"nom": "caoutchouc", "couleur": (30, 30, 30), "metal": 0.0, "rugosite": 0.8},
     "verre": {"nom": "verre optique traité", "couleur": (28, 38, 52), "metal": 0.0, "rugosite": 0.05},
+    "plastique_blanc": {"nom": "plastique blanc", "couleur": (230, 230, 226), "metal": 0.0, "rugosite": 0.5},
 }
 
 Partie = tuple[Any, str]          # (solide local, clé de MATIERES_RENDU)
@@ -403,6 +404,143 @@ def roue(dims: list[float]) -> list[Partie]:
     return [(pneu, "caoutchouc"), (jante, "aluminium")]
 
 
+# --------------------------------------------------------------------------- organes de commande et capteurs
+
+def joystick(dims: list[float]) -> list[Partie]:
+    """Manche à deux axes (cardan) : boîtier carré sur circuit, dôme de protection, levier et capuchon strié.
+    Enveloppe : pavé [X, Y, Z], levier vers +Z."""
+    x, y, z = dims[:3]
+    w = min(x, y)
+    h_boit = 0.38 * z
+    zb = -z / 2.0
+    m3 = manifold()
+    parties: list[Partie] = [(_boite_arrondie(x, y, min(1.6, 0.1 * z), 0.06 * w, (0.0, 0.0, zb + 0.05 * z)), "pcb")]
+    zb1 = zb + min(1.6, 0.1 * z)
+    boitier = _boite_arrondie(0.86 * x, 0.86 * y, h_boit, 0.08 * w, (0.0, 0.0, zb1 + h_boit / 2.0))
+    parties.append((boitier, "plastique_noir"))
+    zt = zb1 + h_boit
+    r_dome = 0.36 * w
+    dome = m3.Manifold.sphere(r_dome, 64).translate((0.0, 0.0, zt - 0.35 * r_dome)) ^ _cyl(r_dome + 1, zt, zt + r_dome)
+    parties.append((dome, "plastique_gris"))
+    h_cap = min(0.22 * z, 0.3 * w)
+    r_lev = max(0.8, 0.07 * w)
+    parties.append((_cyl(r_lev, zt, z / 2.0 - h_cap), "acier"))
+    r_cap = 0.24 * w
+    cap = _cyl(r_cap, z / 2.0 - h_cap, z / 2.0 - 0.15 * h_cap, 0.9 * r_cap)
+    cap = cap + (m3.Manifold.sphere(0.9 * r_cap, 48).scale((1.0, 1.0, 0.18 * h_cap / (0.9 * r_cap)))
+                 .translate((0.0, 0.0, z / 2.0 - 0.15 * h_cap)) ^ _cyl(r_cap, z / 2.0 - 0.15 * h_cap, z / 2.0))
+    stries = [_rot_z(_boite(0.08 * r_cap, 0.4, h_cap, (r_cap, 0.0, z / 2.0 - h_cap / 2.0)), 360.0 * k / 20)
+              for k in range(20)]
+    parties.append((cap - m3.Manifold.batch_boolean(stries, m3.OpType.Add), "caoutchouc"))
+    return parties
+
+
+def antenne(dims: list[float]) -> list[Partie]:
+    """Antenne fouet articulée : embase SMA hexagonale, rotule, tige gainée à embout arrondi. Enveloppe : cylindre
+    [diamètre, longueur], tige selon l'axe."""
+    d, h = dims[0], dims[-1]
+    R = d / 2.0
+    z0 = -h / 2.0
+    h_emb = min(0.12 * h, 2.5 * d)
+    parties: list[Partie] = [(_cyl(R, z0, z0 + 0.45 * h_emb, n=6), "aluminium"),
+                             (_cyl(0.8 * R, z0 + 0.45 * h_emb, z0 + h_emb), "plastique_noir")]
+    m3 = manifold()
+    r_tige = 0.42 * R
+    parties.append((m3.Manifold.sphere(0.62 * R, 32).translate((0.0, 0.0, z0 + h_emb + 0.5 * R)), "plastique_noir"))
+    parties.append((_cyl(r_tige, z0 + h_emb + 0.5 * R, h / 2.0 - r_tige, 0.75 * r_tige), "caoutchouc"))
+    parties.append((m3.Manifold.sphere(0.75 * r_tige, 24).translate((0.0, 0.0, h / 2.0 - r_tige)), "caoutchouc"))
+    return parties
+
+
+def ecran(dims: list[float]) -> list[Partie]:
+    """Afficheur : cadre noir, dalle de verre en retrait, zone active sombre, nappe et circuit au dos.
+    Enveloppe : pavé [X, Y, Z], face d'affichage vers +Z."""
+    x, y, z = dims[:3]
+    e_cad = 0.55 * z
+    zb = -z / 2.0
+    parties: list[Partie] = [(_boite_arrondie(x, y, 0.3 * z, 0.03 * min(x, y), (0.0, 0.0, zb + 0.15 * z)), "pcb")]
+    cadre = _boite_arrondie(0.98 * x, 0.94 * y, e_cad, 0.04 * min(x, y), (0.0, 0.0, z / 2.0 - e_cad / 2.0))
+    fenetre = _boite_arrondie(0.9 * x, 0.82 * y, e_cad, 0.02 * min(x, y), (0.0, 0.0, z / 2.0))
+    parties.append((cadre - fenetre, "plastique_noir"))
+    parties.append((_boite(0.9 * x, 0.82 * y, 0.1, (0.0, 0.0, z / 2.0 - 0.25 * e_cad)), "verre"))
+    parties.append((_boite(0.86 * x, 0.74 * y, 0.08, (0.0, 0.02 * y, z / 2.0 - 0.3 * e_cad)), "puce"))
+    parties.append((_boite(0.3 * x, 0.08 * y, 0.15 * z, (0.0, -0.5 * y + 0.04 * y, zb + 0.38 * z)), "cuivre"))
+    return parties
+
+
+def interrupteur(dims: list[float]) -> list[Partie]:
+    """Interrupteur à levier : corps, canon fileté, écrou, levier incliné. Enveloppe : pavé [X, Y, Z], levier vers +Z."""
+    x, y, z = dims[:3]
+    w = min(x, y)
+    zb = -z / 2.0
+    h_corps = 0.45 * z
+    parties: list[Partie] = [(_boite(x, y, h_corps, (0.0, 0.0, zb + h_corps / 2.0)), "plastique_noir")]
+    zc = zb + h_corps
+    h_canon = 0.18 * z
+    parties.append((_cyl(0.32 * w, zc, zc + h_canon), "aluminium"))
+    parties.append((_cyl(0.45 * w, zc, zc + 0.4 * h_canon, n=6), "aluminium"))
+    longueur = z / 2.0 - zc - h_canon
+    levier = _cyl(0.1 * w, 0.0, longueur / math.cos(math.radians(14)), 0.14 * w).rotate((14.0, 0.0, 0.0))
+    parties.append((levier.translate((0.0, 0.0, zc + h_canon)) ^ _boite(x, y, z), "acier"))
+    for k in (-1, 0, 1):
+        parties.append((_boite(0.12 * x, 0.06 * y, 0.04 * z, (k * 0.3 * x, 0.0, zb + 0.02 * z)), "etain"))
+    return parties
+
+
+def bouton_poussoir(dims: list[float]) -> list[Partie]:
+    """Bouton poussoir : embase carrée, collerette, capuchon bombé. Enveloppe : cylindre [diamètre, hauteur]."""
+    d, h = dims[0], dims[-1]
+    R = d / 2.0
+    m3 = manifold()
+    z0 = -h / 2.0
+    parties: list[Partie] = [(_cyl(R, z0, z0 + 0.35 * h), "plastique_noir"),
+                             (_cyl(0.9 * R, z0 + 0.35 * h, z0 + 0.45 * h), "aluminium")]
+    capuchon = _cyl(0.78 * R, z0 + 0.45 * h, h / 2.0 - 0.12 * h)
+    bombe = m3.Manifold.sphere(0.78 * R, 48).scale((1.0, 1.0, 0.12 * h / (0.78 * R))).translate((0.0, 0.0, h / 2.0 - 0.12 * h))
+    parties.append((capuchon + (bombe ^ _cyl(R, h / 2.0 - 0.12 * h, h / 2.0)), "anodise_couleur"))
+    return parties
+
+
+def capteur_ultrason(dims: list[float]) -> list[Partie]:
+    """Télémètre à ultrasons : circuit, deux transducteurs cylindriques grillagés vers l'avant (−Y), quartz.
+    Enveloppe : pavé [X, Y, Z] (Y = profondeur)."""
+    x, y, z = dims[:3]
+    e = min(1.6, 0.12 * y)
+    y_pcb = y / 2.0 - e / 2.0
+    parties: list[Partie] = [(_boite(x, e, z, (0.0, y_pcb, 0.0)), "pcb")]
+    r = min(0.23 * x, 0.46 * z)
+    longueur = y - e
+    m3 = manifold()
+    for s in (-1, 1):
+        corps = _cyl(r, 0.0, longueur).rotate((90.0, 0.0, 0.0)).translate((s * 0.27 * x, y / 2.0 - e, 0.0))
+        parties.append((corps, "aluminium"))
+        grille = _cyl(0.82 * r, 0.0, 0.3).rotate((90.0, 0.0, 0.0)).translate((s * 0.27 * x, -y / 2.0 + 0.3, 0.0))
+        trous = [_cyl(0.06 * r, -1.0, 1.0).rotate((90.0, 0.0, 0.0)).translate((s * 0.27 * x + i * 0.2 * r,
+                 -y / 2.0, j * 0.2 * r)) for i in range(-3, 4) for j in range(-3, 4) if i * i + j * j <= 9]
+        parties.append((grille - m3.Manifold.batch_boolean(trous, m3.OpType.Add), "plastique_noir"))
+    parties.append((_boite_arrondie(0.12 * x, 0.25 * longueur, 0.18 * z, 0.05 * z,
+                                    (0.0, y / 2.0 - e - 0.125 * longueur, 0.25 * z)), "aluminium"))
+    return parties
+
+
+def motoreducteur(dims: list[float]) -> list[Partie]:
+    """Motoréducteur à courant continu : moteur cylindrique à flasque, carter de réduction, sortie à méplat.
+    Enveloppe : pavé [X, Y, Z], moteur selon −X, sortie selon +Y sur le carter."""
+    x, y, z = dims[:3]
+    l_moteur = 0.5 * x
+    r_m = 0.45 * min(y, z)
+    moteur = _cyl(r_m, 0.0, l_moteur).rotate((0.0, -90.0, 0.0)).translate((-x / 2.0 + l_moteur, 0.0, 0.0))
+    flasque = _cyl(0.7 * r_m, 0.0, 0.06 * l_moteur).rotate((0.0, -90.0, 0.0)).translate((-x / 2.0 + 0.06 * l_moteur, 0.0, 0.0))
+    l_carter = x - l_moteur
+    h_sortie = min(0.25 * y, 0.4 * l_carter)
+    carter = _boite_arrondie(l_carter, y - h_sortie, z, 0.12 * min(l_carter, z), (x / 2.0 - l_carter / 2.0, -h_sortie / 2.0, 0.0))
+    xs = x / 2.0 - 0.35 * l_carter
+    sortie = _cyl(0.12 * min(l_carter, z), 0.0, h_sortie).rotate((-90.0, 0.0, 0.0)).translate((xs, y / 2.0 - h_sortie, 0.0))
+    meplat = _boite(1.0 * min(l_carter, z), h_sortie + 1, 0.12 * min(l_carter, z), (xs, y / 2.0 - h_sortie / 2.0,
+                    0.12 * min(l_carter, z) * 0.9))
+    return [(moteur, "acier"), (flasque, "plastique_noir"), (carter, "connecteur_jaune"), (sortie - meplat, "plastique_blanc")]
+
+
 # --------------------------------------------------------------------------- registre
 
 CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie]]]] = {
@@ -416,6 +554,13 @@ CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie
     "roulement": (("cylindre", "tube"), roulement),
     "camera": (("bloc",), camera),
     "roue": (("cylindre", "tube"), roue),
+    "joystick": (("bloc",), joystick),
+    "antenne": (("cylindre",), antenne),
+    "ecran": (("bloc",), ecran),
+    "interrupteur": (("bloc",), interrupteur),
+    "bouton_poussoir": (("cylindre",), bouton_poussoir),
+    "capteur_ultrason": (("bloc",), capteur_ultrason),
+    "motoreducteur": (("bloc",), motoreducteur),
 }
 # Composants qui entraînent un composant monté sur leur arbre
 MOTEURS = {"moteur_brushless", "moteur_pas_a_pas", "servomoteur"}
@@ -520,6 +665,11 @@ SYNONYMES_CATEGORIES = {
     "controleur_de_vol": "carte_electronique", "controleur": "carte_electronique", "esc": "carte_electronique",
     "nema": "moteur_pas_a_pas", "stepper": "moteur_pas_a_pas", "servo": "servomoteur", "roulement_a_billes": "roulement",
     "camera_fpv": "camera", "objectif": "camera", "webcam": "camera", "pneu": "roue", "wheel": "roue",
+    "manche": "joystick", "gimbal": "joystick", "stick": "joystick", "antenna": "antenne", "afficheur": "ecran",
+    "display": "ecran", "lcd": "ecran", "oled": "ecran", "inverseur": "interrupteur", "switch": "interrupteur",
+    "bouton": "bouton_poussoir", "poussoir": "bouton_poussoir", "ultrason": "capteur_ultrason",
+    "sonar": "capteur_ultrason", "telemetre": "capteur_ultrason", "moteur_reducteur": "motoreducteur",
+    "gearmotor": "motoreducteur", "moteur_cc": "motoreducteur",
 }
 
 
@@ -541,6 +691,13 @@ def resoudre_categorie(valeur: Any, forme: str) -> str | None:
 # lecture n'a pas rempli `categorie`. L'hélice passe avant le moteur qui la porte ; « support moteur » n'est jamais
 # un moteur (ce mot désigne une pièce qui le porte).
 _VOCABULAIRE = (("helice", ("helice", "propeller", "prop")),
+                ("motoreducteur", ("motoreducteur", "reducteur", "gearmotor")),
+                ("joystick", ("joystick", "manche", "gimbal", "stick")),
+                ("antenne", ("antenne", "antenna")),
+                ("ecran", ("ecran", "afficheur", "display", "lcd", "oled")),
+                ("capteur_ultrason", ("ultrason", "ultrasons", "sonar", "telemetre")),
+                ("interrupteur", ("interrupteur", "inverseur", "switch")),
+                ("bouton_poussoir", ("bouton", "poussoir")),
                 ("servomoteur", ("servo", "servomoteur")),
                 ("moteur_pas_a_pas", ("pas a pas", "stepper", "nema")),
                 ("moteur_brushless", ("brushless", "sans balais", "bldc", "outrunner", "moteur")),

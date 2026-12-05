@@ -335,11 +335,135 @@ def alleger(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dic
     return bilan
 
 
+# --------------------------------------------------------------------------- détourage arrondi
+
+def _protegees(p: Piece, pieces: dict[str, Piece], marge: float):
+    """Ce qu'un détourage ne doit jamais entamer : empreintes (plan XY) de la quincaillerie et des composants qui
+    touchent la pièce, et ses propres perçages, élargies de la marge. Les pièces fabriquées voisines sont jugées à part
+    (surface d'appui conservée)."""
+    m3 = manifold()
+    b = boite_englobante(p.final)
+    zones = []
+    for q in pieces.values():
+        if q.id == p.id or q.final is None or q.final.is_empty() or q.origine == "fabrique":
+            continue
+        bq = boite_englobante(q.final)
+        if np.any(bq[0] > b[1] + 1.0) or np.any(bq[1] < b[0] - 1.0):
+            continue
+        zones.append(_projection_xy(q.final))
+    if p.usinages is not None and not p.usinages.is_empty():
+        zones.append(_projection_xy(p.usinages ^ _boite_de(b, 0.5)))
+    if not zones:
+        return None
+    return m3.CrossSection.batch_boolean(zones, m3.OpType.Add).offset(marge, m3.JoinType.Round, 2.0, 24)
+
+
+def _appuis_fabriques(p: Piece, pieces: dict[str, Piece]) -> list[Any]:
+    """Empreintes (plan XY) des pièces fabriquées qui touchent la pièce."""
+    b = boite_englobante(p.final)
+    out = []
+    for q in pieces.values():
+        if q.id == p.id or q.origine != "fabrique" or q.final is None or q.final.is_empty():
+            continue
+        if (q.parametres or {}).get("habillage"):
+            continue
+        bq = boite_englobante(q.final)
+        if np.any(bq[0] > b[1] + 0.05) or np.any(bq[1] < b[0] - 0.05):
+            continue
+        out.append(_projection_xy(q.final))
+    return out
+
+
+def _aire_signee(poly) -> float:
+    q = np.asarray(poly, float)
+    return 0.5 * float(np.sum(q[:, 0] * np.roll(q[:, 1], -1) - np.roll(q[:, 0], -1) * q[:, 1]))
+
+
+def _pleine(cs):
+    """Section sans ses trous : réunion des seuls contours extérieurs (sens direct)."""
+    m3 = manifold()
+    ext = [m3.CrossSection([poly]) for poly in cs.to_polygons() if _aire_signee(poly) > 0]
+    return m3.CrossSection.batch_boolean(ext, m3.OpType.Add) if ext else cs
+
+
+def detourer(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Coins arrondis au détourage des pièces fabriquées (plaques, barres, blocs posés à plat) : une pièce découpée,
+    fraisée, imprimée ou moulée réelle n'a pas d'angle vif en plan (sécurité, amorce de fissure, aspect). Le rayon suit
+    la taille de la pièce ; un coin n'est arrondi que s'il n'entame ni perçage, ni quincaillerie, ni composant, et que
+    chaque appui sur une pièce voisine garde au moins 95 % de sa surface. Les contrôles sont refaits sur la pièce
+    détourée."""
+    bilan: dict[str, Any] = {}
+    if not style.get("alleger"):
+        return bilan
+    m3 = manifold()
+    candidats: dict[str, tuple[float, Any, np.ndarray, np.ndarray]] = {}
+    for p in pieces.values():
+        if p.origine != "fabrique" or p.final is None or p.forme != "bloc" or (p.parametres or {}).get("habillage"):
+            continue
+        b = boite_englobante(p.final)
+        t = b[1] - b[0]
+        w = float(min(t[0], t[1]))
+        if w < 4.0:
+            continue
+        zc = float((b[0][2] + b[1][2]) / 2.0)
+        contour = _section_xy(p.final, zc)
+        proj = _projection_xy(p.final)
+        if _cs_vide(contour) or abs(contour.area() - proj.area()) > 0.05 * proj.area():
+            continue                      # section variable en hauteur : pas une pièce détourée à plat
+        proj = _pleine(proj).simplify(0.005)   # seul le contour extérieur se détoure : les perçages restent tels quels
+        protegees = _protegees(p, pieces, max(1.0, 0.1 * w))
+        appuis = [(a, (a ^ proj).area()) for a in _appuis_fabriques(p, pieces)]
+        r = max(1.0, min(12.0, 0.18 * w))
+        retenu = None
+        while r >= 1.0:
+            arrondi = _ouverture(proj, r)
+            enleve = proj - arrondi
+            if enleve.area() < 1e-3:
+                break
+            ok = protegees is None or (enleve ^ protegees).area() < 0.5
+            ok = ok and all(a0 < 1e-6 or (a ^ arrondi).area() >= 0.95 * a0 for a, a0 in appuis)
+            if ok:
+                retenu = (r, enleve)
+                break
+            r *= 0.6
+        if retenu is None:
+            continue
+        candidats[p.id] = (retenu[0], proj, b, t)
+    # les instances d'une même pièce (motif) gardent le même rayon : le plus petit admis parmi elles
+    groupes: dict[str, float] = {}
+    for pid, (r, *_r) in candidats.items():
+        g = pieces[pid].base_id or pid
+        groupes[g] = min(r, groupes.get(g, r))
+    for pid, (_r0, proj, b, t) in candidats.items():
+        p = pieces[pid]
+        r = groupes[p.base_id or pid]
+        # outil = couronne autour de la pièce moins le contour arrondi élargi de 0,02 mm : il ne frôle jamais les côtés
+        # droits (aucune face confondue, aucune lamelle), seuls les coins tombent
+        outil = proj.offset(2.0, m3.JoinType.Miter, 2.0) - _ouverture(proj, r).offset(0.02, m3.JoinType.Round, 2.0, 24)
+        coupe = m3.Manifold.extrude(outil, float(t[2]) + 2.0).translate((0.0, 0.0, float(b[0][2]) - 1.0))
+        apres = p.final - coupe
+        if apres.is_empty() or len(apres.decompose()) != 1:
+            continue
+        p.final = apres
+        bilan[p.id] = {"rayon_mm": round(r, 1)}
+    if bilan:
+        rs = sorted({x["rayon_mm"] for x in bilan.values()})
+        decisions.append({"sujet": "détourage", "decision": f"{len(bilan)} pièce(s) aux coins arrondis "
+                          f"(rayons {', '.join(f'{x:g}' for x in rs)} mm)",
+                          "raison": "aucune pièce découpée ou fraisée réelle n'a d'angle vif en plan ; coins gardés vifs "
+                                    "là où ils portent un perçage, de la quincaillerie, un composant ou un appui"})
+    return bilan
+
+
 # --------------------------------------------------------------------------- carénage
 
 JEU_COQUE = 3.0          # jeu entre la coque et ce qu'elle couvre (vibrations, câbles, tolérance de moulage)
 ROULANTES = {"roue"}     # leur passage de roue garde le débattement (braquage, suspension) : 8 % du diamètre
 JOUR_LEVRE = 0.4         # jour entre la lèvre de la coque et le porteur : la coque s'appuie sur ses seuls bossages
+# Composants qu'on manipule, qu'on regarde ou qui regardent dehors : la coque ne les recouvre pas, elle s'ouvre sur
+# eux (fenêtre d'écran, passage de manche, de bouton, d'antenne, d'objectif), dans le sens où ils travaillent.
+AFFLEURANTES_DESSUS = {"joystick", "ecran", "interrupteur", "bouton_poussoir", "antenne"}
+AFFLEURANTES_AVANT = {"camera", "capteur_ultrason"}      # visent l'avant de leur repère (−Y local)
 
 
 def _epaisseur_coque(procede: str) -> float:
@@ -507,6 +631,8 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         ai, bi = a - e, b - e
         H_i = 0.0
         for x in couverts:
+            if pieces[x].categorie in AFFLEURANTES_DESSUS | AFFLEURANTES_AVANT:
+                continue
             bx = boite_englobante(pieces[x].solide)
             bx = np.array([bx[0] - jeu, bx[1] + jeu])
             for (px, py, pz) in _coins_locaux(bx, Minv):
@@ -520,10 +646,20 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             if H_i is None:
                 break
         if H_i is not None:
-            valides.append((a * b * max(H_i, 0.16 * min(2 * a, 2 * b)), a, b, n, m, H_i))
+            # les composants affleurants tombent de préférence dans le plan de la coque : elle les entoure d'une
+            # vraie ouverture (cadre d'écran, puits de manche) au lieu d'une encoche dans son bord
+            dehors = 0
+            for x in couverts:
+                if pieces[x].categorie not in AFFLEURANTES_DESSUS | AFFLEURANTES_AVANT:
+                    continue
+                bx = boite_englobante(pieces[x].solide)
+                bx = np.array([bx[0] - jeu, bx[1] + jeu])
+                if any(abs(px / ai) ** n + abs(py / bi) ** n >= 0.985 for px, py, _pz in _coins_locaux(bx, Minv)):
+                    dehors += 1
+            valides.append((dehors, a * b * max(H_i, 0.16 * min(2 * a, 2 * b)), a, b, n, m, H_i))
     # la plus compacte des coques qui logent tout (volume englobant minimal) : ni tour, ni galette
     if valides:
-        _, a, b, n, m, H_i = min(valides)
+        _, _, a, b, n, m, H_i = min(valides)
         choix = (n, m, H_i)
     else:
         a, b = a0, b0
@@ -599,11 +735,13 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
                           "raison": "pas de place libre pour trois bossages de fixation"})
         return None
-    plein = superellipsoide(a, b, H, n, m, z_bas=0.0, profile=profile)
+    # le bossage se fond dans le milieu de la paroi, jamais dans sa peau : une colonne tangente à la surface
+    # extérieure y laisserait des lamelles (maillage ouvert)
+    ame = superellipsoide(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, n, m, z_bas=0.0, profile=profile)
     puits_l = []
     for px, py in bossages:
         boss = m3.Manifold.cylinder(H, r_b, r_b, 48, False).translate((px, py, 0.0))
-        coque_l = coque_l + (boss ^ plein)
+        coque_l = coque_l + (boss ^ ame)
         if puits:
             # fond plat du puits : sous le point le plus bas de la peau au-dessus du puits, moins une paroi
             ang = np.linspace(0, 2 * math.pi, 32, endpoint=False)
@@ -630,8 +768,24 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             max(jeu, 0.08 * float(q.dims[0])) if q.categorie in ROULANTES else jeu)
         for mo in (s_ ^ _boite_de(bc, 1.0)).decompose():
             passages.append(_hull_dilate(mo, marge))
+    # ouvertures des composants affleurants : leur empreinte prolongée vers le dehors (normale de la face ou avant
+    # du composant) jusqu'au-delà de la coque, élargie du jeu
+    portee = float(np.linalg.norm(bc[1] - bc[0])) + 10.0
+    for x in couverts:
+        q = pieces[x]
+        if q.categorie in AFFLEURANTES_DESSUS:
+            u = np.array([0.0, 0.0, float(sens)])
+        elif q.categorie in AFFLEURANTES_AVANT:
+            u = -np.asarray(q.repere())[:3, 1]
+        else:
+            continue
+        colonne = m3.Manifold.batch_hull([q.solide, q.solide.translate(tuple(float(v) for v in u * portee))])
+        passages.append(_hull_dilate(colonne ^ _boite_de(bc, 1.0), jeu))
     if passages:
         coque = coque - m3.Manifold.batch_boolean(passages, m3.OpType.Add)
+    # les arêtes quasi confondues (paroi intérieure qui rejoint la lèvre, voûtes tangentes) laissent des triangles
+    # d'aire nulle : on les fond au micromètre, sans changer la forme
+    coque = coque.simplify(1e-3)
     if len(coque.decompose()) != 1:
         decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
                           "raison": "les passages des pièces traversantes la coupent en plusieurs morceaux"})
@@ -669,7 +823,6 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
         return []
     R = meilleur
     matiere, procede = _matiere_coque(graphe, R)
-    liaisons = []
     # un véhicule à roues garde son dessous libre (garde au sol, trains roulants) : pas de coque sous le porteur
     roulant = any(q.categorie in ROULANTES for q in structure.values())
     faces = [sens for sens in (1, -1) if not (roulant and sens < 0) and (_poses_sur_face(R, sens, structure, True)
@@ -677,6 +830,31 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
     # une seule coque : vis montées depuis la face libre du porteur, têtes cachées. Deux coques (corps fermé) : cette
     # face est sous l'autre coque, chaque coque est donc vissée depuis son propre extérieur (têtes en lamage)
     tete_porteur = len(faces) == 1
+    if len(faces) == 2:
+        # corps fermé : chaque coque vissée depuis son extérieur, filets dans le porteur. Un porteur trop mince pour
+        # tenir un filet (plaque de 3 mm en polymère) ne le permet pas : on garde alors une seule coque, sur la face
+        # qui porte le plus, vissée depuis la face libre (têtes sous le porteur, filets dans les bossages)
+        essai = _poser_coques(graphe, pieces, R, faces, False, matiere, procede, decisions, fixer)
+        if essai is not None:
+            return essai
+        faces = [max(faces, key=lambda sens: sum(volume(pieces[x].solide)
+                                                 for x in _poses_sur_face(R, sens, structure, True)))]
+        decisions.append({"sujet": "carénage", "decision": f"une seule coque sur {R.id}",
+                          "raison": f"{R.nom} est trop mince pour tenir le filet des vis de deux coques ; la coque "
+                                    "de la face la plus chargée est vissée depuis la face libre"})
+    return _poser_coques(graphe, pieces, R, faces, True, matiere, procede, decisions, fixer) or []
+
+
+def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, faces: list[int], tete_porteur: bool,
+                  matiere: str, procede: str, decisions: list[dict[str, Any]], fixer) -> list[dict[str, Any]] | None:
+    """Pose et fixe une coque par face. Rend les liaisons, ou None si une fixation a échoué en corps fermé (les coques
+    déjà posées sont alors retirées, pour un nouvel essai)."""
+    from application.engineering_composants import TOURNANTES
+    liaisons = []
+    posees: list[tuple[str, dict[str, Any]]] = []
+    # un engin qui se déplace (rotors, roues) a un « nez » : pare-brise ou fenêtre de capteurs. Un appareil tenu en main
+    # (radiocommande, boîtier) n'en a pas
+    mobile = any(q.categorie in TOURNANTES | ROULANTES for q in pieces.values())
     for sens in faces:
         tout = _poses_sur_face(R, sens, pieces, False)
         res = _coque_sur_face(R, sens, tout, pieces, matiere, procede, decisions, puits=not tete_porteur)
@@ -694,7 +872,8 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
         coq.centre = (bc[0] + bc[1]) / 2.0
         coq.solide = coque
         coq.arrondi = False
-        coq.parametres = {"habillage": "coque", "porteur": R.id, **{k: v for k, v in par.items()}}
+        coq.parametres = {"habillage": "coque", "porteur": R.id, **{k: v for k, v in par.items()},
+                          "visiere": mobile}
         pieces[pid] = coq
         graphe.setdefault("pieces", []).append({"id": pid, "nom": coq.nom, "fonction": coq.fonction, "forme": "bac",
                                                "dims": coq.dims, "matiere": matiere, "procede": procede,
@@ -705,6 +884,11 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
                                     "démontable pour accéder aux composants"}
         graphe["liaisons"].append(liaison)
         if fixer is not None and not fixer(liaison):
+            if not tete_porteur:
+                for pid_, dec in posees:
+                    _retirer_coque(graphe, pieces, pid_)
+                    decisions.remove(dec)
+                return None
             continue
         liaisons.append(liaison)
         decisions.append({"sujet": "carénage", "decision": f"coque {par['face']} en {normes.MATIERES[matiere]['nom']} sur {R.id}",
@@ -712,7 +896,17 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
                                     f"m={par['m']:g}, hauteur {par['H']:.1f} mm (jeu {JEU_COQUE:g} mm, paroi "
                                     f"{par['paroi']:g} mm), {len(par['bossages'])} bossages Ø{par['d_bossage']:.1f}, "
                                     f"{par['voutes']} voûte(s) de passage"})
+        posees.append((pid, decisions[-1]))
     return liaisons
+
+
+def _retirer_coque(graphe: dict[str, Any], pieces: dict[str, Piece], pid: str) -> None:
+    """Retire une coque posée, sa liaison et sa quincaillerie (vis de ses bossages)."""
+    lid = next((l["id"] for l in graphe["liaisons"] if pid in l.get("entre", [])), None)
+    for k in [k for k, q in pieces.items() if k == pid or (lid and str(q.liaison or "").startswith(f"{lid}_"))]:
+        del pieces[k]
+    graphe["liaisons"] = [l for l in graphe["liaisons"] if pid not in l.get("entre", [])]
+    graphe["pieces"] = [p for p in graphe["pieces"] if p.get("id") != pid]
 
 
 def concevoir_fixation_coque(liaison: dict[str, Any], pieces: dict[str, Piece]) -> list[Any]:
@@ -792,7 +986,7 @@ def parties_de_rendu_fabriquee(p: Piece) -> list[tuple[Any, dict[str, Any]]] | N
     principal = p.final - bas
     aspect = lambda cle: {"couleur": tuple(livree[cle][0]), "metal": float(livree[cle][1]), "rugosite": float(livree[cle][2])}
     morceaux = [(principal, aspect("coque")), (bandeau, aspect("bandeau"))]
-    if haut and par.get("b") and par.get("a"):
+    if haut and par.get("b") and par.get("a") and par.get("visiere", True):
         # visière : verre fumé sur le haut du nez (avant = −Y du repère de conception), fenêtre des capteurs d'un
         # engin, pare-brise d'un véhicule ; découpée dans le repère de la coque, matière d'aspect seulement
         from application.engineering_assembly import matrice_vers_3x4, rotation_z, translation
@@ -805,5 +999,5 @@ def parties_de_rendu_fabriquee(p: Piece) -> list[tuple[Any, dict[str, Any]]] | N
             morceaux = [(principal - zone, aspect("coque")), (visiere, {"couleur": (16, 20, 26), "metal": 0.0,
                                                                        "rugosite": 0.04, "texture": None}),
                         (bandeau, aspect("bandeau"))]
-    sortie = [(s_, asp) for s_, asp in morceaux if not s_.is_empty()]
+    sortie = [(s_.simplify(1e-3), asp) for s_, asp in morceaux if not s_.is_empty()]
     return sortie or None

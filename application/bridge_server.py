@@ -1018,6 +1018,59 @@ def _ext_3d_pipeline_result(stdout):
     return None
 
 
+def verdict_3d(result):
+    """Le verdict du juge mesuré et le résumé de la porte de forme, tels que le pipeline les a écrits.
+
+    Un seul contrat pour le pont, la ligne de commande et l'interface (`pipeline_delivery.verdict_de_livraison`). Le
+    module est lu à côté de ce fichier, pas sous WORKSPACE : il n'importe rien de lourd."""
+    import importlib.util as _ilu
+    chemin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "python-services", "pipeline_delivery.py")
+    spec = _ilu.spec_from_file_location("_aurora_pipeline_delivery", chemin)
+    module = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.verdict_de_livraison(result)
+
+
+# Options du pipeline 3D qu'une requête HTTP peut poser, avec leur drapeau de `aurora_3d_pipeline.py`. Les valeurs
+# fermées sont vérifiées ici : une valeur inconnue est refusée avec son motif, jamais transmise ni ignorée.
+OPTIONS_3D_CHOIX = {"engine": ("--engine", ("auto", "hunyuan3d", "trellis")),
+                    "animation": ("--animation", ("auto", "on", "off"))}
+
+
+def options_3d_en_arguments(data):
+    """(arguments, erreur) : les options 3D d'une requête traduites en drapeaux du pipeline."""
+    args = []
+    for cle, (drapeau, permis) in OPTIONS_3D_CHOIX.items():
+        valeur = data.get(cle)
+        if valeur is None or str(valeur).strip() == "":
+            continue
+        valeur = str(valeur).strip().lower()
+        if valeur not in permis:
+            return [], "%s inconnu : %r (%s)" % (cle, valeur, ", ".join(permis))
+        args += [drapeau, valeur]
+    if data.get("allow_scene") is False or data.get("no_scene") is True:
+        args.append("--no-scene")
+    if data.get("defer_motion") is True:
+        args.append("--defer-motion")
+    forme = data.get("raffinage_forme")
+    if forme is not None:
+        if isinstance(forme, bool):
+            forme = "on" if forme else "off"
+        forme = str(forme).strip().lower()
+        if forme not in ("on", "off"):
+            return [], "raffinage_forme inconnu : %r (on, off)" % forme
+        args += ["--raffinage-forme", forme]
+    moteurs = data.get("raffinage_moteurs")
+    if moteurs:
+        if isinstance(moteurs, str):
+            moteurs = moteurs.split(",")
+        noms = [str(m).strip() for m in moteurs if str(m).strip()]
+        if not noms or any(not re.fullmatch(r"[a-z0-9_]+", n) for n in noms):
+            return [], "raffinage_moteurs invalide : %r" % (moteurs,)
+        args += ["--raffinage-moteurs", ",".join(noms)]
+    return args, None
+
+
 def _ext_3d_score(audit):
     """Extrait un score 0-100 de l'audit aurora.pipeline.v1 (best effort)."""
     if not isinstance(audit, dict):
@@ -1063,6 +1116,7 @@ def _ext_3d_worker(job_id):
                "--output-dir", _EXT_3D_DIR, "--purpose", "visual_preview"]
         if job.get("subject_kind"):
             cmd += ["--subject-kind", job["subject_kind"]]
+        cmd += list(job.get("options_args") or [])
         if job.get("force") or attempt > 1:
             cmd.append("--force")
         try:
@@ -1086,6 +1140,7 @@ def _ext_3d_worker(job_id):
         score = _ext_3d_score(audit)
         job["audit"] = audit
         job["score"] = score
+        job.update(verdict_3d(audit))
         if (isinstance(audit, dict) and audit.get("ok") is False
                 and audit.get("regenerable") is False and audit.get("run_id", run_id) == run_id):
             job["error"] = job.get("last_stderr") or "La livraison a été refusée et ne peut pas être régénérée."
@@ -1131,6 +1186,9 @@ def ext_3d_generate():
     if not prompt:
         return _ext_cors(jsonify({"error": "champ 'prompt' requis (ex: 'boîtier industriel IP65 avec écran LCD 3.5\" et 4 LED status')"}), rec), 400
     prompt = prompt[:600]
+    options_args, options_erreur = options_3d_en_arguments(body)
+    if options_erreur:
+        return _ext_cors(jsonify({"error": options_erreur}), rec), 400
     job_id = "ext3d_" + _secrets.token_hex(6)
     run_id = "ext_" + time.strftime("%Y%m%d_%H%M%S") + "_" + _secrets.token_hex(3)
     _EXT_3D_JOBS[job_id] = {
@@ -1138,6 +1196,7 @@ def ext_3d_generate():
         "step": "en file", "prompt": prompt, "run_id": run_id,
         "subject_kind": (str(body.get("subject_kind") or "").strip() or None),
         "force": bool(body.get("force") or False),
+        "options_args": options_args,
         "glb": None, "glb_url": None, "audit": None, "score": None,
         "error": None, "attempts": 0, "label": rec.get("label"),
     }
@@ -1163,6 +1222,8 @@ def ext_3d_status(job_id):
         "job_id": job_id, "state": job["state"], "elapsed_s": elapsed,
         "step": job["step"], "attempts": job["attempts"],
         "score": (round(job["score"]) if isinstance(job.get("score"), (int, float)) else None),
+        # Le verdict du juge mesuré et la porte de forme, inchangés, dès qu'un essai a rendu son résultat.
+        "juge": job.get("juge"), "raffinage_forme": job.get("raffinage_forme"),
     }
     if job["state"] == "done":
         out["glb_url"] = job["glb_url"]

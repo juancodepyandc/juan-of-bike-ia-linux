@@ -90,3 +90,58 @@ def preserve_failed_mesh(result, output_dir, run_id):
         if not packaged.get('ok'):result['delivery_error']=packaged.get('error','Packaging incomplete')
     except Exception as exc:result['delivery_error']=str(exc)
     return result
+
+
+# VERDICT DE LIVRAISON, UN SEUL CONTRAT POUR LES TROIS PARCOURS (05/12/2026). Le pont, la ligne de commande et
+# l'interface rendent le verdict du juge mesuré tel que le pipeline l'a écrit (`juge`) et le résumé de la porte de
+# raffinage de forme (étape `raffinage_forme` de l'audit). Rien n'est recalculé ni reformulé ici, sauf les phrases
+# de la ligne de commande, qui ne font que lire ces champs.
+CLES_RAFFINAGE_FORME = ("ok", "adopte", "moteur", "motif")
+
+
+def raffinage_forme(result):
+    """La dernière étape `raffinage_forme` de l'audit, réduite à ce qu'un client affiche, ou None."""
+    audit = result.get("audit_trail") if isinstance(result, dict) else None
+    for etape in reversed(audit if isinstance(audit, list) else []):
+        if isinstance(etape, dict) and etape.get("stage") == "raffinage_forme":
+            return {cle: etape.get(cle) for cle in CLES_RAFFINAGE_FORME}
+    return None
+
+
+def verdict_de_livraison(result):
+    """{"juge", "raffinage_forme"} d'un résultat du pipeline : le juge inchangé, la porte de forme résumée."""
+    juge = result.get("juge") if isinstance(result, dict) else None
+    return {"juge": juge if isinstance(juge, dict) else None, "raffinage_forme": raffinage_forme(result)}
+
+
+def lignes_du_verdict(result):
+    """Les phrases que la ligne de commande affiche : verdict, motif d'un refus, sort de la forme raffinée."""
+    v = verdict_de_livraison(result)
+    lignes = []
+    juge = v["juge"]
+    if juge:
+        nom = {"accepte": "accepté", "refuse": "refusé", "incomplet": "incomplet"}.get(juge.get("verdict"),
+                                                                                       str(juge.get("verdict")))
+        lignes.append("verdict du juge mesuré : %s" % nom)
+        if juge.get("resume"):
+            lignes.append("  motif : %s" % juge["resume"])
+        for m in juge.get("manques") or []:
+            if not isinstance(m, dict):
+                continue
+            mesure = m.get("mesure")
+            lignes.append("  manque : %s%s — %s (mesuré %s, seuil %s %s)" % (
+                "[%s] " % m["fichier"] if m.get("fichier") else "", m.get("exigence"), m.get("libelle") or m.get("cle"),
+                "?" if mesure is None else mesure, "au plus" if m.get("sens") == "max" else "au moins", m.get("seuil")))
+        if juge.get("non_jugees"):
+            lignes.append("  non jugées : %s" % ", ".join(str(e) for e in juge["non_jugees"]))
+        if juge.get("regenerable") is not None and juge.get("verdict") != "accepte":
+            lignes.append("  régénérable : %s" % ("oui" if juge["regenerable"] else "non"))
+    else:
+        lignes.append("verdict du juge mesuré : absent du résultat")
+    forme = v["raffinage_forme"]
+    if forme:
+        if forme.get("adopte"):
+            lignes.append("raffinage de forme : adopté (%s)" % (forme.get("moteur") or "moteur non dit"))
+        else:
+            lignes.append("raffinage de forme : non adopté — %s" % (forme.get("motif") or "motif non dit"))
+    return lignes

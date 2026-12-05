@@ -1,0 +1,10 @@
+{
+  "nom": "exemple-validation",
+  "entree": "main.py",
+  "pip": ["trimesh"],
+  "hf": [{"depot": "hf-internal-testing/tiny-random-gpt2", "motifs": ["*.json", "*.safetensors", "*.txt"]}],
+  "accelerateur": "t4x2",
+  "internet": true,
+  "duree_max_min": 20,
+  "carte_mo": 2048
+}

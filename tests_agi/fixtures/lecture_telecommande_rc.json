@@ -1,0 +1,259 @@
+{
+ "titre": "Radiocommande 2,4 GHz à deux manches",
+ "procede": "impression_fdm",
+ "matiere": "abs",
+ "fonctions": [
+  "piloter un modèle radiocommandé",
+  "afficher la télémétrie"
+ ],
+ "hypotheses": [],
+ "pieces": [
+  {
+   "id": "platine",
+   "nom": "Platine de base",
+   "fonction": "porter les organes de commande",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    190,
+    110,
+    3
+   ],
+   "origine": "fabrique",
+   "matiere": "abs",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "manche_gauche",
+   "nom": "Manche gaz/lacet",
+   "fonction": "commander",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    40,
+    40,
+    36
+   ],
+   "origine": "achete",
+   "categorie": "joystick",
+   "position": {
+    "par_rapport_a": "platine",
+    "cote": "dessus",
+    "alignement": {
+     "x": "min"
+    }
+   },
+   "trous_existants": {
+    "vis": "M2",
+    "diametre_cercle_mm": 46,
+    "nombre": 4,
+    "profondeur_mm": 3
+   }
+  },
+  {
+   "id": "manche_droit",
+   "nom": "Manche tangage/roulis",
+   "fonction": "commander",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    40,
+    40,
+    36
+   ],
+   "origine": "achete",
+   "categorie": "joystick",
+   "position": {
+    "par_rapport_a": "platine",
+    "cote": "dessus",
+    "alignement": {
+     "x": "max"
+    }
+   },
+   "trous_existants": {
+    "vis": "M2",
+    "diametre_cercle_mm": 46,
+    "nombre": 4,
+    "profondeur_mm": 3
+   }
+  },
+  {
+   "id": "ecran",
+   "nom": "Écran OLED de télémétrie",
+   "fonction": "afficher",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    50,
+    30,
+    6
+   ],
+   "origine": "achete",
+   "categorie": "ecran",
+   "position": {
+    "par_rapport_a": "platine",
+    "cote": "dessus",
+    "alignement": {
+     "y": "max"
+    }
+   }
+  },
+  {
+   "id": "inter_gauche",
+   "nom": "Interrupteur de voie gauche",
+   "fonction": "basculer un mode",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    12,
+    8,
+    25
+   ],
+   "origine": "achete",
+   "categorie": "interrupteur",
+   "position": {
+    "par_rapport_a": "platine",
+    "cote": "dessus",
+    "alignement": {
+     "x": "min",
+     "y": "max"
+    }
+   }
+  },
+  {
+   "id": "inter_droit",
+   "nom": "Interrupteur de voie droit",
+   "fonction": "basculer un mode",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    12,
+    8,
+    25
+   ],
+   "origine": "achete",
+   "categorie": "interrupteur",
+   "position": {
+    "par_rapport_a": "platine",
+    "cote": "dessus",
+    "alignement": {
+     "x": "max",
+     "y": "max"
+    }
+   }
+  },
+  {
+   "id": "carte",
+   "nom": "Carte émetteur",
+   "fonction": "coder et émettre",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    90,
+    50,
+    8
+   ],
+   "origine": "achete",
+   "categorie": "carte_electronique",
+   "position": {
+    "par_rapport_a": "platine",
+    "cote": "dessous",
+    "alignement": {
+     "y": "max"
+    }
+   },
+   "trous_existants": {
+    "vis": "M2",
+    "diametre_cercle_mm": 90,
+    "nombre": 4,
+    "profondeur_mm": 1.6
+   }
+  },
+  {
+   "id": "batterie",
+   "nom": "Batterie LiPo 2S",
+   "fonction": "énergie",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    70,
+    35,
+    18
+   ],
+   "origine": "achete",
+   "categorie": "batterie_lipo",
+   "position": {
+    "par_rapport_a": "platine",
+    "cote": "dessous",
+    "alignement": {
+     "y": "min"
+    }
+   }
+  }
+ ],
+ "liaisons": [
+  {
+   "entre": [
+    "manche_gauche",
+    "platine"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "remplacement du manche"
+  },
+  {
+   "entre": [
+    "manche_droit",
+    "platine"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "remplacement du manche"
+  },
+  {
+   "entre": [
+    "ecran",
+    "platine"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif double face"
+  },
+  {
+   "entre": [
+    "inter_gauche",
+    "platine"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif"
+  },
+  {
+   "entre": [
+    "inter_droit",
+    "platine"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif"
+  },
+  {
+   "entre": [
+    "carte",
+    "platine"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "maintenance"
+  },
+  {
+   "entre": [
+    "batterie",
+    "platine"
+   ],
+   "type": "sangle",
+   "demontable": true,
+   "justification": "remplacement rapide"
+  }
+ ]
+}

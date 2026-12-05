@@ -33,6 +33,7 @@
     "test:image-understanding": "node --test scripts/test-image-understanding.mjs",
     "test:rest-reference": "node --test scripts/test-rest-reference.mjs",
     "test:scene-walk": "node --test scripts/test-scene-walk.mjs",
+    "test:3d-verdict": "node --test scripts/test-3d-verdict.mjs",
     "test:fx:visual": "node scripts/test-fx-visual.mjs",
     "test:real-gen": "node --test scripts/test-real-gen-flux2.mjs",
     "test:cowork": "node --test scripts/test-cowork-notion-links.mjs",

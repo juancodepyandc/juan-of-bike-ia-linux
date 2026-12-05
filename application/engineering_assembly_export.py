@@ -130,6 +130,12 @@ def _aspect_livree(p: Piece, cle: str):
 def _maillage_lisse(solide):
     import trimesh
     m = vers_trimesh(solide)
+    # le GLB est en mètres et en flottants 32 bits (≈ 0,01 µm à 100 mm) : deux sommets plus proches que 0,1 µm y
+    # deviendraient confondus et ouvriraient le maillage. On les fond avant (contraction d'arête : le volume reste
+    # fermé) et on retire les triangles devenus dégénérés.
+    m.merge_vertices(digits_vertex=4)
+    m.update_faces(m.nondegenerate_faces(height=None))
+    m.remove_unreferenced_vertices()
     try:
         lisse = trimesh.graph.smooth_shade(m, angle=math.radians(32.0))
     except Exception:  # noqa: BLE001 — repli : normales à plat

@@ -160,6 +160,10 @@ SURECHANTILLONNAGE = 3            # rendu tramé à 3 échantillons par pixel de
 ECHELLE_GROSSIERE = 1.0 / 32.0    # écart type du lissage des aplats, rapporté à la taille
 ECHELLES_STRUCTURE = (1.0, 2.0, 4.0)   # écarts types du lissage avant gradients, en pixels de grille à 256
 ECHELLE_DETAIL = 1.0              # la haute fréquence est ce qu'un lissage d'un pixel de grille retire
+# Relief non attesté (05/12/2026) : un pixel de la référence est « plat » quand son détail fin de luminance reste
+# sous 1 L*. Origine : définition — un écart de 1 en L* est l'écart de clarté juste perceptible (CIELAB) ; en deçà,
+# la référence ne montre aucun relief à cet endroit, et un relief du modèle n'y est attesté par rien.
+PLAT_REFERENCE_L = 1.0
 ECHELLE_RECALAGE = 4.0            # écart type (px de grille à 256) des contours qui servent au recalage interne
 DEPLACEMENT_MAXIMAL = 0.15        # translation interne cherchée, rapportée à la taille : au-delà, ce n'est
 #                                   plus un trait déplacé mais un autre contenu
@@ -623,6 +627,48 @@ def _structure(l_m: np.ndarray, poids_m: np.ndarray, l_r: np.ndarray, poids_r: n
     return par_echelle
 
 
+def _relief(vue: rendu_3d.Rendu, cote: int, region: np.ndarray, l_r: np.ndarray, poids_r: np.ndarray,
+            sigma_d: float) -> dict[str, Any]:
+    """Relief du modèle que la référence n'atteste pas.
+
+    Le relief fin d'une surface se lit dans ses normales géométriques, sans éclairage ni texture : à chaque pixel du
+    rendu sur-échantillonné, l'angle entre la normale de la face vue et la normale moyenne de son voisinage (même
+    échelle que le détail, un pixel de grille). Une surface lisse ou à grandes facettes rend un angle faible, une
+    surface granuleuse un angle fort, quelle que soit la couleur peinte dessus. L'angle est ramené sur la grille de
+    mesure, puis lu seulement là où la référence est plate (moyenne quadratique locale du détail de luminance sous
+    `PLAT_REFERENCE_L`) : un relief
+    que la photo montre (rides, plis, sculpture éclairée) y crée du détail de luminance et n'est pas compté.
+    Rend la moyenne quadratique de l'angle en degrés sur cette zone (`angle_rms_deg`), et pour information le même
+    angle là où la référence montre du détail.
+    """
+    couverture = vue.couverture.astype(np.float64)
+    n = np.where(vue.couverture[..., None], np.nan_to_num(vue.normale), 0.0)
+    lisse = _lisser(n, couverture, sigma_d * SURECHANTILLONNAGE)
+    norme = np.linalg.norm(lisse, axis=-1)
+    cos = np.clip((n * lisse).sum(axis=-1) / np.maximum(norme, 1e-12), -1.0, 1.0)
+    angle = np.where(vue.couverture & (norme > 1e-6), np.degrees(np.arccos(cos)), 0.0)
+    carre, _, poids = _ramener(np.repeat((angle ** 2)[..., None], 3, axis=-1), couverture, couverture, cote,
+                              vue.camera["cadre_px"])
+    if carre.shape[:2] != region.shape:
+        return {"mesurable": False, "motif": "grille du relief différente de celle de la référence"}
+    # Le détail se lit en moyenne quadratique sur le voisinage que le lissage couvre (deux écarts types) : un grain de
+    # photo passe par zéro d'un pixel à l'autre, et un pixel isolé sous le seuil n'est pas une zone plate.
+    detail_r = l_r - _lisser(l_r, poids_r, sigma_d)
+    local_r = np.sqrt(np.maximum(_lisser(detail_r ** 2, poids_r, 2.0 * sigma_d), 0.0))
+    plat = region & (local_r < PLAT_REFERENCE_L)
+    montre = region & ~plat
+    rapport: dict[str, Any] = {"part_reference_plate": round(float(plat.sum()) / max(int(region.sum()), 1), 4),
+                               "seuil_plat_l": PLAT_REFERENCE_L}
+    if plat.sum() < PIXELS_MINIMAUX:
+        rapport.update({"mesurable": False, "motif": "la référence ne montre presque aucune zone plate"})
+        return rapport
+    rapport.update({"mesurable": True,
+                    "angle_rms_deg": round(float(np.sqrt(np.mean(carre[..., 0][plat]))), 4),
+                    "angle_rms_deg_sur_detail_montre": (round(float(np.sqrt(np.mean(carre[..., 0][montre]))), 4)
+                                                       if montre.sum() >= PIXELS_MINIMAUX else None)})
+    return rapport
+
+
 def _recalage_contenu(l_m: np.ndarray, poids_m: np.ndarray, l_r: np.ndarray, poids_r: np.ndarray,
                       cote: int) -> tuple[int, int] | None:
     """Translation du modèle qui superpose le mieux ses contours internes à ceux de la référence.
@@ -809,6 +855,7 @@ def _mesures(modele: rendu_3d.ModeleTexture, couleur_ref: np.ndarray, alpha_ref:
         energie_m = float(np.mean(hf_m ** 2))
         rapport["detail"] = {"mesurable": True, "rapport_energie_haute_frequence": round(energie_m / energie_r, 4),
                              "energie_modele": round(energie_m, 5), "energie_reference": round(energie_r, 5)}
+    rapport["relief"] = _relief(vue, cote, region, l_r, poids_r, sigma_d)
     rapport["mesurable"] = True
     return rapport, images
 
@@ -1744,6 +1791,10 @@ def mesurer(maillage: str | Path | rendu_3d.ModeleTexture, reference_rgba: str |
         "structure": "corrélation des gradients de L* aux écarts types %s px (grille de 256)"
                      % ", ".join("%.3g" % s for s in ECHELLES_STRUCTURE),
         "detail": "énergie de L* − lissage gaussien de %.3g px, modèle / référence" % ECHELLE_DETAIL,
+        "relief": "angle (degrés, moyenne quadratique) entre la normale géométrique du modèle et sa normale lissée "
+                  "à la même échelle que le détail, sur les seuls pixels où la référence est plate (détail local de "
+                  "L* sous %.3g, moyenne quadratique sur deux écarts types) : relief que rien n'atteste"
+                  % PLAT_REFERENCE_L,
         "echelle": "mesures d'image sur une grille où la silhouette mesure grille.taille_silhouette_px pixels ; "
                    "le détail et les centiles de ΔE dépendent de cette échelle : ne comparer que des rapports "
                    "de même grille",

@@ -1,0 +1,394 @@
+{
+ "titre": "Robot mobile d'exploration à quatre roues",
+ "procede": "impression_fdm",
+ "matiere": "pla",
+ "fonctions": [
+  "rouler en évitant les obstacles",
+  "mesurer la distance aux obstacles"
+ ],
+ "hypotheses": [],
+ "pieces": [
+  {
+   "id": "chassis",
+   "nom": "Plateau du robot",
+   "fonction": "porter",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    150,
+    190,
+    5
+   ],
+   "origine": "fabrique",
+   "matiere": "pla",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "porte_moyeu_avg",
+   "nom": "Porte-moyeu avant gauche",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    18,
+    26,
+    24
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "min",
+     "y": "min"
+    }
+   },
+   "matiere": "pla",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "porte_moyeu_avd",
+   "nom": "Porte-moyeu avant droit",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    18,
+    26,
+    24
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "max",
+     "y": "min"
+    }
+   },
+   "matiere": "pla",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "porte_moyeu_arg",
+   "nom": "Porte-moyeu arrière gauche",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    18,
+    26,
+    24
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "min",
+     "y": "max"
+    }
+   },
+   "matiere": "pla",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "porte_moyeu_ard",
+   "nom": "Porte-moyeu arrière droit",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    18,
+    26,
+    24
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "max",
+     "y": "max"
+    }
+   },
+   "matiere": "pla",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "roue_avg",
+   "nom": "Roue avant gauche",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    66,
+    26
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_avg",
+    "cote": "gauche"
+   }
+  },
+  {
+   "id": "roue_avd",
+   "nom": "Roue avant droite",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    66,
+    26
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_avd",
+    "cote": "droite"
+   }
+  },
+  {
+   "id": "roue_arg",
+   "nom": "Roue arrière gauche",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    66,
+    26
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_arg",
+    "cote": "gauche"
+   }
+  },
+  {
+   "id": "roue_ard",
+   "nom": "Roue arrière droite",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    66,
+    26
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_ard",
+    "cote": "droite"
+   }
+  },
+  {
+   "id": "batterie",
+   "nom": "Batterie LiPo 2S",
+   "fonction": "énergie",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    70,
+    35,
+    18
+   ],
+   "origine": "achete",
+   "categorie": "batterie_lipo",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessus"
+   }
+  },
+  {
+   "id": "motoreducteur",
+   "nom": "Motoréducteur 6 V",
+   "fonction": "propulsion",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    70,
+    22,
+    19
+   ],
+   "origine": "achete",
+   "categorie": "motoreducteur",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "y": "min"
+    }
+   },
+   "trous_existants": {
+    "vis": "M3",
+    "diametre_cercle_mm": 18,
+    "nombre": 2,
+    "profondeur_mm": 5
+   }
+  },
+  {
+   "id": "carte",
+   "nom": "Carte microcontrôleur",
+   "fonction": "piloter",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    69,
+    54,
+    12
+   ],
+   "origine": "achete",
+   "categorie": "carte_electronique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessus",
+    "alignement": {
+     "y": "max"
+    }
+   },
+   "trous_existants": {
+    "vis": "M3",
+    "diametre_cercle_mm": 60,
+    "nombre": 4,
+    "profondeur_mm": 1.6
+   }
+  },
+  {
+   "id": "sonar",
+   "nom": "Capteur à ultrasons",
+   "fonction": "mesurer la distance",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    45,
+    15,
+    20
+   ],
+   "origine": "achete",
+   "categorie": "capteur_ultrason",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessus",
+    "alignement": {
+     "y": "min"
+    }
+   }
+  }
+ ],
+ "liaisons": [
+  {
+   "entre": [
+    "porte_moyeu_avg",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "porte_moyeu_avd",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "porte_moyeu_arg",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "porte_moyeu_ard",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "batterie",
+    "chassis"
+   ],
+   "type": "sangle",
+   "demontable": true,
+   "justification": "remplacement rapide"
+  },
+  {
+   "entre": [
+    "roue_avg",
+    "porte_moyeu_avg"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "roue_avd",
+    "porte_moyeu_avd"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "roue_arg",
+    "porte_moyeu_arg"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "roue_ard",
+    "porte_moyeu_ard"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "motoreducteur",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "trous du fabricant"
+  },
+  {
+   "entre": [
+    "carte",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "entretoises"
+  },
+  {
+   "entre": [
+    "sonar",
+    "chassis"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif double face"
+  }
+ ]
+}
