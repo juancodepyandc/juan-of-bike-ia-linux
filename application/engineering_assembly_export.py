@@ -110,6 +110,16 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
                 ecarts: dict[str, np.ndarray], extras: dict[str, Any], *, eclate: bool = False,
                 animer: bool = True, solides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Écrit le GLB. `eclate` pose chaque pièce à son écart de vue éclatée (fichier statique)."""
+    rendus: dict[str, list] = {}
+    if solides is None:
+        # composants achetés de catégorie connue : modèle détaillé multi-matières (dans l'enveloppe), usiné comme elle
+        from application.engineering_composants import parties_de_rendu
+        for p in pieces.values():
+            parties = parties_de_rendu(p) if not p.est_quincaillerie else None
+            if parties:
+                if p.usinages is not None:
+                    parties = [(s_ - p.usinages, m_) for s_, m_ in parties]
+                rendus[p.id] = [(s_, m_) for s_, m_ in parties if not s_.is_empty()]
     solides = solides or {p.id: p.final for p in pieces.values()}
     tampon = _Tampon()
     materiaux: list[dict[str, Any]] = []
@@ -141,21 +151,36 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
     index_noeud: dict[str, int] = {}
     for pid in gamme["ordre"] + [p for p in pieces if p not in gamme["ordre"]]:
         p = pieces[pid]
-        cle = f"{p.matiere}:{p.id if not p.est_quincaillerie else ''}"
-        if cle not in index_mat:
-            materiaux.append(_materiau(p))
-            index_mat[cle] = len(materiaux) - 1
-        m = _maillage_lisse(solides[pid])
         art = mobile_de.get(pid)
         origine = np.asarray(art["pivot"]) if art else np.zeros(3)
-        sommets = vers_gltf(m.vertices - origine).astype(np.float32)
-        normales = (C @ np.asarray(m.vertex_normals, dtype=float).T).T.astype(np.float32)
-        faces = np.asarray(m.faces, dtype=np.uint32).reshape(-1)
-        a_pos = tampon.ajouter(sommets, "VEC3", 5126, 34962, bornes=True)
-        a_nor = tampon.ajouter(normales, "VEC3", 5126, 34962)
-        a_ind = tampon.ajouter(faces, "SCALAR", 5125, 34963)
-        maillages.append({"name": pid, "primitives": [{"attributes": {"POSITION": a_pos, "NORMAL": a_nor}, "indices": a_ind,
-                                                        "material": index_mat[cle]}]})
+        if pid in rendus:
+            from application.engineering_composants import materiau_gltf
+            morceaux = []
+            for s_, cle_r in rendus[pid]:
+                cle = f"rendu:{cle_r}"
+                if cle not in index_mat:
+                    materiaux.append(materiau_gltf(cle_r))
+                    index_mat[cle] = len(materiaux) - 1
+                morceaux.append((s_, index_mat[cle]))
+        else:
+            cle = f"{p.matiere}:{p.id if not p.est_quincaillerie else ''}"
+            if cle not in index_mat:
+                materiaux.append(_materiau(p))
+                index_mat[cle] = len(materiaux) - 1
+            morceaux = [(solides[pid], index_mat[cle])]
+        primitives = []
+        for s_, i_mat in morceaux:
+            m = _maillage_lisse(s_)
+            if len(m.faces) == 0:
+                continue
+            sommets = vers_gltf(m.vertices - origine).astype(np.float32)
+            normales = (C @ np.asarray(m.vertex_normals, dtype=float).T).T.astype(np.float32)
+            faces = np.asarray(m.faces, dtype=np.uint32).reshape(-1)
+            a_pos = tampon.ajouter(sommets, "VEC3", 5126, 34962, bornes=True)
+            a_nor = tampon.ajouter(normales, "VEC3", 5126, 34962)
+            a_ind = tampon.ajouter(faces, "SCALAR", 5125, 34963)
+            primitives.append({"attributes": {"POSITION": a_pos, "NORMAL": a_nor}, "indices": a_ind, "material": i_mat})
+        maillages.append({"name": pid, "primitives": primitives})
         noeud = {"name": pid, "mesh": len(maillages) - 1,
                  "extras": {"aurora_piece": {"id": pid, "nom": p.nom, "matiere": normes.MATIERES[p.matiere]["nom"],
                                              "procede": normes.PROCEDES[p.procede]["nom"], "origine": p.origine,

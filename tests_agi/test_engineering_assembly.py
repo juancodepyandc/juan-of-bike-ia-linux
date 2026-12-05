@@ -281,7 +281,9 @@ def test_collision_non_voulue_est_detectee():
     pieces = placer(g, dec)
     construire(pieces, [])
     res = controle_interferences(pieces, registre([]))
-    assert not res["ok"] and res["collisions"][0]["volume_mm3"] == pytest.approx(40 * 40 * 3, rel=1e-3)
+    # contour aux coins adoucis (r = 2 mm en FDM, engineering_assembly.RAYON_ARETE_PROCEDE) : aire 40² − (4 − π) r²
+    assert not res["ok"] and res["collisions"][0]["volume_mm3"] == pytest.approx((40 * 40 - (4 - math.pi) * 2.0 ** 2) * 3,
+                                                                                  rel=1e-3)
 
 
 def test_quincaillerie_hors_norme_refusee():

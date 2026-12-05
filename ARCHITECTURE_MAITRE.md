@@ -1453,6 +1453,21 @@ Défaut signalé : le châssis de drone quadrirotor (§1.41) n'était conforme q
 - Sous-ensembles déclenchés seulement par une fixation inaccessible ; pas de recherche générale de sous-ensembles.
 - Dans l'animation, les pièces d'un sous-ensemble rejoignent leur position finale étape par étape, et non d'un bloc.
 
+### 1.52 Module 3D : composants du commerce dessinés pour de vrai, pièces fabriquées finies — 5 décembre 2026
+
+Défaut signalé sur le drone du §1.51 : esthétique pauvre ; batterie, moteurs et hélices réduits à des pavés et des cylindres.
+
+**Principe.** L'ingénierie reste sur l'ENVELOPPE déclarée par la lecture : contacts, liaisons, contrôles et masses. Le rendu, lui, montre le composant réel. `application/engineering_composants.py` est une bibliothèque paramétrique par catégorie de composant du commerce, déclarée par la lecture (champ `categorie`, avec synonymes) : `moteur_brushless`, `helice`, `batterie_lipo`, `carte_electronique`, `moteur_pas_a_pas`, `servomoteur`, `roulement`.
+- Moteur sans balais : embase en croix, stator bobiné visible dans le jour, cloche chanfreinée et ajourée, aimants, axe et écrou.
+- Hélice : pales vrillées à pas constant (P ≈ 0,45 D), corde maximale vers 30 % du rayon, profil mince cambré, moyeu et écrou d'arbre.
+- Batterie LiPo : pack souple gainé, étiquettes, fils silicone rouge et noir, connecteur de puissance, prise d'équilibrage.
+
+Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc aucun contrôle n'est faussé. Il porte plusieurs matières PBR, est usiné comme l'enveloppe (trous existants) et exporté en plusieurs primitives glTF. Une hélice se monte sur l'arbre de son moteur (liaison du fabricant), jamais dans ses trous d'embase. Pièces fabriquées posées à plat : coins du contour adoucis selon le procédé (`RAYON_ARETE_PROCEDE`), sauf sur les panneaux d'un bac et les pièces sur chant.
+
+**Vérifié le 5 décembre.** Drone complet (plateau, bras, supports, 4 moteurs, 4 hélices 5", batterie 3S sanglée) conforme sur les 9 contrôles. GLB relu : 93 maillages, tous fermés. Rendus f3d regardés. `tests_agi/test_engineering_composants.py` : 24 tests (chaque modèle dans son enveloppe et fermé à trois échelles, catégories et synonymes, drone multi-matières avec hélice sur l'arbre, arêtes adoucies). Les suites d'assemblage passent (89 tests) ; deux attendus mis à jour pour les coins adoucis (volume de collision mesuré sur le contour réel).
+
+**Limites.** Catégories non couvertes rendues comme leur enveloppe. Proportions génériques par catégorie, pas le modèle exact d'une référence. La lecture doit remplir `categorie` : vérifié seulement avec des exigences écrites à la main, pas encore avec le modèle local.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.

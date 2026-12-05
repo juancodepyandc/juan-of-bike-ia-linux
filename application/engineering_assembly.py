@@ -241,6 +241,9 @@ class Piece:
     liaison: str | None = None           # liaison qui a créé la quincaillerie
     teinte: float = 1.0
     traversees: dict[str, dict[str, Any]] = field(default_factory=dict)   # pièce traversée ou traversante → alésage
+    categorie: str | None = None         # composant acheté : type du commerce (rendu détaillé, engineering_composants)
+    arrondi: bool = True                 # arêtes verticales adoucies selon le procédé (pas les panneaux d'un bac)
+    usinages: Any = None                 # union des retraits de la pièce (pour usiner aussi son modèle de rendu)
 
     @property
     def est_quincaillerie(self) -> bool:
@@ -262,10 +265,35 @@ class Piece:
         return translation(self.centre) @ rotation_z(self.orientation_deg)
 
 
+# Rayon des arêtes verticales d'une pièce fabriquée, selon ce que le procédé laisse naturellement (ou exige) :
+# fraise de rayon 1 mm en usinage, découpe laser/jet d'eau et impression FDM qui n'ont pas d'angle vif net, chant
+# poncé en menuiserie. Plafonné à 15 % du plus petit côté pour ne pas changer la forme. Seulement pour une pièce
+# posée à plat (épaisseur selon Z) : ce sont alors les coins de son contour.
+RAYON_ARETE_PROCEDE = {"impression_fdm": 2.0, "impression_resine": 1.0, "impression_sls": 1.5, "usinage": 1.0,
+                       "decoupe_plaque": 2.0, "tolerie": 1.0, "bois": 0.8, "moulage": 1.5}
+
+
+def rayon_d_arete(p: Piece) -> float:
+    if p.origine != "fabrique" or not p.arrondi or p.forme != "bloc":
+        return 0.0
+    t = p.taille_locale()
+    if float(t[2]) > float(min(t[0], t[1])):
+        # pièce posée sur chant (âme, cloison) : ses arêtes verticales traversent l'épaisseur, on ne les adoucit pas
+        return 0.0
+    r = min(RAYON_ARETE_PROCEDE.get(p.procede, 0.0), 0.15 * float(min(t[0], t[1])))
+    return r if r >= 0.3 else 0.0
+
+
 def solide_de_forme(p: Piece):
     """Solide de base dans le repère local (centré sur sa boîte englobante), puis posé."""
     t = p.taille_locale()
-    if p.forme == "bloc":
+    rayon = rayon_d_arete(p) if p.forme == "bloc" else 0.0
+    if p.forme == "bloc" and rayon > 0.0:
+        m3 = manifold()
+        sec = m3.CrossSection.square([float(t[0] - 2 * rayon), float(t[1] - 2 * rayon)], True).offset(
+            float(rayon), m3.JoinType.Round, 2.0, segments(rayon))
+        local = m3.Manifold.extrude(sec, float(t[2])).translate((0.0, 0.0, -float(t[2]) / 2.0))
+    elif p.forme == "bloc":
         local = boite(t)
     elif p.forme == "cylindre":
         local = cylindre(p.dims[0] / 2.0, p.dims[-1], np.eye(3)["xyz".index(p.axe)], (0, 0, 0))
@@ -426,6 +454,11 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
                               {"type": "lineaire", "nombre": quantite, "pas_mm": float(dims[0]) * 1.5, "direction": "x"})
             hypotheses_moteur.append(f"{pid} : {quantite} exemplaires sans disposition précisée, "
                                      + ("en couronne" if piece["motif"]["type"] == "polaire" else "alignés"))
+        if origine == "achete":
+            from application.engineering_composants import resoudre_categorie
+            categorie = resoudre_categorie(brut.get("categorie"), forme)
+            if categorie:
+                piece["categorie"] = categorie
         trous = brut.get("trous_existants")
         if origine == "achete" and isinstance(trous, dict) and (
                 (isinstance(trous.get("entraxe_mm"), list) and len(trous["entraxe_mm"]) == 2 and all(
@@ -734,7 +767,7 @@ def decomposer_contenants(graphe: dict[str, Any], decisions: list[dict[str, Any]
             nouvelles.append({"id": f"{base}_{cle}", "nom": f"{p['nom']} — {nom}", "forme": "bloc", "dims": taille,
                               "matiere": p["matiere"], "procede": proc, "origine": "fabrique",
                               "fonction": f"panneau du {p['nom']}", "reference": "", "base_id": base,
-                              "_panneau_de": base, "_decalage_panneau": decalage,
+                              "_panneau_de": base, "_decalage_panneau": decalage, "arrondi": False,
                               "position": p.get("position"), "base": p.get("base", False)})
         for mur in ("avant", "arriere", "gauche", "droite"):
             if vissable or angle == "soudure":
@@ -785,7 +818,8 @@ def _vers_piece(d: dict[str, Any]) -> Piece:
               procede=d["procede"], origine=d["origine"], fonction=d.get("fonction", ""),
               reference=d.get("reference", ""), paroi=d.get("paroi"), fond=d.get("fond"),
               ouverture=d.get("ouverture", "dessus"), axe=d.get("axe", "z"), position=d.get("position"),
-              trous_existants=d.get("trous_existants"), base_id=d.get("base_id"), instance=d.get("instance"))
+              trous_existants=d.get("trous_existants"), base_id=d.get("base_id"), instance=d.get("instance"),
+              categorie=d.get("categorie"), arrondi=d.get("arrondi", True))
     return p
 
 

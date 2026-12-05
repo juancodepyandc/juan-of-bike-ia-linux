@@ -1,0 +1,380 @@
+"""Modèles détaillés des composants achetés et finition des pièces fabriquées, pour le rendu d'un assemblage.
+
+L'ingénierie (contacts, liaisons, contrôles, masses) travaille sur l'ENVELOPPE déclarée par la lecture : un moteur
+est un cylindre, une batterie un pavé. Le rendu, lui, doit montrer l'objet réel : cloche ventilée et bobinage d'un
+moteur sans balais, pales vrillées d'une hélice, pack souple d'une batterie avec ses fils et son connecteur. Ce module
+construit, pour une CATÉGORIE de composant (déclarée par la lecture, champ `categorie`), un modèle paramétrique tiré
+des proportions usuelles de la catégorie et mis à l'échelle de l'enveloppe déclarée : il tient TOUJOURS dans cette
+enveloppe (aucun contrôle d'interférence n'est faussé) et porte plusieurs matières.
+
+Aucune règle propre à un sujet : une catégorie est un type de composant du commerce (comme une bibliothèque de pièces
+normalisées), ses proportions sont des définitions géométriques générales (rapport pas/diamètre d'une hélice,
+répartition cloche/stator d'un moteur extérieur), valables à toute taille.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Callable
+
+import numpy as np
+
+from application.engineering_assembly import manifold, matrice_vers_3x4
+
+# Matières de rendu (couleur sRGB 0-255, métallicité, rugosité). Valeurs génériques d'aspect, pas de propriétés
+# mécaniques : celles-ci restent celles de la matière déclarée de la pièce (`engineering_standards.MATIERES`).
+MATIERES_RENDU: dict[str, dict[str, Any]] = {
+    "anodise_noir": {"nom": "aluminium anodisé noir", "couleur": (34, 34, 38), "metal": 0.85, "rugosite": 0.38},
+    "anodise_couleur": {"nom": "aluminium anodisé", "couleur": (176, 38, 44), "metal": 0.85, "rugosite": 0.35},
+    "aluminium": {"nom": "aluminium usiné", "couleur": (196, 198, 202), "metal": 1.0, "rugosite": 0.28},
+    "acier": {"nom": "acier", "couleur": (168, 170, 174), "metal": 1.0, "rugosite": 0.25},
+    "cuivre": {"nom": "fil de cuivre émaillé", "couleur": (178, 104, 48), "metal": 1.0, "rugosite": 0.32},
+    "aimant": {"nom": "aimant néodyme", "couleur": (120, 122, 128), "metal": 1.0, "rugosite": 0.4},
+    "plastique_noir": {"nom": "plastique noir", "couleur": (22, 22, 24), "metal": 0.0, "rugosite": 0.55},
+    "plastique_gris": {"nom": "plastique gris", "couleur": (90, 92, 96), "metal": 0.0, "rugosite": 0.5},
+    "composite_helice": {"nom": "polycarbonate chargé", "couleur": (24, 24, 27), "metal": 0.0, "rugosite": 0.35},
+    "gaine_batterie": {"nom": "gaine thermorétractable", "couleur": (34, 62, 120), "metal": 0.0, "rugosite": 0.42},
+    "etiquette": {"nom": "étiquette", "couleur": (225, 226, 228), "metal": 0.0, "rugosite": 0.5},
+    "silicone_rouge": {"nom": "fil silicone rouge", "couleur": (178, 28, 30), "metal": 0.0, "rugosite": 0.6},
+    "silicone_noir": {"nom": "fil silicone noir", "couleur": (18, 18, 18), "metal": 0.0, "rugosite": 0.6},
+    "connecteur_jaune": {"nom": "connecteur nylon", "couleur": (232, 186, 36), "metal": 0.0, "rugosite": 0.45},
+    "connecteur_blanc": {"nom": "connecteur JST", "couleur": (236, 234, 226), "metal": 0.0, "rugosite": 0.5},
+    "pcb": {"nom": "circuit imprimé FR4", "couleur": (18, 82, 46), "metal": 0.0, "rugosite": 0.5},
+    "puce": {"nom": "boîtier de circuit", "couleur": (26, 26, 28), "metal": 0.0, "rugosite": 0.4},
+    "etain": {"nom": "étain", "couleur": (196, 196, 200), "metal": 1.0, "rugosite": 0.3},
+    "caoutchouc": {"nom": "caoutchouc", "couleur": (30, 30, 30), "metal": 0.0, "rugosite": 0.8},
+}
+
+Partie = tuple[Any, str]          # (solide local, clé de MATIERES_RENDU)
+
+
+# --------------------------------------------------------------------------- primitives locales (repère z en haut)
+
+def _cyl(r: float, z0: float, z1: float, r1: float | None = None, n: int = 0):
+    m3 = manifold()
+    h = max(z1 - z0, 1e-3)
+    nseg = n or max(24, min(96, int(2 * math.pi * max(r, r1 or r) / 0.8)))
+    return m3.Manifold.cylinder(h, float(r), float(r if r1 is None else r1), nseg, False).translate((0.0, 0.0, z0))
+
+
+def _boite(sx: float, sy: float, sz: float, c=(0.0, 0.0, 0.0)):
+    m3 = manifold()
+    return m3.Manifold.cube([max(sx, 1e-3), max(sy, 1e-3), max(sz, 1e-3)], True).translate(tuple(float(v) for v in c))
+
+
+def _boite_arrondie(sx: float, sy: float, sz: float, r: float, c=(0.0, 0.0, 0.0)):
+    """Pavé aux arêtes verticales arrondies (rayon r), centré sur c."""
+    m3 = manifold()
+    r = max(0.0, min(r, 0.49 * min(sx, sy)))
+    if r < 0.05:
+        return _boite(sx, sy, sz, c)
+    sec = m3.CrossSection.square([sx - 2 * r, sy - 2 * r], True).offset(r, m3.JoinType.Round, 2.0, 32)
+    return m3.Manifold.extrude(sec, float(sz)).translate((float(c[0]), float(c[1]), float(c[2]) - sz / 2.0))
+
+
+def _coussin(sx: float, sy: float, sz: float, r: float, c=(0.0, 0.0, 0.0)):
+    """Pavé aux arêtes TOUTES arrondies (enveloppe convexe de 8 sphères) : pack souple, boîtier moulé."""
+    m3 = manifold()
+    r = max(0.05, min(r, 0.49 * min(sx, sy, sz)))
+    pts = []
+    s = m3.Manifold.sphere(r, 24)
+    for ix in (-1, 1):
+        for iy in (-1, 1):
+            for iz in (-1, 1):
+                pts.append(s.translate((ix * (sx / 2 - r), iy * (sy / 2 - r), iz * (sz / 2 - r))))
+    return m3.Manifold.batch_hull(pts).translate(tuple(float(v) for v in c))
+
+
+def _rot_z(s, deg: float):
+    return s.rotate((0.0, 0.0, float(deg)))
+
+
+# --------------------------------------------------------------------------- moteur sans balais à rotor extérieur
+
+def moteur_brushless(dims: list[float]) -> list[Partie]:
+    """Cloche tournante ventilée sur stator bobiné, embase de fixation, axe. Enveloppe : cylindre [diamètre, hauteur]."""
+    d, h = dims[0], dims[-1]
+    R = d / 2.0
+    z0, z1 = -h / 2.0, h / 2.0
+    h_axe = min(0.14 * h, 0.35 * d)                  # axe qui dépasse au-dessus de la cloche (porte l'hélice)
+    h_embase = 0.13 * h
+    h_jour = 0.07 * h                                # jour entre embase et cloche : on voit le bobinage
+    zb = z0 + h_embase
+    zc = zb + h_jour
+    zt = z1 - h_axe
+    parties: list[Partie] = []
+    # embase en croix (quatre branches de fixation) sur un moyeu
+    embase = _cyl(0.30 * R, z0, zb)
+    for k in range(4):
+        branche = _boite(0.92 * d, 0.16 * d, h_embase, (0.0, 0.0, z0 + h_embase / 2.0))
+        embase = embase + (_rot_z(branche, 45.0 + 90.0 * k) ^ _cyl(0.47 * d, z0, zb))
+    parties.append((embase, "anodise_noir"))
+    # stator bobiné visible dans le jour
+    parties.append((_cyl(0.80 * R, zb, zc + 0.3), "cuivre"))
+    # cloche : jupe, bandeau d'aimants légèrement en retrait, toit chanfreiné ajouré
+    m3 = manifold()
+    chanfrein = min(0.10 * d, 0.25 * (zt - zc))
+    profil = [(0.0, zc), (R, zc), (R, zt - chanfrein), (R - chanfrein, zt), (0.0, zt)]
+    cloche = m3.Manifold.revolve(m3.CrossSection([[(x, z) for x, z in profil]]), 96).rotate((0.0, 0.0, 0.0))
+    cloche = cloche - (_cyl(R + 1.0, zc + 0.18 * (zt - zc), zc + 0.24 * (zt - zc)) - _cyl(0.97 * R, zc, zt))
+    events = []
+    for k in range(6):
+        fente = _boite(0.36 * R, 0.16 * R, 3.0 * chanfrein + 1.0, (0.55 * R, 0.0, zt))
+        events.append(_rot_z(fente, 60.0 * k))
+    cloche = cloche - m3.Manifold.batch_boolean(events, m3.OpType.Add)
+    parties.append((cloche, "anodise_couleur"))
+    # aimants visibles par les fentes, au fond de la cloche
+    parties.append((_cyl(0.78 * R, zt - 3.0 * chanfrein, zt - 2.0 * chanfrein), "aimant"))
+    # axe et écrou de serrage
+    r_axe = max(0.75, 0.06 * d)
+    parties.append((_cyl(r_axe, zc, z1), "acier"))
+    parties.append((_cyl(2.2 * r_axe, zt, zt + 0.45 * h_axe, n=6), "aluminium"))
+    return parties
+
+
+# --------------------------------------------------------------------------- hélice
+
+def _profil_pale(corde: float, epaisseur: float, n: int = 14) -> list[tuple[float, float]]:
+    """Profil mince cambré (bord d'attaque arrondi, bord de fuite fin) dans le plan (corde, épaisseur)."""
+    pts_haut, pts_bas = [], []
+    for i in range(n + 1):
+        x = i / n
+        e = 5 * epaisseur * (0.2969 * math.sqrt(x) - 0.126 * x - 0.3516 * x ** 2 + 0.2843 * x ** 3 - 0.1036 * x ** 4)
+        cambrure = 0.04 * corde * 4 * x * (1 - x)
+        pts_haut.append(((x - 0.35) * corde, cambrure + max(e, 0.05)))
+        pts_bas.append(((x - 0.35) * corde, cambrure - max(e, 0.05)))
+    return pts_haut + pts_bas[::-1][1:-1]
+
+
+def helice(dims: list[float], nombre_pales: int = 2) -> list[Partie]:
+    """Moyeu et pales vrillées à pas constant (P ≈ 0,45 D), corde maximale vers 30 % du rayon, profil mince cambré.
+    Enveloppe : cylindre [diamètre, hauteur du moyeu]."""
+    m3 = manifold()
+    d, h = dims[0], dims[-1]
+    R = d / 2.0
+    r_moyeu = max(0.075 * d, 1.6)
+    pas = 0.45 * d
+    corde_max = min(0.12 * d, 2.6 * h)
+    stations = np.linspace(r_moyeu * 0.85, 0.985 * R, 12)
+    sections = []
+    for r in stations:
+        u = (r - r_moyeu) / (R - r_moyeu)
+        corde = corde_max * (0.55 + 1.6 * u - 1.9 * u ** 2) if u < 0.92 else corde_max * 0.35
+        corde = max(corde, 0.18 * corde_max)
+        beta = math.atan(pas / (2 * math.pi * max(r, 1e-3)))
+        ep = max(0.10 * corde * (1.0 - 0.5 * u), 0.35)
+        pts = _profil_pale(corde, ep)
+        # section dans le plan (y, z) au rayon r, tournée de beta autour de l'axe radial x
+        cb, sb = math.cos(beta), math.sin(beta)
+        sec3 = [(r, y * cb - z * sb, y * sb + z * cb) for (y, z) in pts]
+        dz = max(abs(p[2]) for p in sec3)
+        if dz > h / 2.0 * 0.98:
+            # l'enveloppe donnée est la hauteur du moyeu : on aplatit l'inclinaison pour y rester
+            k = (h / 2.0 * 0.98) / dz
+            sec3 = [(x, y, z * k) for (x, y, z) in sec3]
+        sections.append(sec3)
+    pale = None
+    for a, b in zip(sections, sections[1:]):
+        morceau = m3.Manifold.hull_points([*a, *b])
+        pale = morceau if pale is None else pale + morceau
+    moyeu = _cyl(r_moyeu, -h / 2.0, h / 2.0) - _cyl(min(0.45 * r_moyeu, 2.6), -h, h)
+    corps = moyeu
+    for k in range(nombre_pales):
+        corps = corps + _rot_z(pale, 360.0 * k / nombre_pales)
+    corps = corps ^ _cyl(R, -h / 2.0, h / 2.0)
+    # écrou d'hélice (écrou d'arbre à embase) posé sur le moyeu : il est dans l'enveloppe, au-dessus des pales
+    h_ecrou = 0.35 * h
+    corps = corps - _cyl(r_moyeu * 1.05, h / 2.0 - h_ecrou, h)
+    ecrou = _cyl(0.9 * r_moyeu, h / 2.0 - h_ecrou, h / 2.0 - 0.6 * h_ecrou, n=48) + \
+        _cyl(0.62 * r_moyeu, h / 2.0 - 0.6 * h_ecrou, h / 2.0 - 0.1 * h_ecrou, n=6) + \
+        _cyl(0.62 * r_moyeu, h / 2.0 - 0.1 * h_ecrou, h / 2.0, 0.45 * r_moyeu, n=6)
+    return [(corps, "composite_helice"), (ecrou, "aluminium")]
+
+
+# --------------------------------------------------------------------------- batterie au lithium-polymère
+
+def batterie_lipo(dims: list[float]) -> list[Partie]:
+    """Pack souple gainé (arêtes arrondies), étiquette, sortie des fils de puissance silicone et connecteur, prise
+    d'équilibrage. Enveloppe : pavé [X, Y, Z], fils et connecteurs du côté +X, tous dans l'enveloppe."""
+    x, y, z = dims[:3]
+    sortie = min(0.20 * x, max(10.0, 1.4 * z))       # longueur réservée aux fils et au connecteur
+    lx = x - sortie
+    cx = -x / 2.0 + lx / 2.0
+    r = min(0.22 * z, 0.18 * y, 4.0)
+    e_et = min(0.4, 0.02 * z)                        # étiquette collée sur la gaine (dessus et dessous)
+    parties: list[Partie] = [(_coussin(lx, y, z - 2 * e_et, r, (cx, 0.0, 0.0)), "gaine_batterie")]
+    for sz in (-1, 1):
+        etiquette = _boite_arrondie(0.5 * lx, y - 2 * r, e_et + 0.05, min(1.5, 0.1 * y),
+                                    (cx, 0.0, sz * (z / 2.0 - e_et / 2.0 - 0.025)))
+        parties.append((etiquette, "etiquette"))
+    # fils de puissance (rouge, noir) : sortent de la face +X, filent vers le connecteur
+    r_fil = max(0.6, min(0.09 * z, 0.07 * y, 2.6))
+    x_pack = -x / 2.0 + lx
+    x_conn = x / 2.0 - min(0.45 * sortie, 2.4 * z)
+    for sy, mat in ((-1, "silicone_rouge"), (1, "silicone_noir")):
+        fil = _cyl(r_fil, 0.0, x_conn - x_pack + 0.5).rotate((0.0, 90.0, 0.0)).translate((x_pack - 0.2, sy * 1.6 * r_fil, 0.0))
+        parties.append((fil, mat))
+    # connecteur de puissance (corps nylon et ses deux douilles)
+    lc = x / 2.0 - x_conn
+    hc = min(0.55 * z, 4.6 * r_fil)
+    wc = min(0.8 * y, 8.0 * r_fil)
+    corps = _boite_arrondie(lc, wc, hc, 0.25 * hc, (x_conn + lc / 2.0, 0.0, 0.0))
+    parties.append((corps, "connecteur_jaune"))
+    for sy in (-1, 1):
+        parties.append((_cyl(0.32 * hc, 0.0, 0.3).rotate((0.0, 90.0, 0.0)).translate((x / 2.0 - 0.3, sy * 0.25 * wc, 0.0)),
+                        "etain"))
+    # prise d'équilibrage : petit boîtier blanc sur une nappe, au-dessus des fils de puissance
+    hb = min(0.18 * z, 2.6)
+    if z / 2.0 - hb > r_fil + 0.5:
+        nappe = _boite(0.55 * sortie, min(0.35 * y, 6.0), 0.8, (x_pack + 0.275 * sortie, 0.0, z / 2.0 - 1.4 * hb))
+        parties.append((nappe, "plastique_gris"))
+        prise = _boite(0.22 * sortie, min(0.4 * y, 9.0), hb, (x_pack + 0.62 * sortie, 0.0, z / 2.0 - 0.55 * hb))
+        parties.append((prise, "connecteur_blanc"))
+    return parties
+
+
+# --------------------------------------------------------------------------- cartes électroniques
+
+def carte_electronique(dims: list[float]) -> list[Partie]:
+    """Circuit imprimé (1,6 mm si l'enveloppe le permet), composants en relief dans l'enveloppe, plages étamées."""
+    x, y, z = dims[:3]
+    e = min(1.6, z)
+    zb = -z / 2.0
+    parties: list[Partie] = [(_boite_arrondie(x, y, e, min(2.0, 0.05 * min(x, y)), (0.0, 0.0, zb + e / 2.0)), "pcb")]
+    libre = z - e
+    if libre > 0.4:
+        hp = min(libre, max(0.8, 0.12 * min(x, y)))
+        cote = 0.32 * min(x, y)
+        parties.append((_boite(cote, cote, hp, (0.0, 0.0, zb + e + hp / 2.0)), "puce"))
+        for k, (fx, fy) in enumerate(((0.32, 0.28), (-0.30, -0.26), (0.30, -0.30), (-0.28, 0.30))):
+            hk = min(libre, hp * (0.5 + 0.15 * k))
+            parties.append((_boite(0.12 * x, 0.08 * y, hk, (fx * x, fy * y, zb + e + hk / 2.0)),
+                            "puce" if k % 2 == 0 else "plastique_noir"))
+        # rangée de connecteurs sur un bord
+        hc = min(libre, max(1.0, 0.18 * min(x, y)))
+        parties.append((_boite(0.5 * x, 0.08 * y, hc, (0.0, 0.42 * y, zb + e + hc / 2.0)), "plastique_noir"))
+    # plages étamées le long de deux bords
+    for s in (-1, 1):
+        for i in range(6):
+            parties.append((_boite(0.04 * x, 0.03 * y, 0.05, (-0.25 * x + i * 0.1 * x, s * 0.45 * y, zb + e + 0.02)), "etain"))
+    return parties
+
+
+# --------------------------------------------------------------------------- moteur pas à pas, servomoteur, roulement
+
+def moteur_pas_a_pas(dims: list[float]) -> list[Partie]:
+    """Corps carré à coins abattus entre deux flasques en aluminium, axe sur le dessus. Enveloppe : pavé [X, Y, Z]."""
+    x, y, z = dims[:3]
+    h_axe = min(0.2 * z, 0.5 * min(x, y))
+    zc = z / 2.0 - h_axe
+    hz = zc + z / 2.0
+    m3 = manifold()
+    c = 0.12 * min(x, y)
+    oct_ = [(-x / 2 + c, -y / 2), (x / 2 - c, -y / 2), (x / 2, -y / 2 + c), (x / 2, y / 2 - c), (x / 2 - c, y / 2),
+            (-x / 2 + c, y / 2), (-x / 2, y / 2 - c), (-x / 2, -y / 2 + c)]
+    corps = m3.Manifold.extrude(m3.CrossSection([oct_]), float(hz)).translate((0.0, 0.0, -z / 2.0))
+    flasque = 0.2 * hz
+    bas = corps ^ _boite(x, y, flasque, (0.0, 0.0, -z / 2.0 + flasque / 2.0))
+    haut = corps ^ _boite(x, y, flasque, (0.0, 0.0, zc - flasque / 2.0))
+    milieu = corps ^ _boite(x * 0.98, y * 0.98, hz - 2 * flasque, (0.0, 0.0, -z / 2.0 + hz / 2.0))
+    r_axe = max(1.0, 0.06 * min(x, y))
+    return [(bas, "aluminium"), (haut, "aluminium"), (milieu, "plastique_noir"),
+            (_cyl(0.26 * min(x, y), zc, zc + 0.12 * h_axe), "aluminium"), (_cyl(r_axe, zc, z / 2.0), "acier")]
+
+
+def servomoteur(dims: list[float]) -> list[Partie]:
+    """Boîtier, pattes de fixation en haut, sortie cannelée décentrée. Enveloppe : pavé [X, Y, Z] (pattes selon X)."""
+    x, y, z = dims[:3]
+    h_sortie = min(0.14 * z, 0.3 * y)
+    zt = z / 2.0 - h_sortie
+    patte = 0.12 * x
+    corps = _boite_arrondie(x - 2 * patte, y, zt + z / 2.0, 0.08 * y, (0.0, 0.0, (zt - z / 2.0) / 2.0))
+    pattes = _boite(x, y, 0.08 * z, (0.0, 0.0, zt - 0.28 * z))
+    for s in (-1, 1):
+        pattes = pattes - _cyl(0.22 * patte, -z, z).translate((s * (x / 2.0 - patte / 2.0), 0.0, 0.0))
+    return [(corps, "plastique_noir"), (pattes, "plastique_noir"),
+            (_cyl(0.22 * y, zt, zt + 0.4 * h_sortie).translate((0.22 * x, 0.0, 0.0)), "plastique_gris"),
+            (_cyl(0.11 * y, zt, z / 2.0).translate((0.22 * x, 0.0, 0.0)), "aluminium")]
+
+
+def roulement(dims: list[float]) -> list[Partie]:
+    """Bague extérieure, bague intérieure, flasques d'étanchéité. Enveloppe : cylindre [D, B] (ou tube [D, d, B])."""
+    D, B = dims[0], dims[-1]
+    d = dims[1] if len(dims) == 3 else 0.4 * D
+    e = 0.12 * (D - d)
+    return [(_cyl(D / 2, -B / 2, B / 2) - _cyl(D / 2 - e, -B, B), "acier"),
+            (_cyl(d / 2 + e, -B / 2, B / 2) - _cyl(d / 2, -B, B), "acier"),
+            (_cyl(D / 2 - e, -B / 2 + 0.1, B / 2 - 0.1) - _cyl(d / 2 + e, -B, B), "caoutchouc")]
+
+
+# --------------------------------------------------------------------------- registre
+
+CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie]]]] = {
+    # catégorie : (formes d'enveloppe admises, constructeur)
+    "moteur_brushless": (("cylindre",), moteur_brushless),
+    "helice": (("cylindre",), helice),
+    "batterie_lipo": (("bloc",), batterie_lipo),
+    "carte_electronique": (("bloc",), carte_electronique),
+    "moteur_pas_a_pas": (("bloc",), moteur_pas_a_pas),
+    "servomoteur": (("bloc",), servomoteur),
+    "roulement": (("cylindre", "tube"), roulement),
+}
+# Composants qui se montent sur l'arbre d'un autre composant acheté (écrou d'arbre du fabricant), jamais dans ses trous
+SUR_ARBRE = {"helice"}
+SYNONYMES_CATEGORIES = {
+    "moteur_sans_balais": "moteur_brushless", "brushless": "moteur_brushless", "moteur_bldc": "moteur_brushless",
+    "propeller": "helice", "helices": "helice", "batterie": "batterie_lipo", "lipo": "batterie_lipo",
+    "accumulateur": "batterie_lipo", "carte": "carte_electronique", "pcb": "carte_electronique",
+    "controleur_de_vol": "carte_electronique", "controleur": "carte_electronique", "esc": "carte_electronique",
+    "nema": "moteur_pas_a_pas", "stepper": "moteur_pas_a_pas", "servo": "servomoteur", "roulement_a_billes": "roulement",
+}
+
+
+def resoudre_categorie(valeur: Any, forme: str) -> str | None:
+    """Catégorie connue et compatible avec la forme d'enveloppe, sinon None (rendu d'enveloppe adoucie)."""
+    if not isinstance(valeur, str) or not valeur.strip():
+        return None
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKD", valeur.lower()).encode("ascii", "ignore").decode()
+    t = re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+    t = SYNONYMES_CATEGORIES.get(t, t)
+    if t in CATEGORIES and forme in CATEGORIES[t][0]:
+        return t
+    return None
+
+
+def _vers_axe(axe: str) -> np.ndarray:
+    """Rotation qui amène l'axe local z sur l'axe déclaré de la pièce (cylindres d'axe x ou y)."""
+    R = np.eye(4)
+    if axe == "x":
+        R[:3, :3] = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]
+    elif axe == "y":
+        R[:3, :3] = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]
+    return R
+
+
+def parties_de_rendu(p) -> list[Partie] | None:
+    """Parties détaillées d'une pièce, posées dans le repère monde, ou None (rendu de son solide d'ingénierie)."""
+    cat = getattr(p, "categorie", None)
+    if not cat or cat not in CATEGORIES:
+        return None
+    try:
+        locales = CATEGORIES[cat][1](list(p.dims))
+    except Exception:  # noqa: BLE001 — un modèle de rendu raté ne bloque jamais l'assemblage : enveloppe rendue
+        return None
+    M = p.repere() @ (_vers_axe(p.axe) if p.forme in ("cylindre", "tube") else np.eye(4))
+    sortie = []
+    for solide, mat in locales:
+        if solide is None or solide.is_empty():
+            continue
+        sortie.append((solide.transform(matrice_vers_3x4(M)), mat))
+    return sortie or None
+
+
+def materiau_gltf(cle: str) -> dict[str, Any]:
+    from application import engineering_standards as normes
+    m = MATIERES_RENDU[cle]
+    return {"name": m["nom"], "pbrMetallicRoughness": {"baseColorFactor": [*normes.lineaire(m["couleur"]), 1.0],
+                                                       "metallicFactor": float(m["metal"]),
+                                                       "roughnessFactor": float(m["rugosite"])},
+            "doubleSided": False}

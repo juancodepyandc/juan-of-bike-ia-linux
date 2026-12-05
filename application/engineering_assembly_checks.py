@@ -41,7 +41,8 @@ def construire(pieces: dict[str, Piece], resultats) -> None:
             continue
         s = union([p.solide] + ajouts.get(p.id, []))
         if retraits.get(p.id):
-            s = s - union(retraits[p.id])
+            p.usinages = union(retraits[p.id])
+            s = s - p.usinages
         p.final = s
 
 
