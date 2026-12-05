@@ -43,7 +43,8 @@ _CONSIGNE = (
     '"cote": {"valeur": null, "unite": null, "axe": null, "justification": ""}, '
     '"usages": [{"usage": "impression", "justification": "..."}], '
     '"taille_usuelle": {"min": null, "max": null, "unite": null, "axe": null}, '
-    '"voit_au_travers": {"present": false, "justification": ""}}\n'
+    '"voit_au_travers": {"present": false, "justification": ""}, '
+    '"pieces": [{"nom": "...", "justification": "..."}]}\n'
     "- sujet : ce qu'une photo de référence doit montrer — l'objet, l'être ou la scène, nommés avec les "
     "mots de la demande, avec SEULEMENT les matières, couleurs et détails que la demande donne, dans "
     "l'état où le sujet se trouve AVANT que le mouvement commence. N'ajoute aucune apparence que la "
@@ -141,6 +142,12 @@ _CONSIGNE = (
     "unite ∈ mm|cm|m ; axe ∈ hauteur|largeur|profondeur|null (null si la demande ne dit pas dans quel sens) ; "
     "justification : les mots EXACTS de la demande qui donnent cette dimension (« 15 cm de haut »). Tout à null et "
     "chaîne vide si la demande ne donne aucune dimension : n'estime jamais une dimension qu'elle ne donne pas.\n"
+    "- pieces : les parties du sujet que la demande NOMME et qui sont physiquement distinctes de sa masse "
+    "principale, posées dessus ou faites d'une autre matière : vêtement ou tissu qui pend ou flotte, chevelure, "
+    "accessoire porté ou tenu. nom : la partie, avec les mots de la demande ; justification : les mots EXACTS de "
+    "la demande qui la nomment. Les parties qui forment une seule masse avec le sujet (un membre, un pied de "
+    "meuble, une anse) ne sont pas des pièces. Liste vide si la demande n'en nomme aucune : n'en ajoute aucune "
+    "de mémoire.\n"
     "N'ajoute rien que la demande ne dit pas. Pas de texte hors du JSON."
 )
 
@@ -416,6 +423,8 @@ def _valider(brut: dict[str, Any] | None, demande: str) -> tuple[dict[str, Any] 
         "taille_usuelle_m": _valider_taille_usuelle(brut.get("taille_usuelle")),
         # matière à travers laquelle on voit (21/11/2026) : ce qu'elle laisse voir ne doit pas être retiré comme caché
         "voit_au_travers": _valider_voit_au_travers(brut.get("voit_au_travers"), demande),
+        # pièces distinctes nommées par la demande (05/12/2026) : elles déclenchent la génération par pièces
+        "pieces": _valider_pieces(brut.get("pieces"), demande),
     }, ""
 
 
@@ -452,6 +461,23 @@ def _valider_lieu(brut: Any, demande: str) -> tuple[dict[str, Any] | None, str]:
     if type_ is not None and not (justification and _dans(justification, demande)):
         return None, "lieu.justification doit être un morceau exact de la demande qui désigne le lieu"
     return {"type": type_, "justification": justification if type_ else ""}, ""
+
+
+def _valider_pieces(brut: Any, demande: str) -> list[dict[str, str]]:
+    """Pièces distinctes que la demande nomme : [{"nom", "justification"}]. Comme pour les usages, une pièce sans
+    mots de la demande pour l'appuyer est écartée sans invalider la lecture (une pièce devinée ne doit pas faire
+    perdre le sujet, mais elle ne déclenche rien) ; deux noms identiques à la casse et aux accents près n'en font
+    qu'une."""
+    pieces, vues = [], set()
+    for element in brut if isinstance(brut, list) else []:
+        if not isinstance(element, dict):
+            continue
+        nom = " ".join(str(element.get("nom") or "").split())
+        justification = " ".join(str(element.get("justification") or "").split())
+        if nom and _plat(nom) not in vues and _dans(justification, demande):
+            vues.add(_plat(nom))
+            pieces.append({"nom": nom, "justification": justification})
+    return pieces
 
 
 USAGES = ("impression", "jeu", "film", "web")
@@ -585,7 +611,7 @@ def lecture_indisponible(demande: str, raison: str) -> dict[str, Any]:
             "conception": None, "sujets": [],
             "style": {"texte": "", "cible": None, "construction": None, "justification": ""},
             "lieu": {"type": None, "justification": ""},
-            "voit_au_travers": {"present": None, "justification": "", "justifie": False}}
+            "voit_au_travers": {"present": None, "justification": "", "justifie": False}, "pieces": []}
 
 
 def lire_demande(demande: str, *, interroger: Callable[[str], str] | None = None,
