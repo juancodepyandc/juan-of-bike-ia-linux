@@ -410,3 +410,35 @@ def test_le_regroupement_par_quadriques_garde_la_surface_et_les_aretes_vives():
     assert np.abs(np.abs(v).max(axis=0) - 0.5).max() < 1e-6
     coins = np.abs(np.abs(v) - 0.5).max(axis=1) < 1e-6
     assert coins.sum() >= 8
+
+
+def test_entre_deux_geometries_sans_texture_l_albedo_ne_decide_pas_mais_un_controle_perdu_refuse_toujours():
+    import raffinage_ultrashape as ru
+
+    mesures = {"fidelite.recouvrement": ("min", (0.92, 0.95)), "fidelite.couleur": ("max", (8.52, 8.56)),
+               "fidelite.structure": ("min", (0.0056, -0.01))}
+
+    def v(i, statut_couleur="tenu"):
+        return _verdict({c: (s, m[i]) for c, (s, m) in mesures.items()},
+                        statuts={"fidelite.structure": "manque",
+                                 "fidelite.couleur": statut_couleur if i else "tenu"})
+
+    assert not ru.comparer(v(0), v(1), instruments_decisifs=("fidelite",))["adopte"]
+    assert ru.comparer(v(0), v(1), instruments_decisifs=("fidelite",),
+                       cles_non_decisives=ru.CLES_D_ALBEDO)["adopte"]
+    perdu = ru.comparer(v(0), v(1, "manque"), instruments_decisifs=("fidelite",), cles_non_decisives=ru.CLES_D_ALBEDO)
+    assert not perdu["adopte"] and any("tenu avant" in r for r in perdu["raisons"])
+
+
+def test_une_texture_ou_des_couleurs_de_sommets_rendent_l_albedo_decisif(tmp_path):
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    nu = trimesh.creation.icosphere(2)
+    nu.export(str(tmp_path / "nu.glb"))
+    assert ru.geometrie_sans_albedo(tmp_path / "nu.glb")
+    peint = trimesh.creation.icosphere(2)
+    peint.visual.vertex_colors = np.tile([200, 30, 30, 255], (len(peint.vertices), 1))
+    peint.export(str(tmp_path / "peint.glb"))
+    assert not ru.geometrie_sans_albedo(tmp_path / "peint.glb")

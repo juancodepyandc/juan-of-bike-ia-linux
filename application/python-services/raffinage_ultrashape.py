@@ -352,13 +352,37 @@ def _controles(verdict_fichier: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return sortie
 
 
+# Mesures de la fidélité qui jugent l'albédo (le juge le dit lui-même : sur un modèle sans texture ni couleur de
+# sommet, elles comparent un aplat déclaré à une photo). Une géométrie sans texture ne s'y départage pas : le
+# pipeline cuit la texture APRÈS le raffinage.
+CLES_D_ALBEDO = ("fidelite.couleur", "fidelite.structure")
+
+
+def geometrie_sans_albedo(chemin: str | Path) -> bool:
+    """Vrai si aucune primitive ne porte de texture ni de couleur de sommet : la couleur vue est l'aplat déclaré."""
+    import pygltflib
+
+    g = pygltflib.GLTF2().load(str(chemin))
+    for m in g.meshes:
+        for p in m.primitives:
+            if p.attributes.COLOR_0 is not None:
+                return False
+    for mat in g.materials or []:
+        pbr = mat.pbrMetallicRoughness
+        if (pbr is not None and pbr.baseColorTexture is not None) or mat.emissiveTexture is not None:
+            return False
+    return True
+
+
 def comparer(avant: dict[str, Any], apres: dict[str, Any], *, instruments_decisifs: tuple[str, ...] = ("verite",),
-             ) -> dict[str, Any]:
+             cles_non_decisives: tuple[str, ...] = ()) -> dict[str, Any]:
     """Décision d'adoption d'un candidat d'après les verdicts du juge sur l'original et sur le candidat.
 
     Adopté seulement si (1) aucune exigence tenue par l'original n'est perdue, (2) aucun contrôle tenu ne devient
     non tenu, (3) aucune mesure des instruments décisifs ne recule et au moins une progresse strictement.
-    Une mesure décisive absente d'un côté interdit l'adoption : on n'adopte pas sur ce qu'on n'a pas mesuré."""
+    Une mesure décisive absente d'un côté interdit l'adoption : on n'adopte pas sur ce qu'on n'a pas mesuré.
+    `cles_non_decisives` (les mesures d'albédo entre deux géométries sans texture) restent rapportées et soumises à
+    la règle (2), mais ne décident pas en (3)."""
     ca, cp = _controles(avant), _controles(apres)
     lignes, raisons = [], []
     progres = False
@@ -373,7 +397,7 @@ def comparer(avant: dict[str, Any], apres: dict[str, Any], *, instruments_decisi
                        "statut_apres": p.get("statut"), "evolution": evolution})
         if a.get("statut") == "tenu" and p.get("statut") != "tenu":
             raisons.append("%s : tenu avant, %s après" % (cle, p.get("statut", "absent")))
-        if (a.get("instrument") or p.get("instrument")) in instruments_decisifs:
+        if (a.get("instrument") or p.get("instrument")) in instruments_decisifs and cle not in cles_non_decisives:
             if evolution is None:
                 raisons.append("%s : mesure décisive absente ou non comparable" % cle)
             elif evolution == "recul":
@@ -408,9 +432,11 @@ def epreuve(original: str | Path, candidat: str | Path, exigences: list[str], co
     avant = verdict.juger(original, list(exigences), contexte=dict(contexte), etat_seuils=etat)
     apres = verdict.juger(candidat, list(exigences), contexte=dict(contexte), etat_seuils=etat)
     decisifs = decisifs or instruments_decisifs(contexte)
-    decision = comparer(avant, apres, instruments_decisifs=decisifs)
+    hors = CLES_D_ALBEDO if geometrie_sans_albedo(original) and geometrie_sans_albedo(candidat) else ()
+    decision = comparer(avant, apres, instruments_decisifs=decisifs, cles_non_decisives=hors)
     rapport = {"schema": "aurora.epreuve-ultrashape.v1", "original": str(original), "candidat": str(candidat),
-               "exigences": list(exigences), "contexte": contexte, "instruments_decisifs": list(decisifs), **decision,
+               "exigences": list(exigences), "contexte": contexte, "instruments_decisifs": list(decisifs),
+               "cles_non_decisives": list(hors), **decision,
                "verdict_complet": {"avant": avant, "apres": apres}}
     dossier = Path(dossier)
     dossier.mkdir(parents=True, exist_ok=True)
