@@ -108,6 +108,13 @@ processeur = spec["appareil"] == "cpu"
 if processeur:
     torch.Tensor.cuda = lambda self, *a, **k: self
     torch.nn.Module.cuda = lambda self, *a, **k: self
+    # les modules Lightning (HMR2, le réseau de GVHMR) redéfinissent .cuda() dans leur mélange de dispositif
+    for _m in ("lightning_fabric.utilities.device_dtype_mixin", "lightning.fabric.utilities.device_dtype_mixin"):
+        try:
+            __import__(_m, fromlist=["_DeviceDtypeModuleMixin"])._DeviceDtypeModuleMixin.cuda = (
+                lambda self, *a, **k: self)
+        except ImportError:
+            pass
     from ultralytics import YOLO
     _suivre = YOLO.track
     def _suivre_processeur(self, *a, **k):
@@ -162,10 +169,37 @@ if spec.get("controle"):
     if processeur:
         _Rendu = demo.Renderer
         demo.Renderer = lambda *a, **k: _Rendu(*a, **{**k, "device": "cpu"})
+
+    class _Ecrivain:
+        """Écrivain vidéo par un tuyau vers ffmpeg : celui de la démo (greffon pyav d'imageio) réaffecte la largeur
+        du flux à chaque image, ce que PyAV récent refuse une fois le codec ouvert."""
+        def __init__(self, chemin, fps=30, crf=17):
+            self.chemin, self.fps, self.crf, self.p = str(chemin), fps, crf, None
+        def write_frame(self, img):
+            import subprocess
+            import numpy as np
+            img = np.ascontiguousarray(img, dtype=np.uint8)
+            if self.p is None:
+                h, w = img.shape[:2]
+                self.p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                                           "-s", "%dx%d" % (w, h), "-r", str(self.fps), "-i", "-", "-c:v", "libx264",
+                                           "-crf", str(self.crf), "-pix_fmt", "yuv420p",
+                                           "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", self.chemin],
+                                          stdin=subprocess.PIPE)
+            self.p.stdin.write(img.tobytes())
+        def close(self):
+            if self.p is not None:
+                self.p.stdin.close()
+                self.p.wait()
+
+    demo.get_writer = lambda chemin, fps=30, crf=17: _Ecrivain(chemin, fps, crf)
     t2 = time.time()
-    demo.render_incam(cfg)
+    try:
+        demo.render_incam(cfg)
+        temps["controle_video"] = str(cfg.paths.incam_video)
+    except Exception as exc:  # la vidéo de contrôle ne doit pas faire perdre le mouvement déjà extrait
+        temps["controle_echec"] = "%s: %s" % (type(exc).__name__, str(exc)[:300])
     temps["controle_s"] = round(time.time() - t2, 1)
-    temps["controle_video"] = str(cfg.paths.incam_video)
 pic = 0.0
 if not processeur and torch.cuda.is_available():
     pic = torch.cuda.max_memory_allocated() / 1024 ** 3
