@@ -1529,6 +1529,11 @@ def main(arguments: list[str] | None = None) -> int:
                    help="MoMask ou MotionStreamer sur processeur (la carte n'est pas touchée : aucun verrou)")
     s.add_argument("--sans-conversion", action="store_true",
                    help="MotionStreamer : génération seule (carte) ; la conversion se fait par l'étape « convertir »")
+    s.add_argument("--memoire-vive-go", type=float, default=6.0,
+                   help="HY-Motion : mémoire vive permise ; 16 Go ou plus laissent son encodeur Qwen3-8B en bfloat16 sur "
+                        "le processeur (pleine précision) au lieu de le refuser")
+    s.add_argument("--duree-s", type=float, default=None,
+                   help="HY-Motion : durée du clip en secondes (sans elle : 4 s)")
     s = sous.add_parser("convertir", help="convertir en BVH les sorties de MotionStreamer d'un dossier (processeur)")
     s.add_argument("--dossier", required=True)
     s = sous.add_parser("mesurer", help="mesurer (et réparer) les candidats d'un dossier")
@@ -1579,7 +1584,7 @@ def main(arguments: list[str] | None = None) -> int:
             return 2
         g = {"momask": lambda: GenerateurMoMask(processeur=a.processeur),
              "motionstreamer": lambda: GenerateurMotionStreamer(processeur=a.processeur),
-             "hymotion": lambda: GenerateurHYMotion(6.0)}[a.generateur]()
+             "hymotion": lambda: GenerateurHYMotion(a.memoire_vive_go)}[a.generateur]()
         ok, pourquoi = g.disponible()
         index = _lister_candidats(dossier)
         journal = {"generateur": g.nom, "disponible": ok, "motif": pourquoi or None, "appels": []}
@@ -1601,7 +1606,8 @@ def main(arguments: list[str] | None = None) -> int:
                     index = _indexer_motionstreamer(index, r.get("candidats", []))
             else:
                 for gr in a.graines:
-                    r = g.generer(texte, gr, a.tirages, dossier / g.nom)
+                    r = (g.generer(texte, gr, a.tirages, dossier / g.nom, duree_s=a.duree_s)
+                         if isinstance(g, GenerateurHYMotion) else g.generer(texte, gr, a.tirages, dossier / g.nom))
                     journal["appels"].append({k: r.get(k) for k in ("ok", "motif", "duree_s")})
                     for c in r.get("candidats", []):
                         c["voie"] = "phrase"
