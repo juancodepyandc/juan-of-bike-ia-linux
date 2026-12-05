@@ -47,11 +47,22 @@ def test_les_flux_sont_rendus_et_les_decodeurs_gardes():
     assert p.models["shape_slat_decoder"] is not None and p.models["tex_slat_decoder"] is not None
 
 
-def test_la_memoire_residente_baisse_vraiment():
+def test_les_poids_des_flux_sont_vraiment_rendus():
+    """Aucune référence ne survit aux poids libérés (déterministe), et la mémoire résidente rendue vaut l'essentiel de
+    ce que leur création avait pris (mesure relative : un seuil absolu dépendait de l'état du poste, faux quand une
+    génération faisait échanger le reste de la machine pendant le test)."""
+    import gc
+    import weakref
+
+    base = w._rss_mo()
     p = _pipeline(taille_mo=300)                        # 3 flux de 300 Mio
+    pris = w._rss_mo() - base
+    temoins = [weakref.ref(m.poids) for k, m in p.models.items() if "flow" in k]
     avant = w._rss_mo()
     w._liberer_les_flux(p)
-    assert avant - w._rss_mo() > 700                    # ~900 Mio rendus au système
+    gc.collect()
+    assert all(t() is None for t in temoins)
+    assert avant - w._rss_mo() >= 0.8 * pris
 
 
 def test_les_flux_sont_recharges_avant_le_run_suivant_avec_l_adaptateur(monkeypatch):
