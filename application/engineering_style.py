@@ -335,6 +335,126 @@ def alleger(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dic
     return bilan
 
 
+# --------------------------------------------------------------------------- détourage arrondi
+
+def _protegees(p: Piece, pieces: dict[str, Piece], marge: float):
+    """Ce qu'un détourage ne doit jamais entamer : empreintes (plan XY) de la quincaillerie et des composants qui
+    touchent la pièce, et ses propres perçages, élargies de la marge. Les pièces fabriquées voisines sont jugées à part
+    (surface d'appui conservée)."""
+    m3 = manifold()
+    b = boite_englobante(p.final)
+    zones = []
+    for q in pieces.values():
+        if q.id == p.id or q.final is None or q.final.is_empty() or q.origine == "fabrique":
+            continue
+        bq = boite_englobante(q.final)
+        if np.any(bq[0] > b[1] + 1.0) or np.any(bq[1] < b[0] - 1.0):
+            continue
+        zones.append(_projection_xy(q.final))
+    if p.usinages is not None and not p.usinages.is_empty():
+        zones.append(_projection_xy(p.usinages ^ _boite_de(b, 0.5)))
+    if not zones:
+        return None
+    return m3.CrossSection.batch_boolean(zones, m3.OpType.Add).offset(marge, m3.JoinType.Round, 2.0, 24)
+
+
+def _appuis_fabriques(p: Piece, pieces: dict[str, Piece]) -> list[Any]:
+    """Empreintes (plan XY) des pièces fabriquées qui touchent la pièce."""
+    b = boite_englobante(p.final)
+    out = []
+    for q in pieces.values():
+        if q.id == p.id or q.origine != "fabrique" or q.final is None or q.final.is_empty():
+            continue
+        if (q.parametres or {}).get("habillage"):
+            continue
+        bq = boite_englobante(q.final)
+        if np.any(bq[0] > b[1] + 0.05) or np.any(bq[1] < b[0] - 0.05):
+            continue
+        out.append(_projection_xy(q.final))
+    return out
+
+
+def _aire_signee(poly) -> float:
+    q = np.asarray(poly, float)
+    return 0.5 * float(np.sum(q[:, 0] * np.roll(q[:, 1], -1) - np.roll(q[:, 0], -1) * q[:, 1]))
+
+
+def _pleine(cs):
+    """Section sans ses trous : réunion des seuls contours extérieurs (sens direct)."""
+    m3 = manifold()
+    ext = [m3.CrossSection([poly]) for poly in cs.to_polygons() if _aire_signee(poly) > 0]
+    return m3.CrossSection.batch_boolean(ext, m3.OpType.Add) if ext else cs
+
+
+def detourer(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Coins arrondis au détourage des pièces fabriquées (plaques, barres, blocs posés à plat) : une pièce découpée,
+    fraisée, imprimée ou moulée réelle n'a pas d'angle vif en plan (sécurité, amorce de fissure, aspect). Le rayon suit
+    la taille de la pièce ; un coin n'est arrondi que s'il n'entame ni perçage, ni quincaillerie, ni composant, et que
+    chaque appui sur une pièce voisine garde au moins 95 % de sa surface. Les contrôles sont refaits sur la pièce
+    détourée."""
+    bilan: dict[str, Any] = {}
+    if not style.get("alleger"):
+        return bilan
+    m3 = manifold()
+    candidats: dict[str, tuple[float, Any, np.ndarray, np.ndarray]] = {}
+    for p in pieces.values():
+        if p.origine != "fabrique" or p.final is None or p.forme != "bloc" or (p.parametres or {}).get("habillage"):
+            continue
+        b = boite_englobante(p.final)
+        t = b[1] - b[0]
+        w = float(min(t[0], t[1]))
+        if w < 4.0:
+            continue
+        zc = float((b[0][2] + b[1][2]) / 2.0)
+        contour = _section_xy(p.final, zc)
+        proj = _projection_xy(p.final)
+        if _cs_vide(contour) or abs(contour.area() - proj.area()) > 0.05 * proj.area():
+            continue                      # section variable en hauteur : pas une pièce détourée à plat
+        proj = _pleine(proj).simplify(0.005)   # seul le contour extérieur se détoure : les perçages restent tels quels
+        protegees = _protegees(p, pieces, max(1.0, 0.1 * w))
+        appuis = [(a, (a ^ proj).area()) for a in _appuis_fabriques(p, pieces)]
+        r = max(1.0, min(12.0, 0.18 * w))
+        retenu = None
+        while r >= 1.0:
+            arrondi = _ouverture(proj, r)
+            enleve = proj - arrondi
+            if enleve.area() < 1e-3:
+                break
+            ok = protegees is None or (enleve ^ protegees).area() < 0.5
+            ok = ok and all(a0 < 1e-6 or (a ^ arrondi).area() >= 0.95 * a0 for a, a0 in appuis)
+            if ok:
+                retenu = (r, enleve)
+                break
+            r *= 0.6
+        if retenu is None:
+            continue
+        candidats[p.id] = (retenu[0], proj, b, t)
+    # les instances d'une même pièce (motif) gardent le même rayon : le plus petit admis parmi elles
+    groupes: dict[str, float] = {}
+    for pid, (r, *_r) in candidats.items():
+        g = pieces[pid].base_id or pid
+        groupes[g] = min(r, groupes.get(g, r))
+    for pid, (_r0, proj, b, t) in candidats.items():
+        p = pieces[pid]
+        r = groupes[p.base_id or pid]
+        # outil = couronne autour de la pièce moins le contour arrondi élargi de 0,02 mm : il ne frôle jamais les côtés
+        # droits (aucune face confondue, aucune lamelle), seuls les coins tombent
+        outil = proj.offset(2.0, m3.JoinType.Miter, 2.0) - _ouverture(proj, r).offset(0.02, m3.JoinType.Round, 2.0, 24)
+        coupe = m3.Manifold.extrude(outil, float(t[2]) + 2.0).translate((0.0, 0.0, float(b[0][2]) - 1.0))
+        apres = p.final - coupe
+        if apres.is_empty() or len(apres.decompose()) != 1:
+            continue
+        p.final = apres
+        bilan[p.id] = {"rayon_mm": round(r, 1)}
+    if bilan:
+        rs = sorted({x["rayon_mm"] for x in bilan.values()})
+        decisions.append({"sujet": "détourage", "decision": f"{len(bilan)} pièce(s) aux coins arrondis "
+                          f"(rayons {', '.join(f'{x:g}' for x in rs)} mm)",
+                          "raison": "aucune pièce découpée ou fraisée réelle n'a d'angle vif en plan ; coins gardés vifs "
+                                    "là où ils portent un perçage, de la quincaillerie, un composant ou un appui"})
+    return bilan
+
+
 # --------------------------------------------------------------------------- carénage
 
 JEU_COQUE = 3.0          # jeu entre la coque et ce qu'elle couvre (vibrations, câbles, tolérance de moulage)

@@ -109,6 +109,14 @@ def test_glb_texture_carbone_et_coque_bicolore(voiture):
     assert relire(Path(rapport["fichiers"]["assemblage"]))
 
 
+def test_coins_detoures_sans_entamer_perçages_ni_fermeture(voiture):
+    rapport, _ = voiture
+    assert any(d["sujet"] == "détourage" for d in rapport["decisions"])   # pièces découpées : pas d'angle vif en plan
+    assert rapport["controles"]["interferences"]["ok"]
+    rel = rapport["relecture_glb"]
+    assert rel["maillages"] == rel["maillages_fermes"]                     # aucune lamelle ouverte au détourage
+
+
 @pytest.mark.parametrize("demande", ["un châssis de drone quadrirotor avec quatre supports moteur",
                                      "le cadre d'un robot", "une structure de rover"])
 def test_la_structure_seule_n_est_pas_carenee(demande):

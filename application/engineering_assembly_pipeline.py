@@ -219,6 +219,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     _habiller(graphe, pieces, resultats, style, decisions)
     racine = _racine_reelle(graphe, pieces)
     construire(pieces, resultats)
+    detourage = habillage.detourer(pieces, style, decisions)
     allegement = habillage.alleger(pieces, style, decisions)
     for p in pieces.values():
         f = habillage.finition(p, style)
@@ -252,7 +253,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         "volumes_balayes": controle_volumes_balayes(pieces, resultats),
     }
     return {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
-            "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "demande": demande,
+            "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "demande": demande,
             "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse, "controles": controles,
             "registre": reg}
 
