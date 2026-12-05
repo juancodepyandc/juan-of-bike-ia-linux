@@ -1,0 +1,132 @@
+"""Projection haute définition de la vue de référence (`texture_reference_hd`), sur des plans dont la réponse est
+connue : une face avant peinte d'une version floutée d'un motif, une face arrière cachée, et la vue de face qui
+montre le motif net. Aucune forme ni image ne représente un sujet.
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ICI = Path(__file__).resolve().parent
+SERVICES = ICI.parents[0] / "application" / "python-services"
+sys.path.insert(0, str(SERVICES))
+
+import texture_reference_hd as hd  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("_fabrique_texture", ICI / "test_juge_3d_texture.py")
+_fab = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_fab)
+
+CAMERA_FACE = {"depuis": [0.0, 0.0, 1.0], "verticale": "Y", "roulis_deg": 0.0, "distance_relative": None}
+COTE = 256
+
+
+def _motif(graine: int = 0) -> np.ndarray:
+    """Motif net : bruit à toutes les échelles plus une sinusoïde, en octets sRGB."""
+    from scipy import ndimage
+
+    g = np.random.default_rng(graine)
+    base = np.zeros((COTE, COTE, 3))
+    for s in (1.0, 3.0, 9.0, 27.0):
+        base += ndimage.gaussian_filter(g.normal(size=(COTE, COTE, 3)), (s, s, 0)) * s
+    base = (base - base.min()) / np.ptp(base)
+    y, x = np.mgrid[0:COTE, 0:COTE]
+    base[..., 1] = 0.7 * base[..., 1] + 0.3 * (0.5 + 0.5 * np.sin(x / 3.0))
+    return np.clip(base * 255, 0, 255).astype(np.uint8)
+
+
+def _flou(img: np.ndarray, sigma: float) -> np.ndarray:
+    from scipy import ndimage
+
+    return np.clip(ndimage.gaussian_filter(img.astype(np.float64), (sigma, sigma, 0)), 0, 255).astype(np.uint8)
+
+
+def _rgba(img: np.ndarray) -> np.ndarray:
+    return np.dstack([img, np.full(img.shape[:2], 255, np.uint8)])
+
+
+def _scene(chemin: Path, avant: np.ndarray, arriere: np.ndarray, transmission: bool = False) -> Path:
+    pa, ua, fa = _fab._plan(n=24, origine=(0.0, 0.0, 0.05))
+    pb, ub, fb = _fab._plan(n=24, origine=(0.0, 0.0, -0.05), dos=True)
+    mat_avant = {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}
+    if transmission:
+        mat_avant["extensions"] = {"KHR_materials_transmission": {"transmissionFactor": 1.0}}
+    return _fab._glb(chemin, [{"positions": pa, "uv": ua, "indices": fa, "materiau": 0},
+                              {"positions": pb, "uv": ub, "indices": fb, "materiau": 1}],
+                     materiaux=[mat_avant, {"pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}}],
+                     images=[_rgba(avant), _rgba(arriere)])
+
+
+def _images(chemin: Path) -> list[np.ndarray]:
+    from monde import glb_lecture
+    from PIL import Image
+
+    gltf, binaire = glb_lecture.lire(chemin)
+    sortie = []
+    for im in gltf["images"]:
+        v = gltf["bufferViews"][im["bufferView"]]
+        d = v.get("byteOffset", 0)
+        sortie.append(np.asarray(Image.open(io.BytesIO(bytes(binaire[d:d + v["byteLength"]]))).convert("RGB")))
+    return sortie
+
+
+def _correlation_fine(a: np.ndarray, b: np.ndarray) -> float:
+    """Corrélation des détails fins (image moins son flou σ = 2) dans l'intérieur du plan."""
+    from scipy import ndimage
+
+    def fin(x):
+        x = x.astype(np.float64).mean(axis=2)
+        return (x - ndimage.gaussian_filter(x, 2.0))[24:-24, 24:-24].ravel()
+
+    return float(np.corrcoef(fin(a), fin(b))[0, 1])
+
+
+def test_le_detail_de_la_vue_remplace_un_detail_perdu(tmp_path):
+    vrai = _motif()
+    arriere = _motif(7)
+    entree = _scene(tmp_path / "e.glb", _flou(vrai, 3.0), arriere)
+    rapport = hd.projeter(entree, [hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "face")], tmp_path / "s.glb")
+    assert rapport.get("ecrit"), rapport
+    avant_e, arriere_e = _images(entree)
+    avant_s, arriere_s = _images(tmp_path / "s.glb")
+    assert _correlation_fine(avant_s, vrai) > _correlation_fine(avant_e, vrai) + 0.3
+    # La face arrière est cachée et tourne le dos à la vue : pas un texel ne change.
+    assert np.array_equal(arriere_s, arriere_e)
+    oct_ = rapport["vues"][0]["composition"]
+    assert oct_["octaves_prises"] >= 1
+
+
+def test_une_texture_deja_fidele_n_est_pas_touchee(tmp_path):
+    vrai = _motif()
+    entree = _scene(tmp_path / "e.glb", vrai, _motif(7))
+    rapport = hd.projeter(entree, [hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "face")], tmp_path / "s.glb")
+    # Toutes les octaves sont cohérentes : rien à reporter, aucun fichier écrit, et la raison est dite.
+    assert not rapport.get("ecrit")
+    assert "rien à reporter" in rapport["vues"][0].get("panne", "")
+
+
+def test_une_matiere_transmissive_ne_recoit_pas_la_vue(tmp_path):
+    vrai = _motif()
+    flou = _flou(vrai, 3.0)
+    entree = _scene(tmp_path / "e.glb", flou, _motif(7), transmission=True)
+    rapport = hd.projeter(entree, [hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "face")], tmp_path / "s.glb")
+    if rapport.get("ecrit"):
+        avant_s, _ = _images(tmp_path / "s.glb")
+        assert np.array_equal(avant_s, flou)
+    for im in rapport["images"]:
+        assert im["part_des_texels_modifies"] == 0.0
+
+
+def test_sans_texture_rien_n_est_ecrit(tmp_path):
+    p, u, f = _fab._plan(n=4)
+    entree = _fab._glb(tmp_path / "e.glb", [{"positions": p, "uv": u, "indices": f, "materiau": 0}],
+                       materiaux=[{"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}])
+    rapport = hd.projeter(entree, [hd.Vue(_rgba(_motif()), dict(CAMERA_FACE), "face")], tmp_path / "s.glb")
+    assert not rapport.get("ecrit")
+    assert rapport["pannes"]
+    assert not (tmp_path / "s.glb").exists()
