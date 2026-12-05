@@ -152,3 +152,31 @@ def test_categorie_deduite_du_vocabulaire_si_la_lecture_l_oublie():
          "reference": "5045", "position": {"par_rapport_a": "a", "cote": "dessus"}}],
         "liaisons": [{"entre": ["h", "a"], "type": "colle"}]})
     assert {p["id"]: p for p in g["pieces"]}["h"]["categorie"] == "helice"
+
+
+def test_lecture_incomplete_du_modele_local_completee_par_le_catalogue(tmp_path):
+    """Écarts observés le 5 décembre sur la lecture réelle (Qwen 27B) : moteur sans trous de fixation déclarés,
+    hélice sans liaison, catégories absentes. Le catalogue pose le motif normalisé et l'écrou d'arbre, consignés."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_assemblage_premier_passage import _drone
+    from application.engineering_assembly_pipeline import concevoir
+    ex = _drone()
+    for p in ex["pieces"]:
+        p.pop("categorie", None)
+        if p["id"] == "moteur":
+            p.pop("trous_existants", None)
+            p["nom"] = "Moteur brushless"
+    ex["pieces"].append({"id": "helice", "nom": "Hélice 5045", "fonction": "poussée", "quantite": 4, "forme": "cylindre",
+                         "dimensions_mm": [127, 8], "origine": "achete", "reference": "5045",
+                         "position": {"par_rapport_a": "moteur", "cote": "dessus"}})
+    g = normaliser(copy.deepcopy(ex))
+    par_id = {p["id"]: p for p in g["pieces"]}
+    assert par_id["moteur"]["categorie"] == "moteur_brushless"
+    assert par_id["moteur"]["trous_existants"]["entraxe_mm"] == [16.0, 16.0]
+    assert any(set(l["entre"]) == {"helice", "moteur"} for l in g["liaisons"])
+    assert any("écrou d'arbre" in h for h in g["hypotheses"]) and any("trous de fixation non déclarés" in h
+                                                                       for h in g["hypotheses"])
+    rapport = concevoir(copy.deepcopy(ex), tmp_path, rendre_f3d=False)
+    assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}

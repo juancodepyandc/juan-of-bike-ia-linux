@@ -413,6 +413,8 @@ CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie
     "camera": (("bloc",), camera),
     "roue": (("cylindre",), roue),
 }
+# Composants qui entraînent un composant monté sur leur arbre
+MOTEURS = {"moteur_brushless", "moteur_pas_a_pas", "servomoteur"}
 # Composants qui se montent sur l'arbre d'un autre composant acheté (écrou d'arbre du fabricant), jamais dans ses trous
 SUR_ARBRE = {"helice"}
 SYNONYMES_CATEGORIES = {
@@ -477,6 +479,35 @@ def options_de_rendu(p) -> dict[str, Any]:
     pales = par.get("nombre_pales")
     # une hélice sur deux d'une couronne tourne en sens inverse (couples de réaction annulés)
     return {"pas": pas, "nombre_pales": int(pales) if pales else None, "gauche": bool((p.instance or 0) % 2)}
+
+
+# Entraxes normalisés (mm) des motifs de fixation des composants du commerce.
+_ENTRAXES_BRUSHLESS = (9.0, 12.0, 16.0, 19.0, 25.0, 30.0, 35.0)     # embases en carré (moteurs 11xx à 5xxx)
+_ENTRAXES_NEMA = ((20.0, 16.0, 2.0), (28.0, 23.0, 2.5), (35.0, 26.0, 3.0), (42.3, 31.0, 3.0), (56.4, 47.14, 5.0),
+                  (86.0, 69.6, 6.0))                                  # (côté, entraxe, vis) NEMA 8 à 34
+
+
+def motif_fixation_usuel(categorie: str | None, forme: str, dims: list[float]) -> tuple[dict[str, Any], str] | None:
+    """Motif de fixation d'un composant de catalogue dont la lecture n'a pas déclaré les trous : celui de la série
+    normalisée la plus proche de son enveloppe. Rend (trous_existants, règle) ou None si la catégorie n'en a pas."""
+    if categorie == "moteur_brushless" and forme == "cylindre":
+        d = float(dims[0])
+        e = min(_ENTRAXES_BRUSHLESS, key=lambda x: abs(x - 0.56 * d))
+        vis = "M2" if e <= 12.0 else ("M3" if d <= 50.0 else "M4")
+        prof = 2.5 if vis == "M2" else (4.0 if vis == "M3" else 6.0)
+        return ({"vis": vis, "entraxe_mm": [e, e], "nombre": 4, "profondeur_mm": min(prof, 0.18 * float(dims[-1]) + 1.0),
+                 "degagement_central_mm": round(0.25 * d, 1)},
+                f"embase en carré {e:g}×{e:g} mm {vis} : entraxe normalisé le plus proche de 0,56 × Ø cloche "
+                f"({d:g} mm), dégagement central 0,25 × Ø pour le bout d'arbre et son circlip")
+    if categorie == "moteur_pas_a_pas" and forme == "bloc":
+        t = sorted(float(x) for x in dims[:3])
+        cote = 0.5 * (t[1] + t[2]) if abs(t[1] - t[2]) < abs(t[0] - t[1]) else 0.5 * (t[0] + t[1])
+        c, e, v = min(_ENTRAXES_NEMA, key=lambda n: abs(n[0] - cote))
+        return ({"vis": f"M{v:g}", "entraxe_mm": [e, e], "nombre": 4, "profondeur_mm": round(1.2 * v + 1.0, 1),
+                 "degagement_central_mm": round(0.53 * c, 1)},
+                f"face NEMA de côté {c:g} mm (la plus proche de {cote:g} mm) : 4 trous M{v:g} à {e:g} mm, centrage "
+                f"Ø{0.53 * c:.1f} mm")
+    return None
 
 
 def _vers_axe(axe: str) -> np.ndarray:

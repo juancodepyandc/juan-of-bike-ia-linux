@@ -471,6 +471,12 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
                     isinstance(x, (int, float)) and x > 0 for x in trous["entraxe_mm"]))
                 or (isinstance(trous.get("diametre_cercle_mm"), (int, float)) and trous["diametre_cercle_mm"] > 0)):
             piece["trous_existants"] = dict(trous)
+        if origine == "achete" and piece.get("categorie") and "trous_existants" not in piece:
+            from application.engineering_composants import motif_fixation_usuel
+            usuel = motif_fixation_usuel(piece["categorie"], forme, piece["dims"])
+            if usuel:
+                piece["trous_existants"] = usuel[0]
+                hypotheses_moteur.append(f"{pid} : trous de fixation non déclarés, {usuel[1]}")
         orient = brut.get("orientation_deg")
         if isinstance(orient, (int, float)) and math.isfinite(orient):
             piece.setdefault("position", {})["orientation_deg"] = float(orient)
@@ -570,6 +576,19 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and bas <= v <= haut:
                 liaison[cle] = float(v) if cle != "nombre" else int(v)
         liaisons.append(liaison)
+    # Un composant qui se monte sur l'arbre d'un moteur (hélice) et qu'aucune liaison ne retient tient par l'écrou
+    # d'arbre de son fabricant : la liaison est posée et consignée, sinon la pièce flotterait.
+    from application.engineering_composants import MOTEURS, SUR_ARBRE
+    par_id = {p["id"]: p for p in pieces}
+    lies = {e for l in liaisons for e in l["entre"]}
+    for p in pieces:
+        porteur = par_id.get((p.get("position") or {}).get("par_rapport_a"))
+        if p.get("categorie") in SUR_ARBRE and p["id"] not in lies and porteur is not None \
+                and porteur.get("categorie") in MOTEURS:
+            liaisons.append({"id": f"arbre_{p['id']}_{porteur['id']}"[:60], "type": "vis", "entre": [p["id"], porteur["id"]],
+                             "demontable": True, "justification": "écrou d'arbre du fabricant"})
+            hypotheses_moteur.append(f"{p['id']} : aucune liaison déclarée, montée sur l'arbre de {porteur['id']} "
+                                     "par l'écrou d'arbre du fabricant")
     if not ecarts:
         ecarts.extend(_normaliser_filetages(pieces, liaisons, hypotheses_moteur))
     if ecarts:
