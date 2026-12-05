@@ -35,6 +35,7 @@ from application.engineering_assembly_checks import (balayage_charnieres, constr
                                                       corps_rigides, gamme_de_montage, masse_et_stabilite,
                                                       pieces_flottantes, registre, vecteurs_eclates)
 from application.engineering_mates import cyl_entre, generer, ligament_min  # noqa: E402
+from application import engineering_style as habillage  # noqa: E402
 
 SORTIES = RACINE / "application" / "output" / "3d" / "assemblages"
 SCHEMA_RAPPORT = "aurora.assemblage.v1"
@@ -200,7 +201,7 @@ def _racine_reelle(graphe: dict[str, Any], pieces: dict[str, Piece]) -> str:
 CONTROLES_DE_LECTURE = ("liaisons_realisees", "pieces_fixees", "interferences", "montage", "cinematique", "ligaments")
 
 
-def calculer(exigences: dict[str, Any]) -> dict[str, Any]:
+def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     """Toute la conception et tous les contrôles mesurés, sans aucun fichier écrit (≈ 10 s sans rendu).
 
     Partagé par `concevoir` (qui exporte ensuite) et par le vérificateur de lecture : une lecture n'est acceptée
@@ -212,8 +213,16 @@ def calculer(exigences: dict[str, Any]) -> dict[str, Any]:
     graphe = decomposer_contenants(graphe, decisions)
     pieces = placer(graphe, decisions)
     resultats, erreurs = generer_liaisons(graphe, pieces, decisions)
+    # la demande voyage avec la lecture (`_demande`, posée par le vérificateur et par `concevoir`) : même style partout
+    demande = demande or str(exigences.get("_demande") or "")
+    style = habillage.choisir_style(demande, exigences)
+    _habiller(graphe, pieces, resultats, style, decisions)
     racine = _racine_reelle(graphe, pieces)
     construire(pieces, resultats)
+    allegement = habillage.alleger(pieces, style, decisions)
+    for p in pieces.values():
+        f = habillage.finition(p, style)
+        p.parametres = {**(p.parametres or {}), "livree": style["livree"], **({"finition": f} if f else {})}
     solides = controle_solides(pieces)
     reg = registre(resultats)
     interferences = controle_interferences(pieces, reg)
@@ -243,8 +252,35 @@ def calculer(exigences: dict[str, Any]) -> dict[str, Any]:
         "volumes_balayes": controle_volumes_balayes(pieces, resultats),
     }
     return {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
+            "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "demande": demande,
             "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse, "controles": controles,
             "registre": reg}
+
+
+def _habiller(graphe, pieces, resultats, style, decisions) -> None:
+    """Carénage (engineering_style.habiller) : chaque coque est fixée (vis dimensionnées par le moteur de liaisons)
+    avant que la suivante ne choisisse ses bossages, qui évitent donc ces vis. Une coque dont la fixation échoue est
+    retirée : l'habillage n'empêche jamais une conception qui passait sans lui."""
+    def fixer(liaison) -> bool:
+        avant = set(pieces)
+        try:
+            rs = habillage.concevoir_fixation_coque(liaison, pieces)
+        except ErreurConception as exc:
+            for k in set(pieces) - avant:
+                del pieces[k]
+            del pieces[liaison["entre"][1]]
+            graphe["liaisons"].remove(liaison)
+            graphe["pieces"] = [p for p in graphe["pieces"] if p.get("id") != liaison["entre"][1]]
+            decisions.append({"sujet": "carénage", "decision": f"{liaison['entre'][1]} retirée",
+                              "raison": f"sa fixation n'a pas pu être conçue : {exc}"})
+            return False
+        for r in rs:
+            decisions.extend(r.decisions)
+            for q in r.quincaillerie:
+                pieces[q.id] = q
+        resultats.extend(rs)
+        return True
+    habillage.habiller(graphe, pieces, style, decisions, fixer=fixer)
 
 
 def _cle_exigences(exigences: dict[str, Any]) -> str:

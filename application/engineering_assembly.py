@@ -1759,23 +1759,25 @@ def faces_planes(solide) -> list[dict[str, Any]]:
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
     m = vers_trimesh(solide)
+    # tableaux lus une fois : chaque accès à un attribut mis en cache par trimesh revérifie son empreinte
+    normales, aires, V, F = np.asarray(m.face_normals), np.asarray(m.area_faces), np.asarray(m.vertices), np.asarray(m.faces)
     groupes = [list(f) for f in m.facets]
     dans = set(i for g in groupes for i in g)
-    groupes += [[i] for i in range(len(m.faces)) if i not in dans]
+    groupes += [[i] for i in range(len(F)) if i not in dans and aires[i] >= 0.5]
     faces = []
     for g in groupes:
-        n = m.face_normals[g[0]]
+        n = normales[g[0]]
         if not np.isfinite(n).all():
             continue
         n = n / np.linalg.norm(n)
-        aire = float(m.area_faces[g].sum())
+        aire = float(aires[g].sum())
         if aire < 0.5:
             continue
-        p0 = m.vertices[m.faces[g[0]][0]]
+        p0 = V[F[g[0]][0]]
         e1, e2 = base_plan(n)
         tris = []
         for i in g:
-            pts = m.vertices[m.faces[i]] - p0
+            pts = V[F[i]] - p0
             poly = Polygon([(float(q @ e1), float(q @ e2)) for q in pts])
             if poly.area > 1e-9:
                 tris.append(poly)

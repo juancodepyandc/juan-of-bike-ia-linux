@@ -1531,6 +1531,54 @@ Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc au
   - Résultat sur cette lecture : seul l'écart réel revient au modèle (« 10x4.5 » = 254 mm pour 100 mm) ; avec une désignation qui concorde, conception conforme sur les 10 contrôles, rendu f3d vu (cadre en X, batterie sanglée sur le dessus entre les pieds des bras, moteurs au bout).
 - **Répartition GPU trop juste** (`_couches_sur_carte`, `_interroger`). Run réel du 05/12 : carte libre (12 Go sur 16), Ollama pose 38 couches sur 66 puis se voit refuser 177 Mo de tampon de calcul, et la reprise après libération échoue à l'identique. Désormais, un manque de mémoire qui survit à la libération fait poser les couches explicitement (`num_gpu`) : mémoire libre mesurée moins 3 Go de marge (`MARGE_CALCUL_MO`), divisée par la taille d'une couche, 15 % de moins à chaque essai, trois essais au plus. 3 tests avec un serveur simulé dans `tests_agi/test_assemblage_memoire.py`.
 
+### 1.53 Module 3D : objets stylés et réalistes (style, carénage, allègement, textures, rendu studio) — 5 décembre 2026
+
+Défaut signalé par Juan : les drones générés sont « trop simplistes » (plaques et barres nues, aucun habillage), et
+cela vaut pour tout objet (voiture radiocommandée, robot…). Correction générale dans `application/engineering_style.py`,
+appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou retire passe les mêmes contrôles.
+
+- **Style** (`choisir_style`) : livrée (teinte, métallicité, rugosité par rôle : coque, structure, accent, bandeau)
+  et intentions (carénage, allègement). Lu dans la lecture (`style`), sinon dans le vocabulaire de la demande
+  (`grand_public`, `course`, `industriel`, `technique`), sinon déduit de la nature : un engin (drone, voiture, robot,
+  bateau…) est caréné, un meuble non. « Un châssis / un cadre de… » et « sans coque » demandent la structure seule.
+  La livrée ne change jamais la matière déclarée (aluminium anodisé, composite en tissage visible, polymère teinté).
+- **Carénage** (`habiller`) : sur le porteur plat qui porte le plus de composants achetés, une coque superellipsoïdale
+  par face occupée (deux = corps fermé). Hauteur calculée pour loger chaque coin de chaque pièce couverte avec un jeu de
+  3 mm : la forme est convexe en z/H, son maximum sur une boîte est en un coin, les coins suffisent. Galbe longitudinal
+  (nez −35 %, poupe −12 %, fonction concave). Le plan déborde du porteur jusqu'à +35 % si nécessaire (carrosserie plus
+  large que le châssis) ; la plus compacte des coques valides est retenue. Voûtes taillées au passage des pièces
+  traversantes (enveloppe convexe élargie de chaque morceau ; volumes balayés des rotors avec `jeu_rotor` ; roues avec
+  8 % du diamètre pour le débattement). Bossages répartis par échantillonnage le plus éloigné, entièrement sur le
+  porteur, hors fixations ; une vis par bossage dimensionnée par `liaison_vis` : têtes sur la face libre du porteur
+  (une coque), ou dans des puits à fond plat depuis l'extérieur (deux coques). Coque refusée et raison consignée si
+  elle ne loge pas tout, coupe une pièce, se fragmente ou ne peut pas être vissée. Véhicule à roues : dessous libre.
+  Gamme : un carénage se pose en dernier.
+- **Allègement** (`alleger`, engins ou demande « allégé / ajouré » seulement : un panneau de boîtier ajouré perdrait
+  sa fonction) : poches traversantes des pièces plates fabriquées hors des appuis et perçages (marge ≥
+  épaisseur), nervures en treillis (Warren pour un bras, triangulé à ±60° pour une plaque), ouverture morphologique au
+  rayon d'outil, petites poches écartées ; pièce gardée d'un seul tenant.
+- **Arêtes cassées au rendu** (`arete_cassee`, cosmétique comme le filetage au noyau) : toute pièce fabriquée en bloc est intersectée avec son pavé aux arêtes
+  arrondies au rayon d'ébavurage du procédé (0,5 à 1,5 mm, au plus le quart de la plus petite cote) ; la pièce
+  d'ingénierie (contrôles, STL, masses) garde ses arêtes vives.
+- **Rendu** : coque bicolore (bandeau bas) et visière fumée sur le haut du nez (parties de rendu, même géométrie) ;
+  pièces colorées des composants (cloche de moteur) à la teinte d'accent. **Textures** procédurales
+  (`engineering_textures.py`) : sergé carbone 2/2 (mèches de 3 mm), brossage, cordons FDM de 0,2 mm, bois ; couleur +
+  carte de normales depuis un champ de hauteur physique, coordonnées en millimètres réels (projection cubique),
+  déterministes. **Rendu studio** (`rendre_studio`, `python-services/rendu_studio_blender.py`) : Blender Cycles, sol
+  qui reçoit les ombres, trois sources surfaciques, AgX, débruitage ; s'ajoute aux planches f3d (obligatoires) quand un
+  Blender est disponible (`AURORA_BLENDER`, `blender` du PATH ou `AURORA_BPY_PYTHON`).
+- **Performance** : la gamme met en cache l'union des pièces posées et son étendue ; `faces_planes` lit les tableaux
+  trimesh une seule fois (drone caréné : 245 s → 90 s).
+
+**Vérifié le 5 décembre.** Drone du tour 0 de `lecture_libre_drone_qwen27b.json` caréné (coque dessus et dessous,
+8 vis de coque, bras évidés en treillis) : conforme sur les 10 contrôles. Voiture radiocommandée
+(`tests_agi/fixtures/lecture_voiture_rc.json`, châssis carbone) : carrosserie galbée plus large que le châssis, passages
+de roue, conforme en 8 s. `tests_agi/test_engineering_style.py` (17 tests). Rendus f3d et Blender regardés.
+
+**Limites.** Une seule famille de forme (superellipsoïde galbé) ; pas encore de lignes de caractère ni d'ouïes. La
+fixation d'une roue sur son porte-moyeu échoue dans le moteur de liaisons (la lecture de test colle les roues).
+`doc_master --write` reste à lancer sur le PC.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.
