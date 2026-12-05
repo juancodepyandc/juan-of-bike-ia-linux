@@ -1671,6 +1671,27 @@ sur-apprentissage sur le drone :
   local regarderait les rendus f3d (bras en X, hélices dégagées, loquet visible) et ses écarts reviendraient au modèle
   comme les autres.
 
+**Drone run 5, décalage d'un motif polaire, remède de contact, corpus distant (6 décembre).** Run 5 (main ce02901) :
+conforme en 3 tours, 10 contrôles sur 10 ; les tours 1 et 2 étaient refusés parce que supports et châssis ne se
+touchaient pas.
+- **Décalage d'un motif polaire** (`poser`, `engineering_assembly.py`) : un `decalage_mm` plan sur une pièce en motif
+  polaire est le rayon du motif (hypot(dx, dy)), pas une translation ajoutée à chaque exemplaire. Avant, « [100, 100] »
+  avec quatre supports à 45° en posait un à (208, 208), hors du plateau de 250 mm ; maintenant ils sont aux quatre
+  coins (±100, ±100). Seule la hauteur du décalage s'ajoute encore. La décision est écrite (« lu comme le rayon du
+  motif polaire »). Test `test_decalage_d_un_motif_polaire_est_son_rayon`.
+- **Remède de contact** (`_remede_contact`, `engineering_assembly_pipeline.py`) : l'écart « ne se touchent pas » donne
+  la distance mesurée entre les boîtes englobantes, l'axe et le côté, et la position à écrire
+  (`{"par_rapport_a": …, "cote": …}`), au lieu du seul constat.
+- **Corpus** : la lecture réelle du tour 1 du run 5 entre au corpus ; 5 premiers passages réels sur 5 rejoués conformes,
+  référence montée.
+- **Corpus sur le vrai modèle, à distance** : `scripts/evaluation/kaggle_corpus_assemblage/` est un job de
+  `scripts/kaggle_lourd.py`. Sur Kaggle 2 × T4, il installe Ollama (zstd, puis l'archive officielle en repli), tire le
+  même modèle que le poste et clone le dépôt public au commit donné (`--commit`, `--sujets`). Pour chaque sujet, il
+  lance `depuis_demande` sans rendu f3d et rapatrie le verdict, les tours, l'écart de chaque tour, les contrôles en
+  échec, le journal de lecture et le dossier de conception (GLB rendu ensuite avec f3d sur le poste). Il refuse de
+  tourner si la VRAM totale est sous 24 Go : le 27B en Q4 (17 Go) ne tient pas sur un seul T4, et un modèle réduit
+  fausserait la mesure. Colab (un T4, environ 12 Go de RAM) ne sert donc pas à la lecture.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.

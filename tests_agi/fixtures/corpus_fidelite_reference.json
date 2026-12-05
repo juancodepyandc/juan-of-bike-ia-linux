@@ -6,5 +6,6 @@
  "drone_quadrirotor/run2_tour1": true,
  "drone_quadrirotor/run3_tour1": true,
  "drone_quadrirotor/run4_tour1": true,
+ "drone_quadrirotor/run5_tour1": true,
  "voiture_rc_10/ecrite_1": true
 }

@@ -475,6 +475,26 @@ def verifier_fidele(demande: str):
     return verifier
 
 
+def _remede_contact(pieces: dict[str, Piece], a: str, b: str, racine: str | None) -> str:
+    """Deux pièces liées qui ne se touchent pas : la distance mesurée entre leurs boîtes, l'axe et le côté où l'une se
+    trouve par rapport à l'autre, et la position à écrire pour les mettre en contact (run réel n° 5 du drone :
+    deux tours perdus sur « corrige leurs positions » sans chiffre)."""
+    pa, pb = pieces[a], pieces[b]
+    bouge, fixe = (pb, pa) if (pa.base_id or pa.id) == racine else (pa, pb)
+    bm, bf = boite_englobante(bouge.solide), boite_englobante(fixe.solide)
+    ecart = np.maximum(bf[0] - bm[1], bm[0] - bf[1])          # > 0 : vide entre les boîtes selon cet axe
+    i = int(np.argmax(ecart))
+    centre_m, centre_f = (bm[0] + bm[1]) / 2.0, (bf[0] + bf[1]) / 2.0
+    signe = 1 if float(centre_m[i] - centre_f[i]) >= 0 else -1
+    cote = COTE_DE_DIRECTION[(i, signe)]
+    nm, nf = bouge.base_id or bouge.id, fixe.base_id or fixe.id
+    if ecart[i] <= 0:
+        return (f"{nm} et {nf} se croisent sans face commune ; pose {nm} contre une face de {nf} : position "
+                f'{{"par_rapport_a": "{nf}", "cote": "{cote}"}}')
+    return (f"{nm} est à {float(ecart[i]):.0f} mm de {nf}, côté « {cote} » selon {'xyz'[i]} ; pose-la contre lui : "
+            f'position {{"par_rapport_a": "{nf}", "cote": "{cote}"}} (ou centre_sur une pièce qui touche {nf})')
+
+
 def remede_de_lecture(exigences: dict[str, Any]) -> str | None:
     """Remède concret et chiffré de la dernière vérification de cette lecture (None s'il n'y en a pas)."""
     remedes = _DERNIERS_REMEDES.get(_cle_exigences(exigences)) or []
@@ -502,7 +522,7 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
             touche = any(interface_principale(pieces[x], pieces[y]) is not None for x in membres[0] for y in membres[1])
             if not touche:
                 ecarts.append(f"la liaison {l['type']} entre {l['entre'][0]} et {l['entre'][1]} relie deux pièces qui ne se "
-                              "touchent pas : corrige leurs positions (cote, centre_sur, décalage)")
+                              "touchent pas : " + _remede_contact(pieces, membres[0][0], membres[1][0], g.get("racine")))
     del bases
     if not ecarts:
         # conception complète à blanc (mêmes contrôles que le verdict final) : ce qui échouerait plus tard est

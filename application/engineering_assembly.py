@@ -1228,6 +1228,22 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             else:
                 pos_a = centre_a
             c = c + a * pos_a
+        # Motif polaire et décalage plan écrit par la lecture (run réel n° 5, 05/12 : « decalage_mm: [100, 100] » et
+        # 4 exemplaires à 45°) : le décalage place le PREMIER exemplaire, le motif le fait tourner. Son module est donc
+        # le rayon du motif ; l'ajouter tel quel à chaque exemplaire le doublait (support à (208, 208), hors du plateau).
+        decalage_lu = pos.get("decalage_mm")
+        decalage_polaire = (angle_motif is not None and isinstance(decalage_lu, list) and len(decalage_lu) >= 2
+                            and all(isinstance(x, (int, float)) for x in decalage_lu[:2])
+                            and math.hypot(float(decalage_lu[0]), float(decalage_lu[1])) > 1e-6)
+        if decalage_polaire and not rayon_motif:
+            rayon_motif = math.hypot(float(decalage_lu[0]), float(decalage_lu[1]))
+            if p.base_id and not any(d.get("sujet") == p.base_id and "rayon du motif" in d.get("decision", "")
+                                     for d in decisions):
+                decisions.append({"sujet": p.base_id, "decision": f"décalage {decalage_lu[:2]} lu comme le rayon du motif "
+                                                                  f"polaire : {rayon_motif:.1f} mm du centre",
+                                  "raison": "dans un motif polaire, le décalage place le premier exemplaire et le motif "
+                                            "le fait tourner ; ajouté à chaque exemplaire, il les déplacerait tous du "
+                                            "même vecteur"})
         # 3. disposition rayonnante (motif polaire) : la longueur locale X pointe vers l'extérieur
         radial = pos.get("radial") if isinstance(pos.get("radial"), dict) else None
         if angle_motif is not None and radial is None and cote in ("dessus", "dessous"):
@@ -1308,6 +1324,8 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
         if isinstance(decalage, list) and 1 <= len(decalage) <= 3 and all(isinstance(x, (int, float)) for x in decalage):
             dv = np.zeros(3)
             dv[:len(decalage)] = decalage
+            if decalage_polaire:
+                dv[:2] = 0.0                     # déjà porté par le rayon du motif ; seule la hauteur s'ajoute
             c = c + Rc @ dv
         if lateral_rayonnant and p.forme in ("bloc", "equerre") and cote != "dedans":
             # pièce rayonnante contre le flanc d'une autre : chant contre chant, rien ne s'y fixe. Elle passe sur la

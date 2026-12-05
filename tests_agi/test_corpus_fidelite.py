@@ -96,3 +96,17 @@ def test_pieces_identiques_ecrites_une_a_une_sont_des_exemplaires():
 def test_taille_en_pouces_n_est_pas_une_quantite(demande, attendu):
     from application.engineering_assembly_pipeline import nombres_d_exemplaires
     assert nombres_d_exemplaires(demande) == attendu
+
+
+def test_decalage_d_un_motif_polaire_est_son_rayon():
+    """Run réel n° 5, tour 1 : « decalage_mm: [100, 100] » et 4 supports en motif polaire à 45°. Le décalage place le
+    premier exemplaire, le motif le fait tourner : supports aux quatre coins (±100, ±100) du plateau de 250 mm, et non
+    décalés tous du même vecteur (l'un à (208, 208), hors du plateau)."""
+    from application.engineering_assembly import decomposer_contenants, developper_motifs, normaliser, placer
+    d: list = []
+    g = decomposer_contenants(developper_motifs(normaliser(_lecture("run5_tour1")), d), d)
+    pieces = placer(g, d)
+    coins = sorted((round(float(p.centre[0])), round(float(p.centre[1])))
+                   for p in pieces.values() if p.base_id == "support_moteur")
+    assert coins == [(-100, -100), (-100, 100), (100, -100), (100, 100)]
+    assert any("rayon du motif" in x["decision"] for x in d)
