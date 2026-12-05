@@ -91,7 +91,7 @@ def raffiner(args: argparse.Namespace) -> dict:
 
     reperes = suivre_les_reperes(vox)
 
-    besoin = sum(t.numel() * t.element_size() for _, d in pipeline._denoisers.values() for t in d.parameters())
+    besoin = max(sum(t.numel() * t.element_size() for t in d.parameters()) for _, d in pipeline._denoisers.values())
     besoin += sum(t.numel() * t.element_size() for t in pipeline._encoder.parameters())
     carte = _attendre_la_carte(int(besoin + args.marge_carte_go * 2 ** 30), args.attente_carte_s)
     rapport["carte"] = carte
@@ -101,6 +101,21 @@ def raffiner(args: argparse.Namespace) -> dict:
         return rapport
     _etape("carte libre")
     torch.cuda.reset_peak_memory_stats()
+    # Un étage à la fois sur la carte : `Direct3DV3Pipeline.to` y place tous les débruiteurs ensemble, et l'étage 1024
+    # (138 284 jetons sur le fauteuil) manquait de 0,8 Go avec le 512 encore présent (mesuré le 05/12/2026).
+    d_etage = pipeline._generate_stage
+
+    def un_etage_a_la_fois(vertices, faces, pixels, stage, *reste):
+        for autre, (_, debruiteur) in pipeline._denoisers.items():
+            if autre != stage:
+                debruiteur.to("cpu")
+        torch.cuda.empty_cache()
+        pipeline._denoisers[stage][1].to(pipeline.device)
+        _etape("etage %d sur la carte" % stage)
+        return d_etage(vertices, faces, pixels, stage, *reste)
+
+    pipeline._generate_stage = un_etage_a_la_fois
+    pipeline.device = torch.device("cuda", torch.cuda.current_device())
     maillage_entree = trimesh.load(args.mesh, force="mesh", process=False)
     pas = {e: args.steps for e in etages} if args.steps else None
     guidage = {e: args.cfg for e in etages} if args.cfg is not None else None
@@ -126,7 +141,7 @@ def raffiner(args: argparse.Namespace) -> dict:
         "ok": True, "sortie": str(sortie),
         "reglages": {"resolution": args.resolution, "etages": list(etages), "pas": args.steps or "défaut du modèle",
                      "guidage": args.cfg if args.cfg is not None else "défaut du modèle",
-                     "max_jetons": args.max_tokens, "graine": args.seed, "decimation": None,
+                     "max_jetons": args.max_tokens, "graine": args.seed, "decimation": None, "etages_sur_la_carte": "un à la fois",
                      "encodeur": args.encodeur or "celui de model_index.json",
                      "attention": "SDPA groupée par longueurs (substitut exact de flash-attn)",
                      "voxelisation": "axes séparateurs numba (substitut exact de cudavoxelize)"},
@@ -170,4 +185,5 @@ def main(arguments: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     raise SystemExit(main())

@@ -289,9 +289,16 @@ def raffiner(args: argparse.Namespace) -> dict:
         rapport["motif"] = ("carte graphique occupée par un autre processus : %.1f Go libres, %.1f Go nécessaires "
                             "après %.0f s d'attente" % (carte["libre_go"], carte["besoin_go"], carte["attente_s"]))
         return rapport
+    # Les modules vont sur la carte en fp16 tenseur par tenseur, AVANT le constructeur : celui-ci convertit d'abord
+    # le dtype sur le processeur (copie fp16 complète, 10,3 Go de mémoire vive mesurés le 05/12/2026 avec le
+    # déchargement), et `enable_model_cpu_offload` faisait passer le pipeline sur le processeur (`self.device` =
+    # cpu : bruit initial refusé par le générateur de la carte). L'état final est celui du script de référence :
+    # tout en fp16 sur la carte.
+    for module in (vae, dit, conditioner):
+        module.to(device="cuda", dtype=torch.float16)
+    _etape("modules sur la carte")
     pipeline = UltraShapePipeline(vae=vae, model=dit, scheduler=scheduler, conditioner=conditioner,
                                   image_processor=processeur)
-    pipeline.enable_model_cpu_offload()
     # `__call__` reprend un extracteur par son nom (`mc_algo`) ; le nôtre est installé par le point d'extension.
     pipeline.set_surface_extractor = lambda _algo: None
     _etape("pipeline pret")
@@ -327,7 +334,7 @@ def raffiner(args: argparse.Namespace) -> dict:
         "ok": True, "sortie": str(sortie),
         "reglages": {"pas": args.steps, "latents": args.num_latents, "octree": args.octree_res,
                      "morceaux": args.chunk_size, "echelle": args.scale, "graine": args.seed,
-                     "dechargement_processeur": True, "extracteur": "marching cubes Lewiner par tranches",
+                     "dechargement_processeur": False, "extracteur": "marching cubes Lewiner par tranches",
                      "attention_croisee": "SDPA par séquence (substitut exact de flash_attn varlen)"},
         "maillage": {"sommets": int(len(maillage.vertices)), "faces": int(len(maillage.faces)),
                      "volume_ferme": bool(maillage.is_volume), "orientation_retournee": bool(retourne),
