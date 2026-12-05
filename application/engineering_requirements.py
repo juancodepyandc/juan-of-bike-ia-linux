@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 from application import engineering_standards as normes
 from application.engineering_assembly import TYPES_LIAISON, ErreurConception, normaliser
+from application.engineering_composants import CATEGORIES
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 SCHEMA = "aurora.exigences-assemblage.v1"
@@ -32,6 +33,7 @@ PREFERENCES = ("orcarouter/Qwen3.8-27B-Uncensored:latest", "qwen3-coder:30b", "q
                "qwen3-vl:8b-instruct", "qwen3-vl:8b")
 
 MATIERES = sorted(normes.MATIERES)
+CATEGORIES_COMPOSANTS = sorted(CATEGORIES) + ["autre"]
 PROCEDES = sorted(normes.PROCEDES)
 
 SCHEMA_JSON: dict[str, Any] = {
@@ -56,6 +58,7 @@ SCHEMA_JSON: dict[str, Any] = {
                 "procede": {"type": "string", "enum": PROCEDES},
                 "origine": {"type": "string", "enum": ["fabrique", "achete"]},
                 "reference": {"type": "string"},
+                "categorie": {"type": "string", "enum": CATEGORIES_COMPOSANTS},
                 "axe": {"type": "string", "enum": ["x", "y", "z"]},
                 "position": {"type": "object", "properties": {
                     "par_rapport_a": {"type": "string"},
@@ -124,6 +127,11 @@ CONSIGNE = (
     "- Un composant acheté (moteur, carte électronique, batterie, roulement, capteur) a origine achete, une forme "
     "enveloppe simple et ses dimensions usuelles ; si son motif de fixation est connu, renseigne trous_existants "
     "(vis « M3 », entraxe_mm ou diametre_cercle_mm et nombre, profondeur_mm du filet, degagement_central_mm si un axe dépasse).\n"
+    "- Un composant acheté a aussi une categorie quand il en a une : " + ", ".join(sorted(CATEGORIES)) + " (sinon autre). "
+    "Ses dimensions sont son enveloppe réelle : moteur_brushless et roulement [diamètre, hauteur] axe z, helice "
+    "[diamètre, hauteur du moyeu] posée sur l'axe du moteur (cote dessus du moteur, liée au moteur), batterie_lipo, "
+    "carte_electronique, moteur_pas_a_pas et servomoteur [X, Y, Z]. Le moteur dessine le composant réel dans cette "
+    "enveloppe : n'invente pas de pièces pour ses détails (cloche, pales, fils).\n"
     "- La première pièce est la base : sans position. Chaque autre pièce a une position par rapport à une pièce déjà "
     "décrite : cote (dessus, dessous, avant, arriere, gauche, droite, dedans pour l'intérieur d'un bac avec "
     "hauteur_mm au-dessus du fond) ; centre_sur pour se centrer sur une autre pièce que celle du contact ; alignement "

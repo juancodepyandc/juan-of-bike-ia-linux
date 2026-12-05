@@ -1792,7 +1792,10 @@ def liaison_fournisseur(liaison: dict[str, Any], membres: list[Piece]) -> Result
 def _generer_type(liaison: dict[str, Any], pieces: dict[str, Piece]) -> Resultat:
     type_ = liaison["type"]
     membres = [pieces[e] for e in liaison["entre"]]
-    if all(p.origine == "achete" for p in membres) and not any(p.trous_existants for p in membres[1:]):
+    from application.engineering_composants import SUR_ARBRE
+    if all(p.origine == "achete" for p in membres) and (
+            not any(p.trous_existants for p in membres[1:]) or any(p.categorie in SUR_ARBRE for p in membres)):
+        # une hélice se monte sur l'arbre de son moteur (écrou d'arbre), pas dans ses trous de fixation d'embase
         return liaison_fournisseur(liaison, membres)
     if type_ == "boulon_ecrou":
         pile = list(membres)
