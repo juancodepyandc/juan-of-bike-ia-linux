@@ -164,8 +164,13 @@ def comparer(avant: dict[str, Any], apres: dict[str, Any], *, instruments_decisi
                                                                    "apres": apres.get("verdict")}}
 
 
+def instruments_decisifs(contexte: dict[str, Any]) -> tuple[str, ...]:
+    """La mesure qui décide : la vérité terrain quand la demande la fournit, sinon la fidélité à la référence."""
+    return ("verite",) if contexte.get("verite") else ("fidelite",)
+
+
 def epreuve(original: str | Path, candidat: str | Path, exigences: list[str], contexte: dict[str, Any],
-            dossier: str | Path) -> dict[str, Any]:
+            dossier: str | Path, decisifs: tuple[str, ...] | None = None) -> dict[str, Any]:
     """Juge l'original et le candidat sur les mêmes exigences, le même contexte et le même état des seuils (lu une
     fois, jamais écrit : le cliquet n'apprend que des livraisons acceptées), écrit `epreuve.json` et rend la
     décision de `comparer`."""
@@ -174,9 +179,10 @@ def epreuve(original: str | Path, candidat: str | Path, exigences: list[str], co
     etat = seuils.lire()
     avant = verdict.juger(original, list(exigences), contexte=dict(contexte), etat_seuils=etat)
     apres = verdict.juger(candidat, list(exigences), contexte=dict(contexte), etat_seuils=etat)
-    decision = comparer(avant, apres)
+    decisifs = decisifs or instruments_decisifs(contexte)
+    decision = comparer(avant, apres, instruments_decisifs=decisifs)
     rapport = {"schema": "aurora.epreuve-ultrashape.v1", "original": str(original), "candidat": str(candidat),
-               "exigences": list(exigences), "contexte": contexte, **decision,
+               "exigences": list(exigences), "contexte": contexte, "instruments_decisifs": list(decisifs), **decision,
                "verdict_complet": {"avant": avant, "apres": apres}}
     dossier = Path(dossier)
     dossier.mkdir(parents=True, exist_ok=True)
