@@ -1557,6 +1557,21 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   sa fonction) : poches traversantes des pièces plates fabriquées hors des appuis et perçages (marge ≥
   épaisseur), nervures en treillis (Warren pour un bras, triangulé à ±60° pour une plaque), ouverture morphologique au
   rayon d'outil, petites poches écartées ; pièce gardée d'un seul tenant.
+- **Composants affleurants** (`AFFLEURANTES_DESSUS` : manche, écran, interrupteur, bouton, antenne ;
+  `AFFLEURANTES_AVANT` : caméra, télémètre à ultrasons) : la coque ne les recouvre pas, elle s'ouvre sur eux. Ils ne
+  comptent pas dans sa hauteur ; leur empreinte prolongée vers le dehors (normale de la face, ou avant du composant)
+  et élargie du jeu y taille une ouverture ; on préfère le plan de coque qui les contient (vraie ouverture plutôt
+  qu'encoche). Nouvelles catégories de `engineering_composants` : `joystick`, `antenne`, `ecran`, `interrupteur`,
+  `bouton_poussoir`, `capteur_ultrason`, `motoreducteur` (modèles détaillés dans leur enveloppe).
+- **Une coque ou deux** : un corps fermé (deux coques) se visse depuis l'extérieur, filets dans le porteur ; si le
+  porteur est trop mince pour tenir ces filets (platine de 3 mm en polymère), les coques posées sont retirées et une
+  seule coque, sur la face la plus chargée, est vissée depuis la face libre. Le pare-brise / la fenêtre de nez n'est
+  peint que sur un engin qui se déplace (rotors ou roues), pas sur un appareil tenu en main.
+- **Détourage arrondi** (`detourer`, mêmes conditions, avant l'allègement) : les coins en plan des pièces fabriquées
+  posées à plat (plaques, bras, supports) sont arrondis (rayon 18 % de la petite cote, 1 à 12 mm) par ouverture du seul
+  contour extérieur ; un coin reste vif s'il entame un perçage, de la quincaillerie ou un composant (marge 10 %) ou si
+  un appui sur une pièce fabriquée voisine perd plus de 5 % ; les instances d'un même motif gardent le même rayon. La
+  coupe passe à 0,02 mm des côtés droits (aucune face confondue : maillages GLB tous fermés).
 - **Arêtes cassées au rendu** (`arete_cassee`, cosmétique comme le filetage au noyau) : toute pièce fabriquée en bloc est intersectée avec son pavé aux arêtes
   arrondies au rayon d'ébavurage du procédé (0,5 à 1,5 mm, au plus le quart de la plus petite cote) ; la pièce
   d'ingénierie (contrôles, STL, masses) garde ses arêtes vives.
@@ -1565,7 +1580,8 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   (`engineering_textures.py`) : sergé carbone 2/2 (mèches de 3 mm), brossage, cordons FDM de 0,2 mm, bois ; couleur +
   carte de normales depuis un champ de hauteur physique, coordonnées en millimètres réels (projection cubique),
   déterministes. **Rendu studio** (`rendre_studio`, `python-services/rendu_studio_blender.py`) : Blender Cycles, sol
-  qui reçoit les ombres, trois sources surfaciques, AgX, débruitage ; s'ajoute aux planches f3d (obligatoires) quand un
+  qui reçoit les ombres, trois sources surfaciques, AgX, débruitage, cadrage serré sur les sommets réels (tous dans le
+  champ à 8 % du bord, objet recentré à l'image), f/32 ; s'ajoute aux planches f3d (obligatoires) quand un
   Blender est disponible (`AURORA_BLENDER`, `blender` du PATH ou `AURORA_BPY_PYTHON`).
 - **Performance** : la gamme met en cache l'union des pièces posées et son étendue ; `faces_planes` lit les tableaux
   trimesh une seule fois (drone caréné : 245 s → 90 s).
