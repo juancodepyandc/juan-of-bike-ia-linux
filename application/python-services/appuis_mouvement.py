@@ -82,6 +82,9 @@ TOLERANCE_PAS_DEG = 1.0                   # ° : arrondi des angles écrits dans
 DERIVE_SIGMA_S = 0.5                      # s : écart-type du lissage de la dérive du sol ; un pas de marche dure 0,5 à
 #                                           0,6 s (cadence de 100 à 120 pas/min, Winter 2009) : ce qui varie plus
 #                                           lentement que cela n'est pas un pas mais le corps entier qui coule
+DERIVE_APPUI_MIN_S = 0.25                 # s : un appui qui sert à mesurer le sol dure au moins cela ; le sommet d'un
+#                                           saut de 10 cm reste sous VITESSE_APPUI pendant 2 × 0,89 / 9,81 = 0,18 s
+#                                           (chute libre) : il est exclu (banc du 05/12/2026 : un saut bas « relevé »)
 POIDS_EN_VOL = 1e-3                       # poids d'une articulation hors appui dans la moyenne d'un pied : assez petit
 #                                           pour qu'un appui commande, non nul pour que la moyenne existe en vol
 EPS = 1e-9
@@ -259,7 +262,9 @@ def deplacements_voulus(pos: np.ndarray, masques: np.ndarray, sol: float, groupe
         d = somme / np.maximum(poids_tot, EPS)[:, None]
         pied = [a] + descendants[a]
         sous = np.clip(sol - pos[:, pied] @ HAUT, 0.0, None).max(axis=1)
-        d[:, 1] = sous
+        # plancher DOUX : la remontée hors du sol est l'enveloppe lisse qui couvre le besoin (aucune cassure de pente
+        # dans la trajectoire du pied — banc du 05/12/2026 : un plancher dur pliait un coude de 9 à 23° en une image)
+        d[:, 1] = _dilater_lisser(sous, fondu)
         out[a] = d
     return out, verrous
 
@@ -292,6 +297,16 @@ def derive_du_sol(pos: np.ndarray, masques: np.ndarray, pas: float, h: float) ->
     bas_appui = np.where(appui, bas, np.inf)
     voisin = np.array([bas_appui[max(0, i - r):i + r + 1].min() for i in range(t_n)])
     appui &= bas <= voisin + CONTACT * h
+    # seuls les appuis TENUS comptent : un sommet de saut bas est immobile moins longtemps que DERIVE_APPUI_MIN_S
+    min_images = max(2, int(math.ceil(DERIVE_APPUI_MIN_S / pas)))
+    tenus = np.zeros_like(appui)
+    for d0, d1 in _plages(appui):
+        if d1 - d0 + 1 >= min_images:
+            tenus[d0:d1 + 1] = True
+    appui = tenus
+    if appui.sum() < 2:
+        out["motif"] = "aucun appui tenu"
+        return out
     t = np.arange(t_n)
     g = np.interp(t, t[appui], bas[appui])
     sigma = max(1.0, DERIVE_SIGMA_S / pas)
@@ -321,29 +336,34 @@ def _dilater_lisser(besoin: np.ndarray, rayon: int) -> np.ndarray:
     return np.maximum(lisse, besoin)
 
 
-def _deux_os(hanche: np.ndarray, cible: np.ndarray, pole: np.ndarray, l1: float, l2: float, portee: float,
-             flexion: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Genou et cheville (T, 3) qui amènent la cheville sur `cible`, le genou dans le plan (hanche, cible, pôle).
-    Rend aussi la distance résiduelle à la cible."""
+def _deux_os(hanche: np.ndarray, cible: np.ndarray, genou_src: np.ndarray, cheville_src: np.ndarray, l1: float,
+             l2: float, portee: float, flexion: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Genou et cheville (T, 3) qui amènent la cheville sur `cible`. Rend aussi la distance résiduelle à la cible.
+
+    Le triangle de la SOURCE (hanche, genou, cheville) est d'abord tourné autour de la hanche de l'arc minimal qui
+    porte sa cheville vers la cible, puis plié ou déplié dans son propre plan jusqu'à la distance voulue. Une cible
+    confondue avec la cheville de la source rend donc la source EXACTEMENT (aucune image sans correction n'est
+    touchée — banc du 05/12/2026 : un plan de flexion recalculé basculait au bord du clip, hors de tout appui).
+    L'axe du pli est la normale du plan de la source, régularisée par la direction de flexion du membre (`flexion`)
+    avec le poids d'un pli de PLI_LISIBLE : un membre presque tendu dont le plan n'est que du bruit plie du côté du
+    membre ; l'angle du pli, lui, ne dépend pas de l'axe (aucun basculement quand le pli ne change pas)."""
+    tm = _tm()
     d = cible - hanche
     dist = np.linalg.norm(d, axis=1)
     u = d / np.maximum(dist, EPS)[:, None]
     mini = abs(l1 - l2) + 1e-6
     dc = np.clip(dist, mini, max(portee, mini))
-    a = np.clip((l1 ** 2 + dc ** 2 - l2 ** 2) / (2.0 * l1 * dc), -1.0, 1.0)
-    p = pole - hanche
-    n = p - np.einsum("ti,ti->t", p, u)[:, None] * u
-    nn = np.linalg.norm(n, axis=1)
-    # Plan de flexion : celui de la source, régularisé par la direction de flexion du membre (`flexion`) avec le poids
-    # d'un pli de PLI_LISIBLE. Membre plié : la source domine ; membre presque tendu, dont le plan de l'image n'est que
-    # du bruit et peut basculer d'une image à l'autre : la direction du membre domine. La somme varie continûment —
-    # aucun basculement du genou à l'entrée ou à la sortie d'un verrou.
+    r1 = tm.arc_minimal(cheville_src - hanche, d)
+    k_rot = np.einsum("tab,tb->ta", r1, genou_src - hanche)                  # genou de la source, tourné
+    c_voulu = np.clip((l1 ** 2 + dc ** 2 - l2 ** 2) / (2.0 * l1 * dc), -1.0, 1.0)
+    c_src = np.clip(np.einsum("ti,ti->t", k_rot, u) / max(l1, EPS), -1.0, 1.0)
+    delta = np.arccos(c_voulu) - np.arccos(c_src)                              # pli supplémentaire à la hanche
+    axe = np.cross(u, k_rot)
     f = flexion - np.einsum("ti,ti->t", flexion, u)[:, None] * u
     f = f / np.maximum(np.linalg.norm(f, axis=1), EPS)[:, None]
-    n = n + math.sin(math.radians(PLI_LISIBLE)) * l1 * f
-    nn = np.linalg.norm(n, axis=1)
-    n = n / np.maximum(nn, EPS)[:, None]
-    genou = hanche + l1 * (a[:, None] * u + np.sqrt(1.0 - a ** 2)[:, None] * n)
+    axe = axe + math.sin(math.radians(PLI_LISIBLE)) * l1 * np.cross(u, f)
+    axe = axe / np.maximum(np.linalg.norm(axe, axis=1), EPS)[:, None]
+    genou = hanche + np.einsum("tab,tb->ta", tm.rotation_axe_angle(axe, delta), k_rot)
     atteinte = hanche + dc[:, None] * u
     vers = atteinte - genou
     cheville = genou + l2 * vers / np.maximum(np.linalg.norm(vers, axis=1), EPS)[:, None]
@@ -475,7 +495,8 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
         hanche = pos[:, hh] + decalage
         cible = pos[:, a] + voulus[a]
         flexion = direction_de_flexion(pos, w, hh, kk, a, descendants[a])
-        genou, cheville, residu = _deux_os(hanche, cible, pos[:, kk] + decalage, l1, l2, portees[a], flexion)
+        genou, cheville, residu = _deux_os(hanche, cible, pos[:, kk] + decalage, pos[:, a] + decalage, l1, l2,
+                                           portees[a], flexion)
         residus[b["noms"][a]] = round(float(residu.max()) / h, 6)
         r1 = tm.arc_minimal(pos[:, kk] - pos[:, hh], genou - hanche)
         w2[:, hh] = r1 @ w[:, hh]
