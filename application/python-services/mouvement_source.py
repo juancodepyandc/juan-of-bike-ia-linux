@@ -1262,9 +1262,17 @@ def fiabilite_du_juge(planches: dict[str, dict[str, Any]], actions: dict[str, di
 
 # --------------------------------------------------------------------------- orchestration
 
-def mesurer_candidats(candidats: list[dict[str, Any]], dossier: str | Path, *, reparer: bool = True) -> list[dict[str, Any]]:
+def mesurer_candidats(candidats: list[dict[str, Any]], dossier: str | Path, *, reparer: bool = True,
+                      appuis: bool = True) -> list[dict[str, Any]]:
     """Mesure chaque candidat ; ajoute la version réparée d'un candidat dont les seuls défauts francs sont des sauts
-    de torsion (réparation sans invention), comme un candidat de plus (`repare_depuis`)."""
+    de torsion (réparation sans invention), comme un candidat de plus (`repare_depuis`).
+
+    `appuis` (05/12/2026) : chaque candidat passe ensuite par le verrouillage des appuis (appuis_mouvement.py :
+    pieds plantés pendant leurs appuis, sol tenu, cinématique inverse à deux os, rien d'autre ne bouge que la descente
+    du bassin quand une cible est hors de portée). Quand le même juge l'adopte (aucun défaut franc ni charnière à
+    rebours ajoutés, glissement qui ne monte pas), c'est le fichier nettoyé qui est classé, jugé sur la phrase et
+    livré : le classement porte sur ce qui sera transféré. La source reste dans `bvh_avant_appuis` et le rapport
+    dans `appuis`."""
     sm = _sm()
     dossier = Path(dossier)
     out = []
@@ -1288,6 +1296,21 @@ def mesurer_candidats(candidats: list[dict[str, Any]], dossier: str | Path, *, r
                 r.update({"id": c["id"] + "_repare", "bvh": rep["sortie"], "repare_depuis": c["id"],
                           "mesure": sm.mesurer(rep["sortie"])})
                 out.append(r)
+    if appuis:
+        import appuis_mouvement
+        for c in out:
+            sortie = dossier / "appuis" / (Path(c["bvh"]).stem + "_appuis.bvh")
+            try:
+                rap = appuis_mouvement.nettoyer_appuis(c["bvh"], sortie)
+            except Exception as exc:  # noqa: BLE001 - le candidat reste tel quel, la panne est dite
+                rap = {"fait": False, "adopte": False, "motif": "%s: %s" % (type(exc).__name__, exc)}
+            c["appuis"] = {k: rap.get(k) for k in ("fait", "adopte", "motif", "verrous", "avant", "apres",
+                                                     "descente_bassin_max_sur_taille", "residu_max_sur_taille",
+                                                     "ecart_hors_membres_max_sur_taille")}
+            if rap.get("adopte"):
+                c["bvh_avant_appuis"] = c["bvh"]
+                c["bvh"] = rap["sortie"]
+                c["mesure"] = sm.mesurer(rap["sortie"])
     return out
 
 
@@ -1375,7 +1398,7 @@ def choisir_la_source(demande: str, dossier: str | Path, *, lire: Callable[[str]
     rapport.update({"choix": choix, "meilleur": choix.get("meilleur"), "motif": choix.get("motif"),
                     "duree_s": round(time.time() - t0, 1),
                     "audit": [{k: c.get(k) for k in ("id", "generateur", "variante", "voie", "bvh", "repare_depuis",
-                                                     "reparation")} for c in mesures]})
+                                                     "reparation", "bvh_avant_appuis", "appuis")} for c in mesures]})
     _ecrire_json(dossier / "choix.json", rapport)
     return rapport
 
