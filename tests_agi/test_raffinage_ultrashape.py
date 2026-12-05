@@ -1,0 +1,193 @@
+"""Adaptateur UltraShape (`raffinage_ultrashape`) : commande, motifs, aucun repli silencieux — sans carte.
+
+Le moteur réel tourne dans son environnement à part ; ici un faux lanceur joue son rôle (il écrit ou non le GLB
+et le rapport), pour vérifier que l'adaptateur rend un candidat seulement quand le moteur a réellement réussi et
+dit son motif dans tous les autres cas. Les substituts exacts du moteur (attention, extraction) sont vérifiés à part
+contre leurs références.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+SERVICES = Path(__file__).resolve().parents[1] / "application" / "python-services"
+sys.path.insert(0, str(SERVICES))
+
+import raffinage_ultrashape as ru  # noqa: E402
+
+
+def _image(chemin: Path, alpha: bool = True) -> Path:
+    from PIL import Image
+
+    im = np.zeros((32, 32, 4 if alpha else 3), np.uint8)
+    im[8:24, 8:24] = 200
+    Image.fromarray(im, "RGBA" if alpha else "RGB").save(chemin)
+    return chemin
+
+
+@pytest.fixture()
+def environnement(tmp_path, monkeypatch):
+    racine = tmp_path / "UltraShape-1.0"
+    (racine / "ultrashape").mkdir(parents=True)
+    (racine / "configs").mkdir()
+    (racine / "configs" / "infer_dit_refine.yaml").write_text("model: {}\n")
+    python = tmp_path / "env" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    poids = tmp_path / "ultrashape_v1.pt"
+    poids.write_bytes(b"0")
+    monkeypatch.setattr(ru, "RACINE", racine)
+    monkeypatch.setattr(ru, "PYTHON", python)
+    monkeypatch.setenv("AURORA_ULTRASHAPE_CHECKPOINT", str(poids))
+    maillage = tmp_path / "grossier.glb"
+    maillage.write_bytes(b"glTF")
+    return tmp_path, maillage
+
+
+def _faux(ecrit: bool, ok: bool, code: int = 0):
+    vu = {}
+
+    def lanceur(commande, **kw):
+        vu["commande"], vu["env"] = commande, kw["env"]
+        sortie = Path(commande[commande.index("--sortie") + 1])
+        rapport = Path(commande[commande.index("--rapport") + 1])
+        if ecrit:
+            sortie.write_bytes(b"glTF-raffine")
+        rapport.write_text(json.dumps({"ok": ok, **({} if ok else {"motif": "panne simulée"})}))
+        return subprocess.CompletedProcess(commande, code)
+
+    return lanceur, vu
+
+
+def test_un_moteur_qui_reussit_rend_un_candidat_et_la_commande_est_hors_ligne(environnement):
+    dossier, maillage = environnement
+    lanceur, vu = _faux(True, True)
+    r = ru.raffiner(maillage, _image(dossier / "ref.png"), dossier / "sortie", lanceur=lanceur)
+    assert r["ok"] and Path(r["candidat"]).read_bytes() == b"glTF-raffine"
+    assert vu["env"]["HF_HUB_OFFLINE"] == "1"
+    c = vu["commande"]
+    assert c[c.index("--octree-res") + 1] == "1024" and c[c.index("--steps") + 1] == "50"
+
+
+@pytest.mark.parametrize("ecrit,ok,code", [(False, True, 0), (True, False, 1), (True, True, 1), (False, False, 0)])
+def test_un_moteur_en_echec_est_dit_et_aucun_candidat_n_est_rendu(environnement, ecrit, ok, code):
+    dossier, maillage = environnement
+    lanceur, _ = _faux(ecrit, ok, code)
+    r = ru.raffiner(maillage, _image(dossier / "ref.png"), dossier / "sortie", lanceur=lanceur)
+    assert r["ok"] is False and r["candidat"] is None and r["motif"].startswith("moteur en échec")
+
+
+def test_une_image_sans_silhouette_est_refusee_avant_la_carte(environnement):
+    dossier, maillage = environnement
+    lanceur, vu = _faux(True, True)
+    r = ru.raffiner(maillage, _image(dossier / "ref.png", alpha=False), dossier / "sortie", lanceur=lanceur)
+    assert r["ok"] is False and "silhouette" in r["motif"] and "commande" not in vu
+
+
+def test_un_environnement_absent_est_dit(environnement, monkeypatch, tmp_path):
+    dossier, maillage = environnement
+    monkeypatch.setattr(ru, "PYTHON", tmp_path / "absent" / "python")
+    r = ru.raffiner(maillage, _image(dossier / "ref.png"), dossier / "sortie", lanceur=_faux(True, True)[0])
+    assert r["ok"] is False and "environnement à part absent" in r["motif"]
+
+
+def test_un_delai_depasse_est_dit(environnement):
+    dossier, maillage = environnement
+
+    def lent(commande, **kw):
+        raise subprocess.TimeoutExpired(commande, kw["timeout"])
+
+    r = ru.raffiner(maillage, _image(dossier / "ref.png"), dossier / "sortie", lanceur=lent, delai_s=1)
+    assert r["ok"] is False and "hors délai" in r["motif"]
+
+
+def test_le_substitut_d_attention_egale_l_attention_par_sequence():
+    torch = pytest.importorskip("torch")
+    import ultrashape_moteur as um
+
+    f = um.attention_varlen
+    g = torch.Generator().manual_seed(0)
+    h, d = 4, 16
+    lq, lk = [5, 7], [3, 9]
+    q = torch.randn(sum(lq), h, d, generator=g)
+    k = torch.randn(sum(lk), h, d, generator=g)
+    v = torch.randn(sum(lk), h, d, generator=g)
+    cq = torch.tensor([0, 5, 12], dtype=torch.int32)
+    ck = torch.tensor([0, 3, 12], dtype=torch.int32)
+    sortie = f(q, k, v, cq, ck, 7, 9)
+    for i in range(2):
+        qi, ki, vi = q[cq[i]:cq[i + 1]], k[ck[i]:ck[i + 1]], v[ck[i]:ck[i + 1]]
+        poids = torch.softmax(torch.einsum("qhd,khd->hqk", qi, ki) / d ** 0.5, dim=-1)
+        attendu = torch.einsum("hqk,khd->qhd", poids, vi)
+        assert torch.allclose(sortie[cq[i]:cq[i + 1]], attendu, atol=1e-5)
+
+
+def test_l_extraction_par_tranches_rend_une_sphere_fermee_et_soudee():
+    torch = pytest.importorskip("torch")
+    import trimesh
+
+    import ultrashape_moteur as um
+
+    class Base:
+        def _compute_box_stat(self, bounds, octree_resolution):
+            g = [octree_resolution + 1] * 3
+            return g, np.array([-bounds] * 3), np.array([2 * bounds] * 3)
+
+    n = 150                                         # plus de deux tranches de 64 plans
+    x = torch.linspace(-1, 1, n + 1)
+    X, Y, Z = torch.meshgrid(x, x, x, indexing="ij")
+    logits = 0.6 - torch.sqrt(X ** 2 + Y ** 2 + Z ** 2)    # positif dedans, comme les logits d'occupation
+    logits[torch.sqrt(X ** 2 + Y ** 2 + Z ** 2) > 0.9] = float("nan")   # hors de la bande décodée
+    v, f = um._extracteur_par_tranches(Base)().run(logits, mc_level=0.0, bounds=1.0, octree_resolution=n)
+    m = trimesh.Trimesh(v, f[:, ::-1], process=False)       # même retournement que export_to_trimesh
+    assert m.is_watertight                                   # plans de tranches soudés : aucune arête libre
+    r = np.linalg.norm(v, axis=1)
+    assert abs(np.median(r) - 0.6) < 2.0 / n
+    assert abs(abs(m.volume) / (4 / 3 * np.pi * 0.6 ** 3) - 1) < 0.02
+
+
+def _verdict(mesures: dict, statuts: dict | None = None, exigences: dict | None = None):
+    controles = [{"cle": c, "instrument": c.split(".")[0], "sens": s, "mesure": m,
+                  "statut": (statuts or {}).get(c, "tenu")} for c, (s, m) in mesures.items()]
+    return {"verdict": "accepte", "exigences": {"fidelite_geometrique": {
+        "statut": (exigences or {}).get("fidelite_geometrique", "tenue"), "controles": controles}}}
+
+
+def test_l_adoption_exige_un_progres_decisif_sans_aucun_recul():
+    avant = _verdict({"verite.f_score": ("min", 0.89), "verite.f_score_2": ("min", 0.76), "aire.x": ("max", 1.0)})
+    assert ru.comparer(avant, _verdict({"verite.f_score": ("min", 0.90), "verite.f_score_2": ("min", 0.80),
+                                        "aire.x": ("max", 1.2)}))["adopte"]
+    recul = ru.comparer(avant, _verdict({"verite.f_score": ("min", 0.95), "verite.f_score_2": ("min", 0.75),
+                                         "aire.x": ("max", 1.0)}))
+    assert not recul["adopte"] and any("f_score_2" in r for r in recul["raisons"])
+    egal = ru.comparer(avant, avant)
+    assert not egal["adopte"] and "aucune mesure décisive ne progresse" in egal["raisons"]
+    perdu = ru.comparer(avant, _verdict({"verite.f_score": ("min", 0.99), "verite.f_score_2": ("min", 0.9),
+                                         "aire.x": ("max", 9.0)}, {"aire.x": "non tenu"},
+                                        {"fidelite_geometrique": "manquee"}))
+    assert not perdu["adopte"] and len(perdu["raisons"]) >= 2
+    absent = ru.comparer(avant, _verdict({"verite.f_score": ("min", 0.99)}))
+    assert not absent["adopte"]
+
+
+def test_le_repere_normalise_s_inverse_exactement(tmp_path):
+    pytest.importorskip("torch")
+    import trimesh
+
+    import ultrashape_moteur as um
+
+    m = trimesh.creation.box(extents=(0.8, 0.3, 0.5))
+    m.apply_translation((1.0, -2.0, 0.25))
+    chemin = tmp_path / "boite.glb"
+    m.export(chemin)
+    r = um._repere_normalise(str(chemin), 0.99)
+    lu = trimesh.load(chemin, force="mesh")
+    norme = (lu.vertices - r["centre"]) * r["facteur"]
+    assert abs(np.ptp(norme, axis=0).max() - 2 * 0.99) < 1e-9          # comme normalize_mesh
+    retour = norme / r["facteur"] + r["centre"]                          # la transformation du moteur
+    assert np.allclose(retour, lu.vertices, atol=1e-12)
