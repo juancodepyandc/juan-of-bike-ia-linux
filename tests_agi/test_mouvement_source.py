@@ -410,6 +410,21 @@ def test_lignes_de_commande_convertir_puis_choisir_sans_fiabilite(tmp_path, monk
     assert choix["meilleur"] is not None
     assert {l["phrase"] for l in choix["tableau"]} == {"non_juge"}
     assert "non mesurée" in choix["motif"]
+    # avec l'évaluateur texte↔mouvement : la distance de chaque candidat utilisable entre dans le choix
+    vus = {}
+
+    def correspondance(mesures, texte, evaluateur):
+        vus["texte"] = texte
+        for k, c in enumerate(m for m in mesures if m["mesure"].get("utilisable")):
+            c["correspondance"] = {"distance": 3.0 + k, "rang": k + 1}
+        return {"mesurable": True}
+
+    monkeypatch.setattr(ms, "_correspondance", correspondance)
+    assert ms.main(["choisir", "--dossier", str(dossier), "--actions", str(actions), "--correspondance"]) == 0
+    choix = json.loads((dossier / "choix.json").read_text(encoding="utf-8"))
+    assert vus["texte"] == "a person salutes" and choix["correspondance"]["mesurable"]
+    assert choix["meilleur"]["distance_phrase"] == 3.0
+    assert any(c.get("correspondance") for c in json.loads((dossier / "mesures.json").read_text(encoding="utf-8")))
 
 
 def test_actions_enchainees_non_jugees_la_voie_segments_passe_devant(tmp_path):
@@ -432,3 +447,25 @@ def test_actions_enchainees_non_jugees_la_voie_segments_passe_devant(tmp_path):
     vue = [dict(m) for m in mesures]
     vue[0]["phrase"] = {"verdict": "respecte"}
     assert ms.classer(vue, deux)["meilleur"]["id"] == "phrase_lisse"
+
+
+def test_rotations_hymotion_rend_les_rotations_locales_et_les_positions_de_smplx(tmp_path):
+    """Variante « rotations » de HY-Motion : rotations locales (22, ordre SMPL) et positions que SMPL-X rend pour les
+    mêmes poses ; le bassin porte sa position absolue. Demande les modèles SMPL-X (sinon le test est sauté)."""
+    import pytest
+    import hymotion_to_bvh as h2b
+    if not (h2b.SMPLX_DIR / "smplx").is_dir():
+        pytest.skip("modèles SMPL-X absents")
+    pytest.importorskip("smplx")
+    n = 12
+    poses = np.zeros((n, 156), dtype=np.float32)
+    poses[:, 3 * 18 + 2] = np.linspace(0.0, 1.2, n)          # coude gauche (articulation 18) qui se plie
+    trans = np.zeros((n, 3), dtype=np.float32)
+    trans[:, 2] = np.linspace(0.0, 0.5, n)
+    src = tmp_path / "brut.npz"
+    np.savez(src, poses=poses, trans=trans, betas=np.zeros((1, 16), np.float32), gender=np.array(["neutral"]))
+    d = np.load(ms.rotations_hymotion(src, tmp_path / "r.npz"))
+    assert d["rotations"].shape == (n, 22, 3, 3) and d["positions"].shape == (n, 22, 3)
+    assert np.allclose(d["translation"], d["positions"][:, 0])
+    assert np.allclose(d["rotations"][:, 0], np.eye(3), atol=1e-5)          # aucune rotation globale
+    assert float(d["cadence"]) == 30.0

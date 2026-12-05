@@ -103,8 +103,11 @@ F3D = Path("/home/juan/.local/bin/f3d")
 # 15/11/2026 : 15,6 Go sur 16,3 Go de mémoire vidéo étaient pris par d'autres travaux pendant le
 # contrôle, et les gels du poste ont été requalifiés en panne GPU/pilote (Xid 109 + 31). Les rendus
 # de contrôle passent donc par défaut par Mesa en logiciel (llvmpipe), qui ne touche pas au GPU.
-ENV_RENDU_LOGICIEL = {"__GLX_VENDOR_LIBRARY_NAME": "mesa", "LIBGL_ALWAYS_SOFTWARE": "1",
-                      "GALLIUM_DRIVER": "llvmpipe"}
+# Le rendu hors écran de f3d passe aussi par EGL : son fournisseur est fixé à Mesa, sinon libglvnd peut charger celui
+# de la carte (vérifié le 05/12/2026 sur /proc/<pid>/maps : libgallium et libLLVM seuls, aucune bibliothèque nvidia).
+ENV_RENDU_LOGICIEL = {"__GLX_VENDOR_LIBRARY_NAME": "mesa",
+                      "__EGL_VENDOR_LIBRARY_FILENAMES": "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+                      "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"}
 
 
 # ── Petits outils ──────────────────────────────────────────────────────────────────────────────
@@ -1041,7 +1044,10 @@ def commande_f3d(glb: str | Path, png: str | Path, instant: float | None = 0.0, 
     cmd = [str(f3d), str(glb), f"--output={png}", f"--resolution={largeur},{hauteur}", "--up=+Y"]
     if instant is not None:
         cmd.append(f"--animation-time={float(instant):g}")
-    cmd.extend(["--translucency-support", "--filename=false", "--axis=false", "--grid=false", *options])
+    # la configuration par défaut de f3d (config.d/10_global.json) dessine la barre de progression de l'animation
+    # dans l'image : elle masque le bas du rendu de contrôle (pieds, sol), elle est donc coupée
+    cmd.extend(["--translucency-support", "--filename=false", "--axis=false", "--grid=false",
+                "--animation-progress=false", *options])
     return cmd
 
 
@@ -1094,16 +1100,65 @@ def direction_camera_laterale(centres_xz: Iterable[Iterable[float]], elevation_d
     return _flottants([-normale[0] * math.cos(e), -math.sin(e), -normale[1] * math.cos(e)], 4)
 
 
+ANGLE_DE_VUE_DEG = 30.0      # angle de vue par défaut de f3d (vtkCamera)
+MARGE_DE_CADRAGE = 1.08      # la sphère englobante occupe 1/1,08 du demi-angle : rien ne touche le bord
+DIRECTION_PAR_DEFAUT = (-1.0, -0.5, -1.0)   # celle de la configuration f3d du poste (config.d/10_global.json)
+
+
+def cadrage_balaye(glb: str | Path, instants: Iterable[float], *, direction=DIRECTION_PAR_DEFAUT,
+                   resolution=(600, 600), echantillon: int = 20000) -> list[str]:
+    """Caméra fixe qui voit tout le volume que l'animation balaie sur `instants` (sommets peaux comprises, lus par
+    echantillon_animation comme un lecteur glTF), regardant le long de `direction` (+Y en haut).
+
+    05/12/2026 : f3d cadre chaque rendu sur la boîte du fichier au chargement ; une main levée au-dessus de la tête
+    (« fait au revoir ») sortait de l'image, et le cadre changeait d'un instant à l'autre. Une caméra commune à tous
+    les instants garde la planche comparable : un déplacement du sujet se lit comme un déplacement dans l'image.
+    La sphère qui englobe la boîte balayée tient dans le plus petit des deux angles de vue (vertical, horizontal)."""
+    doc, blob = glb_io.load(glb)
+    boite = ea.boite_balayee(doc, blob, [float(t) for t in instants], echantillon=echantillon)
+    if boite is None:
+        return []
+    lo, hi = (np.asarray(v, float) for v in boite)
+    centre = 0.5 * (lo + hi)
+    rayon = max(1e-6, 0.5 * float(np.linalg.norm(hi - lo)))
+    largeur, hauteur = (int(v) for v in resolution)
+    demi_v = math.radians(ANGLE_DE_VUE_DEG) / 2.0
+    demi = min(demi_v, math.atan(math.tan(demi_v) * largeur / max(1, hauteur)))
+    d = np.asarray(direction, float)
+    d = d / max(1e-12, float(np.linalg.norm(d)))
+    position = centre - d * (rayon * MARGE_DE_CADRAGE / math.sin(demi))
+    v = lambda x: ",".join("%.6g" % c for c in x)  # noqa: E731
+    return ["--camera-position=" + v(position), "--camera-focal-point=" + v(centre), "--camera-view-up=0,1,0",
+            "--camera-view-angle=%g" % ANGLE_DE_VUE_DEG]
+
+
 def planche_f3d(glb: str | Path, dossier: str | Path, instants: Iterable[float], *, prefixe: str = "f3d",
                 resolution=(600, 600), logiciel: bool = True, executer: Callable[..., Any] | None = None,
-                f3d: str | Path = F3D, options: Iterable[str] = ()) -> dict[str, Any]:
-    """Un rendu f3d par instant, puis une planche côte à côte légendée par l'instant."""
+                f3d: str | Path = F3D, options: Iterable[str] = (), direction=None,
+                cadrer: bool = True) -> dict[str, Any]:
+    """Un rendu f3d par instant, puis une planche côte à côte légendée par l'instant. `cadrer` : une caméra fixe
+    sur le volume balayé par l'animation (`cadrage_balaye`, regard le long de `direction`, celle de la configuration
+    f3d du poste par défaut) ;
+    sans elle, ou si le fichier ne se lit pas, f3d cadre lui-même chaque rendu."""
     dossier = Path(dossier)
     options = list(options)
+    instants = [float(t) for t in instants]
+    cadrage: dict[str, Any] = {"fait": False}
+    if cadrer and not any(o.startswith("--camera-") for o in options):
+        try:
+            camera = cadrage_balaye(glb, instants, direction=direction or DIRECTION_PAR_DEFAUT,
+                                    resolution=resolution)
+            options += camera
+            cadrage = {"fait": bool(camera), "options": camera}
+        except Exception as exc:  # noqa: BLE001 - le rendu reste possible avec le cadrage de f3d
+            cadrage = {"fait": False, "motif": "%s: %s" % (type(exc).__name__, exc)}
+    elif direction is not None:
+        options.append("--camera-direction=" + ",".join("%g" % c for c in direction))
     rendus = [rendre_f3d(glb, dossier / f"{prefixe}_t{float(t):g}.png", float(t), resolution=resolution,
                          logiciel=logiciel, executer=executer, f3d=f3d, options=options) for t in instants]
     reussis = [r for r in rendus if r["ok"]]
-    resultat: dict[str, Any] = {"ok": bool(rendus) and len(reussis) == len(rendus), "rendus": rendus}
+    resultat: dict[str, Any] = {"ok": bool(rendus) and len(reussis) == len(rendus), "rendus": rendus,
+                                "cadrage": cadrage}
     if reussis:
         from PIL import Image, ImageDraw
         images = [Image.open(r["png"]).convert("RGB") for r in reussis]
@@ -1190,7 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
             direction = direction_camera_laterale(centres)
             res["f3d_laterale"] = planche_f3d(res["sortie"], dossier, instants,
                                               prefixe=f"{Path(res['sortie']).stem}_laterale", logiciel=not a.gpu,
-                                              options=[f"--camera-direction={','.join(f'{v:g}' for v in direction)}"])
+                                              direction=direction)
     if a.rapport:
         Path(a.rapport).parent.mkdir(parents=True, exist_ok=True)
         Path(a.rapport).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
