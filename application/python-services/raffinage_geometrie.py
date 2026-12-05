@@ -319,6 +319,9 @@ class carte_reservee:
         return False
 
 
+EXIGENCE_TOUJOURS_MESUREE = "fidelite_reference"
+
+
 def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], contexte: dict[str, Any],
           dossier: str | Path, *, moteurs: tuple[str, ...] | None = None,
           raffineurs: dict[str, Callable[..., dict[str, Any]]] | None = None,
@@ -346,6 +349,13 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
         return fin("porte coupée (AURORA_RAFFINAGE_FORME=0)")
     if not image or not Path(image).is_file():
         return fin("aucune référence détourée : le moteur et la fidélité ont besoin de la silhouette")
+    # Chaque moteur redessine la forme d'après la référence : l'épreuve mesure donc toujours la fidélité à cette
+    # référence, que la demande l'exige ou non. Mesuré le 05/12/2026 sur le buste de lion (demande « sculpture
+    # imprimable », sans exigence de fidélité) : UltraShape adopté sur les seules mesures d'impression (solide 0 → 1,
+    # auto-intersections 9,3 → 0,2) alors que la planche f3d montre une surface granuleuse, un socle lisse grêlé et un
+    # visage moins net — rien de la référence ne l'avait mesuré.
+    exigences = list(dict.fromkeys([*exigences, EXIGENCE_TOUJOURS_MESUREE]))
+    rapport["exigences"] = exigences
     raffineurs = raffineurs or RAFFINEURS
     transferer = transferer or __import__("transfert_texture").transferer
     juger = juger or ru.epreuve
