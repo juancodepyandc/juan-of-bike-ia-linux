@@ -413,6 +413,14 @@ def cotes_vus(sommets: Any, faces: Any, *, directions: int | None = None, resolu
 # .diagnostic.json). 2e-5 de la diagonale couvre les deux, et reste au soixantième de l'arête médiane livrée.
 TOLERANCE_DE_SOUDURE = 2e-5
 
+# L'écart, de chaque côté, des deux faces d'une feuille épaissie en lentille (`_epaissir_les_feuilles`), relatif à
+# la diagonale. Par définition, au-dessus des deux soudures : une grappe de la loi a un diamètre d'au plus deux
+# tolérances (`_chefs_de_grappe`), et les deux côtés sont à quatre tolérances l'un de l'autre, donc ne se
+# confondent jamais quand la loi ou le juge (1e-6 de la diagonale, `juge_3d.maillage.souder`) relisent le fichier.
+# Au soixantième de l'arête médiane livrée près (`TOLERANCE_DE_SOUDURE`), une demi-épaisseur reste sous le
+# trentième d'une arête : la lentille ne change pas la silhouette.
+EPAISSEUR_DES_FEUILLES = 2 * TOLERANCE_DE_SOUDURE
+
 
 def _chefs_de_grappe(points: np.ndarray, rayon: float) -> np.ndarray:
     """Pour chaque point, l'indice du chef de sa grappe (lui-même s'il est seul).
@@ -741,8 +749,18 @@ def _reduire_les_faces_confondues(soudees: np.ndarray, aire: np.ndarray, endroit
         rapport["faces_etroites_retirees"] = int((etroite & ~hors_nappes).sum())
         rapport["faces_degenerees_gardees_pour_ne_rien_ouvrir"] = int((hors_nappes & degeneree).sum())
     rapport["faces_gardees"] = int(gardees.sum())
+    # Les feuilles : un triangle compté deux fois, d'enroulements contraires, dont seule la tête reste. C'est une
+    # paroi sans épaisseur (cape, mèche) : ses deux copies en étaient les deux côtés. `orienter_par_la_vue` les
+    # rend à la fin, écartées en lentille (`_epaissir_les_feuilles`), au lieu de laisser leur bord ouvert.
+    feuilles = np.zeros((0, 2), dtype=np.int64)
+    if copie.any():
+        paire = (taille[rang] == 2) & (rang != rep) & ~meme
+        h, p = rep[paire], rang[paire]
+        ok = gardees[h] & ~gardees[p] & ~hors_nappes[p]
+        feuilles = np.column_stack([h[ok], p[ok]]).astype(np.int64)
+    rapport["feuilles_sans_epaisseur"] = int(len(feuilles))
     return {"gardees": gardees, "hors_nappes": hors_nappes, "a_redecider": a_redecider, "endroit": e, "envers": r,
-            "rapport": rapport}
+            "feuilles": feuilles, "rapport": rapport}
 
 
 def _tourner_comme_les_voisines(orientees: np.ndarray, decidees: np.ndarray, libres: np.ndarray) -> np.ndarray:
@@ -1074,6 +1092,190 @@ def _retrait_qui_ne_se_voit_pas(sommets: np.ndarray, faces: np.ndarray, gardees:
     return premier[0], premier[1], np.flatnonzero(essai)
 
 
+
+def _feuilles_ouvertes(soudees: np.ndarray, tetes: np.ndarray, partenaires: np.ndarray) -> np.ndarray:
+    """Pour chaque feuille (`tetes[i]`, `partenaires[i]`), si la région de têtes qui la contient a un bord libre une
+    fois les copies retirées : régions = têtes liées par les arêtes que deux têtes portent et rien d'autre."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    m = len(soudees)
+    sans_copies = np.ones(m, dtype=bool)
+    sans_copies[partenaires] = False
+    ws = soudees[sans_copies]
+    toutes = np.sort(np.concatenate([ws[:, [0, 1]], ws[:, [1, 2]], ws[:, [2, 0]]]), axis=1)
+    n = int(soudees.max()) + 1
+    cle_toutes, compte_toutes = np.unique(toutes[:, 0] * n + toutes[:, 1], return_counts=True)
+    wt = soudees[tetes]
+    k = len(tetes)
+    ar = np.sort(np.concatenate([wt[:, [0, 1]], wt[:, [1, 2]], wt[:, [2, 0]]]), axis=1)
+    cle = ar[:, 0] * n + ar[:, 1]
+    tete = np.tile(np.arange(k), 3)
+    total = compte_toutes[np.searchsorted(cle_toutes, cle)]
+    ids, local, entre_tetes = np.unique(cle, return_inverse=True, return_counts=True)
+    lien = (total == 2) & (entre_tetes[local] == 2)
+    g = coo_matrix((np.ones(int(lien.sum())), (tete[lien], k + local[lien])), shape=(k + len(ids),) * 2)
+    _, region = connected_components(g, directed=False)
+    libre = np.zeros(region.max() + 1, dtype=bool)
+    libre[region[tete[total == 1]]] = True
+    return libre[region[:k]]
+
+
+def _epaissir_les_feuilles(sommets: np.ndarray, faces: np.ndarray, tetes: np.ndarray, partenaires: np.ndarray,
+                           ecart_relatif: float = EPAISSEUR_DES_FEUILLES) -> dict[str, Any]:
+    """Une feuille sans épaisseur devient une lentille fermée d'épaisseur infime.
+
+    `faces[tetes[i]]` et `faces[partenaires[i]]` sont le même triangle (sommets soudés), d'enroulements contraires :
+    les deux côtés d'une paroi sans épaisseur. Garder les deux superposés double chaque face au même endroit ; n'en
+    garder qu'une ouvre son bord (313 arêtes libres sur le tirage remaillé du 28/11/2026). Sur le maillage soudé :
+
+    - un sommet FIXE est un sommet qu'une autre face touche (la feuille s'y attache au reste de la surface), un
+      sommet d'une arête de pli (arête que les têtes et les autres faces ne portent qu'une fois, ou plus de deux
+      fois), ou un sommet où les têtes ne regardent pas toutes du même côté ; il ne bouge pas, et la tête comme sa
+      copie y prennent le même sommet exact (le pli se referme exactement) ;
+    - un sommet MOBILE se dédouble : côté tête à P + ε·n, côté copie à P − ε·n, où n est la normale des têtes qui
+      l'entourent (pondérée par l'aire) et ε = `ecart_relatif` × la diagonale. Chaque face s'écarte le long de sa
+      propre normale : la lentille est fermée, sans auto-intersection, et chaque côté regarde dehors.
+
+    Une arête intérieure dont les deux sommets sont fixes (une corde qui coupe un coin) pincerait la lentille : elle
+    prend un sommet en son milieu, écarté de même. Une face qui porte une corde, ou dont les trois sommets sont fixes
+    (bande large d'un triangle : rien à écarter, ses deux côtés seraient la même face deux fois), se ferme en
+    éventail autour de son centre, écarté le long de sa normale, sur son bord subdivisé.
+
+    Rend {"sommets", "faces", "origine" (pour chaque face rendue, l'indice de la face reçue dont elle vient),
+    "rapport"} ; les sommets reçus restent aux mêmes indices, les sommets ajoutés viennent à la fin."""
+    s = np.asarray(sommets, dtype=np.float64)
+    f = np.asarray(faces, dtype=np.int64).copy()
+    tetes = np.asarray(tetes, dtype=np.int64)
+    partenaires = np.asarray(partenaires, dtype=np.int64)
+    rapport: dict[str, Any] = {"feuilles": int(len(tetes)), "ecart_relatif_de_chaque_cote": float(ecart_relatif)}
+    # `feuilles_epaissies` compte les feuilles rendues en lentille ; les autres gardent un seul côté.
+    if not len(tetes):
+        return {"sommets": s, "faces": f, "origine": np.arange(len(f)), "rapport": rapport}
+    w = _souder_par_position(s, f)
+    # Seule une feuille OUVERTE s'épaissit : une région de têtes (liées par des arêtes que deux têtes portent seules)
+    # dont un bord reste libre une fois les copies retirées. Une région dont tout le bord s'appuie sur d'autres faces
+    # (une calotte copiée à l'envers sur une coque fermée) est déjà fermée sans sa copie : la rendre ferait des
+    # arêtes multiples tout autour, et une paroi intérieure que rien ne justifie.
+    ouverte = _feuilles_ouvertes(w, tetes, partenaires)
+    rapport["feuilles_fermees_sans_leur_copie"] = int((~ouverte).sum())
+    origine0 = np.arange(len(f))
+    if not ouverte.all():
+        garde = np.ones(len(f), dtype=bool)
+        garde[partenaires[~ouverte]] = False
+        nouvel = np.cumsum(garde) - 1
+        origine0 = np.flatnonzero(garde)
+        f, w = f[garde], w[garde]
+        tetes, partenaires = nouvel[tetes[ouverte]], nouvel[partenaires[ouverte]]
+    if not len(tetes):
+        return {"sommets": s, "faces": f, "origine": origine0, "rapport": rapport}
+    n_w = int(w.max()) + 1
+    feuille = np.zeros(len(f), dtype=bool)
+    feuille[tetes] = True
+    feuille[partenaires] = True
+    fixe = np.zeros(n_w, dtype=bool)
+    fixe[w[~feuille].reshape(-1)] = True
+    sans_copies = np.ones(len(f), dtype=bool)
+    sans_copies[partenaires] = False
+    ws = w[sans_copies]
+    aretes = np.sort(np.concatenate([ws[:, [0, 1]], ws[:, [1, 2]], ws[:, [2, 0]]]), axis=1)
+    cle, compte = np.unique(aretes, axis=0, return_counts=True)
+    pli = cle[compte != 2]
+    fixe[pli.reshape(-1)] = True
+    wt = w[tetes]
+    t = s[f[tetes]]
+    normale = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    somme = np.zeros((n_w, 3), dtype=np.float64)
+    for c in range(3):
+        np.add.at(somme, wt[:, c], normale)
+    norme = np.linalg.norm(somme, axis=1)
+    u = somme / np.where(norme > 0, norme, 1.0)[:, None]
+    fixe |= norme <= 0
+    for c in range(3):
+        fixe[wt[:, c][np.einsum("ij,ij->i", normale, u[wt[:, c]]) <= 0]] = True
+    exact = np.full(n_w, -1, dtype=np.int64)
+    exact[wt.reshape(-1)] = f[tetes].reshape(-1)
+    mobiles = np.flatnonzero(~fixe & (exact >= 0))
+    utilises = np.unique(f)
+    diagonale = float(np.linalg.norm(np.ptp(s[utilises], axis=0))) if len(utilises) else 0.0
+    ecart = ecart_relatif * diagonale
+    base = len(s)
+    dessus = np.full(n_w, -1, dtype=np.int64)
+    dessous = np.full(n_w, -1, dtype=np.int64)
+    dessus[mobiles] = base + np.arange(len(mobiles))
+    dessous[mobiles] = base + len(mobiles) + np.arange(len(mobiles))
+    p = s[exact[mobiles]]
+    s2 = np.concatenate([s, p + ecart * u[mobiles], p - ecart * u[mobiles]])
+    f[tetes] = np.where(fixe[wt], f[tetes], dessus[wt])
+    wp = w[partenaires]
+    f[partenaires] = np.where(fixe[wp], exact[wp], dessous[wp])
+    # Une arête intérieure de la feuille (deux têtes la portent, rien d'autre) dont les deux sommets sont fixes
+    # (une corde qui coupe un coin entre deux sommets du pli) pincerait la lentille : les deux côtés s'y
+    # rejoindraient, arête multiple. Elle prend un sommet en son milieu, écarté comme les autres. Une face qui porte
+    # une telle corde, ou dont les trois sommets sont fixes (rien à écarter : ses deux côtés seraient la même face
+    # deux fois), se ferme en éventail autour de son centre, écarté le long de sa normale, sur son bord subdivisé.
+    tetes_ar = np.sort(np.concatenate([wt[:, [0, 1]], wt[:, [1, 2]], wt[:, [2, 0]]]), axis=1)
+    cle_t, compte_t = np.unique(tetes_ar, axis=0, return_counts=True)
+    i_tout = np.searchsorted(cle[:, 0] * n_w + cle[:, 1], cle_t[:, 0] * n_w + cle_t[:, 1])
+    corde = (compte_t == 2) & (compte[i_tout] == 2) & fixe[cle_t[:, 0]] & fixe[cle_t[:, 1]]
+    cordes = cle_t[corde]
+    cle_corde = cordes[:, 0] * n_w + cordes[:, 1]
+    origine = np.arange(len(f))
+    eventails = 0
+    nu = normale / np.maximum(np.linalg.norm(normale, axis=1), 1e-300)[:, None]
+    if len(cordes):
+        nc = np.zeros((len(cordes), 3), dtype=np.float64)
+        for c in range(3):
+            k = np.sort(wt[:, [c, (c + 1) % 3]], axis=1)
+            j = np.searchsorted(cle_corde, k[:, 0] * n_w + k[:, 1])
+            j = np.minimum(j, len(cordes) - 1)
+            sur = cle_corde[j] == k[:, 0] * n_w + k[:, 1]
+            np.add.at(nc, j[sur], nu[sur])
+        nc = nc / np.maximum(np.linalg.norm(nc, axis=1), 1e-300)[:, None]
+        milieu = 0.5 * (s2[exact[cordes[:, 0]]] + s2[exact[cordes[:, 1]]])
+        m_haut = len(s2) + np.arange(len(cordes))
+        m_bas = len(s2) + len(cordes) + np.arange(len(cordes))
+        s2 = np.concatenate([s2, milieu + ecart * nc, milieu - ecart * nc])
+    else:
+        m_haut = m_bas = np.zeros(0, dtype=np.int64)
+
+    def coin_de_corde(wa: np.ndarray, wb: np.ndarray) -> np.ndarray:
+        if not len(cordes):
+            return np.full(len(wa), -1, dtype=np.int64)
+        k = np.minimum(wa, wb) * n_w + np.maximum(wa, wb)
+        j = np.minimum(np.searchsorted(cle_corde, k), len(cordes) - 1)
+        return np.where(cle_corde[j] == k, j, -1)
+
+    sur_corde = np.stack([coin_de_corde(wt[:, c], wt[:, (c + 1) % 3]) for c in range(3)], axis=1)
+    a_ouvrir = np.flatnonzero((sur_corde >= 0).any(axis=1) | fixe[wt].all(axis=1))
+    if len(a_ouvrir):
+        centres = s2[exact[wt[a_ouvrir]]].mean(axis=1)
+        g_haut = len(s2) + np.arange(len(a_ouvrir))
+        g_bas = len(s2) + len(a_ouvrir) + np.arange(len(a_ouvrir))
+        s2 = np.concatenate([s2, centres + ecart * nu[a_ouvrir], centres - ecart * nu[a_ouvrir]])
+        ajout, venue = [], []
+        for n_i, i in enumerate(a_ouvrir):
+            for face, milieux, centre in ((tetes[i], m_haut, g_haut[n_i]), (partenaires[i], m_bas, g_bas[n_i])):
+                coins, wc = f[face], w[face]
+                bord = []
+                for c in range(3):
+                    bord.append(coins[c])
+                    j = coin_de_corde(wc[c:c + 1], wc[(c + 1) % 3:(c + 1) % 3 + 1])[0]
+                    if j >= 0:
+                        bord.append(milieux[j])
+                tri = [[bord[k], bord[(k + 1) % len(bord)], centre] for k in range(len(bord))]
+                f[face] = tri[0]
+                ajout += tri[1:]
+                venue += [face] * (len(tri) - 1)
+        eventails = int(len(a_ouvrir))
+        f = np.concatenate([f, np.asarray(ajout, dtype=np.int64).reshape(-1, 3)])
+        origine = np.concatenate([origine, np.asarray(venue, dtype=np.int64)])
+    origine = origine0[origine]
+    rapport.update({"sommets_ecartes": int(len(mobiles)), "aretes_de_pli": int(len(pli)),
+                    "cordes_ouvertes": int(len(cordes)), "feuilles_epaissies": int(len(tetes)),
+                    "feuilles_en_eventail": eventails, "ecart": ecart})
+    return {"sommets": s2, "faces": f, "origine": origine, "rapport": rapport}
+
 def orienter_par_la_vue(sommets: Any, faces: Any, *, directions: int | None = None, resolution: int | None = None,
                         dessiner_pixels: Callable[..., Any] | None = None,
                         dessiner_image: Callable[..., Any] | None = None,
@@ -1082,7 +1284,8 @@ def orienter_par_la_vue(sommets: Any, faces: Any, *, directions: int | None = No
                         decision_d_un_seul_cote: bool = True,
                         couper_les_torsions_restantes: bool = True,
                         occultantes: Any = None,
-                        une_face_par_triangle: bool = True) -> dict[str, Any]:
+                        une_face_par_triangle: bool = True,
+                        epaissir_les_feuilles: bool = True) -> dict[str, Any]:
     """Tourne chaque paroi vers l'extérieur : une face vue de l'extérieur regarde son observateur.
 
     La loi, sans rien savoir du sujet, sur le maillage soudé (positions confondues = un sommet, comme le juge) :
@@ -1126,10 +1329,18 @@ def orienter_par_la_vue(sommets: Any, faces: Any, *, directions: int | None = No
     7. Les torsions qui restent sont coupées sur leur face la moins vue (`couper_les_torsions_restantes`), sauf si
        le contrôle des plis est en panne : sans lui, rien ne dit que la coupe ne se verrait pas, et rien n'est coupé.
 
+    8. Une feuille (deux copies d'un triangle, d'enroulements contraires : une paroi sans épaisseur, cape ou mèche)
+       dont la règle 0 n'a gardé qu'un côté reprend son second côté, tourné à l'opposé du premier tel qu'il sort, et
+       s'ouvre en lentille fermée d'épaisseur infime (`_epaissir_les_feuilles`, `EPAISSEUR_DES_FEUILLES`) : son
+       bord, que garder un seul côté laissait ouvert, se referme, et ses deux côtés ne se soudent plus
+       (`epaissir_les_feuilles`).
+
     `une_face_par_triangle` coupe la règle 0 (pour comparer les lois au rejeu, et pour la contre-preuve).
 
-    Rend {"faces", "retournees", "gardees", "rapport"} dans le type reçu (`faces` : les faces gardées, orientées ;
-    `retournees` et `gardees` : masques sur les faces reçues, None si rien n'a changé). Les pixels vus par l'envers
+    Rend {"faces", "sommets", "origine", "retournees", "gardees", "rapport"} dans le type reçu (`faces` : les faces
+    gardées, orientées, puis les faces des lentilles ; `sommets` : les sommets reçus, suivis de ceux que les
+    lentilles ajoutent ; `origine` : pour chaque face rendue, l'indice de la face reçue dont elle vient, None sans
+    lentille ; `retournees` et `gardees` : masques sur les faces reçues, None si rien n'a changé). Les pixels vus par l'envers
     après sont REMESURÉS sur la surface rendue (`pixels_par_l_envers_apres`) : une coupe découvre ce qui était
     derrière la face coupée.
     """
@@ -1452,15 +1663,40 @@ def orienter_par_la_vue(sommets: Any, faces: Any, *, directions: int | None = No
     sortie[retournees] = sortie[retournees][:, [0, 2, 1]]
     sortie = sortie[gardees]
     occ_apres = None if occ_recues is None else occ_recues[gardees]
+    # 8. Les feuilles (deux copies d'un triangle, d'enroulements contraires, dont la règle 0 n'a gardé que la tête)
+    #    reprennent leur second côté, tourné à l'opposé de la tête telle qu'elle sort, et s'écartent en lentille
+    #    fermée (`_epaissir_les_feuilles`) : leur bord ne reste pas ouvert.
+    s_sortie, origine = s, None
+    feuilles = reduction.get("feuilles")
+    if epaissir_les_feuilles and feuilles is not None and len(feuilles):
+        h, p = feuilles[:, 0], feuilles[:, 1]
+        ok = gardees[h] & ~gardees[p]
+        h, p = h[ok], p[ok]
+        if len(h):
+            copies = np.array(f_recues)[p]
+            copies[retournees[h]] = copies[retournees[h]][:, [0, 2, 1]]
+            place = np.cumsum(gardees) - 1
+            nb = len(sortie)
+            ep = _epaissir_les_feuilles(s, np.concatenate([sortie, copies]), place[h], nb + np.arange(len(p)))
+            rapport["feuilles"] = ep["rapport"]
+            origine = np.concatenate([np.flatnonzero(gardees), p])[ep["origine"]]
+            sortie, s_sortie = ep["faces"], ep["sommets"]
+            if occ_recues is not None:
+                occ_apres = occ_recues[origine]
+    sommets_apres = sommets
     if sur_carte:
         import torch
 
+        if origine is not None:
+            sommets_apres = torch.from_numpy(s_sortie).to(device=sommets.device, dtype=sommets.dtype)
         faces_apres = torch.from_numpy(sortie).to(device=faces.device, dtype=faces.dtype)
-        remesure = cotes_vus(sommets, faces_apres, directions=directions, resolution=resolution,
+        remesure = cotes_vus(sommets_apres, faces_apres, directions=directions, resolution=resolution,
                              dessiner_pixels=dessiner_pixels, occultantes=occ_apres, cadre=cadre)
         envers_apres = int(remesure["envers"].sum())
     else:
-        remesure = cotes_vus(s, sortie, directions=directions, resolution=resolution,
+        if origine is not None:
+            sommets_apres = s_sortie
+        remesure = cotes_vus(s_sortie, sortie, directions=directions, resolution=resolution,
                              dessiner_pixels=dessiner_pixels, occultantes=occ_apres, cadre=cadre)
         envers_apres = int(np.asarray(remesure["envers"]).sum())
     rapport["pixels_par_l_envers_apres"] = envers_apres
@@ -1470,8 +1706,10 @@ def orienter_par_la_vue(sommets: Any, faces: Any, *, directions: int | None = No
 
         masque = torch.from_numpy(retournees).to(faces.device)
         garde = torch.from_numpy(gardees).to(faces.device)
-        return {"faces": faces_apres.contiguous(), "retournees": masque, "gardees": garde, "rapport": rapport}
-    return {"faces": sortie, "retournees": retournees, "gardees": gardees, "rapport": rapport}
+        return {"faces": faces_apres.contiguous(), "sommets": sommets_apres, "origine": origine,
+                "retournees": masque, "gardees": garde, "rapport": rapport}
+    return {"faces": sortie, "sommets": sommets_apres, "origine": origine, "retournees": retournees,
+            "gardees": gardees, "rapport": rapport}
 
 
 # ------------------------------------------------------------------------------------------- dans l'export natif
@@ -1720,7 +1958,8 @@ def orientation_par_la_vue(journal: list | None = None, module: Any = None, **re
                     trace["resolution_du_repli"] = plus_leger["resolution"]
                 trace.update(oriente["rapport"])
                 if oriente["retournees"] is not None:
-                    garde = sommets.contiguous() if hasattr(sommets, "is_cuda") else sommets
+                    garde = oriente.get("sommets", sommets)
+                    garde = garde.contiguous() if hasattr(garde, "is_cuda") else garde
                     maillage.init(garde, oriente["faces"])
                     if hasattr(maillage, "remove_unreferenced_vertices"):
                         maillage.remove_unreferenced_vertices()
@@ -2212,7 +2451,10 @@ def origine_de_l_interieur_visible(fichier: str, *, orienter: bool = False, dire
             "torsions_coupees", "paires_incoherentes_apres", "part_aire_non_orientable_apres", "part_aire_retiree",
             "pixels_par_l_envers_apres", "duree_s")}
         trace_de_la_loi.update({"directions": directions_tramees, "resolution": resolution_tramee})
-        soude = lecture.Maillage(soude.sommets, np.asarray(o["faces"], np.int64), np.asarray(soude.piece)[gardees])
+        piece = np.asarray(soude.piece)
+        soude = lecture.Maillage(np.asarray(o.get("sommets", soude.sommets), np.float64),
+                                 np.asarray(o["faces"], np.int64),
+                                 piece[gardees] if o.get("origine") is None else piece[o["origine"]])
     vus = _cotes_vus_par_le_juge(soude)
     e, r, i = vus["endroit"], vus["envers"], vus["interieur"]
     f = soude.faces
@@ -2351,6 +2593,8 @@ def rejouer_l_aval_sur_processeur(fichier: str, *, remaillage: bool = False, ori
             "faces_d_aire_nulle_apres", "faces_hors_nappes", "aretes_multiples_apres", "plis_vus_retires",
             "pixels_par_l_envers_apres", "duree_s")}
         f0 = np.asarray(o["faces"], np.int64)
+        s0 = np.asarray(o.get("sommets", s0), np.float64)
+        rapport["orientation_simulee"]["feuilles"] = o["rapport"].get("feuilles")
         etapes_communes.append(mesure(libelle, s0, f0))
     t = s0[f0]
     aire = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)

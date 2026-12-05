@@ -409,9 +409,13 @@ def test_une_feuille_double_vue_garde_une_face_par_triangle_et_reste_visible():
     rap = r["rapport"]["faces_confondues"]
     assert rap["groupes_confondus_retires_entierement"] == 0 and rap["faces_confondues_retirees"] == n_feuille
     sortie = np.asarray(r["faces"])
-    j = _juge(s, sortie)
-    assert len(sortie) == n_sphere + n_feuille and j["faces_en_double"] == 0
-    assert j["aretes_libres"] == 24          # limite connue : une feuille vue n'a pas d'épaisseur, son pourtour est libre
+    j = _juge(np.asarray(r["sommets"]), sortie)
+    # La feuille vue garde ses deux côtés, écartés en lentille fermée (règle 8, `_epaissir_les_feuilles`) : son
+    # pourtour, libre quand elle n'en gardait qu'un (24 arêtes), est refermé, sans face en double.
+    assert len(sortie) >= n_sphere + 2 * n_feuille and j["faces_en_double"] == 0
+    assert j["aretes_libres"] == 0 and j["aretes_multiples"] == 0
+    sans = _orienter(s, f, epaissir_les_feuilles=False)
+    assert _juge(s, np.asarray(sans["faces"]))["aretes_libres"] == 24
 
 
 def test_un_sommet_scinde_referme_par_des_faces_etroites_reste_ferme_et_coherent_meme_livre_a_l_envers():
@@ -554,7 +558,8 @@ def test_une_feuille_double_a_demi_enfouie_perd_sa_partie_cachee_et_garde_sa_par
     s = np.concatenate([sp, sb, sb])
     f = np.concatenate([fp, fb + len(sp), fb[:, ::-1] + len(sp) + len(sb)])
     une_face = np.concatenate([fp, fb + len(sp)])
-    o = _orienter(s, f)
+    # La règle 0 seule (sans la lentille de la règle 8, mesurée plus bas) : une face par triangle vu.
+    o = _orienter(s, f, epaissir_les_feuilles=False)
     sortie = np.asarray(o["faces"])
     rap = o["rapport"]["faces_confondues"]
     assert rap["groupes_confondus_retires_entierement"] > 0
@@ -569,6 +574,10 @@ def test_une_feuille_double_a_demi_enfouie_perd_sa_partie_cachee_et_garde_sa_par
     assert len(gardes) == len({tuple(c) for c in gardes.tolist()})
     # la sphère ne perd rien
     assert all(tuple(c) in cles for c in np.sort(pe._souder_par_position(s, f)[:len(fp)], axis=1).tolist())
+    # Avec la règle 8, la partie vue garde ses deux côtés en lentille : plus aucun bord libre, rien en double.
+    lentille = _orienter(s, f)
+    j = pe._topologie_du_juge(np.asarray(lentille["sommets"]), np.asarray(lentille["faces"]))
+    assert j["aretes_libres"] == 0 and j["faces_en_double"] == 0 and j["paires_voisines_incoherentes"] == 0
 
 
 def test_les_faces_hors_nappes_se_tournent_comme_leurs_voisines_de_proche_en_proche():

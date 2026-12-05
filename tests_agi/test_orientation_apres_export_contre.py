@@ -334,10 +334,15 @@ def test_un_ruban_de_moebius_dont_chaque_face_est_copiee_a_l_envers_ressort_comm
     r = _orienter(s2, f2)
     sortie = np.asarray(r["faces"])
     assert r["rapport"]["faces_confondues"]["faces_confondues_retirees"] == len(f)
-    assert len(sortie) == len(seul)
-    j = _juge(s2, sortie)
+    # Règle 0 seule : le ruban ressort comme le ruban seul, une face par triangle.
+    sans = _orienter(s2, f2, epaissir_les_feuilles=False)
+    assert len(sans["faces"]) == len(seul)
+    # Règle 8 : ses deux côtés en lentille, le ruban épaissi est une surface fermée, orientable et cohérente (là où
+    # le ruban seul a tout son bord libre).
+    j = _juge(r["sommets"], sortie)
+    assert j["aretes_libres"] == 0 and _juge(s, seul)["aretes_libres"] > 0
     assert j["paires_voisines_incoherentes"] == 0 and j["part_aire_non_orientable"] == 0.0
-    assert j["faces_en_double"] == 0 and r["rapport"]["faces_confondues_apres"] == 0
+    assert j["faces_en_double"] == 0 and j["aretes_multiples"] == 0 and r["rapport"]["faces_confondues_apres"] == 0
 
 
 def test_deux_solides_qui_se_touchent_par_une_face_commune_perdent_les_copies_et_rien_de_visible():
@@ -498,10 +503,16 @@ def test_une_feuille_a_deux_enroulements_garde_exactement_les_memes_pixels_en_re
             a = i * (n + 1) + j
             f += [[a, a + n + 1, a + 1], [a + 1, a + n + 1, a + n + 2]]
     s2, f2 = _copier_a_l_envers(s, np.asarray(f), np.ones(len(f), bool))
-    sortie = np.asarray(_orienter(s2, f2)["faces"])
+    sortie = np.asarray(_orienter(s2, f2, epaissir_les_feuilles=False)["faces"])
     assert len(sortie) == len(f)
-    total = lambda fa: int(sum(np.asarray(v).sum() for v in pe.cotes_vus(s2, fa, directions=VUES, resolution=COTE).values()))  # noqa: E731
-    assert total(f2) == total(sortie)
+    total = lambda sa, fa: int(sum(np.asarray(v).sum() for v in pe.cotes_vus(sa, fa, directions=VUES, resolution=COTE).values()))  # noqa: E731
+    assert total(s2, f2) == total(s2, sortie)
+    # Avec la lentille (règle 8), les deux côtés restent, chacun tourné vers son observateur : aucun pixel n'est vu
+    # par un envers, en rendu simple face comme double face.
+    lentille = _orienter(s2, f2)
+    vus = pe.cotes_vus(np.asarray(lentille["sommets"]), np.asarray(lentille["faces"]), directions=VUES,
+                       resolution=COTE)
+    assert int(np.asarray(vus["envers"]).sum()) == 0 and int(np.asarray(vus["endroit"]).sum()) > 0
     material = (RACINE / "application" / "output" / "3d" / "juge" / "paroi" / "20261127" / "tirage_reel"
                 / "personnage_connu_sans_remaillage_tri.glb")
     if material.exists():
