@@ -368,10 +368,14 @@ def _recaler(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray, 
 
 # ------------------------------------------------------------------------------------- composition
 
-def _composer(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray, recalage: dict[str, Any]
-              ) -> dict[str, Any]:
+def _composer(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray, recalage: dict[str, Any],
+              longueur_max_px: float | None = None) -> dict[str, Any]:
     """Image composée dans le cadre du rendu : basses octaves de l'ancienne texture, octaves fines de la vue là
-    où l'ancienne texture est vide. Rend aussi le poids de concordance et de bord par pixel."""
+    où l'ancienne texture est vide. Rend aussi le poids de concordance et de bord par pixel.
+
+    `longueur_max_px` : plus courte longueur d'onde que l'ancienne texture résout réellement, dans le cadre de la
+    vue. Au-dessus, l'ancienne texture porte déjà le contenu ; une incohérence y vient du recalage ou de
+    l'éclairage de la photographie, pas d'un détail inventé, et la vue n'y est pas reportée."""
     import cv2
     from scipy import ndimage
 
@@ -399,7 +403,9 @@ def _composer(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray,
         octaves.append({"longueur_d_onde_px": 2 ** (k + 1), "energie_ancienne": e_m, "energie_vue": e_r,
                         "rapport_energie": None if e_r <= 0 else round(e_m / e_r, 4),
                         "coherence": None if coh is None else round(coh, 4)})
-        prendre.append(coh is not None and e_r > 0 and coh < DEMI_PUISSANCE)
+        resolue = longueur_max_px is not None and 2 ** (k + 1) > longueur_max_px
+        octaves[-1]["resolue_par_l_ancienne_texture"] = bool(resolue)
+        prendre.append(coh is not None and e_r > 0 and coh < DEMI_PUISSANCE and not resolue)
         m_niv = cv2.pyrDown(m_niv)
     # Une octave n'est prise que si toutes les plus fines le sont : la coupure est une fréquence, pas un tri.
     coupure = 0
@@ -458,6 +464,7 @@ def _composer(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray,
             "poids_pixel": dans_vue.astype(np.float32),
             "dans_vue": dans_vue,
             "rapport": {"octaves": octaves, "octaves_prises": coupure, "niveaux": niveaux,
+                        "longueur_max_px": None if longueur_max_px is None else round(float(longueur_max_px), 3),
                         "part_sure": round(float(sur[dans_vue].mean()), 4),
                         "concordance_delta_e": {"mediane": round(med, 3), "ecart_robuste": round(mad, 3)},
                         "part_concordante": round(float((w_conc[dans_vue] > 0.5).mean()), 4),
@@ -533,6 +540,54 @@ def _densite_effective(modele, cle_image: int) -> tuple[float | None, dict[str, 
     return float(lo) / 2.0, oct_
 
 
+def _image_du_glb(gltf: dict[str, Any], binaire: bytes, source: int) -> np.ndarray | None:
+    from PIL import Image
+
+    im = gltf["images"][source]
+    bv = im.get("bufferView")
+    if bv is None:
+        return None
+    v = gltf["bufferViews"][bv]
+    debut = int(v.get("byteOffset", 0))
+    return np.asarray(Image.open(io.BytesIO(binaire[debut:debut + int(v["byteLength"])])))
+
+
+def _part_diffuse(gltf: dict[str, Any], binaire: bytes, modele, cle: int, tx: dict[str, Any],
+                  mat_face: np.ndarray) -> np.ndarray:
+    """Part de ce que la photographie montre de chaque texel qui est sa couleur de base, d'après le modèle de
+    matière glTF 2.0 : un métal n'a pas de réflexion diffuse (la photographie y montre le reflet de son
+    environnement, `metallic` = 1), et une matière en mélange alpha laisse voir ce qui est derrière elle dans la
+    proportion 1 − alpha. Les deux facteurs sont ceux du fichier, texture comprise."""
+    h, w = tx["forme"]
+    iy, ix = np.divmod(tx["texel"], w)
+    u, v = (ix + 0.5) / w, (iy + 0.5) / h
+    part = np.ones(len(tx["texel"]))
+    materiaux = gltf.get("materials", [])
+    for i_mat in np.unique(mat_face):
+        if i_mat < 0 or i_mat >= len(materiaux):
+            continue
+        sel = mat_face == i_mat
+        m = materiaux[int(i_mat)]
+        pbr = m.get("pbrMetallicRoughness", {})
+        metal = np.full(int(sel.sum()), float(pbr.get("metallicFactor", 1.0)))
+        t_mr = pbr.get("metallicRoughnessTexture")
+        if t_mr is not None and metal.max() > 0:
+            src = gltf["textures"][t_mr["index"]].get("source")
+            img = None if src is None else _image_du_glb(gltf, binaire, src)
+            if img is not None and img.ndim == 3 and img.shape[2] >= 3:
+                hh, ww = img.shape[:2]
+                xs = np.clip((u[sel] * ww).astype(np.int64), 0, ww - 1)
+                ys = np.clip((v[sel] * hh).astype(np.int64), 0, hh - 1)
+                metal = metal * img[ys, xs, 2] / 255.0  # canal bleu : metallic (glTF 2.0, §3.9.2)
+        p = 1.0 - np.clip(metal, 0.0, 1.0)
+        if m.get("alphaMode", "OPAQUE") == "BLEND":
+            alpha = float(pbr.get("baseColorFactor", [1, 1, 1, 1])[3])
+            img = modele.images[cle]
+            p = p * alpha * img.reshape(-1, img.shape[-1])[tx["texel"][sel], 3] / 255.0
+        part[sel] = p
+    return part
+
+
 # ------------------------------------------------------------------------------------------- entrée
 
 def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[str, Any]:
@@ -557,12 +612,20 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         rapport["pannes"].append("aucune couleur de base texturée : rien à projeter")
         return rapport
 
-    densite_atlas = []
+    densite_atlas, densite_resolue = [], []
+    effectifs: dict[int, tuple[float | None, dict[str, Any]]] = {}
     for cle in cles:
         tx = _texels(modele, cle)
         if tx is not None:
             densite_atlas.append(tx["densite"])
+            effectifs[cle] = _densite_effective(modele, cle)
+            if effectifs[cle][0]:
+                densite_resolue.append(tx["densite"] / effectifs[cle][0])
     densite_atlas = float(np.percentile(np.concatenate(densite_atlas), 95)) if densite_atlas else 0.0
+    # Plus courte longueur d'onde réellement résolue par l'ancienne texture, en unités du modèle : deux périodes
+    # de son échantillonnage effectif (Nyquist), à sa densité résolue médiane.
+    longueur_resolue = (2.0 / float(np.median(np.concatenate(densite_resolue)))) if densite_resolue else None
+    rapport["longueur_d_onde_resolue_par_l_atlas"] = longueur_resolue
 
     # 1. Chaque vue : caméra, rendu, recalage, composition.
     preparees = []
@@ -594,13 +657,14 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
             r["camera_du_juge"] = r_cam
         r["camera"] = camera
         rv = _rendre_dans_la_vue(modele, camera, alpha.shape, alpha)
+        lmax = None if longueur_resolue is None else longueur_resolue * float(rv["echelle"])
         rc = _recaler(rv, ref_lin, alpha)
-        cp = _composer(rv, ref_lin, alpha, rc)
+        cp = _composer(rv, ref_lin, alpha, rc, lmax)
         # Second recalage, sur les seules octaves que l'ancienne texture partage avec la vue.
         c = cp["rapport"]["octaves_prises"]
         if c > 0:
             rc = _recaler(rv, ref_lin, alpha, 2.0 ** (c - 1))
-            cp = _composer(rv, ref_lin, alpha, rc)
+            cp = _composer(rv, ref_lin, alpha, rc, lmax)
         r["recalage"] = rc["rapport"]
         r["composition"] = cp["rapport"]
         r["densite_vue_px_par_unite"] = round(float(rv["echelle"]), 3)
@@ -619,12 +683,13 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         tx = _texels(modele, cle)
         if tx is None:
             continue
-        facteur_eff, oct_ = _densite_effective(modele, cle)
+        facteur_eff, oct_ = effectifs[cle]
         img = modele.images[cle].copy()
         h, w = tx["forme"]
         mat_face = modele.materiau_piece[modele.piece[tx["face"]]]
         exclu = np.isin(mat_face, list(transmissives)) if transmissives else np.zeros(len(mat_face), bool)
         facteurs = np.array([m.facteur[:3] for m in modele.materiaux])[np.maximum(mat_face, 0)]
+        diffus = _part_diffuse(gltf, binaire, modele, cle, tx, mat_face)
         ancien = _srgb_vers_lineaire(img.reshape(-1, 4)[tx["texel"], :3] / 255.0)
         somme = np.zeros((len(tx["texel"]), 3))
         somme_bas = np.zeros((len(tx["texel"]), 3))
@@ -659,7 +724,7 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
                 rho_atlas = tx["densite"] / facteur_eff
                 w_res = np.clip(rho_vue / np.maximum(rho_atlas, 1e-12) - 1.0, 0.0, 1.0)
             w_pix = _bilineaire(cp["poids_pixel"], x, y)
-            wt = np.where(vu, w_res * w_pix, 0.0)
+            wt = np.where(vu, w_res * w_pix * diffus, 0.0)
             haut = _bilineaire(cp["haut"], x, y) / np.maximum(facteurs, 1e-6)
             bas = _bilineaire(cp["bas"], x, y) / np.maximum(facteurs, 1e-6)
             somme += wt[:, None] * haut
@@ -673,8 +738,16 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         bas = np.where((poids > 0)[:, None], somme_bas / np.maximum(poids, 1e-12)[:, None], ancien)
         # Mélange à énergie constante : deux détails non corrélés mélangés linéairement s'annulent en partie
         # (énergie (1−w)² + w² < 1, un flou). cos² + sin² = 1 garde la puissance de la part haute.
-        a, b = np.cos(0.5 * np.pi * wtot)[:, None], np.sin(0.5 * np.pi * wtot)[:, None]
-        nouveau = bas + a * (ancien - bas) + b * haut
+        # Seule la luminance est reportée ; la chrominance reste celle de l'ancienne texture. Un résidu de
+        # recalage sur un bord coloré (doublure bleue contre peau) mélange sinon deux teintes en une troisième
+        # qui n'existe ni dans la vue ni dans le modèle ; la vision humaine résout d'ailleurs la chrominance
+        # environ deux fois moins finement que la luminance, comme l'échantillonnage 4:2:0 des photographies.
+        a, b = np.cos(0.5 * np.pi * wtot), np.sin(0.5 * np.pi * wtot)
+        l_anc, l_bas, l_haut = _luminance(ancien), _luminance(bas), _luminance(haut)
+        l_nouv = np.maximum(l_bas + a * (l_anc - l_bas) + b * l_haut, 0.0)
+        rapport_l = l_nouv / np.maximum(l_anc, 1e-6)
+        nouveau = np.where((l_anc > 1e-4)[:, None], ancien * rapport_l[:, None],
+                           ancien + (l_nouv - l_anc)[:, None])
         plat = img.reshape(-1, 4)
         plat[tx["texel"], :3] = np.clip(np.rint(_lineaire_vers_srgb(nouveau) * 255.0), 0, 255).astype(np.uint8)
         ri["part_des_texels_modifies"] = round(float((wtot > 0).mean()), 4)

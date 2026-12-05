@@ -53,12 +53,13 @@ def _rgba(img: np.ndarray) -> np.ndarray:
 def _scene(chemin: Path, avant: np.ndarray, arriere: np.ndarray, transmission: bool = False) -> Path:
     pa, ua, fa = _fab._plan(n=24, origine=(0.0, 0.0, 0.05))
     pb, ub, fb = _fab._plan(n=24, origine=(0.0, 0.0, -0.05), dos=True)
-    mat_avant = {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}
+    # metallicFactor vaut 1 par défaut en glTF 2.0 : une matière peinte non métallique le déclare.
+    mat_avant = {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0}}
     if transmission:
         mat_avant["extensions"] = {"KHR_materials_transmission": {"transmissionFactor": 1.0}}
     return _fab._glb(chemin, [{"positions": pa, "uv": ua, "indices": fa, "materiau": 0},
                               {"positions": pb, "uv": ub, "indices": fb, "materiau": 1}],
-                     materiaux=[mat_avant, {"pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}}],
+                     materiaux=[mat_avant, {"pbrMetallicRoughness": {"baseColorTexture": {"index": 1}, "metallicFactor": 0.0}}],
                      images=[_rgba(avant), _rgba(arriere)])
 
 
@@ -76,11 +77,12 @@ def _images(chemin: Path) -> list[np.ndarray]:
 
 
 def _correlation_fine(a: np.ndarray, b: np.ndarray) -> float:
-    """Corrélation des détails fins (image moins son flou σ = 2) dans l'intérieur du plan."""
+    """Corrélation des détails fins de luminance (image moins son flou σ = 2) dans l'intérieur du plan. Le
+    module ne reporte que la luminance (la chrominance reste celle du modèle)."""
     from scipy import ndimage
 
     def fin(x):
-        x = x.astype(np.float64).mean(axis=2)
+        x = x.astype(np.float64) @ np.array([0.2126, 0.7152, 0.0722])
         return (x - ndimage.gaussian_filter(x, 2.0))[24:-24, 24:-24].ravel()
 
     return float(np.corrcoef(fin(a), fin(b))[0, 1])
@@ -130,3 +132,25 @@ def test_sans_texture_rien_n_est_ecrit(tmp_path):
     assert not rapport.get("ecrit")
     assert rapport["pannes"]
     assert not (tmp_path / "s.glb").exists()
+
+
+def test_un_metal_ne_recoit_pas_le_reflet_photographie(tmp_path):
+    """Sur un métal (glTF : metallic = 1), la photographie montre le reflet de l'environnement, pas la couleur
+    de base : rien n'est reporté."""
+    import json as _json
+
+    from monde import glb_lecture
+
+    vrai = _motif()
+    entree = _scene(tmp_path / "e.glb", _flou(vrai, 3.0), _motif(7))
+    gltf, _ = glb_lecture.lire(entree)
+    assert gltf["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] == 0.0
+    metal = tmp_path / "metal.glb"
+    donnees = entree.read_bytes().replace(b'"metallicFactor":0.0', b'"metallicFactor":1.0', 1)
+    if donnees == entree.read_bytes():
+        donnees = entree.read_bytes().replace(b'"metallicFactor": 0.0', b'"metallicFactor": 1.0', 1)
+    metal.write_bytes(donnees)
+    assert glb_lecture.lire(metal)[0]["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] == 1.0
+    rapport = hd.projeter(metal, [hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "face")], tmp_path / "s.glb")
+    assert not rapport.get("ecrit") or np.array_equal(_images(tmp_path / "s.glb")[0], _images(metal)[0]), \
+        _json.dumps(rapport)[:400]
