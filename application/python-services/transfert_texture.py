@@ -42,7 +42,7 @@ import bpy, sys, json
 import numpy as np
 
 argv = sys.argv[sys.argv.index("--") + 1:]
-src, tgt, out, res, cage_rel, portee_rel, venv_py, journal_path, mode_alpha = argv[:9]
+src, tgt, out, res, cage_rel, portee_rel, venv_py, journal_path, mode_alpha, appareil = argv[:10]
 res, cage_rel, portee_rel = int(res), float(cage_rel), float(portee_rel)
 journal = {"etapes": []}
 
@@ -125,7 +125,27 @@ emet = any(bsdf_de(m).inputs["Emission Color"].is_linked and bsdf_de(m).inputs["
 
 sc = bpy.context.scene
 sc.render.engine = "CYCLES"
+# La carte graphique quand elle répond (la cuisson d'un atlas de 4096 px prenait 13,6 min sur le processeur,
+# 05/12/2026), le processeur sinon ou si elle échoue en cours de cuisson : l'appareil employé est dit au journal.
 sc.cycles.device = "CPU"
+if appareil != "CPU":
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for genre in ("OPTIX", "CUDA"):
+            try:
+                prefs.compute_device_type = genre
+            except TypeError:
+                continue
+            prefs.get_devices()
+            cartes = [d for d in prefs.devices if d.type == genre]
+            if cartes:
+                for d in prefs.devices:
+                    d.use = d.type == genre
+                sc.cycles.device = "GPU"
+                dire(appareil=genre, cartes=[d.name for d in cartes])
+                break
+    except Exception as exc:
+        dire(appareil="CPU", motif="carte indisponible : %r" % (exc,))
 sc.cycles.samples = 1
 sc.render.bake.use_selected_to_active = True
 sc.render.bake.use_cage = False
@@ -164,8 +184,17 @@ def cuire(nom, entree, couleur):
     for s in sources:
         s.select_set(True)
     cible.select_set(True); bpy.context.view_layer.objects.active = cible
-    bpy.ops.object.bake(type="EMIT")
-    dire(canal=nom, entree=entree)
+    try:
+        bpy.ops.object.bake(type="EMIT")
+    except RuntimeError as exc:
+        if sc.cycles.device != "GPU":
+            raise
+        dire(appareil="CPU", motif="cuisson sur la carte en échec : %s" % str(exc)[:200])
+        sc.cycles.device = "CPU"
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        prefs.compute_device_type = "NONE"
+        bpy.ops.object.bake(type="EMIT")
+    dire(canal=nom, entree=entree, appareil=sc.cycles.device)
     return img, noeud
 
 img_b, n_b = cuire("couleur", "Base Color", True)
@@ -258,7 +287,8 @@ def transferer(source: str | Path, cible: str | Path, sortie: str | Path, *, res
         try:
             p = subprocess.run([blender, "--background", "--factory-startup", "--python", str(script), "--",
                                 str(source), str(cible), str(sortie), str(res), str(CAGE), str(PORTEE),
-                                sys.executable, str(journal), _mode_alpha(source)],
+                                sys.executable, str(journal), _mode_alpha(source),
+                                os.environ.get("AURORA_TRANSFERT_APPAREIL", "auto").upper()],
                                capture_output=True, text=True, timeout=delai_s)
         except subprocess.TimeoutExpired:
             return {"schema": SCHEMA, "ok": False, "motif": "délai de %d s dépassé" % delai_s}
