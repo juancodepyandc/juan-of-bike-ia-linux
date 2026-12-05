@@ -1477,6 +1477,21 @@ Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc au
   - Une hélice posée sur un moteur sans liaison reçoit l'écrou d'arbre du fabricant (liaison posée et consignée).
   - Le test `test_lecture_incomplete_du_modele_local_completee_par_le_catalogue` reproduit ces écarts et obtient un drone conforme. Le placement batterie/bras reste à la charge des tours de lecture.
 - **Vérifié.** Le calage est mesuré sur le maillage à 0,75 R (écart de moins de 8° avec atan(P/2πr)), le sens inverse des hélices voisines est mesuré par la corrélation tangentielle/axiale des sommets, et chaque modèle reste dans son enveloppe à trois échelles. 33 tests dans `test_engineering_composants.py` ; 165 tests d'assemblage passent. Planche f3d regardée (hélices 5045 tripale et 1045 bipale, caméra, roue, moteur, LiPo).
+- **Rejeu sans modèle des quatre tours du run réel, après correction : les quatre sont acceptés.** Le premier tour est conçu conforme sur les 9 contrôles, rendus f3d regardés. Les lectures sont sauvegardées dans `tests_agi/fixtures/lecture_libre_drone_qwen27b.json` et rejouées par `tests_agi/test_lecture_libre_drone.py`. Lois générales ajoutées, toutes consignées en hypothèse ou en décision :
+  - **Normalisation tolérante de la lecture libre** (`normaliser`) :
+    - côté `radial` / `rayonnant` / `en_etoile` lu comme une pièce qui rayonne sur le dessus, avec `rayon_extremite_mm` et `recouvrement_mm` repris ;
+    - position sans `par_rapport_a` posée contre sa `centre_sur` ;
+    - composant acheté décrit en bac retenu comme son enveloppe pleine ;
+    - `dedans` une pièce pleine lu comme posé dessus (une tige garde le refus explicite) ;
+    - clé `pieces` acceptée pour `entre`.
+  - **Recouvrement d'une pièce rayonnante** (`placer`) : si son bout intérieur tombe au-delà du bord de la pièce centrale, la pièce est allongée vers le centre pour la recouvrir, extrémité demandée gardée.
+  - **Lamage approfondi** (`_essayer_vis`) : quand aucune longueur normalisée ne correspond à la prise (support de 15 mm, filets du moteur de 4 mm : il fallait une vis entre 14,6 et 15,6 mm), le lamage s'approfondit au dixième de millimètre jusqu'à la première longueur de la série, paroi minimale sous tête gardée. Le moteur est vissé sur son support à l'établi, puis le sous-ensemble est posé sur le bras (règle existante).
+  - **Place occupée** (`_degager_pieces_posees`) : un composant acheté posé librement sur une face (sans alignement, décalage ni motif), dont aucune pièce ne dépend, ne se pose pas dans une autre. La place d'une pièce fabriquée reste une décision de la lecture : sa collision revient au modèle.
+    - Elle glisse puis pivote vers la place libre la plus proche en gardant 90 % de son appui ; à défaut, elle passe sur la face opposée de sa référence.
+    - Tenue par une sangle, elle réserve en plus la place de la boucle à côté d'elle.
+    - Sur le drone : la batterie passe sous le châssis, les bras couvrant le dessus.
+  - **Sangle** : la bande libre se cherche (largeurs de la plus large à la plus étroite, sangles écartées ou rapprochées puis décalées) pour passer entre les bras.
+- **Non vérifié à cette date** : un nouveau run réel avec le modèle local, qui seul mesure le « conforme dès le premier essai ».
 
 ## 2. Vue d’ensemble
 

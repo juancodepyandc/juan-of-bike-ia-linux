@@ -65,6 +65,8 @@ SYNONYMES_COTES = {"devant": "avant", "derriere": "arriere", "derrière": "arrie
                    "a_travers": "traverse", "au_travers": "traverse", "traversee": "traverse", "passe_dans": "traverse"}
 # Positions qui ne sont pas un contact sur une face : « dedans » un bac, « traverse » une pièce pleine le long d'un axe.
 POSITIONS_SPECIALES = ("dedans", "traverse")
+# Côtés qui disent « rayonne autour du centre » (bras d'un châssis, rayons d'une roue)
+COTES_RAYONNANTS = ("radial", "radiale", "rayonnant", "rayonnante", "en_etoile", "etoile")
 OPPOSE = {"dessus": "dessous", "dessous": "dessus", "avant": "arriere", "arriere": "avant", "gauche": "droite",
           "droite": "gauche"}
 MAX_PIECES = 400
@@ -392,6 +394,10 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
                 alias.setdefault(_slug(cle), pid)
         forme = _slug(brut.get("forme") or "bloc")
         forme = SYNONYMES_FORMES.get(forme, forme)
+        if forme == "bac" and _slug(str(brut.get("origine", ""))) in ("achete", "achat", "commerce", "purchased", "acheter"):
+            # un composant du commerce se décrit par son enveloppe : il n'est jamais une pièce creuse à concevoir
+            forme = "bloc"
+            hypotheses_moteur.append(f"{pid} : composant acheté décrit en bac, retenu comme son enveloppe pleine")
         if forme not in FORMES:
             ecarts.append(f"{pid} : forme « {brut.get('forme')} » inconnue (formes : {', '.join(FORMES)})")
             continue
@@ -504,10 +510,22 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             p["position"] = pos
         # variantes d'écriture d'une lecture libre : « sur », « reference » pour la pièce de référence
         ref = resoudre(pos.get("par_rapport_a") or pos.get("sur") or pos.get("reference"))
+        if ref is None and resoudre(pos.get("centre_sur")) not in (None, p["id"]):
+            # seule pièce nommée par la position : elle est aussi la référence du contact
+            ref = resoudre(pos.get("centre_sur"))
+            hypotheses_moteur.append(f"{p['id']} : posée contre {ref}, seule pièce que nomme sa position")
         if ref is None or ref == p["id"]:
             ecarts.append(f"{p['id']} : position « par_rapport_a » doit nommer une autre pièce")
             continue
         pos["par_rapport_a"] = ref
+        if _slug(str(pos.get("cote") or "")) in COTES_RAYONNANTS:
+            # « radial » : une pièce qui rayonne autour du centre de sa référence, posée sur sa face supérieure
+            radial = dict(pos.get("radial") or {}) if isinstance(pos.get("radial"), dict) else {}
+            for cle in ("rayon_extremite_mm", "recouvrement_mm"):
+                if isinstance(pos.get(cle), (int, float)) and cle not in radial:
+                    radial[cle] = float(pos[cle])
+            pos["radial"], pos["cote"] = radial, "dessus"
+            hypotheses_moteur.append(f"{p['id']} : côté « radial » lu comme une pièce qui rayonne sur le dessus de {ref}")
         cote = normaliser_cote(pos.get("cote") or "dessus")
         if cote is None:
             ecarts.append(f"{p['id']} : côté « {pos.get('cote')} » inconnu (dessus, dessous, avant, arriere, gauche, "
@@ -515,6 +533,13 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             continue
         pos["cote"] = cote
         ref_d = next(q for q in pieces if q["id"] == ref)
+        if cote == "dedans" and ref_d["forme"] != "bac" and p["forme"] not in ("cylindre", "tube") \
+                and not pos.get("axe") and not pos.get("sortie"):
+            # une pièce pleine ne contient rien : un pavé posé « dans » une plaque y repose (le seul sens physique) ;
+            # une tige garde le refus explicatif, elle peut vouloir traverser
+            pos["cote"] = cote = "dessus"
+            pos.pop("hauteur_mm", None)
+            hypotheses_moteur.append(f"{p['id']} : « dedans » une pièce pleine ({ref}) lu comme posée dessus")
         if cote == "dedans" and ref_d["forme"] != "bac":
             ecarts.append(message_dedans(p["id"], ref, ref_d["forme"]))
             continue
@@ -545,7 +570,7 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(brut, dict):
             ecarts.append(f"liaison {j + 1} : objet requis")
             continue
-        entre = [resoudre(r) for r in (brut.get("entre") or [])]
+        entre = [resoudre(r) for r in (brut.get("entre") or brut.get("pieces") or [])]
         if len(entre) < 2 or any(e is None for e in entre) or len(set(entre)) != len(entre):
             ecarts.append(f"liaison {j + 1} : « entre » doit nommer au moins deux pièces distinctes connues "
                           f"(reçu {brut.get('entre')}, pièces : {', '.join(sorted(ids))})")
@@ -964,6 +989,17 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
                                                 f"{nombre_motif} pièces se chevaucheraient au centre (rayon intérieur ≥ {r_min:.1f} mm)"})
                     p.dims[0] = round(nouvelle, 2)
                     longueur = nouvelle
+                # posée sur une face de la pièce centrale, elle doit la recouvrir pour y être fixée : si son bout
+                # intérieur tombe au-delà du bord, elle est allongée vers le centre (l'extrémité demandée reste)
+                recouvrement_min = min(max(2.0 * float(p.taille_locale()[1]), 0.25 * longueur), 0.6 * sortie)
+                if R - longueur > sortie - recouvrement_min:
+                    nouvelle = R - max(r_min, sortie - recouvrement_min)
+                    decisions.append({"sujet": p.id, "decision": f"longueur portée de {longueur:g} à {nouvelle:.1f} mm",
+                                      "raison": f"son bout intérieur ({R - longueur:.1f} mm du centre) ne recouvrait pas "
+                                                f"{centre_ref.id} (bord à {sortie:.1f} mm) : recouvrement de "
+                                                f"{recouvrement_min:.1f} mm pour la fixer, extrémité gardée à {R:g} mm"})
+                    p.dims[0] = round(nouvelle, 2)
+                    longueur = nouvelle
                 r_centre = R - longueur / 2.0
             elif rayon_motif:
                 r_centre = float(rayon_motif)
@@ -1024,10 +1060,99 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
               d.get("_motif_nombre"))
         pieces[pid] = p
         faits.add(pid)
+    _degager_pieces_posees(graphe, donnees, pieces, poser, obtenir, decisions)
     preparer_mecanismes(graphe, pieces, decisions)
     for p in pieces.values():
         p.teinte = 0.94 + 0.12 * ((sum(map(ord, p.id)) % 7) / 6.0)
     return pieces
+
+
+def _degager_pieces_posees(graphe, donnees, pieces, poser, obtenir, decisions) -> None:
+    """Un composant acheté posé librement sur une face (sans alignement, décalage ni motif demandés) ne doit pas
+    s'y poser dans une autre : si la face est déjà occupée là où elle tombe (une batterie centrée sur un
+    châssis que les bras recouvrent), elle glisse puis pivote sur la même face vers la place libre la plus
+    proche, en gardant au moins 90 % de son appui ; à défaut, elle passe sur la face opposée de sa
+    référence. Seuls les composants dont aucune pièce ne dépend sont déplacés ; la place d'une pièce fabriquée est
+    une décision de conception : sa collision revient au modèle."""
+    dependances: set[str] = set()
+    for d in graphe["pieces"]:
+        pos = d.get("position") or {}
+        for cle in ("par_rapport_a", "centre_sur", "_contenant", "_centre_contenant"):
+            if pos.get(cle):
+                dependances.add(pos[cle])
+        dependances.update(pos.get("_contact_multiple") or [])
+    opposee = {"dessus": "dessous", "dessous": "dessus"}
+
+    def gene(p: Piece, ref_id: str, marge: float = 0.0) -> float:
+        solide = p.solide
+        if marge > 0 and p.forme in ("bloc", "cylindre", "bac"):
+            # encombrement de pose : la pièce élargie dans le plan de ce qu'il faut à côté d'elle (boucle de sangle)
+            q_ = copy.copy(p)
+            q_.dims = list(p.dims)
+            q_.dims[0] += 2 * marge
+            if p.forme != "cylindre":
+                q_.dims[1] += 2 * marge
+            solide = solide_de_forme(q_)
+        bp = boite_englobante(solide)
+        v = 0.0
+        for q in pieces.values():
+            if q is p or q.id == ref_id or q.solide is None or not _chevauchent(bp, boite_englobante(q.solide), -0.01):
+                continue
+            v += volume(solide ^ q.solide)
+        return v
+
+    sanglees = {m for l in graphe.get("liaisons") or [] if l.get("type") == "sangle" for m in l.get("entre") or []}
+
+    for pid, p in list(pieces.items()):
+        d = donnees.get(pid) or {}
+        pos = d.get("position")
+        if (not isinstance(pos, dict) or p.origine != "achete" or d.get("_panneau_de") or pid in dependances or (d.get("base") in dependances)
+                or pos.get("cote") not in opposee or pos.get("alignement") or pos.get("decalage_mm") or pos.get("radial")
+                or any(d.get(k) is not None for k in ("_motif_angle", "_motif_decalage", "_motif_rayon"))):
+            continue
+        ref_id = pos.get("par_rapport_a")
+        if ref_id not in pieces or gene(p, ref_id) <= 0.5:
+            continue
+        # tenue par une sangle : la boucle passe juste à côté d'elle, il lui faut cette place libre
+        marge = (normes.SANGLE_EPAISSEUR + 1.5) if (pid in sanglees or d.get("base") in sanglees) else 0.5
+        ref = pieces[ref_id]
+        emp_ref = empreinte_horizontale(ref)
+        t_ref = _englobante(ref)[1] - _englobante(ref)[0]
+        pas = max(1.0, min(float(t_ref[0]), float(t_ref[1])) / 24.0)
+        nx, ny = int(t_ref[0] / 2.0 / pas), int(t_ref[1] / 2.0 / pas)
+        decalages = sorted(((i * pas, j * pas) for i in range(-nx, nx + 1) for j in range(-ny, ny + 1)),
+                           key=lambda q: (q[0] ** 2 + q[1] ** 2, abs(q[1])))
+        trouve = None
+        orientation0 = float(pos.get("orientation_deg") or 0.0)
+        for cote in (pos["cote"], opposee[pos["cote"]]):
+            for rot in (0.0, 90.0):
+                for dx, dy in decalages:
+                    essai = dict(pos, cote=cote, orientation_deg=orientation0 + rot, decalage_mm=[dx, dy])
+                    poser(p, essai, None, None)
+                    emp = empreinte_horizontale(p)
+                    if emp.area <= 0 or emp.intersection(emp_ref).area < 0.9 * emp.area:
+                        continue
+                    if gene(p, ref_id, marge) <= 0.5:
+                        trouve = essai
+                        break
+                if trouve:
+                    break
+            if trouve:
+                break
+        if trouve is None:
+            poser(p, pos, None, None)           # aucune place libre : la collision restera signalée par les contrôles
+            continue
+        d["position"] = trouve
+        changement = []
+        if trouve["cote"] != pos["cote"]:
+            changement.append(f"posée {trouve['cote']} de {ref.nom}")
+        if trouve["orientation_deg"] != orientation0:
+            changement.append("tournée de 90°")
+        if any(abs(x) > 1e-9 for x in trouve["decalage_mm"]):
+            changement.append(f"décalée de ({trouve['decalage_mm'][0]:.1f}, {trouve['decalage_mm'][1]:.1f}) mm")
+        decisions.append({"sujet": pid, "decision": ", ".join(changement),
+                          "raison": f"la place demandée sur {ref.nom} est déjà occupée par d'autres pièces : "
+                                    "place libre la plus proche, appui gardé sur au moins 90 % de sa surface"})
 
 
 def demi_etendue(p: Piece, direction) -> float:

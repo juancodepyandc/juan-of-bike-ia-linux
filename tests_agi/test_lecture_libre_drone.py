@@ -1,0 +1,60 @@
+"""Lectures réelles et libres du modèle local (drone, 5 décembre 2026), rejouées sans le modèle.
+
+Le modèle omettait les identifiants et les catégories, écrivait « radial » ou « dedans » une plaque comme côté,
+décrivait la batterie achetée en bac et nommait les pièces d'une liaison sous « pieces ». Chaque tour sauvegardé
+doit maintenant être accepté et conçu conforme, par des lois générales consignées en hypothèses ou décisions :
+- normalisation tolérante de la lecture ;
+- vis d'un composant acheté sans longueur normalisée pour sa prise : lamage approfondi jusqu'à la série ;
+- pièce posée librement sur une face déjà occupée : place libre la plus proche, sinon face opposée ;
+- sangle qui cherche une bande libre entre les pièces voisines.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("numpy")
+pytest.importorskip("trimesh")
+pytest.importorskip("manifold3d")
+pytest.importorskip("shapely")
+
+from application.engineering_assembly import normaliser  # noqa: E402
+from application.engineering_assembly_pipeline import concevoir, verifier_fidele  # noqa: E402
+
+DEMANDE = ("un châssis de drone quadrirotor avec quatre supports moteur, quatre moteurs brushless, leurs hélices "
+           "et une batterie LiPo")
+TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text())["tours"]
+
+
+@pytest.mark.parametrize("k", range(len(TOURS)))
+def test_chaque_tour_reel_est_accepte_par_le_verificateur(k):
+    assert verifier_fidele(DEMANDE)(copy.deepcopy(TOURS[k])) is None
+
+
+def test_normalisation_tolerante_consignee():
+    g = normaliser(copy.deepcopy(TOURS[0]))
+    h = " | ".join(g["hypotheses"])
+    assert "radial" in h and "bac" in h
+    par_id = {p["id"]: p for p in g["pieces"]}
+    assert par_id["batterie_lipo"]["forme"] == "bloc"
+    assert par_id["moteur_brushless"]["categorie"] == "moteur_brushless"
+
+
+def test_premier_tour_reel_concu_conforme(tmp_path):
+    rapport = concevoir(copy.deepcopy(TOURS[0]), tmp_path, rendre_f3d=False)
+    assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
+    decisions = json.dumps(rapport.get("decisions") or [], ensure_ascii=False)
+    # la batterie ne peut pas se poser sur les bras : elle passe sous le châssis, tenue par sangle
+    assert "batterie_lipo" in decisions and "occupée" in decisions
+    # les vis du moteur, sous le support que le bras couvre, sont posées à l'établi avant le sous-ensemble
+    assert any(e["texte"].startswith("Prémonter à l'établi") for e in rapport["gamme"])
+
+
+def test_tour_avec_boulon_sur_composant_concu_conforme(tmp_path):
+    rapport = concevoir(copy.deepcopy(TOURS[3]), tmp_path, rendre_f3d=False)
+    assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
+    nomenclature = json.dumps(rapport.get("nomenclature") or rapport, ensure_ascii=False)
+    assert "M3×" in nomenclature

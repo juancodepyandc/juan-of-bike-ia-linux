@@ -525,6 +525,18 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
         serie, plage = normes.SERIE_LONGUEURS, normes.PLAGE_LONGUEURS[norme].get(d)
     L = normes.longueur_normalisee(serie, prise + e_cible, prise + e_max, plage) or \
         normes.longueur_normalisee(serie, prise + e_min, prise + e_max, plage)
+    if L is None and tete == "ISO 4762" and noyage > 0 and mode != "bois":
+        # aucune longueur normalisée pour cette prise : on approfondit le lamage (la tête descend dans A) jusqu'à
+        # la première longueur de la série qui tient, en gardant la paroi minimale sous la tête
+        noyage_max = ep_a - paroi_sous_tete - 0.2
+        essai = noyage
+        while L is None and essai + 0.1 <= noyage_max:
+            essai += 0.1
+            p_ = ep_a - essai
+            L = normes.longueur_normalisee(serie, p_ + e_cible, p_ + e_max, plage) or \
+                normes.longueur_normalisee(serie, p_ + e_min, p_ + e_max, plage)
+        if L is not None:
+            noyage, prise = round(essai, 2), ep_a - essai
     if L is None:
         return {"ok": False, "raison": f"aucune longueur de la série entre {prise + e_min:.1f} et {prise + e_max:.1f} mm"}
     engagement = L - prise
@@ -1244,18 +1256,22 @@ def liaison_sangle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, 
         if not largeurs:
             essais.append(f"{a.nom} trop étroit ({portee_t:.0f} mm) pour la plus petite sangle ({normes.SANGLE_LARGEURS[0]} mm)")
             continue
-        largeur = largeurs[-1]
         # fentes de part et d'autre de A, dans la face de B
         xi0, xi1 = d0 - jeu, d1 + jeu                   # intérieur de la boucle
         xe0, xe1 = xi0 - ep, xi1 + ep                   # extérieur
-        for k_ in range(9):
-            # positions candidates le long de t : réparties, puis décalées pour fuir les obstacles
-            decal = (k_ // 2 + 0.0) * 0.08 * portee_t * (1 if k_ % 2 else -1)
-            if nombre == 2:
-                centres = [t0 + 0.25 * portee_t + decal, t0 + 0.75 * portee_t + decal]
-            else:
-                centres = [0.5 * (t0 + t1) + decal]
+        # la bande libre se cherche : largeurs de la plus large à la plus étroite, sangles écartées ou rapprochées
+        # symétriquement puis décalées ensemble, pour passer entre les pièces voisines (bras, supports)
+        if nombre == 2:
+            ecarts_f = sorted((0.1 + 0.025 * i for i in range(13)), key=lambda f_: (abs(f_ - 0.25), f_))
+            positions = [[t0 + f_ * portee_t + dc, t1 - f_ * portee_t + dc]
+                         for f_ in ecarts_f for dc in (0.0, 0.08 * portee_t, -0.08 * portee_t, 0.16 * portee_t, -0.16 * portee_t)]
+        else:
+            positions = [[0.5 * (t0 + t1) + (k_ // 2) * 0.08 * portee_t * (1 if k_ % 2 else -1)] for k_ in range(9)]
+        candidats_s = [(lg, c_) for lg in reversed(largeurs) for c_ in positions]
+        for largeur, centres in candidats_s:
             if any(c - largeur / 2 < t0 - 1e-6 or c + largeur / 2 > t1 + 1e-6 for c in centres):
+                continue
+            if len(centres) == 2 and centres[1] - centres[0] < largeur + 2 * jeu_fente + lig:
                 continue
             # le plan d'interface a pour coordonnées (e1, e2) ; d vaut e1 ou e2 : passer en coordonnées du polygone
             def plan(xd, xt):
@@ -1273,14 +1289,14 @@ def liaison_sangle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, 
                                                      "chaque côté de la pièce tenue")
             if not fentes_ok:
                 essais.append(raison)
-                break
+                continue
             # épaisseur de B au droit des fentes (traversée complète)
             epaisseurs = [profondeur(b.solide, o + d * x + t * c + n * 1e-3, n)
                           for c in centres for x in (0.5 * (xe0 + xi0), 0.5 * (xi1 + xe1))]
             e_b = max(epaisseurs) + 1e-3                  # mesurée depuis 1 µm sous la face
             if e_b <= 0 or e_b > 120.0:
                 essais.append(f"{b.nom} n'a pas de traversée nette au droit des fentes")
-                break
+                continue
             bas, haut = -(e_b + ep), hauteur_a + ep        # selon -n, origine sur la face de contact
             boucles, fentes = [], []
             for c in centres:
