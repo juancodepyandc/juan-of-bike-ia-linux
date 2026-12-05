@@ -77,6 +77,10 @@ DESCENTE_MAX = 0.05                       # × taille : le bassin ne descend jam
 #                                           à portée (5 % de la taille, la pénétration franche du juge : un corps entier
 #                                           déplacé de plus se voit). Banc du 05/12/2026 : sans borne, des pompes faisaient
 #                                           descendre le bassin de 44 cm ; au-delà, le reste hors de portée est rendu
+TOLERANCE_PAS_DEG = 1.0                   # ° : arrondi des angles écrits dans un BVH (six décimales) et de la
+#                                           réécriture en angles d'Euler, très au-dessus ; en dessous, aucun geste ajouté
+POIDS_EN_VOL = 1e-3                       # poids d'une articulation hors appui dans la moyenne d'un pied : assez petit
+#                                           pour qu'un appui commande, non nul pour que la moyenne existe en vol
 EPS = 1e-9
 
 
@@ -176,40 +180,80 @@ def _rampe(n: int) -> np.ndarray:
     return 0.5 * (1.0 - np.cos(np.pi * s))
 
 
+def _ramper(debut: np.ndarray, fin: np.ndarray, n: int) -> np.ndarray:
+    """n valeurs (n, 3) qui vont de `debut` à `fin` (exclus) en cosinus : vitesse nulle aux deux bouts."""
+    s = _rampe(n)[:, None]
+    return (1.0 - s) * debut[None] + s * fin[None]
+
+
+def _duree_de_rampe(ecart: float, pas: float, h: float, plafond: int) -> int:
+    """Images pour amener un écart à zéro sans ajouter plus de VITESSE_APPUI au pied (rampe en cosinus : vitesse de
+    pointe π/2 · écart / durée), au moins FONDU_APPUI_S, au plus `plafond`."""
+    n = int(math.ceil(0.5 * math.pi * ecart / (VITESSE_APPUI * h * pas))) if ecart > 0 else 0
+    return int(min(plafond, max(n, int(round(FONDU_APPUI_S / pas)))))
+
+
 def deplacements_voulus(pos: np.ndarray, masques: np.ndarray, sol: float, groupes: dict[int, list[int]],
-                        descendants: dict[int, list[int]], pas: float) -> tuple[dict[int, np.ndarray], list[dict]]:
+                        descendants: dict[int, list[int]], pas: float, h: float
+                        ) -> tuple[dict[int, np.ndarray], list[dict]]:
     """Pour chaque cheville A : déplacement monde voulu (T, 3). Horizontal : verrous des appuis ; vertical : sortir
-    du sol (A et ses descendants)."""
+    du sol (A et ses descendants).
+
+    REPORT D'APPUI EN APPUI (banc du 05/12/2026 : avec une rampe de 0,2 s seulement, la jambe libre devait rattraper
+    18 à 27 cm en 2 ou 3 images à la sortie d'un verrou — genou qui saute de 15 à 65° en une image) : pour chaque
+    articulation d'appui, l'écart (verrou − source) est défini à TOUTE image et continu. Pendant un appui, c'est
+    l'écart au verrou ; pendant le vol qui sépare deux appuis, il passe en cosinus de l'écart de fin du premier à
+    l'écart de début du suivant, sur tout le vol (le décalage est réparti sur l'oscillation entière, comme le fait
+    l'animateur, Kovar et al. 2002 § 4) ; avant le premier appui et après le dernier, il s'éteint en cosinus sur la
+    durée qui n'ajoute pas plus de VITESSE_APPUI au pied (`_duree_de_rampe`). Les écarts des articulations d'un même
+    pied (talon, pointe) sont moyennés avec un poids de 1 en appui, qui entre et sort en FONDU_APPUI_S, et un poids
+    résiduel POIDS_EN_VOL hors appui : la moyenne est continue quand le jeu des appuis change."""
     t_n = len(pos)
     fondu = max(1, int(round(FONDU_APPUI_S / pas)))
     out: dict[int, np.ndarray] = {}
     verrous: list[dict] = []
     for a, cs in groupes.items():
         somme = np.zeros((t_n, 3))
-        poids = np.zeros(t_n)
+        poids_tot = np.zeros(t_n)
         for c in cs:
             plages = _plages(masques[:, c])
+            if not plages:
+                continue
+            ecart = np.zeros((t_n, 3))
+            poids = np.full(t_n, POIDS_EN_VOL)
             for i, (d0, d1) in enumerate(plages):
                 cible = np.median(pos[d0:d1 + 1, c], axis=0)
-                cible[1] = 0.0
-                w = np.zeros(t_n)
-                w[d0:d1 + 1] = 1.0
-                avant = d0 - (plages[i - 1][1] if i else -10 ** 9) - 1
-                apres = (plages[i + 1][0] if i + 1 < len(plages) else 10 ** 9) - d1 - 1
-                n_in = min(fondu, max(0, avant // 2), d0)
-                n_out = min(fondu, max(0, apres // 2), t_n - 1 - d1)
-                if n_in:
-                    w[d0 - n_in:d0] = _rampe(n_in)
-                if n_out:
-                    w[d1 + 1:d1 + 1 + n_out] = _rampe(n_out)[::-1]
-                ecart = cible[None] - pos[:, c]
-                ecart[:, 1] = 0.0
-                somme += w[:, None] * ecart
-                poids += w
+                e = cible[None] - pos[d0:d1 + 1, c]
+                e[:, 1] = 0.0
+                ecart[d0:d1 + 1] = e
+                poids[d0:d1 + 1] = 1.0
+                n_in = min(fondu, d0 - (plages[i - 1][1] + 1 if i else 0))
+                n_out = min(fondu, (plages[i + 1][0] if i + 1 < len(plages) else t_n) - d1 - 1)
+                if n_in > 0:
+                    poids[d0 - n_in:d0] = np.maximum(poids[d0 - n_in:d0], POIDS_EN_VOL + (1 - POIDS_EN_VOL) * _rampe(n_in))
+                if n_out > 0:
+                    poids[d1 + 1:d1 + 1 + n_out] = np.maximum(poids[d1 + 1:d1 + 1 + n_out],
+                                                              POIDS_EN_VOL + (1 - POIDS_EN_VOL) * _rampe(n_out)[::-1])
                 glisse = float(np.linalg.norm(np.diff(pos[d0:d1 + 1, c] * [1, 0, 1], axis=0), axis=1).sum())
                 verrous.append({"articulation": int(c), "cheville": int(a), "images": [int(d0), int(d1)],
                                 "glissement_source_m": round(glisse, 5)})
-        d = somme / np.maximum(poids, 1.0)[:, None]
+            # vols entre deux appuis : de l'écart de fin à l'écart de début, sur tout le vol
+            for (p0, p1), (q0, _) in zip(plages, plages[1:]):
+                n = q0 - p1 - 1
+                if n > 0:
+                    ecart[p1 + 1:q0] = _ramper(ecart[p1], ecart[q0], n)
+            # avant le premier appui, après le dernier : extinction à vitesse ajoutée bornée
+            d0 = plages[0][0]
+            if d0 > 0:
+                n = _duree_de_rampe(float(np.linalg.norm(ecart[d0])), pas, h, d0)
+                ecart[d0 - n:d0] = _ramper(np.zeros(3), ecart[d0], n)
+            d1 = plages[-1][1]
+            if d1 < t_n - 1:
+                n = _duree_de_rampe(float(np.linalg.norm(ecart[d1])), pas, h, t_n - 1 - d1)
+                ecart[d1 + 1:d1 + 1 + n] = _ramper(ecart[d1], np.zeros(3), n)
+            somme += poids[:, None] * ecart
+            poids_tot += poids
+        d = somme / np.maximum(poids_tot, EPS)[:, None]
         pied = [a] + descendants[a]
         sous = np.clip(sol - pos[:, pied] @ HAUT, 0.0, None).max(axis=1)
         d[:, 1] = sous
@@ -349,7 +393,7 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
         rapport["motif"] = "aucun appui porté par un membre à deux os : rien à verrouiller"
         return rapport
     descendants = {a: desc(a) for a in chaines}
-    voulus, verrous = deplacements_voulus(pos, masques, sol, groupes, descendants, pas)
+    voulus, verrous = deplacements_voulus(pos, masques, sol, groupes, descendants, pas, h)
     rapport["verrous"] = len(verrous)
     # portée et descente du bassin
     racine = parents.index(-1)
@@ -418,6 +462,9 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
                                             "apres_max_deg": round(float(g1.max()), 2),
                                             "hausse_max_deg": round(float((g1 - g0)[t]), 2), "image": t + 1}
     rapport["pas_angulaires"] = pas_angulaires
+    r_tous = np.swapaxes(loc0[:-1], -1, -2) @ loc0[1:]
+    pas_source_max = float(np.degrees(tm.angle_de_rotation(r_tous)).max())
+    rapport["pas_source_max_deg"] = round(pas_source_max, 2)
     francs_avant = {d["type"] for d in avant.get("defauts", []) if d.get("gravite") == "franc"}
     francs_apres = {d["type"] for d in apres.get("defauts", []) if d.get("gravite") == "franc"}
     nouveaux = sorted(francs_apres - francs_avant)
@@ -426,6 +473,13 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
     g0, g1 = rapport["avant"]["glissement_tailles_s"], rapport["apres"]["glissement_tailles_s"]
     if nouveaux:
         rapport["motif"] = "la réparation ajoute un défaut franc : %s" % ", ".join(nouveaux)
+    elif max(v["apres_max_deg"] for v in pas_angulaires.values()) > pas_source_max + TOLERANCE_PAS_DEG:
+        # une réparation ne fait jamais tourner une articulation plus vite que la source ne fait tourner la plus
+        # rapide des siennes : elle n'ajoute pas de geste que le mouvement n'a pas (banc du 05/12/2026 : genoux de
+        # marche passés de 18 à 42° par image à la sortie des verrous, laissés passer par le seul défaut franc)
+        pire = max(pas_angulaires.items(), key=lambda kv: kv[1]["apres_max_deg"])
+        rapport["motif"] = ("la réparation fait tourner %s de %.1f° en une image (image %d) ; la source ne dépasse "
+                            "jamais %.1f°" % (pire[0], pire[1]["apres_max_deg"], pire[1]["image"], pas_source_max))
     elif hyper_apres > hyper_avant:
         rapport["motif"] = "la réparation plie une charnière à rebours"
     elif g0 is not None and g1 is not None and g1 > g0:
