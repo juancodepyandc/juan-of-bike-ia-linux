@@ -218,8 +218,10 @@ def test_le_repere_normalise_s_inverse_exactement(tmp_path):
     m.apply_translation((1.0, -2.0, 0.25))
     chemin = tmp_path / "boite.glb"
     m.export(chemin)
-    r = um._repere_normalise(str(chemin), 0.99)
-    lu = trimesh.load(chemin, force="mesh")
+    import glb_monde
+
+    lu = glb_monde.maillage_monde(chemin)
+    r = um._repere_normalise(lu, 0.99)
     norme = (lu.vertices - r["centre"]) * r["facteur"]
     assert abs(np.ptp(norme, axis=0).max() - 2 * 0.99) < 1e-9          # comme normalize_mesh
     retour = norme / r["facteur"] + r["centre"]                          # la transformation du moteur
@@ -442,3 +444,22 @@ def test_une_texture_ou_des_couleurs_de_sommets_rendent_l_albedo_decisif(tmp_pat
     peint.visual.vertex_colors = np.tile([200, 30, 30, 255], (len(peint.vertices), 1))
     peint.export(str(tmp_path / "peint.glb"))
     assert not ru.geometrie_sans_albedo(tmp_path / "peint.glb")
+
+
+def test_la_lecture_monde_garde_l_echelle_posee_au_dessus_d_un_noeud_world(tmp_path):
+    """Le livrable du buste de lion : échelle réelle sur un parent du nœud « world », que trimesh ignore."""
+    import pygltflib
+    import trimesh
+
+    import glb_monde
+
+    trimesh.creation.box(extents=(1.0, 1.0, 1.0)).export(str(tmp_path / "b.glb"))
+    g = pygltflib.GLTF2().load(str(tmp_path / "b.glb"))
+    racine = g.scenes[g.scene or 0].nodes[0]
+    g.nodes[racine].name = "world"
+    g.nodes.append(pygltflib.Node(name="echelle_reelle", scale=[0.15, 0.15, 0.15], translation=[0.0, 0.075, 0.0],
+                                  children=[racine]))
+    g.scenes[g.scene or 0].nodes = [len(g.nodes) - 1]
+    g.save(str(tmp_path / "echelle.glb"))
+    v, _ = glb_monde.lire_sommets_faces(tmp_path / "echelle.glb")
+    assert np.allclose(v.min(axis=0), [-0.075, 0.0, -0.075]) and np.allclose(v.max(axis=0), [0.075, 0.15, 0.075])

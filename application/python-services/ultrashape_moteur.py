@@ -477,13 +477,11 @@ def _un_element_a_la_fois(dit, torch) -> None:
     dit.forward = forward
 
 
-def _repere_normalise(chemin: str, echelle: float) -> dict:
-    """Centre et facteur de `normalize_mesh` sur le maillage tel que le chargeur d'UltraShape le lit."""
+def _repere_normalise(maillage, echelle: float) -> dict:
+    """Centre et facteur de `normalize_mesh` sur le maillage remis au chargeur d'UltraShape."""
     import numpy as np
-    import trimesh
 
-    m = trimesh.load(chemin, force="mesh", merge_primitives=True)
-    lo, hi = np.asarray(m.bounds, dtype=np.float64)
+    lo, hi = np.asarray(maillage.bounds, dtype=np.float64)
     return {"centre": (lo + hi) / 2.0, "facteur": 2.0 * echelle / float((hi - lo).max())}
 
 
@@ -604,9 +602,15 @@ def raffiner(args: argparse.Namespace) -> dict:
     torch.cuda.reset_peak_memory_stats()
 
     np.random.seed(args.seed)                     # l'échantillonnage de surface d'UltraShape tire dans numpy
-    repere = _repere_normalise(args.mesh, args.scale)
+    # Le maillage est lu dans ses vraies coordonnées monde (`glb_monde`) : le chargeur de trimesh ignore les nœuds
+    # au-dessus d'un nœud « world », dont l'échelle réelle du livrable (buste de lion rendu 6,6 fois trop grand).
+    import glb_monde
+
+    entree = glb_monde.maillage_monde(args.mesh)
+    repere = _repere_normalise(entree, args.scale)
     chargeur = SharpEdgeSurfaceLoader(num_sharp_points=204800, num_uniform_points=204800)
-    surface = chargeur(args.mesh, normalize_scale=args.scale).to("cuda", dtype=torch.float16)
+    surface = chargeur(entree.copy(), normalize_scale=args.scale).to("cuda", dtype=torch.float16)
+    del entree
     _, voxels = voxelize_from_point(surface[:, :, :3], args.num_latents,
                                     resolution=p.vae_config.params.voxel_query_res)
     generateur = torch.Generator("cuda").manual_seed(args.seed)

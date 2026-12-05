@@ -281,7 +281,9 @@ def raffiner(args: argparse.Namespace) -> dict:
 
     pipeline._generate_stage = un_etage_a_la_fois
     pipeline.device = torch.device("cuda", torch.cuda.current_device())
-    maillage_entree = trimesh.load(args.mesh, force="mesh", process=False)
+    import glb_monde                              # coordonnées monde vraies (voir glb_monde : nœud « world »)
+
+    maillage_entree = glb_monde.maillage_monde(args.mesh)
     pas = {e: args.steps for e in etages} if args.steps else None
     guidage = {e: args.cfg for e in etages} if args.cfg is not None else None
     sortie_t = pipeline(image, maillage_entree, resolution=args.resolution, num_inference_steps=pas,
