@@ -34,7 +34,7 @@ from application.engineering_assembly_checks import (balayage_charnieres, constr
                                                       controle_ligaments, controle_quincaillerie, controle_solides,
                                                       corps_rigides, gamme_de_montage, masse_et_stabilite,
                                                       pieces_flottantes, registre, vecteurs_eclates)
-from application.engineering_mates import generer  # noqa: E402
+from application.engineering_mates import cyl_entre, generer, ligament_min  # noqa: E402
 
 SORTIES = RACINE / "application" / "output" / "3d" / "assemblages"
 SCHEMA_RAPPORT = "aurora.assemblage.v1"
@@ -82,6 +82,7 @@ def generer_liaisons(graphe: dict[str, Any], pieces: dict[str, Piece], decisions
     """Chaque liaison, en évitant les zones déjà occupées par les fixations et perçages précédents."""
     resultats, erreurs = [], []
     occupes: list[tuple[Any, np.ndarray]] = []
+    percages: list[tuple[str, Any, np.ndarray]] = []         # (pièce, perçage, boîte) des liaisons déjà posées
     structure = {k: v for k, v in pieces.items() if not v.est_quincaillerie}
 
     def motif_impose(l: dict[str, Any]) -> bool:
@@ -104,6 +105,22 @@ def generer_liaisons(graphe: dict[str, Any], pieces: dict[str, Piece], decisions
                 break
             conflits = []
             for r in rs:
+                # un trou garde un anneau de matière (ligament) : un perçage voisin de la même pièce qui l'entame est
+                # un conflit, comme un chevauchement
+                for t in r.trous:
+                    p_t = pieces.get(t["piece"])
+                    if p_t is None or p_t.est_quincaillerie or p_t.origine == "achete":
+                        continue
+                    axe_t, c_t = np.asarray(t["axe"], dtype=float), np.asarray(t["centre"], dtype=float)
+                    de_t, a_t = float(t.get("de", 0.0)), float(t.get("a", 0.0))
+                    if a_t - de_t < 0.6:
+                        continue
+                    e_t = 0.5 * ligament_min(p_t, 2 * float(t["rayon"]))
+                    anneau = cyl_entre(c_t + axe_t * de_t, c_t + axe_t * a_t, float(t["rayon"]) + e_t)
+                    ba = _aabb(anneau)
+                    for (pid_o, o, bo) in percages:
+                        if pid_o == p_t.id and _chevauche(ba, bo) and volume(anneau ^ o) > 0.01:
+                            conflits.append(o)
                 nouveaux = [q.solide for q in r.quincaillerie] + [c for cs in r.retraits.values() for c in cs]
                 # une tête, un écrou ou une rondelle ne se pose pas dans une AUTRE pièce (un bloc posé sur la face)
                 autres = [(p.solide, _aabb(p.solide)) for p in structure.values() if p.id not in r.entre]
@@ -137,9 +154,10 @@ def generer_liaisons(graphe: dict[str, Any], pieces: dict[str, Piece], decisions
             for q in r.quincaillerie:
                 pieces[q.id] = q
                 occupes.append((q.solide, _aabb(q.solide)))
-            for cs in r.retraits.values():
+            for pid_r, cs in r.retraits.items():
                 for c in cs:
                     occupes.append((c, _aabb(c)))
+                    percages.append((pid_r, c, _aabb(c)))
     return resultats, erreurs
 
 

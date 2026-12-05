@@ -714,8 +714,66 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
 
     ordre = _ordre_positions(g)
     nouvelles: list[dict[str, Any]] = []
+    angle_de: dict[str, float] = {}          # angle de chaque exemplaire d'un motif polaire
+    hote_de: dict[str, str] = {}             # exemplaire réparti par angle → exemplaire d'hôte qui le porte
+
+    def ecart_angle(a: float, b: float) -> float:
+        return abs((a - b + 180.0) % 360.0 - 180.0)
+
+    def repartir_par_angle(p, n) -> list[tuple[float, str]] | None:
+        """Motif polaire de n exemplaires relié à des pièces répétées dont les exemplaires, réunis, sont n aux
+        mêmes angles (quatre supports reliés à deux paires de bras) : chaque exemplaire va sur l'exemplaire
+        d'hôte de même angle."""
+        m = p.get("motif") or {}
+        if _slug(m.get("type") or "polaire").startswith("lin"):
+            return None
+        hotes = sorted({y for _, y in liens.get(p["id"], []) if y in instances})
+        ref = (p.get("position") or {}).get("par_rapport_a")
+        if ref not in hotes or len(hotes) < 2 or sum(len(instances[h]) for h in hotes) != n:
+            return None
+        exemplaires = [i for h in hotes for i in instances[h]]
+        if any(i not in angle_de for i in exemplaires):
+            return None
+        depart = float(m.get("angle_depart_deg") or 0.0)
+        voulus = [depart + k * 360.0 / n for k in range(n)]
+        paires, libres = [], list(exemplaires)
+        for a in voulus:
+            i = min(libres, key=lambda x: ecart_angle(angle_de[x], a))
+            if ecart_angle(angle_de[i], a) > 1.0:
+                return None
+            libres.remove(i)
+            paires.append((a, i))
+        return paires
+
     for pid in ordre:
         p = pieces[pid]
+        n_p = nombre_motif(p)
+        paires = repartir_par_angle(p, n_p) if n_p and pid not in repartition else None
+        if paires:
+            copies = []
+            for k, (a, h) in enumerate(paires):
+                c = copy.deepcopy(p)
+                c["id"] = f"{pid}_{k + 1}"
+                c["base_id"] = pid
+                c["instance"] = k + 1
+                c.pop("motif", None)
+                cpos = c.setdefault("position", {})
+                cpos["par_rapport_a"] = h
+                if cpos.get("centre_sur") in (None, (p.get("position") or {}).get("par_rapport_a")) or \
+                        any(cpos.get("centre_sur") in instances.get(x, ()) or cpos.get("centre_sur") == x
+                            for x in {y for _, y in liens.get(pid, [])}):
+                    cpos["centre_sur"] = h
+                angle_de[c["id"]] = a
+                hote_de[c["id"]] = h
+                copies.append(c)
+            instances[pid] = [c["id"] for c in copies]
+            nouvelles.extend(copies)
+            hotes = sorted({h.rsplit("_", 1)[0] for _, h in paires})
+            decisions.append({"sujet": pid, "decision": f"{n_p} exemplaires répartis par angle sur les exemplaires de "
+                                                        f"{', '.join(hotes)}",
+                              "raison": "motif polaire relié à plusieurs pièces répétées dont les exemplaires, réunis, "
+                                        "occupent les mêmes angles : chacun sur celui de même angle"})
+            continue
         if pid in repartition:
             homologues = repartition[pid]
             copies = []
@@ -773,6 +831,7 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
                     depart = float(m.get("angle_depart_deg") or 0.0)
                     c["_motif_angle"] = depart + k * 360.0 / n
                     c["_motif_nombre"] = n
+                    angle_de[c["id"]] = c["_motif_angle"]
                     if isinstance(m.get("rayon_mm"), (int, float)) and m["rayon_mm"] > 0:
                         c["_motif_rayon"] = float(m["rayon_mm"])
                 copies.append(c)
@@ -788,6 +847,8 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
             for k, ref_k in enumerate(instances[ref]):
                 c = copy.deepcopy(p)
                 c["id"] = f"{pid}_{k + 1}"
+                if ref_k in angle_de:
+                    angle_de[c["id"]] = angle_de[ref_k]
                 c["base_id"] = pid
                 c["instance"] = k + 1
                 c["position"]["par_rapport_a"] = ref_k
@@ -821,8 +882,24 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
             liaisons.append(l)
             continue
         n = len(instances[multiples[0]])
+        repartis = [e for e in multiples if all(i in hote_de for i in instances[e])]
+        if len(multiples) == 2 and len(repartis) == 1 and len({len(instances[e]) for e in multiples}) > 1:
+            # exemplaires répartis par angle : une liaison par exemplaire posé sur un exemplaire de l'autre pièce
+            r_, h_ = repartis[0], next(e for e in multiples if e != repartis[0])
+            for i in instances[r_]:
+                if hote_de[i] in instances[h_]:
+                    c = copy.deepcopy(l)
+                    c["id"] = f"{l['id']}_{i.rsplit('_', 1)[1]}"
+                    c["base_id"] = l.get("base_id") or l["id"]
+                    c["entre"] = [hote_de[i] if e == h_ else i if e == r_ else e for e in l["entre"]]
+                    liaisons.append(c)
+            continue
         if any(len(instances[e]) != n for e in multiples):
-            raise ErreurConception(f"liaison {l['id']} : motifs de tailles différentes")
+            tailles = ", ".join(f"{e} : {len(instances[e])}" for e in multiples)
+            raise ErreurConception(
+                f"liaison {l['id']} : relie des pièces répétées en nombres différents ({tailles}) ; chaque exemplaire "
+                "ne peut être relié qu'à un exemplaire de l'autre. Donne-leur le même nombre (une seule pièce pour "
+                "tous les bras, par exemple), ou un motif polaire dont les angles tombent sur ceux de ses hôtes")
         for k in range(n):
             c = copy.deepcopy(l)
             c["id"] = f"{l['id']}_{k + 1}"
@@ -980,6 +1057,57 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             return enveloppes[ref]
         raise ErreurConception(f"référence de position inconnue : {ref}")
 
+    def _ecart_rayonnant(pid: str, centre_id: str, cote: str, angle: float | None) -> float | None:
+        """Plus petit écart angulaire entre cette pièce et les autres pièces de motif polaire centrées sur la même
+        pièce, du même côté (un flanc lu comme le dessus compte avec le dessus)."""
+        if angle is None:
+            return None
+        face = "dessous" if cote == "dessous" else "dessus"
+        autres = []
+        for q, dq in donnees.items():
+            pq = dq.get("position") or {}
+            if q == pid or dq.get("_motif_angle") is None or (pq.get("centre_sur") or pq.get("par_rapport_a")) != centre_id:
+                continue
+            if ("dessous" if pq.get("cote") == "dessous" else "dessus") == face:
+                autres.append(float(dq["_motif_angle"]))
+        if not autres:
+            return None
+        return min(abs((angle - a + 180.0) % 360.0 - 180.0) for a in autres) or None
+
+    def _depart_hors_empreintes(p: Piece, centre_ref: Piece, cote: str, direction) -> float:
+        """Distance au centre où une pièce rayonnante de cette largeur sort de l'empreinte (plus un jeu) des pièces
+        posées et centrées sur la même face de la pièce centrale, sans décalage ni alignement. 0 s'il n'y en a pas."""
+        largeur = float(p.taille_locale()[1])
+        jeu = max(2.0, 0.1 * largeur)
+        u = np.asarray(direction, dtype=float)
+        u = u / (np.linalg.norm(u) or 1.0)
+        v = np.array([-u[1], u[0], 0.0])
+        depart = 0.0
+        for q, dq in donnees.items():
+            pq = dq.get("position") or {}
+            if q == p.id or dq.get("_motif_angle") is not None or dq.get("_motif_decalage") or pq.get("radial") \
+                    or pq.get("decalage_mm") or pq.get("alignement") or pq.get("cote") != cote \
+                    or pq.get("par_rapport_a") != centre_ref.id or pq.get("centre_sur") not in (None, centre_ref.id):
+                continue                       # posée SUR cette face (une pièce posée sur les bras n'y est pas)
+            dims = [float(x) for x in dq.get("dims") or []]
+            if len(dims) < 2:
+                continue
+            R = rotation_z(centre_ref.orientation_deg + float(pq.get("orientation_deg") or 0.0))[:3, :3]
+            ex, ey = R[:, 0], R[:, 1]
+            if dq.get("forme") in ("cylindre", "tube") and dq.get("axe", "z") == "z":
+                a = b = dims[0] / 2.0 + jeu
+            else:
+                a, b = dims[0] / 2.0 + jeu, dims[1] / 2.0 + jeu
+            t = 0.0
+            while t < 2000.0:
+                coins = [t * u + s_ * (largeur / 2.0) * v for s_ in (-1.0, 1.0)]
+                if all(abs(float(c @ ex)) > a or abs(float(c @ ey)) > b for c in coins) and \
+                        all(abs(float((c + u * 400.0) @ ex)) > a or abs(float((c + u * 400.0) @ ey)) > b for c in coins):
+                    break
+                t += 0.5
+            depart = max(depart, t)
+        return depart
+
     def poser(p: Piece, pos: dict[str, Any] | None, angle_motif: float | None, decal_motif: dict | None,
               rayon_motif: float | None = None, nombre_motif: int | None = None) -> None:
         """Contact selon la normale du côté choisi, alignements et décalages dans le repère local de la
@@ -993,6 +1121,14 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
         centre_ref = obtenir(pos["centre_sur"]) if pos.get("centre_sur") else (
             obtenir(pos["_centre_contenant"]) if pos.get("_centre_contenant") else ref)
         cote = pos["cote"]
+        if angle_motif is not None and nombre_motif and nombre_motif >= 2 and cote in ("gauche", "droite", "avant", "arriere"):
+            # un motif polaire tourne autour du centre de sa référence : ses exemplaires ne peuvent pas tous tenir
+            # contre le même flanc (ils se superposeraient). Comme le côté « radial », il rayonne sur le dessus.
+            decisions.append({"sujet": p.id, "decision": f"rayonne sur le dessus de {centre_ref.id} (côté « {cote} » lu "
+                                                         "comme le départ du motif)",
+                              "raison": f"motif polaire de {nombre_motif} exemplaires : contre un seul flanc, ils se "
+                                        "superposeraient"})
+            cote = "dessus"
         orientation = float(pos.get("orientation_deg") or 0.0)
         p.orientation_deg = centre_ref.orientation_deg + (angle_motif or 0.0) + orientation
         lateral_rayonnant = isinstance(pos.get("radial"), dict) and cote in ("gauche", "droite", "avant", "arriere") \
@@ -1075,20 +1211,33 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             direction = rotation_z(p.orientation_deg)[:3, :3] @ np.array([1.0, 0.0, 0.0])
             longueur = float(p.taille_locale()[0])
             sortie = _sortie_empreinte(centre_ref, direction)
-            # rayon intérieur minimal : deux pièces voisines de cette largeur ne se chevauchent pas au centre
+            # rayon intérieur minimal : deux pièces voisines de cette largeur ne se chevauchent pas au centre. L'écart
+            # angulaire compte TOUTES les pièces qui rayonnent autour du même centre sur la même face (deux paires de
+            # bras écrites à part font quatre bras), pas seulement les exemplaires de ce motif
             r_min = 0.0
-            if nombre_motif and nombre_motif >= 2 and p.forme in ("bloc", "equerre"):
-                r_min = (float(p.taille_locale()[1]) / 2.0) / math.tan(math.pi / nombre_motif) + 0.5
+            ecart = _ecart_rayonnant(p.id, centre_ref.id, cote, angle_motif)
+            if ecart is None and nombre_motif and nombre_motif >= 2:
+                ecart = 360.0 / nombre_motif
+            autour = round(360.0 / ecart) if ecart else nombre_motif
+            if ecart and ecart < 180.0 and p.forme in ("bloc", "equerre"):
+                r_min = (float(p.taille_locale()[1]) / 2.0) / math.tan(math.radians(ecart) / 2.0) + 0.5
+            # le centre de la face appartient aux pièces qui y sont centrées (batterie, carte) : la pièce rayonnante
+            # commence au-delà de leur empreinte, avec un jeu, tant qu'elle garde de quoi se fixer sur la pièce centrale
+            t_libre = _depart_hors_empreintes(p, centre_ref, cote, direction)
+            if t_libre > r_min:
+                r_min_empreinte = t_libre
+            else:
+                r_min_empreinte = None
             if isinstance(radial.get("rayon_extremite_mm"), (int, float)) and radial["rayon_extremite_mm"] > 0:
                 R = float(radial["rayon_extremite_mm"])
                 if R - longueur < r_min:
                     nouvelle = R - r_min
                     if nouvelle < 0.3 * longueur:
-                        raise ErreurConception(f"{p.id} : extrémité à {R:g} mm du centre impossible pour {nombre_motif} pièces de "
+                        raise ErreurConception(f"{p.id} : extrémité à {R:g} mm du centre impossible pour {autour} pièces de "
                                                f"{p.taille_locale()[1]:g} mm de large (rayon intérieur minimal {r_min:.1f} mm)")
                     decisions.append({"sujet": p.id, "decision": f"longueur ramenée de {longueur:g} à {nouvelle:.1f} mm",
                                       "raison": f"l'extrémité reste à {R:g} mm du centre (entraxe demandé) ; plus longues, les "
-                                                f"{nombre_motif} pièces se chevaucheraient au centre (rayon intérieur ≥ {r_min:.1f} mm)"})
+                                                f"{autour} pièces se chevaucheraient au centre (rayon intérieur ≥ {r_min:.1f} mm)"})
                     p.dims[0] = round(nouvelle, 2)
                     longueur = nouvelle
                 # posée sur une face de la pièce centrale, elle doit la recouvrir pour y être fixée : si son bout
@@ -1102,6 +1251,15 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
                                                 f"{recouvrement_min:.1f} mm pour la fixer, extrémité gardée à {R:g} mm"})
                     p.dims[0] = round(nouvelle, 2)
                     longueur = nouvelle
+                if r_min_empreinte is not None and R - longueur < r_min_empreinte \
+                        and sortie - r_min_empreinte >= recouvrement_min and R - r_min_empreinte >= 0.3 * longueur:
+                    nouvelle = R - r_min_empreinte
+                    decisions.append({"sujet": p.id, "decision": f"longueur ramenée de {longueur:g} à {nouvelle:.1f} mm",
+                                      "raison": f"le centre de {centre_ref.id} porte une pièce centrée sur la même face : "
+                                                f"la pièce rayonnante commence à {r_min_empreinte:.1f} mm du centre, hors de "
+                                                f"son empreinte, et garde {sortie - r_min_empreinte:.1f} mm sur {centre_ref.id}"})
+                    p.dims[0] = round(nouvelle, 2)
+                    longueur = nouvelle
                 r_centre = R - longueur / 2.0
             elif rayon_motif:
                 r_centre = float(rayon_motif)
@@ -1111,7 +1269,7 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
                     recouvrement = min(longueur * 0.3, sortie * 0.6)
                     decisions.append({"sujet": p.id, "decision": f"recouvrement de {recouvrement:.1f} mm sur {centre_ref.id}",
                                       "raison": "pièce rayonnante : environ un tiers de sa longueur pris sur la pièce centrale"})
-                r_centre = max(sortie - float(recouvrement), r_min) + longueur / 2.0
+                r_centre = max(sortie - float(recouvrement), r_min, r_min_empreinte or 0.0) + longueur / 2.0
             else:
                 # pièce compacte répétée en cercle (pieds, plots) : à l'intérieur de l'empreinte, près du bord
                 r_centre = max(0.0, sortie - float(max(p.taille_locale()[:2])) / 2.0 - 0.05 * sortie)
