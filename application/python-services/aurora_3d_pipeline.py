@@ -7961,6 +7961,12 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             final_mesh_path, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
             sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1),
             etre_vivant=bool(locals().get("_is_real_human") or locals().get("_corps_articule")))
+    # FACES VUES PAR L'ENVERS (05/12/2026, `faces_retournees`) : la coque mince générée a des plaques orientées
+    # vers l'intérieur, cuites avec la couleur du dedans ; elles font des taches dans tout afficheur qui dessine
+    # les faces arrière. Leur texture reçoit celle de l'autre côté de la coque (ce que montre un afficheur
+    # conforme). Après la forme retenue, avant le rig : tout ce qui suit part de la texture réparée.
+    final_mesh_path = _reparer_les_faces_retournees(final_mesh_path, run_id=run_id, output_dir=output_dir,
+                                                    audit=audit)
 
     _a_reel = False
     try:
@@ -9533,6 +9539,38 @@ def _raffiner_la_forme(maillage, reference, *, run_id: str, output_dir: Path, au
         return r["maillage"] if r["adopte"] else maillage
     except Exception as exc:  # noqa: BLE001 — dite, jamais avalée ; la génération continue sur l'original
         audit.append({"stage": "raffinage_forme", "ok": False, "adopte": False, "motif": "panne : %r" % (exc,)})
+        return maillage
+
+
+def _reparer_les_faces_retournees(maillage, *, run_id: str, output_dir: Path, audit: list):
+    """`faces_retournees.reparer` sur le maillage texturé. AURORA_FACES_RETOURNEES=0 coupe l'étape. Une panne
+    est dite dans l'audit et la génération continue sur le maillage d'origine."""
+    if os.environ.get("AURORA_FACES_RETOURNEES", "1") == "0":
+        audit.append({"stage": "faces_retournees", "ok": True, "applique": False, "motif": "porte coupée"})
+        return maillage
+    try:
+        if not (maillage and str(maillage).lower().endswith(".glb") and _a_une_texture_image(str(maillage))):
+            audit.append({"stage": "faces_retournees", "ok": True, "applique": False,
+                          "motif": "pas de GLB texturé"})
+            return maillage
+        import faces_retournees
+        dossier = _racine_du_run(output_dir, run_id) / "faces_retournees"
+        dossier.mkdir(parents=True, exist_ok=True)
+        sortie = dossier / (Path(str(maillage)).stem + "_endroit.glb")
+        print("PROGRESS:texture:faces vues par l'envers — recherche et réparation", flush=True)
+        r = faces_retournees.reparer(maillage, sortie)
+        (dossier / "rapport.json").write_text(json.dumps(r, ensure_ascii=False, indent=1))
+        applique = bool(r.get("ecrit"))
+        audit.append({"stage": "faces_retournees", "ok": not r.get("pannes"), "applique": applique,
+                      "part_aire_vue_retournee": r.get("part_aire_vue_retournee"),
+                      "ecart_couleur_delta_e": r.get("ecart_couleur_delta_e"),
+                      "rapport": str(dossier / "rapport.json"), "maillage": str(sortie) if applique else None})
+        print("PROGRESS:texture:%s" % ("%.1f %% de la surface visible réparée" % (
+            100 * (r.get("part_aire_vue_retournee") or 0)) if applique else r.get("motif", "rien à réparer")),
+            flush=True)
+        return str(sortie) if applique else maillage
+    except Exception as exc:  # noqa: BLE001 — dite, jamais avalée ; la génération continue sur l'original
+        audit.append({"stage": "faces_retournees", "ok": False, "applique": False, "motif": "panne : %r" % (exc,)})
         return maillage
 
 

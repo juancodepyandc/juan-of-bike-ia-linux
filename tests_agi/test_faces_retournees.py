@@ -80,3 +80,27 @@ def test_rien_a_reparer_sur_une_coque_bien_orientee(tmp_path):
     entree = _fab._glb(tmp_path / "e.glb", prims, materiaux=[mat], images=[_image()])
     r = fr.reparer(entree, tmp_path / "s.glb", resolution=256)
     assert not r.get("ecrit")
+
+
+def test_le_juge_mesure_les_taches_sans_ecrire(tmp_path):
+    from juge_3d import envers
+
+    entree = _scene(tmp_path / "e.glb")
+    m = envers.mesurer(entree, resolution=512)
+    assert m["mesurable"] and m["part_aire_vue_retournee"] > 0
+    assert m["ecart_couleur_delta_e"]["part_perceptible"] > 0.9
+    assert not (tmp_path / "s.glb").exists()
+
+
+def test_etape_du_pipeline(tmp_path, monkeypatch):
+    import aurora_3d_pipeline as pipe
+
+    entree = _scene(tmp_path / "e.glb")
+    monkeypatch.setattr(pipe, "_a_une_texture_image", lambda chemin: True)
+    audit: list = []
+    sortie = pipe._reparer_les_faces_retournees(str(entree), run_id="r", output_dir=tmp_path / "r", audit=audit)
+    assert audit[-1]["stage"] == "faces_retournees" and audit[-1]["applique"], audit
+    assert Path(sortie).is_file() and sortie != str(entree)
+    monkeypatch.setenv("AURORA_FACES_RETOURNEES", "0")
+    assert pipe._reparer_les_faces_retournees(str(entree), run_id="r", output_dir=tmp_path / "r",
+                                              audit=audit) == str(entree)

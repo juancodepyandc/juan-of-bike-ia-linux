@@ -129,7 +129,14 @@ def _image(gltf, binaire, source: int) -> np.ndarray | None:
     return np.array(Image.open(io.BytesIO(binaire[d:d + int(v["byteLength"])])))
 
 
-def reparer(entree: str | Path, sortie: str | Path, resolution: int | None = None) -> dict[str, Any]:
+def _lab_srgb(octets: np.ndarray) -> np.ndarray:
+    import texture_reference_hd as hd
+
+    return hd._lab(hd._srgb_vers_lineaire(octets[..., :3] / 255.0))
+
+
+def reparer(entree: str | Path, sortie: str | Path | None, resolution: int | None = None) -> dict[str, Any]:
+    """Répare et écrit `sortie` ; sans `sortie`, mesure seulement (instrument du juge `juge_3d.envers`)."""
     from juge_3d import rendu
     from monde import glb_lecture
     from normales_cuites import ecrire_glb
@@ -199,9 +206,12 @@ def reparer(entree: str | Path, sortie: str | Path, resolution: int | None = Non
                 im = _image(gltf, binaire, src)
                 if im is not None:
                     images[src] = im
+    # Lecture dans les cartes d'origine, écriture dans des copies : l'ordre de réparation ne change rien.
+    originales = {k: v.copy() for k, v in images.items()}
     mat_face = modele.materiau_piece[modele.piece]
     uv = modele.uv
     modifies: dict[int, int] = {}
+    ecarts_couleur: list[np.ndarray] = []
     acceptes = rejetes = 0
     ecarts = []
     for cle in cles:
@@ -243,7 +253,7 @@ def reparer(entree: str | Path, sortie: str | Path, resolution: int | None = Non
             for src_img in set().union(*(cartes.get(int(m), set()) for m in np.unique(m_dest))):
                 if src_img not in images:
                     continue
-                im = images[src_img]
+                im = originales[src_img]
                 hh, ww = im.shape[:2]
                 # Une carte n'est copiée qu'entre matériaux qui l'utilisent tous deux.
                 garde = np.array([src_img in cartes.get(int(ms), set()) and src_img in cartes.get(int(md), set())
@@ -260,6 +270,8 @@ def reparer(entree: str | Path, sortie: str | Path, resolution: int | None = Non
                     dx = np.clip(((dx + 0.5) / w * ww).astype(np.int64), 0, ww - 1)
                     dy = np.clip(((dy + 0.5) / h * hh).astype(np.int64), 0, hh - 1)
                 im_cible = images[src_img]
+                if src_img == cle:
+                    ecarts_couleur.append(np.linalg.norm(_lab_srgb(im_cible[dy, dx]) - _lab_srgb(valeurs), axis=-1))
                 im_cible[dy, dx] = valeurs
                 modifies[src_img] = modifies.get(src_img, 0) + int(garde.sum())
     rapport["texels_acceptes"] = acceptes
@@ -269,6 +281,16 @@ def reparer(entree: str | Path, sortie: str | Path, resolution: int | None = Non
         rapport["ecart_au_feuillet_voisin_en_empreintes"] = {
             "mediane": round(float(np.median(e) * densite), 4), "p95": round(float(np.percentile(e, 95) * densite), 4)}
     rapport["texels_modifies_par_image"] = {str(k): v for k, v in modifies.items()}
+    if ecarts_couleur:
+        e = np.concatenate(ecarts_couleur)
+        # Écart de couleur entre ce que montre la face retournée et l'autre côté de la coque : le contraste des
+        # taches. 2,3 ΔE CIE76 : la différence juste perceptible (Sharma, Digital Color Imaging Handbook, 2003).
+        rapport["ecart_couleur_delta_e"] = {"mediane": round(float(np.median(e)), 3),
+                                            "p95": round(float(np.percentile(e, 95)), 3),
+                                            "part_perceptible": round(float((e > 2.3).mean()), 4)}
+    if sortie is None:
+        rapport["duree_s"] = round(time.time() - t0, 1)
+        return rapport
     rapport["normales_non_copiees"] = True
     vues_gltf = {}
     for src, nb in modifies.items():
@@ -289,7 +311,7 @@ def reparer(entree: str | Path, sortie: str | Path, resolution: int | None = Non
 def main(arguments: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(prog="python -m faces_retournees", description=__doc__.split("\n")[0])
     a.add_argument("entree")
-    a.add_argument("sortie")
+    a.add_argument("sortie", nargs="?", default=None, help="sans sortie : mesure seulement")
     a.add_argument("--resolution", type=int, default=None)
     a.add_argument("--rapport")
     o = a.parse_args(sys.argv[1:] if arguments is None else arguments)
