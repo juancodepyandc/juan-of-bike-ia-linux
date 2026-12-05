@@ -360,6 +360,12 @@ def epreuve(original: str | Path, candidat: str | Path, exigences: list[str], co
     avant = verdict.juger(original, list(exigences), contexte=dict(contexte), etat_seuils=etat)
     apres = verdict.juger(candidat, list(exigences), contexte=dict(contexte), etat_seuils=etat)
     decisifs = decisifs or instruments_decisifs(contexte)
+    # L'instrument choisi ne mesure rien sur cette demande (ni vérité terrain ni contrôle de fidélité, buste de lion
+    # du 05/12/2026) : alors aucun candidat ne pourrait jamais progresser. Toutes les mesures de la demande décident :
+    # aucune ne peut reculer et une au moins doit progresser.
+    presents = {c.get("instrument") for v in (avant, apres) for c in _controles(v).values()}
+    if not presents & set(decisifs):
+        decisifs = tuple(sorted(i for i in presents if i))
     hors = CLES_D_ALBEDO if geometrie_sans_albedo(original) and geometrie_sans_albedo(candidat) else ()
     decision = comparer(avant, apres, instruments_decisifs=decisifs, cles_non_decisives=hors)
     rapport = {"schema": "aurora.epreuve-ultrashape.v1", "original": str(original), "candidat": str(candidat),

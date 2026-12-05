@@ -476,3 +476,27 @@ def test_la_decimation_garde_une_surface_fermee_sans_arete_non_variete(tmp_path)
     e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
     _, n = np.unique(e, axis=0, return_counts=True)
     assert (n == 2).all()
+
+
+def test_sans_instrument_choisi_mesure_toutes_les_mesures_de_la_demande_decident(tmp_path, monkeypatch):
+    import trimesh
+
+    import raffinage_ultrashape as ru
+    from juge_3d import seuils, verdict
+
+    def v(auto, echelle):
+        return {"verdict": "refuse", "exigences": {"imprimable": {"statut": "manquee", "controles": [
+            {"cle": "impression.auto_intersections", "instrument": "impression", "sens": "max", "mesure": auto,
+             "statut": "manque"},
+            {"cle": "echelle.ecart_relatif", "instrument": "echelle", "sens": "max", "mesure": echelle,
+             "statut": "tenu"}]}}}
+
+    for f in ("a.glb", "b.glb"):
+        trimesh.creation.icosphere(1).export(str(tmp_path / f))
+    monkeypatch.setattr(seuils, "lire", lambda: {})
+    jeux = {"a.glb": v(9.3, 0.0), "b.glb": v(0.1, 0.0)}
+    monkeypatch.setattr(verdict, "juger", lambda f, e, contexte, etat_seuils: jeux[Path(f).name])
+    r = ru.epreuve(tmp_path / "a.glb", tmp_path / "b.glb", ["imprimable"], {}, tmp_path / "e")
+    assert r["adopte"] and set(r["instruments_decisifs"]) == {"impression", "echelle"}
+    jeux["b.glb"] = v(0.1, 0.004)                                    # une mesure de la demande recule : refus
+    assert not ru.epreuve(tmp_path / "a.glb", tmp_path / "b.glb", ["imprimable"], {}, tmp_path / "e")["adopte"]
