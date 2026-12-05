@@ -338,3 +338,24 @@ def test_le_budget_ramene_le_raffine_au_nombre_de_faces_sans_deformer(tmp_path):
     assert m.is_watertight and abs(np.linalg.norm(m.vertices, axis=1) - 0.4).max() < 0.004
     r = ru.ramener_au_budget(tmp_path / "budget.glb", 10 ** 6, tmp_path / "meme.glb")
     assert not r["decime"] and r["faces_apres"] == len(m.faces)
+
+
+def test_le_raffine_porte_le_materiau_sans_texture_du_maillage_remplace(tmp_path):
+    import pygltflib
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    original = trimesh.creation.icosphere(3)
+    original.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(
+        name="Argile", baseColorFactor=[0.84, 0.84, 0.84, 1.0], metallicFactor=0.08, roughnessFactor=0.34))
+    original.export(str(tmp_path / "original.glb"))
+    trimesh.creation.icosphere(5).export(str(tmp_path / "brut.glb"))
+    materiau = ru.materiau_sans_texture(tmp_path / "original.glb")
+    assert materiau is not None
+    ru.ramener_au_budget(tmp_path / "brut.glb", 500, tmp_path / "budget.glb", materiau=materiau)
+    g = pygltflib.GLTF2().load(str(tmp_path / "budget.glb"))
+    pbr = g.materials[0].pbrMetallicRoughness
+    assert np.allclose(pbr.baseColorFactor, [0.84, 0.84, 0.84, 1.0], atol=1e-3)
+    assert abs(pbr.roughnessFactor - 0.34) < 1e-3 and abs(pbr.metallicFactor - 0.08) < 1e-3
+    assert g.meshes[0].primitives[0].material == 0
