@@ -48,6 +48,22 @@ Ce que cela t'impose :
   (un second agent prouve les défauts par des tests qui échouent) → réparer.
 - Commits locaux, un par étape cohérente, message en anglais, SANS ligne de co-auteur. Aucun push sur `main` sans
   l'accord de Juan. Ne jamais embarquer les fichiers d'un autre module (image, code, conversation).
+- **Un seul calcul lourd à la fois** (gel du poste le 05/12/2026 ; `AGENTS.md` règle 12) : toute commande lourde, sur
+  la carte ou en mémoire vive, passe par `scripts/verrou_lourd.sh --ram <besoin> [--carte <Mio>] --nom <x> -- <commande>`
+  (verrou commun `application/output/3d/juge/vague_20261128/carte.verrou`, journal
+  `application/output/3d/juge/verrou_lourd/journal.log`). Pas d'Ollama déchargé sur le processeur pendant ce temps.
+  Poste : 30,5 Go de mémoire vive (MemTotal 31 999 888 kio), 64 Go d'échange, carte de 16 303 Mio, dont 285 Mio pris
+  par l'affichage au repos (05/12/2026, 21 h 47). Besoins à déclarer, avec leur origine :
+
+  | Calcul | `--ram` | `--carte` | Origine |
+  |---|---|---|---|
+  | rejeu processeur de la loi de visibilité (`paroi_exterieure.py aval`) | 4G | 0 | pic 1,79 Go avec remaillage, 1,42 Go sans (`/usr/bin/time`, 05/12) |
+  | instrument envers (`python -m juge_3d.envers`) | 6G | 0 | pic 3,46 à 4,15 Go sur 4 GLB du 27/11 (05/12) |
+  | loi appliquée à un GLB livré (626 k faces, vue tramée) | 6G | 0 | non mesuré au pic : plafond 8G tenu sans arrêt le 05/12 |
+  | génération TRELLIS.2 (`aurora_trellis_wrapper.py`) | 10G | 15000 | carte : toute la carte moins l'affichage ; mémoire vive : plafond, pic non mesuré |
+  | porte de raffinage (Direct3D-V3, UltraShape, Hi3D) | 10G | 15000 | plafond, pic non mesuré ; verrou tenu autour du moteur seulement |
+  | dépliage xatlas (626 k faces) | 1G | 0 | pic 0,23 Go (05/12) |
+
 - Usage strictement personnel : une licence qui exclut l'UE ou qui est « non commercial » n'écarte plus un modèle
   (décision de Juan du 28/11). Conditions qui restent : gratuit, poids téléchargeables, local, et adoption seulement
   si une mesure du juge s'améliore sur le banc. Annoncer nom, source et taille de tout téléchargement.
