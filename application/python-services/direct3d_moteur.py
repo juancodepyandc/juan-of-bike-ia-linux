@@ -93,7 +93,7 @@ def raffiner(args: argparse.Namespace) -> dict:
 
     besoin = sum(t.numel() * t.element_size() for _, d in pipeline._denoisers.values() for t in d.parameters())
     besoin += sum(t.numel() * t.element_size() for t in pipeline._encoder.parameters())
-    carte = _attendre_la_carte(int(besoin + args.marge_carte_go * 2 ** 30))
+    carte = _attendre_la_carte(int(besoin + args.marge_carte_go * 2 ** 30), args.attente_carte_s)
     rapport["carte"] = carte
     if not carte["ok"]:
         rapport["motif"] = ("carte graphique occupée par un autre processus : %.1f Go libres, %.1f Go nécessaires "
@@ -155,6 +155,7 @@ def main(arguments: list[str] | None = None) -> int:
     ap.add_argument("--max-tokens", type=int, default=150_000)
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--marge-carte-go", type=float, default=3.0)
+    ap.add_argument("--attente-carte-s", type=float, default=900.0)
     args = ap.parse_args(arguments)
     try:
         rapport = raffiner(args)

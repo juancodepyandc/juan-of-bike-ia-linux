@@ -282,7 +282,7 @@ def raffiner(args: argparse.Namespace) -> dict:
         vae.enable_flashvdm_decoder()
     vae.surface_extractor = _extracteur_par_tranches(se.SurfaceExtractor)()
     poids_fp16 = sum(t.numel() * 2 for m in (vae, dit, conditioner) for t in list(m.parameters()) + list(m.buffers()))
-    carte = _attendre_la_carte(int(poids_fp16 + MARGE_CARTE_GO * 2 ** 30))
+    carte = _attendre_la_carte(int(poids_fp16 + MARGE_CARTE_GO * 2 ** 30), args.attente_carte_s)
     rapport["carte"] = carte
     _etape("carte %s" % ("libre" if carte["ok"] else "occupee"))
     if not carte["ok"]:
@@ -354,6 +354,8 @@ def main(arguments: list[str] | None = None) -> int:
     ap.add_argument("--chunk-size", type=int, default=8000)
     ap.add_argument("--scale", type=float, default=0.99)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--attente-carte-s", type=float, default=ATTENTE_CARTE_S,
+                    help="attente au plus de la place sur la carte (autre processus hors du verrou)")
     args = ap.parse_args(arguments)
     try:
         rapport = raffiner(args)
