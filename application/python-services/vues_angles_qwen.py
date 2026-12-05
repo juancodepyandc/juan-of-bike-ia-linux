@@ -12,7 +12,9 @@ Graphe : celui publié avec la LoRA (`comfyui-workflow-multiple-angles.json`, fa
 « Lightning » 4 pas (absente du PC) : 40 pas, CFG 4, comme le graphe de base de Qwen-Image-Edit-2511 dans la
 documentation de ComfyUI. Force de la LoRA 0,9 (milieu de la plage 0,8–1,0 recommandée par ses auteurs).
 
-Chaque vue est détourée (`volume_multivues.detourer`) et écrite en PNG RGBA. Sa caméra n'est pas supposée :
+Chaque vue est détourée (`volume_multivues.detourer`) et écrite en PNG RGBA. Avec `--sans-detourage`, seule la vue
+brute est écrite : le détourage (BiRefNet, 13,5 Go de mémoire vive mesurés le 05/12/2026) se fait alors à part, une
+fois Qwen-Image-Edit déchargé, car les deux ensemble dépassent les 30,5 Go du PC. Sa caméra n'est pas supposée :
 `texture_reference_hd` la retrouve avec l'instrument de fidélité du juge, comme pour la vue de face.
 """
 from __future__ import annotations
@@ -75,8 +77,8 @@ def graphe(image_comfy: str, texte: str, graine: int) -> dict[str, Any]:
 
 
 def generer(face: str | Path, dossier: str | Path, azimuts: list[int], *, elevation: int = 0,
-            distance: str = "medium", graine: int = 42) -> dict[str, Any]:
-    """Une vue par azimut, détourée, dans `dossier`. Rend chemins, invites et pannes."""
+            distance: str = "medium", graine: int = 42, detourage: bool = True) -> dict[str, Any]:
+    """Une vue par azimut, détourée (sauf `detourage=False`), dans `dossier`. Rend chemins, invites et pannes."""
     import comfy_client
     from PIL import Image
 
@@ -97,19 +99,23 @@ def generer(face: str | Path, dossier: str | Path, azimuts: list[int], *, elevat
         try:
             pid = comfy_client.submit_workflow(graphe(nom_comfy, texte, graine + az))
             octets = comfy_client.poll_job_completion(pid, timeout_s=1800.0)
-        except RuntimeError as erreur:
-            rapport["pannes"].append("azimut %d : %s" % (az, str(erreur)[:400]))
+        except (RuntimeError, OSError) as erreur:
+            # OSError couvre TimeoutError : le 05/12/2026, ComfyUI a accepté le graphe mais répondu après les 30 s
+            # de `submit_workflow` ; l'exception non rattrapée arrêtait le script et laissait le travail tourner seul.
+            rapport["pannes"].append("azimut %d : %s: %s" % (az, type(erreur).__name__, str(erreur)[:400]))
             continue
         brute = Image.open(io.BytesIO(octets)).convert("RGB")
         brute_chemin = dossier / ("vue_%03d_brute.png" % az)
         brute.save(brute_chemin)
-        import volume_multivues
+        chemin = brute_chemin
+        if detourage:
+            import volume_multivues
 
-        rgba = volume_multivues.detourer(brute)
-        chemin = dossier / ("vue_%03d.png" % az)
-        rgba.save(chemin)
+            rgba = volume_multivues.detourer(brute)
+            chemin = dossier / ("vue_%03d.png" % az)
+            rgba.save(chemin)
         rapport["vues"].append({"azimut_deg": az, "invite": texte, "chemin": str(chemin),
-                                "brute": str(brute_chemin), "taille": list(brute.size),
+                                "brute": str(brute_chemin), "detouree": detourage, "taille": list(brute.size),
                                 "duree_s": round(time.time() - t, 1)})
     (dossier / "vues.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1))
     return rapport
@@ -123,13 +129,16 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--elevation", type=int, default=0, choices=sorted(ELEVATIONS))
     a.add_argument("--distance", default="medium", choices=sorted(DISTANCES))
     a.add_argument("--graine", type=int, default=42)
+    a.add_argument("--sans-detourage", action="store_true",
+                   help="écrit seulement la vue brute ; détourer ensuite à part, Qwen-Image-Edit déchargé")
     o = a.parse_args(sys.argv[1:] if arguments is None else arguments)
     azimuts = [int(x) for x in o.azimuts.split(",") if x.strip()]
     inconnus = [x for x in azimuts if x not in AZIMUTS]
     if inconnus:
         print(json.dumps({"erreur": "azimuts hors de la LoRA : %s" % inconnus}))
         return 2
-    r = generer(o.face, o.dossier, azimuts, elevation=o.elevation, distance=o.distance, graine=o.graine)
+    r = generer(o.face, o.dossier, azimuts, elevation=o.elevation, distance=o.distance, graine=o.graine,
+                detourage=not o.sans_detourage)
     print(json.dumps(r, ensure_ascii=False, indent=1))
     return 0 if r["vues"] and not r["pannes"] else 1
 

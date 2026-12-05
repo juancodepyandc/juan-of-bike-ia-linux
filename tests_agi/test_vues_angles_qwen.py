@@ -60,6 +60,42 @@ def test_generer_avec_comfy_simule(tmp_path, monkeypatch):
     assert (tmp_path / "vues" / "vues.json").exists()
 
 
+def _comfy_simule(monkeypatch, octets, soumission=None):
+    faux = types.ModuleType("comfy_client")
+    faux.check_comfy_health = lambda: {"online": True}
+    faux.upload_reference_image = lambda chemin: "face_aurora.png"
+    faux.submit_workflow = soumission or (lambda g: "id1")
+    faux.poll_job_completion = lambda pid, timeout_s: octets
+    monkeypatch.setitem(sys.modules, "comfy_client", faux)
+
+
+def test_sans_detourage_n_appelle_pas_birefnet(tmp_path, monkeypatch):
+    tampon = io.BytesIO()
+    Image.fromarray(np.full((32, 24, 3), 128, np.uint8)).save(tampon, format="PNG")
+    _comfy_simule(monkeypatch, tampon.getvalue())
+    interdit = types.ModuleType("volume_multivues")
+
+    def detourer(img):
+        raise AssertionError("le détourage ne doit pas être chargé")
+
+    interdit.detourer = detourer
+    monkeypatch.setitem(sys.modules, "volume_multivues", interdit)
+    r = vaq.generer(tmp_path / "face.png", tmp_path / "vues", [180], detourage=False)
+    assert not r["pannes"]
+    assert r["vues"][0]["chemin"] == r["vues"][0]["brute"] and r["vues"][0]["detouree"] is False
+    assert Image.open(r["vues"][0]["chemin"]).mode == "RGB"
+
+
+def test_delai_de_soumission_devient_une_panne(tmp_path, monkeypatch):
+    def lente(g):
+        raise TimeoutError("timed out")
+
+    _comfy_simule(monkeypatch, b"", soumission=lente)
+    r = vaq.generer(tmp_path / "face.png", tmp_path / "vues", [90, 180], detourage=False)
+    assert not r["vues"] and len(r["pannes"]) == 2 and "TimeoutError" in r["pannes"][0]
+    assert (tmp_path / "vues" / "vues.json").exists()
+
+
 def test_comfy_absent_donne_une_panne(tmp_path, monkeypatch):
     faux = types.ModuleType("comfy_client")
     faux.check_comfy_health = lambda: {"online": False, "error": "refused"}
