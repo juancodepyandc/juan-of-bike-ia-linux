@@ -147,89 +147,77 @@ def _avec_materiau(maillage, materiau):
 from glb_monde import lire_sommets_faces  # noqa: E402,F401 - lecture directe (voir glb_monde)
 
 
-def _cellules(v, pas, origine):
+def _decimer_meshlab(v, f, cible: int, *, gele=None):
+    """Une passe quadrique de MeshLab, topologie préservée ; avec `gele` (booléen par sommet), seules les faces
+    dont aucun sommet n'est gelé sont simplifiées et les sommets gelés gardent exactement leur position."""
     import numpy as np
+    import pymeshlab
 
-    c = np.floor((v - origine) / pas).astype(np.int64)
-    dims = c.max(axis=0) + 1
-    return (c[:, 0] * dims[1] + c[:, 1]) * dims[2] + c[:, 2]
+    ms = pymeshlab.MeshSet()
+    if gele is None:
+        ms.add_mesh(pymeshlab.Mesh(np.asarray(v, dtype=np.float64), np.asarray(f, dtype=np.int32)))
+    else:
+        ms.add_mesh(pymeshlab.Mesh(np.asarray(v, dtype=np.float64), np.asarray(f, dtype=np.int32),
+                                   v_scalar_array=np.asarray(gele, dtype=np.float64)))
+        ms.compute_selection_by_condition_per_face(condselect="(q0 == 0) && (q1 == 0) && (q2 == 0)")
+    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=int(cible), preservenormal=True, planarquadric=True,
+                                                preserveboundary=True, boundaryweight=2.0, qualitythr=0.3,
+                                                preservetopology=True, selected=gele is not None)
+    return ms
 
 
-def regrouper_par_quadriques(v, f, sommets_vises: int, *, bloc: int = 4_000_000, iterations: int = 3):
-    """Regroupement de sommets par grille guidé par les quadriques (Lindstrom, « Out-of-core simplification of
-    large polygonal models », SIGGRAPH 2000) : chaque cellule de la grille devient un sommet, placé au point qui
-    minimise la somme des quadriques (plans pondérés par l'aire) des faces qui la touchent — sur un pli, il tombe
-    sur l'arête, pas au centre de la cellule. Mémoire linéaire et faible (faces traitées par blocs), là où une
-    décimation par contraction d'arêtes tient des structures de plusieurs dizaines d'octets par face (28 M de faces
-    dépassaient 10 Go, 05/12/2026). Le pas de grille est ajusté pour ~`sommets_vises` cellules occupées.
+def decimer_par_tranches(v, f, faces_visees: int, *, faces_par_tranche: int = 5_000_000):
+    """Décimation hors mémoire, sans souder ce qui ne l'est pas : le maillage est coupé en tranches le long de son
+    plus grand axe (chaque face va à la tranche de son centroïde), chaque tranche est simplifiée par MeshLab en
+    gelant les sommets qu'elle partage avec une autre (ils gardent exactement leur position), puis les tranches
+    sont recousues sur ces sommets, par égalité exacte de coordonnées. Les bandes de coupe restent à pleine
+    résolution ; la passe finale de l'appelant les simplifie avec le reste.
 
-    La résolution n'est perdue qu'en dessous de la cellule : utilisé comme première passe vers un multiple du
-    budget final, la passe quadrique finale fixe la surface livrée."""
+    Un regroupement par grille (Lindstrom 2000) avait été essayé d'abord : sur le fauteuil de Direct3D-V3 (28 M de
+    faces, nappes doubles très proches), il collait les nappes qu'une cellule enjambe (857 197 arêtes non variétés
+    sur 3,8 M de faces, 05/12/2026) et la décimation à topologie préservée s'arrêtait à 1,5 M de faces."""
+    import gc
+
     import numpy as np
 
     v = np.asarray(v, dtype=np.float64)
     f = np.asarray(f, dtype=np.int64)
-    origine = v.min(axis=0) - 1e-9
-    aire = 0.0
-    for d in range(0, len(f), bloc):
-        t = v[f[d:d + bloc]]
-        aire += 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum()
-    pas = float(np.sqrt(aire / max(sommets_vises, 1)))
-    for _ in range(iterations):
-        occupees = len(np.unique(_cellules(v, pas, origine)))
-        pas *= float(np.sqrt(occupees / sommets_vises))
-    cle = _cellules(v, pas, origine)
-    cles, sommet_vers_cellule = np.unique(cle, return_inverse=True)
-    del cle
-    n = len(cles)
-    # Quadrique par cellule : A (3×3 symétrique, 6 termes), b (3), et moyenne des sommets en repli.
-    Q = np.zeros((n, 9))
-    for d in range(0, len(f), bloc):
-        fb = f[d:d + bloc]
-        t = v[fb]
-        nrm = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-        aires = np.linalg.norm(nrm, axis=1)
-        ok = aires > 0
-        u = np.zeros_like(nrm)
-        u[ok] = nrm[ok] / aires[ok, None]
-        dd = -(u * t[:, 0]).sum(axis=1)
-        w = 0.5 * aires
-        termes = np.stack([u[:, 0] * u[:, 0], u[:, 0] * u[:, 1], u[:, 0] * u[:, 2], u[:, 1] * u[:, 1],
-                           u[:, 1] * u[:, 2], u[:, 2] * u[:, 2], u[:, 0] * dd, u[:, 1] * dd, u[:, 2] * dd], axis=1)
-        termes *= w[:, None]
-        for k in range(3):
-            idx = sommet_vers_cellule[fb[:, k]]
-            for j in range(9):
-                Q[:, j] += np.bincount(idx, weights=termes[:, j], minlength=n)
-        del t, nrm, termes
-    moyenne = np.stack([np.bincount(sommet_vers_cellule, weights=v[:, j], minlength=n) for j in range(3)], axis=1)
-    moyenne /= np.bincount(sommet_vers_cellule, minlength=n)[:, None]
-    A = np.empty((n, 3, 3))
-    A[:, 0, 0], A[:, 0, 1], A[:, 0, 2] = Q[:, 0], Q[:, 1], Q[:, 2]
-    A[:, 1, 0], A[:, 1, 1], A[:, 1, 2] = Q[:, 1], Q[:, 3], Q[:, 4]
-    A[:, 2, 0], A[:, 2, 1], A[:, 2, 2] = Q[:, 2], Q[:, 4], Q[:, 5]
-    b = Q[:, 6:9]
-    del Q
-    # x = moyenne + pseudo-inverse tronquée de A appliquée au résidu : les directions mal déterminées (plan, arête)
-    # gardent la moyenne, et le point ne sort pas de sa cellule.
-    val, vec = np.linalg.eigh(A)
-    seuil = 1e-3 * np.maximum(val[:, 2:3], 1e-30)
-    inv = np.where(val > seuil, 1.0 / np.where(val > seuil, val, 1.0), 0.0)
-    residu = -(b + np.einsum("nij,nj->ni", A, moyenne))
-    coeffs = np.einsum("nji,nj->ni", vec, residu) * inv
-    x = moyenne + np.einsum("nij,nj->ni", vec, coeffs)
-    bas = origine + np.floor((moyenne - origine) / pas) * pas
-    x = np.minimum(np.maximum(x, bas), bas + pas)
-    del A, val, vec
-    nf = sommet_vers_cellule[f]
-    nf = nf[(nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 0] != nf[:, 2])]
-    # Une même face peut naître de plusieurs faces fines : elle n'est gardée qu'une fois par orientation.
-    rot = np.argmin(nf, axis=1)
-    nf = np.stack([nf[np.arange(len(nf)), rot], nf[np.arange(len(nf)), (rot + 1) % 3],
-                   nf[np.arange(len(nf)), (rot + 2) % 3]], axis=1)
-    nf = np.unique(nf, axis=0)
-    utilises, nf = np.unique(nf, return_inverse=True)
-    return x[utilises], nf.reshape(-1, 3), float(pas)
+    n_tranches = int(np.ceil(len(f) / float(faces_par_tranche)))
+    axe = int(np.argmax(np.ptp(v, axis=0)))
+    centre = v[f, axe].mean(axis=1)
+    bornes = np.quantile(centre, np.linspace(0, 1, n_tranches + 1)[1:-1]) if n_tranches > 1 else np.array([])
+    tranche = np.searchsorted(bornes, centre, side="right")
+    del centre
+    # Un sommet touché par des faces de deux tranches est gelé.
+    premiere = np.full(len(v), -1, dtype=np.int64)
+    gele = np.zeros(len(v), dtype=bool)
+    for k in range(3):
+        idx = f[:, k]
+        vu = premiere[idx]
+        gele[idx[(vu >= 0) & (vu != tranche)]] = True
+        premiere[idx[vu < 0]] = tranche[vu < 0]
+        # Plusieurs faces d'un même sommet dans le même passage : la première écrite gagne, les autres se relisent.
+        vu = premiere[idx]
+        gele[idx[vu != tranche]] = True
+    del premiere
+    sommets, faces, decalage = [], [], 0
+    for t in range(n_tranches):
+        ft = f[tranche == t]
+        utilises, locales = np.unique(ft, return_inverse=True)
+        cible = max(4, int(round(faces_visees * len(ft) / len(f))))
+        ms = _decimer_meshlab(v[utilises], locales.reshape(-1, 3), cible, gele=gele[utilises])
+        c = ms.current_mesh()
+        sommets.append(c.vertex_matrix())
+        faces.append(c.face_matrix().astype(np.int64) + decalage)
+        decalage += len(sommets[-1])
+        del ms, c, ft, utilises, locales
+        gc.collect()
+    v2 = np.concatenate(sommets)
+    f2 = np.concatenate(faces)
+    del sommets, faces
+    uniques, inverse = np.unique(v2, axis=0, return_inverse=True)
+    f2 = inverse.reshape(-1)[f2]
+    return uniques, f2
 
 
 # MeshLab tient ~0,55 Ko par face en décimant (mesuré le 05/12/2026 : 5,7 M de faces → 3,3 Go) : au-delà, la
@@ -244,11 +232,10 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
     budget de l'export. La comparaison avant → après se fait donc à budget égal, par la même décimation quadrique que
     le nettoyage du pipeline (`mesh_sanitize._soft_clean` : normales et bords préservés), sans rien retirer d'autre.
 
-    Au-delà de `faces_max_meshlab`, et seulement là, une première passe à mémoire linéaire
-    (`regrouper_par_quadriques`) ramène d'abord sous ce nombre : MeshLab comme fast_simplification tiennent des
-    structures de plusieurs centaines d'octets par face, et 28 M de faces dépassaient le plafond de 10 Go (mesuré le
-    05/12/2026 : lecture 2,3 Go, fast_simplification au-delà de 10 Go). Le regroupement soude deux nappes qu'une
-    même cellule enjambe : il n'est pas employé quand la mémoire ne l'impose pas. La passe finale, celle qui fixe la surface livrée, reste celle de MeshLab."""
+    Au-delà de `faces_max_meshlab`, une première passe par tranches (`decimer_par_tranches`) ramène d'abord sous
+    ce nombre : MeshLab comme fast_simplification tiennent des structures de plusieurs centaines d'octets par face,
+    et 28 M de faces dépassaient le plafond de 10 Go (mesuré le 05/12/2026 : lecture 2,3 Go, fast_simplification
+    au-delà de 10 Go). La passe finale, celle qui fixe la surface livrée, reste celle de MeshLab."""
     import gc
 
     import numpy as np
@@ -262,23 +249,18 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
         return {"ok": True, "faces_avant": avant, "faces_apres": avant, "decime": False}
     passes = []
     if avant > faces_max_meshlab:
-        intermediaire = max(int(faces_cible), int(faces_max_meshlab) // 2)
-        v, f, pas = regrouper_par_quadriques(v, f, intermediaire // 2)
-        passes.append({"methode": "regroupement par quadriques (Lindstrom 2000)", "faces": int(len(f)),
-                       "pas_de_grille": pas})
+        intermediaire = max(int(faces_cible), int(faces_max_meshlab) // 4)
+        v, f = decimer_par_tranches(v, f, intermediaire)
+        passes.append({"methode": "décimation par tranches (sommets de coupe gelés)", "faces": int(len(f))})
         gc.collect()
-    ms = pymeshlab.MeshSet()
-    ms.add_mesh(pymeshlab.Mesh(vertex_matrix=np.asarray(v, dtype=np.float64), face_matrix=np.asarray(f, dtype=np.int32)))
-    del v, f
-    gc.collect()
     # Topologie préservée, puis tout pincement restant (arête ou sommet partagé par deux nappes qui se touchent,
     # entre deux mèches proches) séparé par dédoublement de sommets, sans retirer de face : une contraction
     # d'arête peut coller deux nappes voisines, et le juge lit une arête à plus de deux faces comme une surface
     # ouverte (buste de lion, 05/12/2026 : 5,7 M de faces fermées → 14 arêtes non variétés après la seule
     # décimation, cavités et équilibre non mesurables ; 0 après ces deux étapes).
-    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=int(faces_cible), preservenormal=True,
-                                                planarquadric=True, preserveboundary=True, boundaryweight=2.0,
-                                                qualitythr=0.3, preservetopology=True)
+    ms = _decimer_meshlab(v, f, faces_cible)
+    del v, f
+    gc.collect()
     ms.meshing_repair_non_manifold_edges(method=1)
     ms.meshing_repair_non_manifold_vertices()
     c = ms.current_mesh()
