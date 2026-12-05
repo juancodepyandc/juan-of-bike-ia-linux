@@ -46,6 +46,11 @@ SYNONYMES_LIAISON = {"visse": "vis", "vissage": "vis", "boulon": "boulon_ecrou",
                      "tourillon": "emmanchement", "goupille": "emmanchement", "chevillage": "emmanchement",
                      "ajustement_serre": "emmanchement", "clips": "clip", "clipsage": "clip", "encliquetage": "clip",
                      "loquet_clip": "clip", "charnière": "charniere", "collage": "colle",
+                     # fermetures sans outil : un loquet, un fermoir, un verrou, un crochet ou une agrafe ferment
+                     # sans outil comme un clip (les replis choisissent l'aimant si la matière ne se clipse pas)
+                     "loquet": "clip", "fermoir": "clip", "verrou": "clip", "crochet": "clip", "agrafe": "clip",
+                     "fermeture": "clip", "loqueteau": "clip", "fermeture_magnetique": "aimant", "aimante": "aimant",
+                     "charnieres": "charniere", "gond": "charniere", "paumelle": "charniere", "penture": "charniere",
                      "adhesif": "colle", "queue_d_aronde": "queue_aronde", "queue d'aronde": "queue_aronde",
                      "magnetique": "aimant", "aimants": "aimant",
                      "sangles": "sangle", "velcro": "sangle", "scratch": "sangle", "auto_agrippant": "sangle",
@@ -641,7 +646,9 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             "fonctions": [str(f)[:160] for f in (exigences.get("fonctions") or []) if isinstance(f, str)][:12],
             "hypotheses": [str(h)[:240] for h in (exigences.get("hypotheses") or []) if isinstance(h, str)][:20] + hypotheses_moteur,
             "contraintes": [str(c)[:240] for c in (exigences.get("contraintes") or []) if isinstance(c, str)][:20],
-            "racine": racine["id"], "pieces": pieces, "liaisons": liaisons}
+            "racine": racine["id"], "pieces": pieces, "liaisons": liaisons,
+            # la phrase de l'utilisateur : ce qu'elle fixe (une taille d'hélice) ne se change pas sans le dire
+            "demande": str(exigences.get("_demande") or "")[:2000]}
 
 
 # --------------------------------------------------------------------------- motifs et décomposition
@@ -982,6 +989,16 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             # une pièce rayonnante sur une face ; « x max » dans son repère désigne alors toujours son bout libre
             nn = rotation_z(ref.orientation_deg)[:3, :3] @ COTES[cote]
             p.orientation_deg = math.degrees(math.atan2(float(nn[1]), float(nn[0])))
+        if (not lateral_rayonnant and cote in ("gauche", "droite", "avant", "arriere") and p.origine == "achete"
+                and p.forme == "bloc" and not pos.get("orientation_deg")
+                and float(p.dims[2]) <= 0.25 * min(float(p.dims[0]), float(p.dims[1]))):
+            # composant plat du commerce (charnière, platine, loquet plat) contre un flanc : il s'applique contre la
+            # face, son épaisseur selon la normale, et non à plat en saillie comme une tablette
+            d0, d1, d2 = (float(x) for x in p.dims[:3])
+            p.dims[:3] = [d0, d2, d1] if cote in ("avant", "arriere") else [d2, d0, d1]
+            decisions.append({"sujet": p.id, "decision": f"appliquée contre la face « {cote} » de {ref.id} "
+                                                         f"(épaisseur {d2:g} mm selon la normale)",
+                              "raison": "composant plat du commerce posé contre un flanc : à plat, il serait en saillie"})
         Rc = rotation_z(centre_ref.orientation_deg)[:3, :3]
         refs_contact = [obtenir(r) for r in pos.get("_contact_multiple", [])] or [ref]
         alignement = pos.get("alignement") or {}
@@ -1148,12 +1165,131 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
               d.get("_motif_nombre"))
         pieces[pid] = p
         faits.add(pid)
+    _charge_au_bout_libre(donnees, pieces, decisions)
+    _pieces_de_jonction(graphe, donnees, pieces, obtenir, decisions)
     _degager_pieces_posees(graphe, donnees, pieces, poser, obtenir, decisions)
-    _jeu_des_rotors(donnees, pieces, decisions)
+    _jeu_des_rotors(graphe, donnees, pieces, decisions)
     preparer_mecanismes(graphe, pieces, decisions)
     for p in pieces.values():
         p.teinte = 0.94 + 0.12 * ((sum(map(ord, p.id)) % 7) / 6.0)
     return pieces
+
+
+def _charge_au_bout_libre(donnees, pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+    """Une pièce rayonnante (bras en porte-à-faux) qui ne porte qu'une pièce la porte à son bout libre : au-delà de
+    la charge, la longueur ne porte rien (masse et flexion inutiles, bout qui accroche). Une pièce posée sans
+    décalage ni alignement sur la face d'une pièce rayonnante glisse donc vers l'extérieur jusqu'au bout, en gardant
+    une marge de matière égale à l'épaisseur de la pièce porteuse ; tout ce qu'elle porte la suit. Une position
+    chiffrée par la lecture (décalage, alignement, motif) n'est jamais déplacée."""
+    def parents(pid: str) -> set[str]:
+        pos = (donnees.get(pid) or {}).get("position") or {}
+        return {x for x in (pos.get("par_rapport_a"), pos.get("centre_sur")) if x}
+
+    def descendants(pid: str) -> list[str]:
+        sortie, pile = [], [pid]
+        while pile:
+            x = pile.pop()
+            for q in pieces:
+                if q not in sortie and q != pid and x in parents(q):
+                    sortie.append(q)
+                    pile.append(q)
+        return sortie
+
+    for rid, r in pieces.items():
+        dr = donnees.get(rid) or {}
+        pos_r = dr.get("position") or {}
+        rayonnante = isinstance(pos_r.get("radial"), dict) or (dr.get("_motif_angle") is not None and dr.get("_motif_nombre"))
+        if not rayonnante or r.forme not in ("bloc", "equerre") or r.solide is None:
+            continue
+        t = r.taille_locale()
+        if float(t[0]) < 2.0 * float(t[1]):
+            continue                                       # pas une pièce allongée : pas de bout libre
+        portees = [q for q in pieces.values() if q.id != rid and not q.est_quincaillerie and rid in parents(q.id)]
+        if len(portees) != 1:
+            continue
+        q = portees[0]
+        pos_q = (donnees.get(q.id) or {}).get("position") or {}
+        if (pos_q.get("cote") not in ("dessus", "dessous") or pos_q.get("decalage_mm") or pos_q.get("alignement")
+                or pos_q.get("radial") or any((donnees.get(q.id) or {}).get(k) is not None
+                                              for k in ("_motif_angle", "_motif_decalage", "_motif_rayon"))):
+            continue
+        direction = rotation_z(r.orientation_deg)[:3, :3] @ np.array([1.0, 0.0, 0.0])
+        bout = float(np.asarray(r.centre, dtype=float) @ direction) + demi_etendue(r, direction)
+        marge = max(2.0, float(t[2]))
+        cible = bout - demi_etendue(q, direction) - marge
+        decal = cible - float(np.asarray(q.centre, dtype=float) @ direction)
+        if decal <= 1.0:
+            continue
+        for x in [q.id] + descendants(q.id):
+            pieces[x].centre = np.asarray(pieces[x].centre, dtype=float) + direction * decal
+            pieces[x].solide = solide_de_forme(pieces[x])
+        decisions.append({"sujet": q.id, "decision": f"posé au bout libre de {rid} (déplacé de {decal:.1f} mm vers "
+                                                     f"l'extérieur, {marge:g} mm de matière au-delà)",
+                          "raison": f"{rid} est en porte-à-faux et ne porte que {q.id} : au-delà de sa charge, sa "
+                                    "longueur ne porterait rien"})
+
+
+def _pieces_de_jonction(graphe, donnees, pieces: dict[str, Piece], obtenir, decisions: list[dict[str, Any]]) -> None:
+    """Une pièce reliée à deux pièces qui se touchent (charnière, loquet, équerre d'angle) se pose à cheval sur leur
+    joint : posée contre une face de l'une sans toucher l'autre, elle glisse dans le plan de cette face jusqu'à ce
+    que son centre soit sur le joint. Seulement sans décalage ni alignement chiffrés par la lecture (un motif linéaire
+    ne fixe que son propre axe), et
+    seulement si elle touche alors les deux ; sinon elle reste où elle est et l'écart revient au modèle."""
+    def touche(a: Piece, b: Piece) -> bool:
+        return a.solide is not None and b.solide is not None and _chevauchent(
+            boite_englobante(a.solide), boite_englobante(b.solide), 0.05)
+
+    def bornes(x: Piece, u: np.ndarray) -> tuple[float, float]:
+        c = float(np.asarray(x.centre, dtype=float) @ u)
+        h = demi_etendue(x, u)
+        return c - h, c + h
+
+    for qid, q in pieces.items():
+        d = donnees.get(qid) or {}
+        pos = d.get("position") or {}
+        if q.est_quincaillerie or not isinstance(pos, dict) or pos.get("decalage_mm") or pos.get("alignement") \
+                or pos.get("radial") or any(d.get(k) is not None for k in ("_motif_angle", "_motif_rayon")):
+            continue
+        ref_id = pos.get("_contenant") or pos.get("par_rapport_a")
+        cote = pos.get("cote")
+        if cote not in COTES:
+            continue
+        try:
+            a = obtenir(ref_id)
+        except ErreurConception:
+            continue
+        # un contenant décomposé est désigné par son nom ou par l'un de ses panneaux
+        membres = {ref_id, pos.get("par_rapport_a")} | {x.id for x in pieces.values() if x.base_id == ref_id}
+        autres = {e for l in graphe.get("liaisons") or [] if qid in (l.get("entre") or []) for e in l["entre"]} - {qid} - membres
+        if len(autres) != 1:
+            continue
+        b = pieces.get(next(iter(autres)))
+        if b is None or b.est_quincaillerie or touche(q, b) or not touche(a, b):
+            continue
+        n = COTES[cote] if cote not in ("dessus", "dessous") else COTES[cote]
+        vers_b = np.asarray(b.centre, dtype=float) - np.asarray(a.centre, dtype=float)
+        vers_b = vers_b - n * float(vers_b @ n)
+        if np.linalg.norm(vers_b) < 1e-6:
+            continue
+        u = np.eye(3)[int(np.argmax(np.abs(vers_b)))] * np.sign(vers_b[int(np.argmax(np.abs(vers_b)))])
+        motif = d.get("_motif_decalage")
+        if isinstance(motif, dict) and int(np.argmax(np.abs(u))) == "xyz".index(str(motif.get("axe", "x"))):
+            continue                                        # le motif chiffre déjà la position selon cet axe
+        a0, a1 = bornes(a, u)
+        b0, b1 = bornes(b, u)
+        joint = (a1 + b0) / 2.0 if b0 >= a1 - 0.05 else (a1 + b1) / 2.0 if b1 > a1 else None
+        if joint is None:
+            continue
+        ancien = np.asarray(q.centre, dtype=float).copy()
+        q.centre = ancien + u * (joint - float(ancien @ u))
+        q.solide = solide_de_forme(q)
+        if not (touche(q, a) and touche(q, b)):
+            q.centre = ancien
+            q.solide = solide_de_forme(q)
+            continue
+        decisions.append({"sujet": qid, "decision": f"posée à cheval sur le joint de {a.id} et {b.id}",
+                          "raison": f"reliée à {a.id} et à {b.id}, qui se touchent : contre la face « {cote} » de {a.id} "
+                                    f"seule, elle ne touchait pas {b.id}"})
 
 
 def _degager_pieces_posees(graphe, donnees, pieces, poser, obtenir, decisions) -> None:
@@ -1265,16 +1401,18 @@ def conflits_de_rotors(pieces: dict[str, Piece]) -> list[dict[str, Any]]:
     return sortie
 
 
-def _jeu_des_rotors(donnees, pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+def _jeu_des_rotors(graphe, donnees, pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
     """Les volumes balayés de pièces tournantes voisines (hélices) ne se recouvrent pas, jeu compris.
 
     1. Portées par une couronne de pièces rayonnantes (bras en motif polaire) : les bras s'allongent vers
        l'extérieur jusqu'au rayon où n disques de diamètre D tiennent, 2 ρ sin(π/n) ≥ D + jeu ; le bout intérieur
        reste en place et tout ce que porte chaque bras le suit.
     2. Sinon (écartement fixé par la lecture) : le diamètre est ramené à la plus grande taille du commerce qui
-       laisse le jeu, s'il en reste au moins la moitié ; à défaut, le contrôle des volumes balayés renvoie l'écart.
+       laisse le jeu, s'il en reste au moins la moitié — seulement si ni la demande ni la lecture ne fixent une
+       taille (chiffre, désignation « 5045 ») ; la réduction est alors une hypothèse, écrite comme telle. Une taille
+       fixée est gardée : le contrôle des volumes balayés renvoie l'écart chiffré (écarter les supports).
     """
-    from application.engineering_composants import TOURNANTES, diametres_commerce, jeu_rotor
+    from application.engineering_composants import TOURNANTES, diametres_commerce, jeu_rotor, taille_imposee
     conflits = conflits_de_rotors(pieces)
     if not conflits:
         return
@@ -1347,12 +1485,27 @@ def _jeu_des_rotors(donnees, pieces: dict[str, Piece], decisions: list[dict[str,
         ancien = a.dims[0]
         if ancien <= nouveau:
             continue
+        d_a = donnees.get(a.id) or donnees.get(base) or {}
+        fixee = taille_imposee(a.categorie, graphe.get("demande") or "", d_a.get("nom"), d_a.get("reference"),
+                               d_a.get("fonction"))
+        if fixee:
+            if not any(x.get("sujet") == base and "gardé" in x.get("decision", "") for x in decisions):
+                decisions.append({"sujet": base, "taille_fixee": fixee,
+                                  "decision": f"diamètre gardé à {ancien:g} mm (taille fixée : « {fixee} »)",
+                                  "raison": f"axes voisins à {c['distance_mm']:.1f} mm : il faudrait {nouveau:.1f} mm pour "
+                                            "le jeu, mais une taille fixée ne se réduit pas ; l'écart est renvoyé"})
+            continue
         for q in pieces.values():
             if (q.base_id or q.id) == base and q.dims[0] > nouveau:
                 q.dims[0] = round(nouveau, 2)
                 q.solide = solide_de_forme(q)
-        decisions.append({"sujet": base, "decision": f"diamètre ramené de {ancien:g} à {nouveau:.1f} mm "
-                                                     f"({nouveau / 25.4:g} pouces)",
+        hypothese = (f"{base} : diamètre ramené de {ancien:g} à {nouveau:.1f} mm ({nouveau / 25.4:g} pouces), aucune taille "
+                     "n'étant fixée, pour laisser le jeu entre volumes balayés")
+        if hypothese not in graphe.setdefault("hypotheses", []):
+            graphe["hypotheses"].append(hypothese)
+        decisions.append({"sujet": base, "hypothese": True,
+                          "decision": f"hypothèse : diamètre ramené de {ancien:g} à {nouveau:.1f} mm "
+                                      f"({nouveau / 25.4:g} pouces), aucune taille n'étant fixée",
                           "raison": f"axes voisins à {c['distance_mm']:.1f} mm, fixés par la lecture : plus grande taille "
                                     f"du commerce qui laisse un jeu de {jeu_rotor(nouveau):.0f} mm entre volumes balayés"})
 

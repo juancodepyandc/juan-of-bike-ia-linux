@@ -434,6 +434,53 @@ def jeu_rotor(diametre: float) -> float:
 def diametres_commerce(categorie: str) -> list[float]:
     """Diamètres du commerce (mm) d'une catégorie tournante, croissants ; vide si la catégorie n'en a pas."""
     return [p * 25.4 for p in DIAMETRES_HELICE_POUCES] if categorie == "helice" else []
+def taille_imposee(categorie: str, demande: str = "", *textes: Any) -> str | None:
+    """Taille chiffrée qui fixe le diamètre d'une pièce tournante, lue dans la demande ou dans la lecture du modèle
+    (nom, référence, fonction de la pièce) : désignation usuelle (« 5045 », « 5x4.5 »), Ø ou nombre suivi d'une
+    unité (« 5 pouces », « 127 mm », « 10" »). Les cotes de l'enveloppe ne comptent pas : le modèle les donne
+    toujours. Rend le texte trouvé, ou None quand aucune taille n'est fixée."""
+    import re
+    import unicodedata
+    if categorie not in TOURNANTES:
+        return None
+    taille = re.compile(r"(\d+(?:[.,]\d+)?\s*[x×*]\s*\d+(?:[.,]\d+)?|(?<!\d)\d{4}(?!\d)|(?<![a-z])o\s*\d+(?:[.,]\d+)?"
+                        r"|\d+(?:[.,]\d+)?\s*(?:pouces?|po\b|inch(?:es)?|in\b|\"|''|mm\b|cm\b))")
+
+    def plat(t: Any) -> str:
+        return unicodedata.normalize("NFKD", str(t or "").lower().replace("ø", "o").replace("×", "x")).encode("ascii", "ignore").decode()
+
+    for t in textes:
+        m = taille.search(plat(t))
+        if m:
+            return m.group(0).strip()
+    mots = next((m for c, m in _VOCABULAIRE if c == categorie), (categorie,))
+    d = plat(demande)
+    for m in re.finditer(r"\b(?:%s)s?\b" % "|".join(map(re.escape, mots)), d):
+        fenetre = re.split(r"[,;]| et | avec | puis ", d[m.end():m.end() + 48])[0]
+        t = taille.search(fenetre)
+        if t:
+            return t.group(0).strip()
+    return None
+
+
+def diametres_de_taille(taille: str) -> list[float]:
+    """Diamètres (mm) que peut annoncer une taille écrite : « 5x4.5 » → 5 pouces, « 5045 » → 5 pouces (ou 50 pour
+    « 1045 » lu 10 pouces), « 5 pouces », « 10" », « 127 mm », « 12,7 cm », « o127 » (Ø en mm)."""
+    import re
+    t = str(taille or "").lower().replace(",", ".").replace("×", "x").strip()
+    m = re.match(r"(\d+(?:\.\d+)?)\s*[x*]", t)
+    if m:
+        return [float(m.group(1)) * 25.4]
+    m = re.fullmatch(r"(\d{2})(\d{2})", t)
+    if m:
+        return [x * 25.4 for x in (int(m.group(1)) / 10.0, float(m.group(1))) if x <= 30.0]
+    m = re.match(r"(?:o\s*)?(\d+(?:\.\d+)?)\s*(pouces?|po|inch(?:es)?|in|\"|''|mm|cm)?", t)
+    if not m:
+        return []
+    v, u = float(m.group(1)), m.group(2) or "mm"
+    return [v * (10.0 if u == "cm" else 1.0 if u == "mm" else 25.4)]
+
+
 SYNONYMES_CATEGORIES = {
     "moteur_sans_balais": "moteur_brushless", "brushless": "moteur_brushless", "moteur_bldc": "moteur_brushless",
     "propeller": "helice", "helices": "helice", "batterie": "batterie_lipo", "lipo": "batterie_lipo",

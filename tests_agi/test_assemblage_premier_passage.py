@@ -82,7 +82,7 @@ def test_le_verificateur_ne_laisse_passer_que_ce_que_le_verdict_accepte(tmp_path
     """Propriété du premier passage : une lecture acceptée est conçue conforme (le calcul du vérificateur est réutilisé)."""
     for nom, ex in (("sans_batterie", _drone(batterie=None)), ("batterie_sanglee", _drone())):
         assert _verifier(ex) is None, nom
-        assert list(pipeline._DERNIER_CALCUL) == [pipeline._cle_exigences(ex)], "calcul accepté gardé pour la conception"
+        assert list(pipeline._DERNIER_CALCUL) == [pipeline._cle_exigences(dict(ex, _demande=DEMANDE))], "calcul accepté gardé pour la conception"
         rapport = pipeline.concevoir(copy.deepcopy(ex), tmp_path / nom, demande=DEMANDE, rendre_f3d=False)
         assert rapport["verdict"] == "conforme", {k: c["ok"] for k, c in rapport["controles"].items()}
         assert not pipeline._DERNIER_CALCUL
