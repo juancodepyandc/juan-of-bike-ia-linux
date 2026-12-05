@@ -1937,6 +1937,7 @@ def liaison_loquet(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, 
                                       groupe=f"{liaison['id']}{suffixe}_{hote.id}", rang=rang)
                     if nom == nom_piv:
                         q.pose_defaite = plan["defait"]
+                        q.defaite = plan["defaite"]
                     r.quincaillerie.append(q)
                 for k_v, v in enumerate(plan["vis_calc"]):
                     r.retirer(v["hote"].id, v["logement"])
@@ -2011,6 +2012,8 @@ def _plan_loquet(fa: _Facade, variante: str, S: float, liaison: dict[str, Any]) 
         theta += pas
     M = rotation_axe(axe, math.radians(signe * angle), pivot)
     plan["defait"] = pivotant.transform(matrice_vers_3x4(M))
+    plan["defaite"] = {"axe": np.asarray(axe, dtype=float).tolist(), "pivot": np.asarray(pivot, dtype=float).tolist(),
+                       "angle_deg": signe * angle}
     return fa, plan
 
 

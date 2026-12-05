@@ -261,6 +261,7 @@ class Piece:
     categorie: str | None = None         # composant acheté : type du commerce (rendu détaillé, engineering_composants)
     arrondi: bool = True                 # arêtes verticales adoucies selon le procédé (pas les panneaux d'un bac)
     pose_defaite: Any = None             # solide d'un organe pivotant (loquet) en position défaite, pour le balayage
+    defaite: dict[str, Any] | None = None  # son mouvement pour l'animer : axe, point de l'axe (mm), angle (degrés)
     usinages: Any = None                 # union des retraits de la pièce (pour usiner aussi son modèle de rendu)
 
     @property
@@ -1042,6 +1043,7 @@ def _englobante(p: Piece) -> np.ndarray:
 def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Piece]:
     """Pose chaque pièce par contact avec sa référence. Rend les pièces placées (repère monde)."""
     arbres_des_pivots(graphe, decisions)
+    couronnes_rayonnantes(graphe, decisions)
     donnees = {d["id"]: d for d in graphe["pieces"]}
     enveloppes: dict[str, Piece] = {}     # enveloppe d'un contenant décomposé, pour s'y référer
     pieces: dict[str, Piece] = {}
@@ -1077,7 +1079,9 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
 
     def _depart_hors_empreintes(p: Piece, centre_ref: Piece, cote: str, direction) -> float:
         """Distance au centre où une pièce rayonnante de cette largeur sort de l'empreinte (plus un jeu) des pièces
-        posées et centrées sur la même face de la pièce centrale, sans décalage ni alignement. 0 s'il n'y en a pas."""
+        posées sur la même face de la pièce centrale, à leur place réelle sur cette face (centrées, ou alignées sur un
+        bord et décalées dans le repère de la pièce centrale : une batterie « x max » occupe le bord, pas le centre).
+        0 s'il n'y en a pas."""
         largeur = float(p.taille_locale()[1])
         jeu = max(2.0, 0.1 * largeur)
         u = np.asarray(direction, dtype=float)
@@ -1087,7 +1091,7 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
         for q, dq in donnees.items():
             pq = dq.get("position") or {}
             if q == p.id or dq.get("_motif_angle") is not None or dq.get("_motif_decalage") or pq.get("radial") \
-                    or pq.get("decalage_mm") or pq.get("alignement") or pq.get("cote") != cote \
+                    or pq.get("cote") != cote \
                     or pq.get("par_rapport_a") != centre_ref.id or pq.get("centre_sur") not in (None, centre_ref.id):
                 continue                       # posée SUR cette face (une pièce posée sur les bras n'y est pas)
             dims = [float(x) for x in dq.get("dims") or []]
@@ -1097,11 +1101,30 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             ex, ey = R[:, 0], R[:, 1]
             if dq.get("forme") in ("cylindre", "tube") and dq.get("axe", "z") == "z":
                 a = b = dims[0] / 2.0 + jeu
+                demi = (dims[0] / 2.0, dims[0] / 2.0)
             else:
                 a, b = dims[0] / 2.0 + jeu, dims[1] / 2.0 + jeu
+                demi = (dims[0] / 2.0, dims[1] / 2.0)
+            # place de la pièce sur la face, dans le repère de la pièce centrale : alignement sur un bord, décalage
+            Rc_ = rotation_z(centre_ref.orientation_deg)[:3, :3]
+            taille_c = centre_ref.taille_locale()
+            o = np.zeros(3)
+            al = pq.get("alignement") or {}
+            if isinstance(al, dict) and "axe" in al:
+                val = next((al[k] for k in ("valeur", "bord", "type", "sens", "cote") if k in al), None)
+                al = {str(al["axe"]).lower(): val} if val is not None else {}
+            for cle, val in (al.items() if isinstance(al, dict) else ()):
+                i = "xy".find(str(cle).lower())
+                sens = _slug(str(val))
+                if i >= 0 and sens in ("min", "max"):
+                    o[i] = (1.0 if sens == "max" else -1.0) * max(0.0, float(taille_c[i]) / 2.0 - demi[i])
+            dec = pq.get("decalage_mm")
+            if isinstance(dec, list) and all(isinstance(x, (int, float)) for x in dec[:2]):
+                o[:len(dec[:2])] += np.asarray(dec[:2], dtype=float)
+            o = Rc_ @ o
             t = 0.0
             while t < 2000.0:
-                coins = [t * u + s_ * (largeur / 2.0) * v for s_ in (-1.0, 1.0)]
+                coins = [t * u + s_ * (largeur / 2.0) * v - o for s_ in (-1.0, 1.0)]
                 if all(abs(float(c @ ex)) > a or abs(float(c @ ey)) > b for c in coins) and \
                         all(abs(float((c + u * 400.0) @ ex)) > a or abs(float((c + u * 400.0) @ ey)) > b for c in coins):
                     break
@@ -1612,14 +1635,19 @@ def _jeu_des_rotors(graphe, donnees, pieces: dict[str, Piece], decisions: list[d
         if a:
             ancres[r] = a
     groupes: dict[str, list[str]] = {}
+
+    def couronne(a: str) -> str:
+        # exemplaires d'un motif polaire, ou pièces nommées une à une réunies en couronne (couronnes_rayonnantes)
+        c = (donnees.get(a) or {}).get("_couronne")
+        return f"couronne:{c}" if c else (pieces[a].base_id or a)
     for r, a in ancres.items():
-        groupes.setdefault(pieces[a].base_id or a, []).append(r)
+        groupes.setdefault(couronne(a), []).append(r)
     for base, rotors_g in groupes.items():
         bras = sorted({ancres[r] for r in rotors_g})
         n = int(donnees[bras[0]]["_motif_nombre"])
         if len(bras) < 2 or n < 2:
             continue
-        tous = [q for q in pieces.values() if q.base_id == base and not q.est_quincaillerie]
+        tous = [q for q in pieces.values() if not q.est_quincaillerie and q.id in donnees and couronne(q.id) == base]
         ids_tous = {q.id for q in tous}
         centre = np.mean([np.asarray(q.centre, dtype=float)[:2] for q in tous], axis=0)
         rotors_tous = [r for r in pieces if pieces[r].categorie in TOURNANTES and set(ancetres(r)) & ids_tous]
@@ -2440,6 +2468,64 @@ def interface_de_traversee(a: Piece, b: Piece, info: dict[str, Any]) -> Interfac
     poly = Polygon([(float((q - origine) @ e1), float((q - origine) @ e2)) for q in coins]).buffer(0)
     return Interface(a=a.id, b=b.id, normale=n, origine=origine, e1=e1, e2=e2, polygone=poly, ecart=0.0,
                      face_a=poly, face_b=poly)
+
+
+def couronnes_rayonnantes(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> None:
+    """Pièces identiques déclarées rayonnantes (« radial ») contre les flancs d'un même centre, nommées une à une
+    (bras avant gauche, avant droit…) : une COURONNE régulière, comme un motif polaire.
+
+    Posées telles quelles, chacune pointe selon la normale de son flanc : deux bras du même flanc sont parallèles
+    (cadre en H) et leurs bouts restent à l'écartement du flanc, quelle que soit leur longueur. Rayonner, c'est
+    partir du centre : chaque pièce prend l'angle de la couronne régulière de n pièces (360/n) le plus proche de
+    son rayon lu (du centre vers son point d'attache : flanc et alignement), l'ordre autour du centre étant gardé.
+    La couronne est ensuite traitée comme un motif polaire (pose sur la face, rayon intérieur, écartement des
+    pièces tournantes qu'elle porte)."""
+    groupes: dict[tuple, list[dict[str, Any]]] = {}
+    for d in graphe["pieces"]:
+        pos = d.get("position") or {}
+        if d.get("_motif_angle") is not None or not isinstance(pos.get("radial"), dict) \
+                or pos.get("cote") not in ("gauche", "droite", "avant", "arriere") or pos.get("orientation_deg"):
+            continue
+        centre = pos.get("centre_sur") or pos.get("par_rapport_a")
+        groupes.setdefault((centre, d["forme"], tuple(d["dims"])), []).append(d)
+    for (centre, _f, _dims), membres in groupes.items():
+        n = len(membres)
+        if n < 2:
+            continue
+        rayons = []
+        for d in membres:
+            pos = d["position"]
+            normale = COTES[pos["cote"]][:2].copy()
+            tangente = np.array([-normale[1], normale[0]])
+            al = pos.get("alignement") or {}
+            if isinstance(al, dict) and "axe" in al:
+                al = {str(al["axe"]).lower(): next((al[k] for k in ("valeur", "bord", "type", "sens", "cote") if k in al), None)}
+            s = 0.0
+            for axe, valeur in (al.items() if isinstance(al, dict) else []):
+                if axe in ("x", "y") and abs(tangente["xy".index(axe)]) > 0.5:
+                    v = _slug(str(valeur))
+                    signe = 1.0 if v in ("max", "arriere", "droite") else (-1.0 if v in ("min", "avant", "gauche") else 0.0)
+                    s = signe * float(np.sign(tangente["xy".index(axe)]))
+            r = normale + 0.5 * s * tangente
+            rayons.append(math.degrees(math.atan2(r[1], r[0])) % 360.0)
+        ordre = sorted(range(n), key=lambda i: rayons[i])
+        pas = 360.0 / n
+        # décalage commun de la couronne : moyenne circulaire des écarts au pas régulier, ordre gardé
+        ecarts = [math.radians(rayons[i] - k * pas) for k, i in enumerate(ordre)]
+        depart = math.degrees(math.atan2(sum(math.sin(e) for e in ecarts), sum(math.cos(e) for e in ecarts))) % 360.0
+        angles = {}
+        for k, i in enumerate(ordre):
+            d = membres[i]
+            angle = (depart + k * pas) % 360.0
+            d["_motif_angle"] = angle
+            d["_motif_nombre"] = n
+            d["_couronne"] = centre
+            angles[d["id"]] = round(angle, 1)
+        decisions.append({"sujet": centre, "decision": f"{n} pièces rayonnantes en couronne régulière autour de {centre} : "
+                                                       + ", ".join(f"{k} {v:g}°" for k, v in angles.items()),
+                          "raison": "déclarées rayonnantes contre ses flancs : chacune part du centre à l'angle régulier "
+                                    "le plus proche de son rayon lu (flanc et alignement), au lieu d'être parallèle à la "
+                                    "normale de son flanc"})
 
 
 # --------------------------------------------------------------------------- pivot sur arbre (roue, roulement, disque)

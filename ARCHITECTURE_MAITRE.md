@@ -1520,7 +1520,7 @@ Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc au
   - Montage : platines (rang 0), organe pivotant et vis (rang 1), broche enfilée le long de l'axe (rang 2). Chaque pièce est d'un seul tenant ; les voiles d'un nœud s'arrêtent avant l'axe et en retrait de ses joues (sinon arêtes non variétés à l'export).
   - Cinématique : l'organe pivotant est tourné tous les 4° jusqu'à sa position défaite (110° moraillon, 120° levier ou crochet) contre les deux pièces, sa contrepartie, sa broche et les vis ; un contact refuse la taille. La position défaite (`Piece.pose_defaite`) est celle que `balayage_charnieres` utilise : un loquet défait qui gênerait l'ouverture est vu.
   - Rejeu des lectures (sans modèle) : lectures « libre » et « panneaux » conformes avec un moraillon de 55 mm en laiton ; grenouillère (35 mm) et crochet (40 mm) conformes quand la lecture les nomme. Rendu f3d vu : patte à nœuds autour de la broche, anse dans la fente, couvercle ouvert sans heurt. 8 tests ajoutés dans `tests_agi/test_boite_lecture_libre.py`.
-  - Limite : l'animation glTF ouvre le couvercle avec la patte fermée (elle suit le couvercle) ; la patte défaite n'est pas animée.
+  - Animation glTF : l'organe pivotant a son propre nœud, d'origine sur sa broche (`Piece.defaite` : axe, point, angle). L'animation le défait (1 s) avant la première ouverture, ouvre et referme le couvercle, puis le referme ; la chronologie donne `loquets_defaits_a_s`. Rendu f3d vu (`assemblages-run-sorties/boite-loquet-anime`) : patte relevée de 110° couvercle ouvert, refermée sur le piton au repos. Testé en relisant le GLB (`test_boite_libre_concue_conforme`).
 - **Prose au lieu de JSON** (`lire_exigences`). Ollama 0.31.1 ignore `format` quand la réflexion est coupée. Une réponse sans objet ne consomme plus de tour : le modèle est relancé une fois pour l'objet seul, son explication gardée en contexte ; le journal marque `relance_json`. Test avec un modèle simulé.
 - **Run réel n° 3 du drone (05/12, modèle local) : quatre bras écrits en deux paires.** Le modèle a écrit `bras_avant_gauche` ×2 et `bras_arriere_droite` ×2 (côtés « gauche »/« droite », motif polaire), et les 4 supports sur la première paire. Le moteur refusait par « motifs de tailles différentes », sans plus : le modèle a rendu la même lecture aux 4 tours. Lecture gardée en fixture (`tests_agi/fixtures/lecture_drone_run3_paires_de_bras.json`), 5 tests dans `tests_agi/test_lecture_drone_run3.py`. Lois ajoutées, aucune propre au drone :
   - **Répartition par angle** (`developper_motifs`) : un motif polaire de n exemplaires relié à plusieurs pièces répétées dont les exemplaires, réunis, sont n aux mêmes angles (à 1° près) : chaque exemplaire va sur l'exemplaire d'hôte de même angle, une liaison par paire. Sinon le refus dit les nombres et le remède (« même nombre, ou un motif dont les angles tombent sur ceux de ses hôtes »).
@@ -1529,7 +1529,7 @@ Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc au
   - **Centre de face réservé** (`_depart_hors_empreintes`) : une pièce rayonnante commence hors de l'empreinte (plus un jeu) des pièces centrées sur la même face sans décalage (la batterie), en gardant son extrémité et un recouvrement suffisant sur la pièce centrale. Avant, la batterie était repoussée dessous et sa sangle heurtait les bras.
   - **Motif de trous d'un composant** (`_points_motif`) : il tourne autour de l'axe du composant ; parmi les orientations qui tiennent dans la face, celle qui éloigne le plus ses trous des autres appuis de la pièce porteuse (le bras sous le support). Et un perçage dont l'anneau de matière entame un perçage déjà posé de la même pièce est un conflit dans `generer_liaisons`, la fixation se déplace.
   - Résultat sur cette lecture : seul l'écart réel revient au modèle (« 10x4.5 » = 254 mm pour 100 mm) ; avec une désignation qui concorde, conception conforme sur les 10 contrôles, rendu f3d vu (cadre en X, batterie sanglée sur le dessus entre les pieds des bras, moteurs au bout).
-- **Répartition GPU trop juste** (`_couches_sur_carte`, `_interroger`). Run réel du 05/12 : carte libre (12 Go sur 16), Ollama pose 38 couches sur 66 puis se voit refuser 177 Mo de tampon de calcul, et la reprise après libération échoue à l'identique. Désormais, un manque de mémoire qui survit à la libération fait poser les couches explicitement (`num_gpu`) : mémoire libre mesurée moins 3 Go de marge (`MARGE_CALCUL_MO`), divisée par la taille d'une couche, 15 % de moins à chaque essai, trois essais au plus. 3 tests avec un serveur simulé dans `tests_agi/test_assemblage_memoire.py`.
+- **Répartition GPU trop juste** (`_couches_sur_carte`, `_interroger`). Run réel du 05/12 : carte libre (12 Go sur 16), Ollama pose 38 couches sur 66 puis se voit refuser 177 Mo de tampon de calcul, et la reprise après libération échoue à l'identique. Désormais, un manque de mémoire qui survit à la libération fait poser les couches explicitement (`num_gpu`) : mémoire libre mesurée moins 3 Go de marge (`MARGE_CALCUL_MO`), divisée par la taille d'une couche, 15 % de moins à chaque essai, trois essais au plus. Le nombre de couches qui a permis une réponse est retenu par modèle (`_REPARTITION_RETENUE`) et repris d'emblée au tour suivant : au run drone n° 4, chaque tour rechargeait sinon 18 Go trois fois (répartition automatique, manque, libération, 31 couches). 4 tests avec un serveur simulé dans `tests_agi/test_assemblage_memoire.py`.
 
 ### 1.53 Module 3D : objets stylés et réalistes (style, carénage, allègement, textures, rendu studio) — 5 décembre 2026
 
@@ -1607,6 +1607,36 @@ charnière de bord (charnons et goupille Ø12 entre roue et porte-moyeu) ; liée
   couvercle inchangé). La CONSIGNE dit au modèle d'écrire une roue en pivot, sans arbre déclaré.
 - **Limites** : pas de fusée orientable (direction), pas de transmission (la roue tourne libre) ; l'écrou n'a pas de
   filet réel ; la section radiale de l'anneau DIN 471 est un encombrement de dessin.
+
+**Drone run 4 : bras contre les flancs, lecture répétée, délai dépassé (5 décembre).** Le run réel n° 4 a été refusé
+trois fois, puis perdu sur un délai dépassé. Au tour 2, les quatre bras étaient déclarés rayonnants (`radial`) mais
+posés contre les flancs gauche et droit du châssis : deux par flanc, hélices aux axes à 100 mm. Le tour 3 a renvoyé la
+même lecture, puisque le constat « helice et helice se pénètrent » ne disait au modèle ni quoi changer ni de combien.
+Lois générales ajoutées :
+- **`couronnes_rayonnantes`** (`engineering_assembly.py`, dans `placer` après `arbres_des_pivots`) : des pièces de même
+  forme et mêmes cotes, déclarées rayonnantes contre des flancs latéraux de la même pièce sans orientation imposée,
+  forment une couronne régulière autour de son centre. Leurs angles sont espacés de 360/n, avec un décalage égal à la
+  moyenne circulaire des directions lues : un bras « gauche, y min » part vers 225°. La couronne est marquée `_couronne`,
+  et `_jeu_des_rotors` l'allonge comme un motif polaire jusqu'à 2 ρ sin(π/n) ≥ D + jeu.
+- **Départ hors des empreintes** (`_depart_hors_empreintes`) : une pièce posée sur la même face compte à sa place réelle,
+  alignée sur un bord ou décalée, et plus seulement si elle est centrée. Exemple : la batterie « x max » repousse le
+  départ des bras.
+- **Écarts par exemplaire** (`ecarts_de_conception`) : deux exemplaires d'une même pièce sont nommés « helice n° 1
+  (centre en x=…, y=… mm) et helice n° 3 (…) », et non « helice et helice ».
+- **Remède chiffré** (`remedes_chiffres`, rendu par `verifier.remede`) : quand une lecture revient inchangée, ou
+  avec le même écart, `lire_exigences` remplace le constat par un remède calculé sur la conception.
+  - Pièces tournantes d'une même pièce trop proches : couronne aux angles 180/n + k·360/n (45°, 135°, 225°, 315°, bras en
+    X), axes à ρ ≥ (D + jeu)/(2 sin(π/n)), ou axes voisins écartés d'au moins D + jeu.
+  - Pénétration : la plus petite translation qui sépare les deux pièces, avec un jeu de 2 mm, exprimée par un côté
+    de la lecture.
+- **Délai dépassé** (`_est_un_delai_depasse`) : le tour est relancé une fois, avec la répartition de couches retenue
+  (`_REPARTITION_RETENUE`), et ne compte pas dans les réparations. Un second délai au même tour, ou une autre panne,
+  est rapporté tel quel.
+- **Vérifié** : la lecture du tour 2 (`tests_agi/fixtures/lecture_drone_run4_bras_lateraux.json`) passe les 10 contrôles.
+  Bras à 45°/135°/225°/315°, hélices Ø254 à 189 mm du centre, batterie sanglée entre les bras. Rendu f3d vu dans
+  `assemblages-run-sorties/drone-run4-rejeu-couronne/apercus`. 8 tests dans `tests_agi/test_lecture_drone_run4.py`.
+- **Limites** : la couronne n'est formée que pour des pièces identiques (forme et cotes). Le remède de pénétration
+  ne propose qu'une translation selon un axe du monde.
 
 ## 2. Vue d’ensemble
 

@@ -282,6 +282,12 @@ def _couches_sur_carte(modele: str, essai: int) -> int | None:
     return max(0, min(couches + 1, n))
 
 
+# Couches posées sur la carte qui ont permis une réponse, par modèle : le tour suivant les reprend d'emblée. Sans
+# elles, chaque tour (mesuré le 05/12, run drone n° 4) rechargeait le modèle en répartition automatique, manquait de
+# mémoire, libérait la carte et rechargeait encore : trois chargements de 18 Go par tour au lieu d'aucun.
+_REPARTITION_RETENUE: dict[str, int] = {}
+
+
 def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 1200.0) -> str:
     # Mesuré le 14/11/2026 (Ollama 0.31.1) : avec « think: false », le modèle 27B ignore entièrement le
     # schéma imposé et répond en prose ; sans ce paramètre il réfléchit puis respecte le schéma. On
@@ -297,12 +303,17 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
                  "options": {"temperature": 0.1, "num_predict": 14000, "num_ctx": 20480}, "messages": messages}
     sans_reflexion_retiree = place_refaite = False
     reparti = 0
+    if modele in _REPARTITION_RETENUE:
+        corps["options"]["num_gpu"] = _REPARTITION_RETENUE[modele]
     while True:
         requete = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(corps).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(requete, timeout=timeout_s) as reponse:
-                return str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
+                contenu = str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
+            if "num_gpu" in corps["options"]:
+                _REPARTITION_RETENUE[modele] = int(corps["options"]["num_gpu"])
+            return contenu
         except urllib.error.HTTPError as exc:
             texte = exc.read().decode("utf-8", "replace")[:300]
             if not sans_reflexion_retiree and "think" in texte.lower():
@@ -330,6 +341,18 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
                           flush=True)
                     continue
             raise RuntimeError(f"Ollama HTTP {exc.code} : {texte}") from exc
+
+
+def _est_un_delai_depasse(exc: BaseException) -> bool:
+    """Délai de réponse du modèle dépassé (socket, urllib) — pas une erreur de lecture ni une panne du service."""
+    vus: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in vus:
+        vus.add(id(e))
+        if isinstance(e, TimeoutError) or "timed out" in str(e).lower():
+            return True
+        e = getattr(e, "reason", None) if isinstance(getattr(e, "reason", None), BaseException) else (e.__cause__ or e.__context__)
+    return False
 
 
 def _extraire(texte: str) -> dict[str, Any] | None:
@@ -368,7 +391,10 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
             return _interroger(nom, messages)
     messages = [{"role": "system", "content": CONSIGNE}, {"role": "user", "content": demande}]
     derniere = None
-    for tour in range(reparations + 1):
+    lecture_precedente = None
+    tour = 0
+    relances_delai: set[int] = set()
+    while tour < reparations + 1:
         try:
             texte = interroger(messages)
             brut = _extraire(texte)
@@ -385,6 +411,15 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
                                                 "pièces et toutes les liaisons), sans aucun texte avant ni après."}])
                 brut = _extraire(texte)
         except Exception as exc:  # noqa: BLE001 — panne du modèle : dite, pas maquillée
+            if _est_un_delai_depasse(exc) and tour not in relances_delai:
+                # Délai dépassé (run drone n° 4 du 05/12, 4e tour : machine chargée, modèle partagé carte/processeur) :
+                # ce n'est pas un défaut de lecture. Le tour est relancé une fois, avec la répartition de couches qui a
+                # déjà répondu (_REPARTITION_RETENUE, reprise par _interroger) ; il ne compte pas dans les réparations.
+                relances_delai.add(tour)
+                journal.append({"tour": tour + 1, "delai_depasse": True, "erreur": str(exc)[:300],
+                                "relance": "même tour, répartition retenue"})
+                print(f"PROGRESS:lecture:délai dépassé au tour {tour + 1}, tour relancé une fois", flush=True)
+                continue
             return {"ok": False, "raison": f"modèle indisponible : {exc}", "schema": SCHEMA, "modele": choix.get("modele")}
         journal.append({"tour": tour + 1, "reponse": brut if brut is not None else texte[:2000]})
         if brut is None:
@@ -401,14 +436,30 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
             if not ecart:
                 return {"ok": True, "assemblage": True, "schema": SCHEMA, "exigences": brut,
                         "modele": choix.get("modele"), "tours": tour + 1}
-        repete = ecart == derniere
+        repete = ecart == derniere or (brut is not None and brut == lecture_precedente)
         derniere = ecart
+        lecture_precedente = brut
         journal[-1]["ecart"] = ecart
         consigne = "Ta réponse a ces défauts, corrige-les et renvoie le JSON complet : " + ecart
         if repete:
-            # le même refus deux fois : le modèle réécrit la même chose ; lui dire de changer d'écriture
-            consigne += (" — C'est EXACTEMENT le même défaut qu'à ta réponse précédente : ne réécris pas la même position ni "
-                         "la même liaison, emploie l'écriture que ce message indique.")
+            # Lecture revenue inchangée après un écart : le constat ne lui a pas suffi, le répéter ne sert à rien
+            # (run drone n° 4 : tours 2 et 3 identiques). Le vérificateur donne le remède chiffré qu'il a mesuré.
+            remede = getattr(verifier, "remede", None)
+            chiffre = None
+            if callable(remede) and brut is not None:
+                try:
+                    chiffre = remede(brut)
+                except Exception as exc:  # noqa: BLE001 — le remède est une aide : sa panne est dite, le tour continue
+                    journal[-1]["remede_erreur"] = repr(exc)[:200]
+            if chiffre:
+                journal[-1]["remede"] = chiffre
+                consigne = ("Ta lecture est revenue sans changement après le même défaut : ne la renvoie pas telle quelle. "
+                            "Voici le remède concret, chiffré sur ta conception ; applique-le et renvoie le JSON complet : "
+                            + chiffre)
+            else:
+                consigne += (" — C'est EXACTEMENT le même défaut qu'à ta réponse précédente : ne réécris pas la même position "
+                             "ni la même liaison, emploie l'écriture que ce message indique.")
         messages = messages + [{"role": "assistant", "content": texte[:12000]}, {"role": "user", "content": consigne}]
+        tour += 1
     return {"ok": False, "raison": f"lecture hors contrat après {reparations + 1} essais : {derniere}", "schema": SCHEMA,
             "modele": choix.get("modele")}
