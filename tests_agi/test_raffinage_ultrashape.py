@@ -359,3 +359,35 @@ def test_le_raffine_porte_le_materiau_sans_texture_du_maillage_remplace(tmp_path
     assert np.allclose(pbr.baseColorFactor, [0.84, 0.84, 0.84, 1.0], atol=1e-3)
     assert abs(pbr.roughnessFactor - 0.34) < 1e-3 and abs(pbr.metallicFactor - 0.08) < 1e-3
     assert g.meshes[0].primitives[0].material == 0
+
+
+def test_la_lecture_directe_du_glb_egale_trimesh_avec_les_transformations_de_noeuds(tmp_path):
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    a = trimesh.creation.icosphere(2)
+    b = trimesh.creation.box()
+    scene = trimesh.Scene()
+    scene.add_geometry(a, transform=trimesh.transformations.translation_matrix([1.0, 2.0, 3.0]))
+    scene.add_geometry(b, transform=trimesh.transformations.rotation_matrix(0.7, [0, 1, 0]))
+    scene.export(str(tmp_path / "s.glb"))
+    v, f = ru.lire_sommets_faces(tmp_path / "s.glb")
+    attendu = trimesh.load(str(tmp_path / "s.glb"), force="mesh", process=False)
+    assert len(f) == len(attendu.faces)
+    assert abs(trimesh.Trimesh(v, f, process=False).area - attendu.area) < 1e-6 * attendu.area
+    assert np.allclose(np.sort(v, axis=0), np.sort(np.asarray(attendu.vertices), axis=0), atol=1e-6)
+
+
+def test_la_premiere_passe_legere_ne_deforme_pas(tmp_path):
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    trimesh.creation.icosphere(6).export(str(tmp_path / "brut.glb"))       # 81 920 faces
+    r = ru.ramener_au_budget(tmp_path / "brut.glb", 2000, tmp_path / "b.glb", facteur_premiere_passe=4)
+    assert [p["methode"].split()[0] for p in r["passes"]] == ["fast_simplification", "pymeshlab"]
+    m = trimesh.load(str(tmp_path / "b.glb"), force="mesh", process=False)
+    assert abs(len(m.faces) - 2000) <= 20
+    rayon = np.linalg.norm(m.vertices, axis=1)
+    assert np.abs(rayon - 1.0).max() < 0.01
