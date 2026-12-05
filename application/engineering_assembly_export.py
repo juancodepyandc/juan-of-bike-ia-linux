@@ -222,11 +222,20 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
         pivots[art["liaison"]] = len(noeuds) - 1
         noeuds[0]["children"].append(len(noeuds) - 1)
     index_noeud: dict[str, int] = {}
+    defaites: dict[str, dict[str, Any]] = {}
     textures_utilisees: dict[str, list[int]] = {}
     for pid in gamme["ordre"] + [p for p in pieces if p not in gamme["ordre"]]:
         p = pieces[pid]
         art = mobile_de.get(pid)
         origine = np.asarray(art["pivot"]) if art else np.zeros(3)
+        # organe pivotant d'un loquet : son nœud a pour origine l'axe du loquet, pour que l'animation le défasse en
+        # le tournant autour de cet axe avant d'ouvrir (la géométrie au repos est inchangée)
+        defaite = getattr(p, "defaite", None) if (animer and articulations) else None
+        decalage_noeud = np.zeros(3)
+        if defaite:
+            decalage_noeud = vers_gltf(np.asarray(defaite["pivot"], dtype=float)) - vers_gltf(origine)
+            origine = np.asarray(defaite["pivot"], dtype=float)
+            defaites[pid] = {**defaite, "base": decalage_noeud}
         if pid in rendus:
             from application.engineering_composants import materiau_gltf
             morceaux = []
@@ -278,6 +287,8 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
                                              "corps": corps_de.get(pid), "liaison": p.liaison}}}
         if eclate:
             noeud["translation"] = [float(x) for x in vecteur_gltf(ecarts[pid]) * ECHELLE]
+        elif defaite:
+            noeud["translation"] = [float(x) for x in decalage_noeud]
         noeuds.append(noeud)
         index_noeud[pid] = len(noeuds) - 1
         parent = pivots[art["liaison"]] if art else 0
@@ -287,7 +298,7 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
                            "nodes": noeuds, "meshes": maillages, "materials": materiaux}
     chrono: dict[str, Any] = {}
     if animer and not eclate:
-        chrono = _animation(doc, tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots)
+        chrono = _animation(doc, tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots, defaites)
     if textures_utilisees:
         _poser_textures(doc, tampon, materiaux, textures_utilisees)
     doc["accessors"] = tampon.accesseurs
@@ -305,7 +316,12 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
     return chrono
 
 
-def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots) -> dict[str, Any]:
+DUREE_LOQUET_S = 1.0       # défaire (ou refermer) les loquets avant (ou après) les ouvertures
+
+
+def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots,
+               defaites: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    defaites = defaites or {}
     canaux, echantillonneurs = [], []
     duree_etape = 0.55
     t = 0.6
@@ -316,20 +332,27 @@ def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articul
         t += duree_etape if etape["type"] != "fixation" else duree_etape * 0.6
     fin_montage = t + 0.3
     fin = fin_montage + 0.6
+    debut_defaire = fin
+    if defaites and articulations:
+        fin += DUREE_LOQUET_S + 0.3
     ouvertures = []
     for art in articulations:
         debut_o = fin
         ouvertures.append((art, debut_o))
         fin = debut_o + 1.6 + 1.0 + 1.6
+    debut_refermer = fin + 0.3
+    if defaites and articulations:
+        fin = debut_refermer + DUREE_LOQUET_S
     fin += 0.4
     pas = np.linspace(0.0, 1.0, 9)
     for pid, idx in index_noeud.items():
         e = vecteur_gltf(ecarts.get(pid, np.zeros(3))) * ECHELLE
         if not np.any(np.abs(e) > 1e-9):
             continue
+        base = np.asarray(defaites[pid]["base"], dtype=float) if pid in defaites else np.zeros(3)
         t0 = debuts.get(pid, 0.6)
         temps = [0.0] + [t0 + duree_etape * x for x in pas] + [fin]
-        valeurs = [e] + [e * (1.0 - _adoucir(np.array(x))) for x in pas] + [np.zeros(3)]
+        valeurs = [base + e] + [base + e * (1.0 - _adoucir(np.array(x))) for x in pas] + [base]
         a_t = tampon.ajouter(np.asarray(temps, dtype=np.float32), "SCALAR", 5126, bornes=True)
         a_v = tampon.ajouter(np.asarray(valeurs, dtype=np.float32), "VEC3", 5126)
         echantillonneurs.append({"input": a_t, "output": a_v, "interpolation": "LINEAR"})
@@ -355,10 +378,33 @@ def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articul
         a_v = tampon.ajouter(np.asarray(quats, dtype=np.float32), "VEC4", 5126)
         echantillonneurs.append({"input": a_t, "output": a_v, "interpolation": "LINEAR"})
         canaux.append({"sampler": len(echantillonneurs) - 1, "target": {"node": pivots[art["liaison"]], "path": "rotation"}})
+    if articulations:
+        for pid, dft in defaites.items():
+            # le loquet se défait avant la première ouverture et se referme après la dernière fermeture
+            axe = vecteur_gltf(dft["axe"])
+            axe = axe / np.linalg.norm(axe)
+            ang = math.radians(float(dft["angle_deg"]))
+            temps, angles = [0.0, debut_defaire], [0.0, 0.0]
+            for x in pas[1:]:
+                temps.append(debut_defaire + DUREE_LOQUET_S * x)
+                angles.append(ang * float(_adoucir(np.array(x))))
+            temps.append(debut_refermer)
+            angles.append(ang)
+            for x in pas[1:]:
+                temps.append(debut_refermer + DUREE_LOQUET_S * x)
+                angles.append(ang * (1.0 - float(_adoucir(np.array(x)))))
+            temps.append(fin)
+            angles.append(0.0)
+            quats = [[*(axe * math.sin(a / 2.0)), math.cos(a / 2.0)] for a in angles]
+            a_t = tampon.ajouter(np.asarray(temps, dtype=np.float32), "SCALAR", 5126, bornes=True)
+            a_v = tampon.ajouter(np.asarray(quats, dtype=np.float32), "VEC4", 5126)
+            echantillonneurs.append({"input": a_t, "output": a_v, "interpolation": "LINEAR"})
+            canaux.append({"sampler": len(echantillonneurs) - 1, "target": {"node": index_noeud[pid], "path": "rotation"}})
     if canaux:
         doc["animations"] = [{"name": "montage_puis_mouvement", "channels": canaux, "samplers": echantillonneurs}]
     ouvert = {a["liaison"]: round(d + 2.1, 3) for a, d in ouvertures}
     return {"duree_s": round(fin, 3), "assemble_a_s": round(fin_montage + 0.3, 3), "ouvert_a_s": ouvert,
+            "loquets_defaits_a_s": round(debut_defaire + DUREE_LOQUET_S, 3) if defaites and articulations else None,
             "debut_par_piece_s": {k: round(v, 3) for k, v in debuts.items()}}
 
 

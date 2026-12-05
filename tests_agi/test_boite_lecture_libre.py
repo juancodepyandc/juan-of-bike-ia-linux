@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("numpy")
+np = pytest.importorskip("numpy")
 pytest.importorskip("trimesh")
 pytest.importorskip("manifold3d")
 pytest.importorskip("shapely")
@@ -106,6 +106,38 @@ def test_boite_libre_concue_conforme(tmp_path):
     # le balayage d'ouverture a tourné avec la patte défaite et n'a rien heurté
     assert rapport["controles"]["volumes_balayes"]["ok"] and rapport["controles"]["cinematique"]["ok"]
     assert "moraillon" in json.dumps(rapport["nomenclature"], ensure_ascii=False)
+    # l'animation défait la patte (rotation autour de sa broche) AVANT d'ouvrir le couvercle, et la referme après
+    chrono = rapport["chronologie_animation"]
+    assert chrono["loquets_defaits_a_s"] < min(chrono["ouvert_a_s"].values())
+    doc, binaire = _lire_glb(Path(rapport["fichiers"]["assemblage"]))
+    [i_patte] = [i for i, n in enumerate(doc["nodes"]) if n.get("name", "").endswith("_patte") and "broche" not in n["name"]]
+    [canal] = [c for c in doc["animations"][0]["channels"]
+               if c["target"] == {"node": i_patte, "path": "rotation"}]
+    ech = doc["animations"][0]["samplers"][canal["sampler"]]
+    temps = _accesseur(doc, binaire, ech["input"])
+    quats = _accesseur(doc, binaire, ech["output"])
+    angles = 2.0 * np.degrees(np.arccos(np.clip(np.abs(quats[:, 3]), 0.0, 1.0)))
+    k_ouvert = int(np.argmin(np.abs(temps - min(chrono["ouvert_a_s"].values()))))
+    assert angles[0] == pytest.approx(0.0, abs=1e-3) and angles[-1] == pytest.approx(0.0, abs=1e-3)
+    assert angles.max() == pytest.approx(110.0, abs=0.1) and angles[k_ouvert] == pytest.approx(110.0, abs=0.1)
+    assert np.any(np.abs(doc["nodes"][i_patte].get("translation", [0, 0, 0])) > 1e-4)   # origine sur la broche
+
+
+def _lire_glb(chemin: Path):
+    import struct
+    raw = chemin.read_bytes()
+    n_js = struct.unpack_from("<I", raw, 12)[0]
+    doc = json.loads(raw[20:20 + n_js])
+    return doc, raw[20 + n_js + 8:]
+
+
+def _accesseur(doc, binaire, i):
+    acc = doc["accessors"][i]
+    vue = doc["bufferViews"][acc["bufferView"]]
+    n = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[acc["type"]]
+    debut = vue.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    v = np.frombuffer(binaire, dtype=np.float32, count=acc["count"] * n, offset=debut)
+    return v.reshape(-1, n) if n > 1 else v
 
 
 def test_composants_achetes_a_cheval_sur_le_joint():

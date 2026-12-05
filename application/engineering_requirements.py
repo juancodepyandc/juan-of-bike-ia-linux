@@ -282,6 +282,12 @@ def _couches_sur_carte(modele: str, essai: int) -> int | None:
     return max(0, min(couches + 1, n))
 
 
+# Couches posées sur la carte qui ont permis une réponse, par modèle : le tour suivant les reprend d'emblée. Sans
+# elles, chaque tour (mesuré le 05/12, run drone n° 4) rechargeait le modèle en répartition automatique, manquait de
+# mémoire, libérait la carte et rechargeait encore : trois chargements de 18 Go par tour au lieu d'aucun.
+_REPARTITION_RETENUE: dict[str, int] = {}
+
+
 def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 1200.0) -> str:
     # Mesuré le 14/11/2026 (Ollama 0.31.1) : avec « think: false », le modèle 27B ignore entièrement le
     # schéma imposé et répond en prose ; sans ce paramètre il réfléchit puis respecte le schéma. On
@@ -297,12 +303,17 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
                  "options": {"temperature": 0.1, "num_predict": 14000, "num_ctx": 20480}, "messages": messages}
     sans_reflexion_retiree = place_refaite = False
     reparti = 0
+    if modele in _REPARTITION_RETENUE:
+        corps["options"]["num_gpu"] = _REPARTITION_RETENUE[modele]
     while True:
         requete = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(corps).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(requete, timeout=timeout_s) as reponse:
-                return str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
+                contenu = str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
+            if "num_gpu" in corps["options"]:
+                _REPARTITION_RETENUE[modele] = int(corps["options"]["num_gpu"])
+            return contenu
         except urllib.error.HTTPError as exc:
             texte = exc.read().decode("utf-8", "replace")[:300]
             if not sans_reflexion_retiree and "think" in texte.lower():

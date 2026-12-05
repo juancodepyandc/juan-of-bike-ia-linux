@@ -50,6 +50,7 @@ def serveur(monkeypatch):
 
     monkeypatch.setattr(exigences.urllib.request, "urlopen", ouvrir)
     monkeypatch.setattr(memoire_gpu, "faire_place", faire_place)
+    monkeypatch.setattr(exigences, "_REPARTITION_RETENUE", {})
     return etat
 
 
@@ -74,6 +75,19 @@ def test_repartition_trop_juste_reposee_couche_par_couche(serveur, monkeypatch):
     serveur["reponses"] = [_erreur(500, MANQUE), _erreur(500, MANQUE), _erreur(500, MANQUE), '{"assemblage": true}']
     assert exigences._interroger("modele", [{"role": "user", "content": "x"}]) == '{"assemblage": true}'
     assert [c["options"].get("num_gpu") for c in serveur["corps"]] == [None, None, 31, 26]
+
+
+def test_repartition_qui_a_marche_reprise_au_tour_suivant(serveur, monkeypatch):
+    """Le tour suivant reprend d'emblée les couches qui ont permis la réponse : aucun rechargement en répartition
+    automatique, aucun manque de mémoire, aucune libération."""
+    monkeypatch.setattr(exigences, "_couches_sur_carte", lambda modele, essai: [31, 26, 22][essai])
+    serveur["reponses"] = [_erreur(500, MANQUE), _erreur(500, MANQUE), '{"tour": 1}', '{"tour": 2}']
+    assert exigences._interroger("modele", [{"role": "user", "content": "x"}]) == '{"tour": 1}'
+    liberations = serveur["liberations"]
+    assert exigences._interroger("modele", [{"role": "user", "content": "y"}]) == '{"tour": 2}'
+    assert [c["options"].get("num_gpu") for c in serveur["corps"]] == [None, None, 31, 31]
+    assert serveur["liberations"] == liberations
+    assert exigences._REPARTITION_RETENUE == {"modele": 31}
 
 
 def test_repartition_bornee_a_trois_essais(serveur, monkeypatch):

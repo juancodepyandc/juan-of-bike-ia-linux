@@ -261,6 +261,7 @@ class Piece:
     categorie: str | None = None         # composant acheté : type du commerce (rendu détaillé, engineering_composants)
     arrondi: bool = True                 # arêtes verticales adoucies selon le procédé (pas les panneaux d'un bac)
     pose_defaite: Any = None             # solide d'un organe pivotant (loquet) en position défaite, pour le balayage
+    defaite: dict[str, Any] | None = None  # son mouvement pour l'animer : axe, point de l'axe (mm), angle (degrés)
     usinages: Any = None                 # union des retraits de la pièce (pour usiner aussi son modèle de rendu)
 
     @property
