@@ -113,6 +113,40 @@ def mlp_par_blocs(classe_mlp, bloc: int) -> None:
     classe_mlp.forward = forward
 
 
+def attention_par_tetes(classe_attention, groupe: int = 2) -> None:
+    """Copie de `Attention.forward` (sparse_atten.py) calculée `groupe` têtes à la fois.
+
+    Projections, rotation, normalisation et attention fenêtrée sont toutes indépendantes d'une tête à l'autre ; la
+    forme d'origine gardait ensemble le qkv complet, les q et k tournés en float32 et leurs copies empilées
+    (plus de 10 Go à l'étage 1024 du fauteuil : la carte manquait de 28 Mo, 05/12/2026). Ici seule la sortie
+    (N × têtes × dimension) est complète ; chaque groupe de têtes calcule les mêmes valeurs à partir des lignes
+    des mêmes poids."""
+    import torch
+    import torch.nn.functional as F
+    from direct3d.models.sparse_atten import sparse_windowed_scaled_dot_product_self_attention as fenetree
+
+    def forward(self, x, index, window_size, window_cache):
+        n, h, c = len(x), self.num_heads, self.head_dim
+        moitie = h // 2
+        sortie = torch.empty((n, h, c), dtype=x.dtype, device=x.device)
+
+        def projeter(lineaire, a, b):
+            biais = None if lineaire.bias is None else lineaire.bias[a * c:b * c]
+            return F.linear(x, lineaire.weight[a * c:b * c], biais).reshape(n, b - a, c)
+
+        for debut, fin, partition in ((0, moitie, window_cache[0]), (moitie, h, window_cache[1])):
+            for a in range(debut, fin, groupe):
+                b = min(a + groupe, fin)
+                q, k = self.rope(projeter(self.to_q, a, b), projeter(self.to_k, a, b), index[..., 1:])
+                qkv = torch.stack([self.q_norm(q), self.k_norm(k), projeter(self.to_v, a, b)], dim=1)
+                del q, k
+                sortie[:, a:b] = fenetree(qkv, window_size, partition)
+                del qkv
+        return self.out_proj(sortie.reshape(n, -1))
+
+    classe_attention.forward = forward
+
+
 def raffiner(args: argparse.Namespace) -> dict:
     debut = time.monotonic()
     rapport: dict = {"schema": SCHEMA, "ok": False, "entree": {"maillage": args.mesh, "image": args.image}}
@@ -146,6 +180,7 @@ def raffiner(args: argparse.Namespace) -> dict:
 
     reperes = suivre_les_reperes(vox)
     mlp_par_blocs(attention.MLP, args.bloc_jetons)
+    attention_par_tetes(attention.Attention, args.groupe_tetes)
     import direct3d.models.sparse_dit as dit_creux
     sauts_sur_le_processeur(dit_creux.SparseDiT)
 
@@ -239,6 +274,7 @@ def main(arguments: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--marge-carte-go", type=float, default=3.0)
     ap.add_argument("--attente-carte-s", type=float, default=900.0)
+    ap.add_argument("--groupe-tetes", type=int, default=2, help="têtes d'attention calculées ensemble (mémoire de carte)")
     ap.add_argument("--bloc-jetons", type=int, default=16384, help="jetons par passage du MLP (mémoire de carte)")
     args = ap.parse_args(arguments)
     try:

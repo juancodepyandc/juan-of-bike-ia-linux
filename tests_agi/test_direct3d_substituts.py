@@ -225,3 +225,32 @@ def test_la_boucle_aux_sauts_sur_le_processeur_rend_la_sortie_du_dit_creux_d_ori
     finally:
         sd.SparseDiT.forward = d_forward
     assert torch.allclose(obtenu, attendu, atol=1e-6)
+
+
+@pytest.mark.parametrize("groupe", [1, 2, 3])
+def test_l_attention_tete_par_tete_rend_la_sortie_d_origine(groupe):
+    torch = pytest.importorskip("torch")
+    racine = Path.home() / ".local/share/auroraia/external/Direct3D-V3"
+    if not (racine / "direct3d").is_dir():
+        pytest.skip("code Direct3D-V3 absent")
+    sys.path.insert(0, str(racine))
+    ds.installer()
+    import direct3d.models.sparse_atten as sa
+    import direct3d_moteur as dm
+
+    torch.manual_seed(3)
+    module = sa.Attention(192, 8, qkv_bias=True, qk_norm=True, norm_layer=sa.RMSNorm
+                          if hasattr(sa, "RMSNorm") else torch.nn.LayerNorm).eval()
+    pieces = torch.unique(torch.randint(0, 12, (150, 3)), dim=0)
+    index = torch.cat([torch.zeros(len(pieces), 1, dtype=torch.int64), pieces], dim=1).int()
+    x = torch.randn(len(index), 192)
+    cache = (sa.calc_window_partition(index, 4, 0), sa.calc_window_partition(index, 4, 2))
+    d_forward = sa.Attention.forward
+    try:
+        with torch.no_grad():
+            attendu = module(x, index, 4, cache)
+            dm.attention_par_tetes(sa.Attention, groupe)
+            obtenu = module(x, index, 4, cache)
+    finally:
+        sa.Attention.forward = d_forward
+    assert torch.allclose(obtenu, attendu, atol=1e-5)
