@@ -16,9 +16,14 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "verrou_lourd.sh"
 def _env(tmp_path, **extra):
     env = dict(os.environ, AURORA_VERROU_LOURD=str(tmp_path / "verrou"),
                AURORA_VERROU_LOURD_JOURNAL=str(tmp_path / "journal.log"), AURORA_VERROU_LOURD_MARGE_MO="0",
-               AURORA_VERROU_LOURD_SANS_SCOPE="1", AURORA_VERROU_LOURD_PAS_S="1")
+               AURORA_VERROU_LOURD_SANS_SCOPE="1", AURORA_VERROU_LOURD_PAS_S="1",
+               AURORA_VERROU_LOURD_GARDE_CARTE_MO=str(10**9))     # sans exigence de carte dans les tests
     env.update(extra)
     return env
+
+
+def _dispo_mo() -> int:
+    return int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) // 1024
 
 
 def test_la_commande_tourne_sous_le_verrou_et_le_journal_le_dit(tmp_path):
@@ -63,23 +68,63 @@ def test_un_besoin_plus_grand_que_le_poste_est_refuse_sans_attendre(tmp_path):
     assert "REFUS" in (tmp_path / "journal.log").read_text()
 
 
-def test_la_memoire_disponible_est_attendue_verrou_tenu(tmp_path):
-    """Une marge plus grande que la mémoire du poste ne se libère jamais : le délai expire, rien n'est lancé."""
+def test_la_memoire_disponible_est_attendue_verrou_relache(tmp_path):
+    """Un minimum égal à toute la mémoire du poste ne se libère jamais : le délai expire, rien n'est lancé."""
     total_mo = int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0]) // 1024
-    r = subprocess.run([str(SCRIPT), "--ram", "64M", "--attente", "2", "--", "touch", str(tmp_path / "lance")],
-                       env=_env(tmp_path, AURORA_VERROU_LOURD_MARGE_MO=str(total_mo)), capture_output=True,
+    r = subprocess.run([str(SCRIPT), "--ram", f"{total_mo - 1}M", "--attente", "2", "--", "touch", str(tmp_path / "lance")],
+                       env=_env(tmp_path), capture_output=True,
                        text=True, timeout=60)
     assert r.returncode == 4 and not (tmp_path / "lance").exists()
     assert "ATTENTE_MEMOIRE" in (tmp_path / "journal.log").read_text()
 
 
+def test_un_calcul_qui_attend_de_la_memoire_ne_bloque_pas_un_plus_petit(tmp_path):
+    """Contre le blocage du 05/12 : un besoin que le poste ne couvre pas encore attend SANS tenir le verrou ; un calcul
+    qui tient dans ce qui reste passe pendant ce temps, puis le grand abandonne à son délai."""
+    total_mo = int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0]) // 1024
+    env = _env(tmp_path)
+    grand = subprocess.Popen([str(SCRIPT), "--ram", f"{total_mo - 1}M", "--attente", "6", "--nom", "grand", "--",
+                              "touch", str(tmp_path / "grand")], env=env)
+    time.sleep(1.5)
+    petit = subprocess.run([str(SCRIPT), "--ram", "64M", "--attente", "3", "--nom", "petit", "--", "true"],
+                           env=env, timeout=60)
+    assert petit.returncode == 0
+    assert grand.wait(timeout=60) == 4 and not (tmp_path / "grand").exists()
+    journal = (tmp_path / "journal.log").read_text()
+    assert 'nom="petit" DEBUT' in journal and "verrou relâché" in journal
+
+
 @pytest.mark.skipif(shutil.which("systemd-run") is None, reason="systemd-run absent")
-def test_le_plafond_du_noyau_tue_la_commande_qui_depasse_son_besoin(tmp_path):
-    env = _env(tmp_path, AURORA_VERROU_LOURD_SANS_SCOPE="0")
+def test_le_plafond_du_noyau_tue_la_commande_qui_depasse_tout_le_disponible(tmp_path):
+    """Le plafond est tout le disponible moins la garde : une garde qui ne laisse que ~200 Mo au calcul le fait tuer
+    à 2 Go au lieu de laisser le poste échanger."""
+    env = _env(tmp_path, AURORA_VERROU_LOURD_SANS_SCOPE="0", AURORA_VERROU_LOURD_MARGE_MO=str(_dispo_mo() - 200))
     sonde = subprocess.run(["systemd-run", "--user", "--scope", "-q", "true"], capture_output=True)
     if sonde.returncode != 0:
         pytest.skip("gestionnaire systemd utilisateur indisponible")
-    r = subprocess.run([str(SCRIPT), "--ram", "64M", "--", "python3", "-c", "x = bytearray(400 * 2**20); print(len(x))"],
+    r = subprocess.run([str(SCRIPT), "--", "python3", "-c", "x = bytearray(2 * 2**30); x[::4096] = b'1' * len(x[::4096])"],
                        env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode != 0
     assert "FIN code=" in (tmp_path / "journal.log").read_text()
+
+
+def test_sans_besoin_declare_le_calcul_recoit_toute_la_memoire_disponible(tmp_path):
+    """Appel par défaut : aucun minimum, le plafond du noyau vaut le disponible au lancement moins la garde."""
+    r = subprocess.run([str(SCRIPT), "--nom", "defaut", "--", "true"], env=_env(tmp_path, AURORA_VERROU_LOURD_MARGE_MO="3072"),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0
+    debut = next(l for l in (tmp_path / "journal.log").read_text().splitlines() if "DEBUT" in l)
+    dispo = int(debut.split("dispo=")[1].split("Mo")[0])
+    plafond = int(debut.split("plafond=")[1].split("Mo")[0])
+    assert plafond == dispo - 3072 and plafond > 0 and "besoin_ram=0Mo" in (tmp_path / "journal.log").read_text()
+
+
+def test_sans_carte_declaree_toute_la_carte_est_exigee(tmp_path):
+    """Défaut : toute la carte moins sa garde. Une garde nulle exige la carte entière, que le bureau occupe toujours
+    un peu : le calcul attend sans rien lancer (sauté sans carte)."""
+    if shutil.which("nvidia-smi") is None:
+        pytest.skip("pas de carte")
+    r = subprocess.run([str(SCRIPT), "--attente", "2", "--", "touch", str(tmp_path / "lance")],
+                       env=_env(tmp_path, AURORA_VERROU_LOURD_GARDE_CARTE_MO="0"), capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 4 and not (tmp_path / "lance").exists()
