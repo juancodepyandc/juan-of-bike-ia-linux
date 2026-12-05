@@ -103,8 +103,11 @@ F3D = Path("/home/juan/.local/bin/f3d")
 # 15/11/2026 : 15,6 Go sur 16,3 Go de mémoire vidéo étaient pris par d'autres travaux pendant le
 # contrôle, et les gels du poste ont été requalifiés en panne GPU/pilote (Xid 109 + 31). Les rendus
 # de contrôle passent donc par défaut par Mesa en logiciel (llvmpipe), qui ne touche pas au GPU.
-ENV_RENDU_LOGICIEL = {"__GLX_VENDOR_LIBRARY_NAME": "mesa", "LIBGL_ALWAYS_SOFTWARE": "1",
-                      "GALLIUM_DRIVER": "llvmpipe"}
+# Le rendu hors écran de f3d passe aussi par EGL : son fournisseur est fixé à Mesa, sinon libglvnd peut charger celui
+# de la carte (vérifié le 05/12/2026 sur /proc/<pid>/maps : libgallium et libLLVM seuls, aucune bibliothèque nvidia).
+ENV_RENDU_LOGICIEL = {"__GLX_VENDOR_LIBRARY_NAME": "mesa",
+                      "__EGL_VENDOR_LIBRARY_FILENAMES": "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+                      "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"}
 
 
 # ── Petits outils ──────────────────────────────────────────────────────────────────────────────
@@ -1041,7 +1044,10 @@ def commande_f3d(glb: str | Path, png: str | Path, instant: float | None = 0.0, 
     cmd = [str(f3d), str(glb), f"--output={png}", f"--resolution={largeur},{hauteur}", "--up=+Y"]
     if instant is not None:
         cmd.append(f"--animation-time={float(instant):g}")
-    cmd.extend(["--translucency-support", "--filename=false", "--axis=false", "--grid=false", *options])
+    # la configuration par défaut de f3d (config.d/10_global.json) dessine la barre de progression de l'animation
+    # dans l'image : elle masque le bas du rendu de contrôle (pieds, sol), elle est donc coupée
+    cmd.extend(["--translucency-support", "--filename=false", "--axis=false", "--grid=false",
+                "--animation-progress=false", *options])
     return cmd
 
 

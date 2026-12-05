@@ -371,6 +371,7 @@ class RendusF3D(unittest.TestCase):
         self.assertIn("--animation-time=1.5", commande)
         self.assertIn("--up=+Y", commande)
         self.assertIn("--translucency-support", commande)
+        self.assertIn("--animation-progress=false", commande)
         self.assertIn("--resolution=600,600", commande)
         self.assertEqual((env["LIBGL_ALWAYS_SOFTWARE"], env["__GLX_VENDOR_LIBRARY_NAME"]), ("1", "mesa"))
         self.assertEqual(res["part_blanc_pur_max"], 0.5)
