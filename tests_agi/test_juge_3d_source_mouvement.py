@@ -383,3 +383,29 @@ def test_contact_pied_rapide_bas_n_est_pas_un_appui():
 def test_vitesse_de_contact_du_juge_egale_celle_des_appuis():
     import appuis_mouvement as am
     assert sm.VITESSE_CONTACT == am.VITESSE_APPUI
+
+
+def _pied(vitesses_m_s, pas=1.0 / 30.0, h=1.7):
+    """Un pied au sol dont la vitesse horizontale suit `vitesses_m_s` (une valeur par image), et une tête à `h`."""
+    n = len(vitesses_m_s)
+    p = np.zeros((n, 2, 3))
+    p[1:, 0, 0] = np.cumsum(np.asarray(vitesses_m_s[1:]) * pas)
+    p[:, 1, 1] = h
+    return sm._patinage({"positions": p, "noms": ["pied", "tete"]}, h, pas)
+
+
+def test_patinage_vu_sur_un_pied_qui_ne_s_arrete_jamais():
+    r = _pied([1.5] * 45)                                   # 1,5 s bas à 1,5 m/s : jamais posé
+    assert r["plages"] and r["plages"][0]["articulation"] == "pied"
+    assert r["plages"][0]["duree_s"] >= sm.PATINAGE_FENETRE_S
+
+
+def test_patinage_absent_quand_le_pied_s_arrete_a_chaque_pas():
+    """Un pied bas et rapide qui s'arrête toutes les 0,4 s (un pas qui rase le sol) ne patine pas."""
+    cycle = [1.5] * 12 + [0.0] * 6                           # 0,4 s rapide, 0,2 s posé
+    assert not _pied(cycle * 4)["plages"]
+
+
+def test_portee_d_appui_du_juge_egale_celle_des_appuis():
+    import appuis_mouvement as am
+    assert abs(sm.PORTEE_APPUI_SOURCE - am.PORTEE_APPUI) < 1e-12

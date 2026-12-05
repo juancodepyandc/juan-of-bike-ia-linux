@@ -96,6 +96,14 @@ VITESSE_CONTACT = 0.5                   # tailles/s : un appui va moins vite que
 #                                         même définition que appuis_mouvement.VITESSE_APPUI. Un pied bas qui passe à
 #                                         3 m/s (oscillation qui rase le sol, HY-Motion du 05/12/2026) n'est pas en appui :
 #                                         le compter comme glissement était une erreur de mesure, pas un seuil
+PORTEE_APPUI_SOURCE = 0.039 + CONTACT_SOURCE   # × taille : une articulation dont la hauteur basse du clip dépasse le sol
+#                                         de plus que cela ne porte jamais le corps : hauteur de la cheville (0,039 ×
+#                                         taille, Drillis & Contini 1966, repris par Winter 2009, fig. 4.1) plus la
+#                                         tolérance de contact ; même définition que appuis_mouvement.PORTEE_APPUI
+PATINAGE_FENETRE_S = 0.5                # s : durée d'un appui de marche (phase d'appui d'un pied, environ 60 % d'un
+#                                         cycle de 1 s à cadence ordinaire : Winter, « Biomechanics and Motor Control of
+#                                         Human Movement », 4e éd., 2009, chap. 1) ; un membre d'appui qui reste bas tout
+#                                         ce temps sans jamais passer sous VITESSE_CONTACT patine : il ne pose jamais
 GLISSEMENT_NOTABLE = 0.10               # tailles/s : un appui qui glisse à plus de 0,1 taille/s (17,5 cm/s) se voit ;
 #                                         étalonnage du 28/11/2026 sur 95 BVH : MoMask « _ik » (pieds recalés) 0,002 à
 #                                         0,07 taille/s hors marches, 0,1 à 0,4 pour des marches ; sans recalage 0,02 à 0,75.
@@ -393,6 +401,41 @@ def _sol(source: dict[str, Any], h: float, pas: float) -> dict[str, Any]:
                            "articulations_d_appui": sorted({source["noms"][j] for j in np.nonzero(contact.any(0))[0]})}}
 
 
+def _patinage(source: dict[str, Any], h: float, pas: float) -> dict[str, Any]:
+    """Membres d'appui (hauteur basse du clip à portée d'appui) qui restent bas au moins PATINAGE_FENETRE_S sans
+    jamais s'arrêter (vitesse horizontale minimale de la fenêtre > VITESSE_CONTACT) : ils patinent. Complète le
+    glissement, qui ne compte que les contacts (bas ET lents) : un pied qui patine vite n'en est jamais un."""
+    pos = source["positions"]
+    hauteur = pos @ HAUT
+    sol = float(np.median(hauteur.min(axis=1)))
+    horizontal = pos - hauteur[..., None] * HAUT
+    v = np.zeros(hauteur.shape)
+    if len(v) > 1:
+        v[1:] = np.linalg.norm(np.diff(horizontal, axis=0), axis=2) / pas / h
+        v[0] = v[1]
+    basse = np.percentile(hauteur, 5, axis=0)
+    candidats = np.nonzero(basse - sol <= PORTEE_APPUI_SOURCE * h)[0]
+    fenetre = max(2, int(math.ceil(PATINAGE_FENETRE_S / pas)))
+    plages = []
+    for j in candidats:
+        bas_et_rapide = (hauteur[:, j] <= basse[j] + CONTACT_SOURCE * h) & (v[:, j] > VITESSE_CONTACT)
+        k = 0
+        while k < len(bas_et_rapide):
+            if not bas_et_rapide[k]:
+                k += 1
+                continue
+            fin = k
+            while fin + 1 < len(bas_et_rapide) and bas_et_rapide[fin + 1]:
+                fin += 1
+            if fin - k + 1 >= fenetre:
+                plages.append({"articulation": source["noms"][j], "images": [int(k), int(fin)],
+                               "duree_s": round((fin - k + 1) * pas, 3),
+                               "vitesse_min_tailles_s": round(float(v[k:fin + 1, j].min()), 4)})
+            k = fin + 1
+    return {"fenetre_s": PATINAGE_FENETRE_S, "vitesse_min_tailles_s": VITESSE_CONTACT,
+            "membres_d_appui": [source["noms"][j] for j in candidats], "plages": plages}
+
+
 def _racine(source: dict[str, Any], h: float, pas: float) -> dict[str, Any]:
     racine = source["parents"].index(-1) if -1 in source["parents"] else 0
     p = source["positions"][:, racine]
@@ -582,7 +625,7 @@ def mesurer(source: str | Path | dict[str, Any], animation: int = 0) -> dict[str
         rapport["motif"] = "squelette sans étendue au repos : aucune longueur de référence"
         rapport["defauts"].append({"type": "illisible", "gravite": "franc", "detail": rapport["motif"]})
         return rapport
-    mesures = {"sauts": _sauts(source, pas), "figees": _figees(source, h), "sol": _sol(source, h, pas),
+    mesures = {"sauts": _sauts(source, pas), "figees": _figees(source, h), "sol": _sol(source, h, pas), "patinage": _patinage(source, h, pas),
                "racine": _racine(source, h, pas), "symetrie": _symetrie(source, h),
                "amplitudes": _amplitudes(source), "torsions": _torsions(source),
                "tremblement": _tremblement(source, pas),
@@ -624,6 +667,13 @@ def mesurer(source: str | Path | dict[str, Any], animation: int = 0) -> dict[str
                   "valeur": mesures["torsions"]["max_deg"],
                   "detail": "torsion relative de %.0f° (%s) : plus d'un quart de tour autour du segment" % (
                       mesures["torsions"]["max_deg"], mesures["torsions"]["os_du_max"])})
+    if mesures["patinage"]["plages"]:
+        pl = mesures["patinage"]["plages"]
+        d.append({"type": "patinage", "gravite": "notable", "articulations": sorted({p["articulation"] for p in pl}),
+                  "images": sorted({i for p in pl for i in range(p["images"][0], p["images"][1] + 1)})[:20],
+                  "valeur": max(p["duree_s"] for p in pl),
+                  "detail": "un membre d'appui reste bas %.2f s sans jamais s'arrêter (il patine)"
+                            % max(p["duree_s"] for p in pl)})
     v_gl = mesures["sol"]["glissement"]["vitesse_moyenne_tailles_s"]
     if v_gl is not None and v_gl > GLISSEMENT_NOTABLE:
         d.append({"type": "glissement", "gravite": "notable", "valeur": v_gl,
