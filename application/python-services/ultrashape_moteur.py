@@ -384,6 +384,10 @@ def raffiner(args: argparse.Namespace) -> dict:
     d_export = pipeline._export
 
     def exporter_avec_le_vae(*a, **k):
+        # Le décodage alloue la grille 1025³ (1,9 Go) : le DiT, fini, quitte la carte avant (05/12/2026 : la diffusion
+        # complète passait, le décodage manquait de place avec les 5,7 Go du DiT encore présents).
+        dit.to("cpu")
+        torch.cuda.empty_cache()
         vae.to("cuda")
         return d_export(*a, **k)
 

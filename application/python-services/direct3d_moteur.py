@@ -59,6 +59,42 @@ def suivre_les_reperes(vox) -> list:
     return reperes
 
 
+def sauts_sur_le_processeur(classe_dit) -> None:
+    """Copie fidèle de `SparseDiT.forward` (sparse_dit.py, l. 260-292) où les activations de saut de la première
+    moitié des blocs attendent sur le processeur (mémoire épinglée, copie asynchrone) : huit tenseurs de
+    138 284 × 1 536 en fp16 (3,4 Go) à l'étage 1024 du fauteuil, qui dépassaient la carte (05/12/2026). Mêmes
+    valeurs, même ordre des opérations ; seul le lieu de stockage change."""
+    import torch
+    from direct3d.models.sparse_atten import calc_window_partition
+
+    def forward(self, x, index, layout, t, cond, *, return_camera=False):
+        if return_camera and self.cam_decoder is None:
+            raise ValueError("Camera prediction requires a checkpoint with a configured camera head.")
+        x, t = x.to(cond.dtype), t.to(cond.dtype)
+        t = self.t_embedder(t * self.time_factor)
+        s = self.x_embedder(x)
+        c = t
+        window0 = calc_window_partition(index, self.window_size, 0)
+        window1 = calc_window_partition(index, self.window_size, self.shift_window)
+        sauts = []
+        for layer, block in enumerate(self.blocks):
+            skip_value = None if layer <= self.depth // 2 else sauts.pop().to(s.device, non_blocking=True)
+            s = block(s, c, cond, index, layout, skip_value=skip_value, window_size=self.window_size,
+                      window_cache=(window0, window1))
+            if layer < self.depth // 2:
+                tampon = torch.empty(s.shape, dtype=s.dtype, device="cpu", pin_memory=s.is_cuda)
+                tampon.copy_(s, non_blocking=True)
+                sauts.append(tampon)
+        x = x.reshape(-1, self.patch_size ** 3, self.in_channels)
+        x = self.decoder(x, s, index, window_cache=(window0, window1), window_size=self.window_size).squeeze(-1)
+        sdf = x.clamp(-1.0, 1.0)
+        if return_camera:
+            return sdf, self.cam_decoder(self.cam_token, s, cond, layout)
+        return sdf
+
+    classe_dit.forward = forward
+
+
 def mlp_par_blocs(classe_mlp, bloc: int) -> None:
     """Le MLP traite chaque jeton séparément : il passe par blocs de `bloc` jetons. L'étage 1024 du fauteuil
     (138 284 jetons × 6 144 en couche cachée) demandait 1,58 Go d'un coup et dépassait la carte (05/12/2026)."""
@@ -110,6 +146,8 @@ def raffiner(args: argparse.Namespace) -> dict:
 
     reperes = suivre_les_reperes(vox)
     mlp_par_blocs(attention.MLP, args.bloc_jetons)
+    import direct3d.models.sparse_dit as dit_creux
+    sauts_sur_le_processeur(dit_creux.SparseDiT)
 
     besoin = max(sum(t.numel() * t.element_size() for t in d.parameters()) for _, d in pipeline._denoisers.values())
     besoin += sum(t.numel() * t.element_size() for t in pipeline._encoder.parameters())

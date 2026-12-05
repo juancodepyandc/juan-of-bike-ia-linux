@@ -178,3 +178,32 @@ def test_le_mlp_par_blocs_rend_la_sortie_d_un_seul_passage():
 def test_l_attention_par_petits_paquets_rend_la_meme_sortie(monkeypatch):
     monkeypatch.setattr(ds, "JETONS_PAR_PAQUET", 8)          # force plusieurs paquets par couple de longueurs
     test_attention_varlen_empaquetee_egale_l_attention_par_sequence()
+
+
+def test_la_boucle_aux_sauts_sur_le_processeur_rend_la_sortie_du_dit_creux_d_origine():
+    torch = pytest.importorskip("torch")
+    racine = Path.home() / ".local/share/auroraia/external/Direct3D-V3"
+    if not (racine / "direct3d").is_dir():
+        pytest.skip("code Direct3D-V3 absent")
+    sys.path.insert(0, str(racine))
+    ds.installer()
+    import direct3d.models.sparse_dit as sd
+    import direct3d_moteur as dm
+
+    torch.manual_seed(0)
+    dit = sd.SparseDiT(in_channels=1, hidden_size=64, context_dim=32, depth=5, num_heads=4, patch_size=2,
+                       decoder_hidden_size=8, num_decoder_blocks=1, window_size=4, shift_window=2, time_factor=1000,
+                       qk_norm=True, qkv_bias=False).eval()
+    pieces = torch.unique(torch.randint(0, 8, (60, 3)), dim=0)
+    index = torch.cat([torch.zeros(len(pieces), 1, dtype=torch.int64), pieces], dim=1).int()
+    x = torch.randn(len(index), 8)
+    t, cond = torch.rand(1), torch.randn(1, 6, 32)
+    d_forward = sd.SparseDiT.forward
+    try:
+        with torch.no_grad():
+            attendu = dit(x, index, [slice(0, len(index))], t, cond)
+            dm.sauts_sur_le_processeur(sd.SparseDiT)
+            obtenu = dit(x, index, [slice(0, len(index))], t, cond)
+    finally:
+        sd.SparseDiT.forward = d_forward
+    assert torch.allclose(obtenu, attendu, atol=1e-6)
