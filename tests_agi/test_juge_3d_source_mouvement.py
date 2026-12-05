@@ -349,3 +349,37 @@ def test_derive_verticale_et_penetration_distinguees(tmp_path):
     assert set(range(42, 48)) <= set(r["mesures"]["sol"]["penetration"]["images"])
     r = sm.mesurer(ecrire_bvh(tmp_path / "lisse.bvh", mouvement_lisse(n=n)))
     assert not {"derive_verticale", "penetration"} & {d["type"] for d in r["defauts"]}
+
+
+def _sol_synthetique(vitesse_appui_m_s, vitesse_oscillation_m_s, n=60, pas=1.0 / 30.0, h=1.7):
+    """Deux articulations : un pied posé (hauteur 0) qui glisse à `vitesse_appui_m_s`, et un pied qui oscille à
+    1 cm du sol (sous la tolérance de contact) à `vitesse_oscillation_m_s` ; plus une tête à `h` (taille)."""
+    t = np.arange(n) * pas
+    p = np.zeros((n, 3, 3))
+    p[:, 0, 0] = vitesse_appui_m_s * t
+    p[:, 1, 0] = vitesse_oscillation_m_s * t
+    p[:, 1, 1] = 0.01
+    p[:, 2, 1] = h
+    return sm._sol({"positions": p, "noms": ["appui", "oscillation", "tete"]}, h, pas)
+
+
+def test_contact_vrai_glissement_lent_toujours_vu():
+    """Un appui qui glisse à 0,2 m/s (0,12 taille/s) reste un contact qui glisse, au-dessus du seuil notable, même
+    quand l'autre pied passe bas et vite à côté."""
+    g = _sol_synthetique(0.2, 3.0)["glissement"]
+    assert g["vitesse_moyenne_tailles_s"] > sm.GLISSEMENT_NOTABLE
+    assert "appui" in g["articulations_d_appui"]
+
+
+def test_contact_pied_rapide_bas_n_est_pas_un_appui():
+    """Un pied qui passe bas à 3 m/s (oscillation qui rase le sol) n'est pas en appui : il ne compte pas comme
+    glissement (avant le 05/12/2026, il était compté et faisait monter le glissement de 0,05 à 0,17 taille/s)."""
+    r = _sol_synthetique(0.0, 3.0)["glissement"]
+    assert "oscillation" not in r["articulations_d_appui"]
+    assert (r["vitesse_moyenne_tailles_s"] or 0.0) < 1e-9
+    assert r["temps_bas_et_rapide_s"] > 1.0
+
+
+def test_vitesse_de_contact_du_juge_egale_celle_des_appuis():
+    import appuis_mouvement as am
+    assert sm.VITESSE_CONTACT == am.VITESSE_APPUI

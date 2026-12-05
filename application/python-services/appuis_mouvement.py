@@ -589,12 +589,19 @@ def _resume(m: dict[str, Any]) -> dict[str, Any]:
             "hors_amplitude": [c["articulation"] for c in (me.get("amplitudes") or {}).get("hors_amplitude") or []]}
 
 
+SUFFIXE_CONVENTION_DE_COMPARAISON = "_rotations_t.bvh"   # nom que mouvement_source donne à la convention transposée
+
+
 def banc(dossier: str | Path, sortie: str | Path) -> dict[str, Any]:
     """Tous les BVH d'un dossier (récursif) : rapport par fichier et bilan avant → après."""
     dossier, sortie = Path(dossier), Path(sortie)
     lignes = []
     for f in sorted(dossier.rglob("*.bvh")):
         if sortie in f.parents:
+            continue
+        if f.name.endswith(SUFFIXE_CONVENTION_DE_COMPARAISON):
+            # mouvement_source écrit les rotations d'un générateur dans les deux conventions de matrice et n'en garde
+            # qu'une (choisir_convention_rotations) : l'autre n'est pas un candidat, elle n'entre pas au banc
             continue
         cible = sortie / (f.relative_to(dossier).with_suffix("").as_posix().replace("/", "__") + "_appuis.bvh")
         try:

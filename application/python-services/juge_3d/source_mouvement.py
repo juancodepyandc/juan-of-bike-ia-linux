@@ -89,9 +89,24 @@ PENETRATION_FRANCHE = 0.05              # × taille : un corps qui s'enfonce de 
 #                                         28/11/2026 sur 95 BVH présents : 17 s'enfoncent de 5,6 à 9,1 %, dont 15 parce que
 #                                         le corps descend (ou monte) de 10 à 13 % de sa taille au fil du clip : le sol
 #                                         d'un tel clip n'existe pas, le défaut est alors nommé « dérive verticale »
+VITESSE_CONTACT = 0.5                   # tailles/s : un appui va moins vite que cela (vitesse centrée : le pas qui entre
+#                                         dans l'image et celui qui en sort). Origine : détection des contacts de
+#                                         HumanML3D (Guo et al., CVPR 2022, motion_process.foot_detect : carré de la
+#                                         vitesse < 0,002 m²/image à 20 images/s, soit 0,89 m/s, 0,51 taille pour 1,75 m) ;
+#                                         même définition que appuis_mouvement.VITESSE_APPUI. Un pied bas qui passe à
+#                                         3 m/s (oscillation qui rase le sol, HY-Motion du 05/12/2026) n'est pas en appui :
+#                                         le compter comme glissement était une erreur de mesure, pas un seuil
 GLISSEMENT_NOTABLE = 0.10               # tailles/s : un appui qui glisse à plus de 0,1 taille/s (17,5 cm/s) se voit ;
 #                                         étalonnage du 28/11/2026 sur 95 BVH : MoMask « _ik » (pieds recalés) 0,002 à
-#                                         0,07 taille/s hors marches, 0,1 à 0,4 pour des marches ; sans recalage 0,02 à 0,75
+#                                         0,07 taille/s hors marches, 0,1 à 0,4 pour des marches ; sans recalage 0,02 à 0,75.
+#                                         Contact redéfini le 05/12/2026 (bas ET lent, VITESSE_CONTACT) : les 0,1 à 0,4 des
+#                                         marches étaient surtout l'oscillation comptée (orteils sous 2 % de la taille 92 à
+#                                         98 % du temps, à plus de 0,5 taille/s 12 à 19 % du temps sur demande_3 MoMask
+#                                         « _ik » du 28/11). Mesuré sur 171 BVH du banc (source_mouvement/20261128, sans
+#                                         rotations_t) : médiane 0,092 → 0,068, p90 0,324 → 0,137, glissement notable 69 →
+#                                         46 ; vraies captures (macarena GVHMR du 05/12, macarena.bvh des connaissances)
+#                                         0,055 → 0,048 et 0,043 → 0,042 ; une dérive de racine injectée de 0,2 m/s reste
+#                                         notable (0,136 et 0,141 taille/s). Le seuil, lui, n'a pas bougé.
 SEPARATION_JUMEAUX = 0.05               # × taille : en dessous, deux membres jumeaux se croisent et l'échange n'est
 #                                         pas décidable (définition : il faut qu'ils soient distincts pour être échangés)
 RAPPORT_ECHANGE = 0.5                   # l'échange explique le pas au moins deux fois mieux que le non-échange
@@ -343,12 +358,21 @@ def _sol(source: dict[str, Any], h: float, pas: float) -> dict[str, Any]:
     plus_bas = hauteur.min(axis=1)
     sol = float(np.median(plus_bas))
     tol = CONTACT_SOURCE * h
-    contact = hauteur <= sol + tol
+    horizontal = pos - (pos @ HAUT)[..., None] * HAUT
+    pas_h = np.linalg.norm(np.diff(horizontal, axis=0), axis=2)          # (T-1, J)
+    # contact = bas ET lent : un appui est jugé sur le pas qui y entre et celui qui en sort (vitesse centrée,
+    # comme appuis_mouvement.reperer_appuis) ; un glissement plus lent que VITESSE_CONTACT reste un contact qui glisse
+    v = np.zeros(hauteur.shape)
+    if len(v) > 1:
+        v[1:] = pas_h / pas / h
+        v[0] = v[1]
+    vc = v.copy()
+    vc[:-1] = np.maximum(v[:-1], v[1:])
+    bas = hauteur <= sol + tol
+    contact = bas & (vc <= VITESSE_CONTACT)
     profondeur = np.clip(sol - plus_bas, 0.0, None)
     sous = profondeur > tol
     vol = plus_bas > sol + tol
-    horizontal = pos - (pos @ HAUT)[..., None] * HAUT
-    pas_h = np.linalg.norm(np.diff(horizontal, axis=0), axis=2)          # (T-1, J)
     deux = contact[1:] & contact[:-1]
     temps = float(deux.sum()) * pas
     glisse = float(pas_h[deux].sum())
@@ -362,6 +386,8 @@ def _sol(source: dict[str, Any], h: float, pas: float) -> dict[str, Any]:
                             "images": [int(t) for t in np.nonzero(sous)[0][:100]]},
             "vol": {"part_du_temps_sans_appui": round(float(vol.mean()), 4)},
             "glissement": {"temps_de_contact_s": round(temps, 4),
+                           "vitesse_contact_max_tailles_s": VITESSE_CONTACT,
+                           "temps_bas_et_rapide_s": round(float((bas & ~contact).sum()) * pas, 4),
                            "vitesse_moyenne_tailles_s": round(glisse / temps / h, 5) if temps > 0 else None,
                            "vitesse_tailles_s": _stats(vitesses, 5),
                            "articulations_d_appui": sorted({source["noms"][j] for j in np.nonzero(contact.any(0))[0]})}}

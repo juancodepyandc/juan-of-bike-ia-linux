@@ -87,3 +87,13 @@ def test_corps_qui_coule_est_releve_avant_le_verrou(tmp_path):
     assert r["derive_du_sol"]["corrigee"] and r["fait"]
     assert "derive_verticale" not in r["apres"]["francs"], r["apres"]
     assert r["adopte"], r["motif"]
+
+
+def test_banc_ecarte_la_convention_de_comparaison(tmp_path):
+    """La convention transposée (« _rotations_t ») n'est pas un candidat : le banc ne la passe pas."""
+    d = tmp_path / "src"
+    d.mkdir()
+    ecrire_bvh(d / "x_rotations.bvh", mouvement_lisse(n=30))
+    ecrire_bvh(d / "x_rotations_t.bvh", mouvement_lisse(n=30))
+    b = am.banc(d, tmp_path / "sortie")
+    assert b["fichiers"] == 1
