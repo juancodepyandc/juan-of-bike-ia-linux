@@ -39,6 +39,15 @@ def test_generer_avec_comfy_simule(tmp_path, monkeypatch):
     faux.submit_workflow = lambda g: soumis.append(g) or "id%d" % len(soumis)
     faux.poll_job_completion = lambda pid, timeout_s: tampon.getvalue()
     monkeypatch.setitem(sys.modules, "comfy_client", faux)
+    # Détourage simulé aussi : le vrai charge BiRefNet (13,5 Go de mémoire mesurés sur le PC le 05/12).
+    detourage = types.ModuleType("volume_multivues")
+
+    def detourer(img):
+        a = np.asarray(img.convert("RGB"))
+        return Image.fromarray(np.dstack([a, np.where(a.min(axis=2) < 250, 255, 0).astype(np.uint8)]), "RGBA")
+
+    detourage.detourer = detourer
+    monkeypatch.setitem(sys.modules, "volume_multivues", detourage)
 
     face = tmp_path / "face.png"
     Image.fromarray(image).save(face)
