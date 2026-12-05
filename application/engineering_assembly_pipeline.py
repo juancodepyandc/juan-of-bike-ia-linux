@@ -409,7 +409,9 @@ def ecrire_dossier(dossier: Path, rapport: dict[str, Any]) -> None:
 
 NOMBRES_ECRITS = {"deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "six": 6, "sept": 7, "huit": 8, "neuf": 9, "dix": 10,
                   "douze": 12, "seize": 16, "vingt": 20, "paire": 2, "double": 2}
-UNITES = ("mm", "cm", "m", "km", "kg", "g", "n", "v", "a", "w", "h", "s", "°", "%", "l", "ml", "x", "×")
+UNITES = ("mm", "cm", "m", "km", "kg", "g", "n", "v", "a", "w", "h", "s", "°", "%", "l", "ml", "x", "×",
+          # tailles en pouces (« hélices de 10 pouces ») et grandeurs de composants : des cotes, pas des quantités
+          "pouce", "pouces", "po", "in", "inch", "inches", "mah", "kv", "rpm", "tr", "nm")
 
 
 def nombres_d_exemplaires(demande: str) -> set[int]:
@@ -425,7 +427,7 @@ def nombres_d_exemplaires(demande: str) -> set[int]:
                 continue
             # rapport ou nombre décimal (échelle 1/10, 1:10, 2,5 ou 2.5) : un rapport n'est pas une quantité
             avant, apres = t[max(0, m.start() - 2):m.start()], t[m.end():m.end() + 2]
-            if re.search(r"\d\s*[/:.,]$", avant) or re.match(r"^\s*[/:]\s*\d|^[.,]\d", apres):
+            if re.search(r"\d\s*[/:.,]$", avant) or re.match(r"^\s*[/:]\s*\d|^[.,]\d|^\s*(\"|'')", apres):
                 continue
             n = int(mot)
         else:
@@ -436,14 +438,25 @@ def nombres_d_exemplaires(demande: str) -> set[int]:
 
 
 def quantites_lues(exigences: dict[str, Any]) -> set[int]:
+    """Nombres d'exemplaires lus : quantite ou motif d'une pièce, et pièces identiques écrites une à une (même forme,
+    mêmes cotes, même catégorie : quatre roues nommées roue_avant_gauche… sont quatre exemplaires d'une roue)."""
     q: set[int] = set()
+    identiques: dict[str, int] = {}
     for p in exigences.get("pieces") or []:
         if not isinstance(p, dict):
             continue
         m = p.get("motif") if isinstance(p.get("motif"), dict) else {}
+        quantite = 1
         for v in (m.get("nombre"), p.get("quantite")):
             if isinstance(v, int) and not isinstance(v, bool) and v >= 2:
                 q.add(v)
+                quantite = max(quantite, v)
+        dims = p.get("dimensions_mm")
+        if isinstance(dims, list) and dims:
+            signature = json.dumps([p.get("forme"), [round(float(x), 1) for x in dims if isinstance(x, (int, float))],
+                                    p.get("categorie"), p.get("origine")], ensure_ascii=False)
+            identiques[signature] = identiques.get(signature, 0) + quantite
+    q.update(n for n in identiques.values() if n >= 2)
     return q
 
 

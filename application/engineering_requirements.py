@@ -288,14 +288,28 @@ def _couches_sur_carte(modele: str, essai: int) -> int | None:
 _REPARTITION_RETENUE: dict[str, int] = {}
 
 
-def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 1200.0) -> str:
+CONSIGNE_CONVERSION = (
+    "Tu reçois la réponse d'un ingénieur qui décrit un assemblage, en JSON partiel, en prose ou mêlée d'explications. "
+    "Recopie-la dans l'objet JSON du schéma imposé, sans rien concevoir ni corriger : mêmes pièces, mêmes cotes, mêmes "
+    "positions, mêmes liaisons. Ce qu'elle ne dit pas reste absent.")
+
+
+def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 1200.0,
+                format_impose: dict[str, Any] | None = None) -> str:
+    # format_impose : schéma JSON appliqué par Ollama. Bug connu d'Ollama (issues 14645 et 15260) : avec « think: false »,
+    # le format est IGNORÉ sur les modèles qui raisonnent (observé ici le 14/11 et au 4e tour du run 2) ; avec think
+    # omis, il est appliqué. Ce mode omet donc think et garde le num_ctx de la lecture (un num_ctx différent ferait
+    # recharger le modèle).
     # Mesuré le 14/11/2026 (Ollama 0.31.1) : avec « think: false », le modèle 27B ignore entièrement le
     # schéma imposé et répond en prose ; sans ce paramètre il réfléchit puis respecte le schéma. On
     # laisse donc la réflexion (budget de jetons en conséquence).
     # Par défaut : lecture rapide (sans réflexion, JSON demandé par la consigne puis validé et réparé). Mesuré le
     # 14/11 : ~1,5 min par tour, contre 6 à plus de 30 min avec réflexion (modèle partagé GPU/CPU, budget de jetons
     # parfois épuisé avant le JSON). AURORA_ASSEMBLAGE_REFLEXION=1 rend la réflexion et le schéma imposé.
-    if os.environ.get("AURORA_ASSEMBLAGE_REFLEXION", "0") != "1":
+    if format_impose is not None:
+        corps = {"model": modele, "stream": False, "format": format_impose,
+                 "options": {"temperature": 0.0, "num_predict": 6000, "num_ctx": 16384}, "messages": messages}
+    elif os.environ.get("AURORA_ASSEMBLAGE_REFLEXION", "0") != "1":
         corps = {"model": modele, "stream": False, "format": "json", "think": False,
                  "options": {"temperature": 0.1, "num_predict": 6000, "num_ctx": 16384}, "messages": messages}
     else:
@@ -369,7 +383,8 @@ def _extraire(texte: str) -> dict[str, Any] | None:
 
 def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]], str] | None = None,
                    modele: str | None = None, verifier: Callable[[dict[str, Any]], str | None] | None = None,
-                   reparations: int = 2, journal: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                   reparations: int = 2, journal: list[dict[str, Any]] | None = None,
+                   convertir: Callable[[str], str] | None = None) -> dict[str, Any]:
     """Exigences validées, ou {"ok": False, "raison": …}. `verifier` peut refuser une lecture valide
     au contrat mais inconstructible (pièces qui ne se touchent pas…) : son message est renvoyé au modèle."""
     demande = " ".join(str(demande or "").split())
@@ -389,6 +404,12 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
 
         def interroger(messages):  # noqa: E306
             return _interroger(nom, messages)
+
+        if convertir is None:
+            def convertir(texte_libre):  # noqa: E306
+                # appel court au schéma imposé (think omis) : la réponse libre recopiée en objet, sans reconcevoir
+                return _interroger(nom, [{"role": "system", "content": CONSIGNE_CONVERSION},
+                                         {"role": "user", "content": texte_libre[:24000]}], format_impose=SCHEMA_JSON)
     messages = [{"role": "system", "content": CONSIGNE}, {"role": "user", "content": demande}]
     derniere = None
     lecture_precedente = None
@@ -402,14 +423,21 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
                 # Prose au lieu de l'objet (observé au 4e tour du run réel du 5/12, malgré format=json : Ollama ignore
                 # la contrainte de sortie quand la réflexion est coupée). Ce n'est pas un défaut de conception : le
                 # tour n'est pas consommé, le modèle est relancé une fois pour l'objet seul, son explication gardée.
-                journal.append({"tour": tour + 1, "relance_json": True, "reponse": texte[:2000]})
                 texte_prose = texte
-                texte = interroger(messages + [
-                    {"role": "assistant", "content": texte_prose[:12000]},
-                    {"role": "user", "content": "Ta réponse n'est pas l'objet JSON demandé. Applique exactement ce que tu "
-                                                "viens d'expliquer et renvoie UNIQUEMENT l'objet JSON complet (toutes les "
-                                                "pièces et toutes les liaisons), sans aucun texte avant ni après."}])
-                brut = _extraire(texte)
+                if convertir is not None:
+                    # le schéma est imposé à un appel de conversion (think omis) : il ne peut pas répondre en prose
+                    journal.append({"tour": tour + 1, "conversion_schema": True, "reponse": texte[:2000]})
+                    brut = _extraire(convertir(texte_prose))
+                    if brut is not None:
+                        texte = json.dumps(brut, ensure_ascii=False)
+                if brut is None:
+                    journal.append({"tour": tour + 1, "relance_json": True, "reponse": texte[:2000]})
+                    texte = interroger(messages + [
+                        {"role": "assistant", "content": texte_prose[:12000]},
+                        {"role": "user", "content": "Ta réponse n'est pas l'objet JSON demandé. Applique exactement ce que "
+                                                    "tu viens d'expliquer et renvoie UNIQUEMENT l'objet JSON complet (toutes "
+                                                    "les pièces et toutes les liaisons), sans aucun texte avant ni après."}])
+                    brut = _extraire(texte)
         except Exception as exc:  # noqa: BLE001 — panne du modèle : dite, pas maquillée
             if _est_un_delai_depasse(exc) and tour not in relances_delai:
                 # Délai dépassé (run drone n° 4 du 05/12, 4e tour : machine chargée, modèle partagé carte/processeur) :

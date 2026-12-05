@@ -129,3 +129,40 @@ def test_la_place_est_faite_pour_le_modele_vise_sans_le_decharger_s_il_est_deja_
     assert vu == {"besoin": 5.0 * 1024, "garder": []}
     monkeypatch.setattr(exigences, "_modeles", lambda: ({}, set()))
     assert exigences.faire_place_pour() is None                           # rien d'installé : rien à faire
+
+
+def test_format_impose_omet_think_et_garde_le_contexte(serveur):
+    """Bug d'Ollama (issues 14645 et 15260) : avec think=false, le schéma est ignoré par un modèle qui raisonne. L'appel
+    au schéma imposé omet donc think, et garde le num_ctx de la lecture (sinon le modèle serait rechargé)."""
+    serveur["reponses"] = ['{"assemblage": true}']
+    exigences._interroger("modele", [{"role": "user", "content": "x"}], format_impose=exigences.SCHEMA_JSON)
+    corps = serveur["corps"][0]
+    assert corps["format"] == exigences.SCHEMA_JSON and "think" not in corps
+    assert corps["options"]["num_ctx"] == 16384
+
+
+def test_prose_convertie_par_un_appel_au_schema_impose():
+    """Réponse en prose : un appel de conversion au schéma imposé la recopie en objet, le tour n'est ni perdu ni
+    refait par le modèle de lecture."""
+    objet = {"assemblage": False}
+    appels, conversions = [], []
+
+    def interroger(messages):
+        appels.append(messages)
+        return "Je pense que ce n'est pas un assemblage, voici mon explication…"
+
+    def convertir(texte):
+        conversions.append(texte)
+        return json.dumps(objet)
+    journal: list = []
+    r = exigences.lire_exigences("un caillou", interroger=interroger, convertir=convertir, reparations=0, journal=journal)
+    assert r["ok"] is True and r["assemblage"] is False
+    assert len(appels) == 1 and len(conversions) == 1 and "explication" in conversions[0]
+    assert journal[0].get("conversion_schema") is True
+
+
+def test_conversion_ratee_retombe_sur_la_relance():
+    reponses = iter(["de la prose", '{"assemblage": false}'])
+    r = exigences.lire_exigences("x", interroger=lambda m: next(reponses), convertir=lambda t: "encore de la prose",
+                                 reparations=0)
+    assert r["ok"] is True and r["assemblage"] is False

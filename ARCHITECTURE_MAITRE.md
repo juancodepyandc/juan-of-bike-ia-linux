@@ -1638,6 +1638,39 @@ Lois générales ajoutées :
 - **Limites** : la couronne n'est formée que pour des pièces identiques (forme et cotes). Le remède de pénétration
   ne propose qu'une translation selon un axe du monde.
 
+**Corpus de fidélité, sortie JSON forcée, tailles désignées (5 décembre, soir).** Trois ajouts contre le
+sur-apprentissage sur le drone :
+- **Corpus** `tests_agi/fixtures/corpus_fidelite.json` : huit sujets variés (drone, boîte à charnière, voiture RC 1/10,
+  table, étagère, support mural, pince à charnière, boîtier vissé), avec les lectures déjà obtenues. Une lecture est
+  « reelle » si elle vient du premier tour d'un vrai run, « ecrite » si elle reprend à la main le style libre du
+  modèle. `scripts/evaluation/corpus_fidelite_assemblage.py` les rejoue sans modèle dans `verifier_fidele` et donne le
+  taux de conformité au premier passage. Il compare le résultat à `corpus_fidelite_reference.json` : une lecture
+  conforme qui devient refusée est une régression, signalée par le code 1, et la correction est refusée.
+  `--enregistrer` ne fait que monter la référence. `--lire MODELE`, à lancer sous le verrou lourd, ajoute des lectures
+  réelles ; les sujets table, étagère, support mural, pince et boîtier attendent leur première lecture. Le test
+  `tests_agi/test_corpus_fidelite.py` tient ce cliquet.
+- **Mesuré le 05/12** : 1 premier passage réel conforme sur 4 avant ces lois (25 %), puis 4 sur 4. La variante
+  « achats » de la boîte reste refusée (charnières achetées sans trous déclarés : « vis trop rapprochées » en Ø2,5 et
+  Ø3) ; c'est une limite connue du moteur, jamais produite par le modèle.
+- **`tailles_des_designations`** (`engineering_assembly.py`, au début de `placer`) : le diamètre d'une pièce tournante
+  du commerce suit sa désignation, par exemple une hélice « 10x4.5 » écrite à 100 mm prend 254 mm. Cela ne vaut que si
+  la demande ne fixe aucune taille, et la décision est écrite comme une hypothèse. Si la demande fixe une taille, la
+  contradiction reste un écart renvoyé au modèle. Cette erreur était celle des tours 1 des runs 2, 3 et 4.
+- **Couronne par centre** (`_jeu_des_rotors`) : les motifs polaires de bras autour d'un même centre forment une seule
+  couronne. C'est le cas de deux paires de bras écrites à part, comme au run 3. n est le nombre total de bras.
+- **Exemplaires écrits un à un** (`quantites_lues`) : des pièces de même forme, mêmes cotes, même catégorie et même
+  origine comptent comme n exemplaires. Exemple : quatre roues nommées une à une, pour « quatre roues ».
+- **Refus de vis** : le message cite les plus petits diamètres essayés, puisque leur refus dit ce qui manque.
+- **Sortie JSON forcée** (`_interroger(..., format_impose=SCHEMA_JSON)`). Ollama a un bug connu (issues 14645 et
+  15260) : avec `think: false`, le schéma est ignoré par un modèle qui raisonne ; si think est omis, il est appliqué.
+  La lecture garde son appel rapide. Si elle revient en prose, un appel court de conversion recopie la réponse dans le
+  schéma imposé, sans think et avec le même `num_ctx` pour ne pas recharger le modèle. La relance en prose reste le
+  dernier recours. Reste à mesurer sur une demande réelle, sous le verrou, la lecture entière au schéma imposé
+  (`AURORA_ASSEMBLAGE_REFLEXION=1`) contre ce mode, et à garder le plus fiable.
+- **Proposé, non implémenté** : un contrôle visuel. Sous le verrou et si la mémoire le permet, un modèle de vision
+  local regarderait les rendus f3d (bras en X, hélices dégagées, loquet visible) et ses écarts reviendraient au modèle
+  comme les autres.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.

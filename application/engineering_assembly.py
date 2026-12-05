@@ -1042,6 +1042,7 @@ def _englobante(p: Piece) -> np.ndarray:
 
 def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Piece]:
     """Pose chaque pièce par contact avec sa référence. Rend les pièces placées (repère monde)."""
+    tailles_des_designations(graphe, decisions)
     arbres_des_pivots(graphe, decisions)
     couronnes_rayonnantes(graphe, decisions)
     donnees = {d["id"]: d for d in graphe["pieces"]}
@@ -1637,17 +1638,26 @@ def _jeu_des_rotors(graphe, donnees, pieces: dict[str, Piece], decisions: list[d
     groupes: dict[str, list[str]] = {}
 
     def couronne(a: str) -> str:
-        # exemplaires d'un motif polaire, ou pièces nommées une à une réunies en couronne (couronnes_rayonnantes)
-        c = (donnees.get(a) or {}).get("_couronne")
-        return f"couronne:{c}" if c else (pieces[a].base_id or a)
+        # exemplaires d'un motif polaire, ou pièces nommées une à une réunies en couronne (couronnes_rayonnantes). Deux
+        # paires de bras écrites à part (run réel n° 3 : deux motifs de 2 autour du même châssis) forment UNE couronne
+        # de 4 : la clé est le centre commun, pas l'identifiant de chaque motif.
+        da = donnees.get(a) or {}
+        c = da.get("_couronne")
+        if c:
+            return f"couronne:{c}"
+        pos = da.get("position") or {}
+        centre_motif = pos.get("centre_sur") or pos.get("par_rapport_a")
+        if da.get("_motif_angle") is not None and da.get("_motif_nombre") and centre_motif:
+            return f"couronne:{centre_motif}"
+        return pieces[a].base_id or a
     for r, a in ancres.items():
         groupes.setdefault(couronne(a), []).append(r)
     for base, rotors_g in groupes.items():
         bras = sorted({ancres[r] for r in rotors_g})
-        n = int(donnees[bras[0]]["_motif_nombre"])
+        tous = [q for q in pieces.values() if not q.est_quincaillerie and q.id in donnees and couronne(q.id) == base]
+        n = max(int(donnees[bras[0]]["_motif_nombre"]), len(tous))     # tous les bras autour du même centre
         if len(bras) < 2 or n < 2:
             continue
-        tous = [q for q in pieces.values() if not q.est_quincaillerie and q.id in donnees and couronne(q.id) == base]
         ids_tous = {q.id for q in tous}
         centre = np.mean([np.asarray(q.centre, dtype=float)[:2] for q in tous], axis=0)
         rotors_tous = [r for r in pieces if pieces[r].categorie in TOURNANTES and set(ancetres(r)) & ids_tous]
@@ -1669,7 +1679,9 @@ def _jeu_des_rotors(graphe, donnees, pieces: dict[str, Piece], decisions: list[d
             for x in descendants(q.id):
                 pieces[x].centre = np.asarray(pieces[x].centre, dtype=float) + direction * delta
                 pieces[x].solide = solide_de_forme(pieces[x])
-        decisions.append({"sujet": base, "decision": f"{len(tous)} {base} allongés de {delta:.1f} mm vers l'extérieur",
+        noms = ", ".join(sorted({q.base_id or q.id for q in tous}))
+        decisions.append({"sujet": noms, "decision": f"{len(tous)} pièces ({noms}) allongées de {delta:.1f} mm vers "
+                                                     "l'extérieur",
                           "raison": f"{n} disques de Ø{D:.0f} mm (jeu {jeu_rotor(D):.0f} mm) ne tiennent qu'à "
                                     f"{voulu:.1f} mm du centre : 2·ρ·sin(π/{n}) ≥ D + jeu"})
     # 2. écartement imposé : diamètre du commerce qui laisse le jeu
@@ -2549,6 +2561,38 @@ def _axe_dans_repere_porteur(d: dict[str, Any]) -> str:
     if quarts and lettre in ("x", "y"):
         lettre = "y" if lettre == "x" else "x"
     return lettre
+
+
+def tailles_des_designations(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> None:
+    """Le diamètre d'une pièce tournante du commerce suit sa désignation (« 10x4.5 » = hélice de 10 pouces, 254 mm).
+
+    Observé sur les runs réels du drone (05/12, tours 1 des runs 2, 3 et 4) : le modèle choisit une hélice « 10x4.5 »
+    et écrit 100 mm de diamètre. Une désignation du commerce est un fait sur la pièce, la cote écrite à côté une
+    approximation. Quand la DEMANDE ne fixe aucune taille, la cote est donc ramenée au diamètre que la désignation
+    annonce (le plus proche s'il y en a plusieurs), décision écrite comme une hypothèse. Si la demande fixe une
+    taille, rien n'est changé : la contradiction reste un écart renvoyé au modèle (ecarts_de_conception)."""
+    from application.engineering_composants import TOURNANTES, diametres_de_taille, taille_imposee
+    demande = graphe.get("demande") or ""
+    faites: set[str] = set()
+    for d in graphe["pieces"]:
+        cat = d.get("categorie")
+        dims = d.get("dims") or []
+        if cat not in TOURNANTES or not dims or taille_imposee(cat, demande):
+            continue
+        designee = taille_imposee(cat, "", d.get("nom"), d.get("reference"), d.get("fonction"))
+        annonces = diametres_de_taille(designee) if designee else []
+        lu = float(dims[0])
+        if not annonces or any(abs(x - lu) <= 0.15 * x for x in annonces):
+            continue
+        nouveau = round(min(annonces, key=lambda x: abs(x - lu)), 1)
+        dims[0] = nouveau
+        base = d.get("base_id") or d["id"]
+        if base not in faites:
+            faites.add(base)
+            texte = f"hypothèse : diamètre de {base} pris de sa désignation « {designee} » : {nouveau:g} mm (lu {lu:g} mm)"
+            decisions.append({"sujet": base, "decision": texte, "hypothese": True,
+                              "raison": "une désignation du commerce fixe le diamètre ; la demande n'en fixe aucun"})
+            graphe.setdefault("hypotheses", []).append(texte)
 
 
 def arbres_des_pivots(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> None:
