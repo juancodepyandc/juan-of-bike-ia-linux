@@ -281,7 +281,11 @@ def _habiller(graphe, pieces, resultats, style, decisions) -> None:
                 pieces[q.id] = q
         resultats.extend(rs)
         return True
+    avant = len(resultats)
     habillage.habiller(graphe, pieces, style, decisions, fixer=fixer)
+    # une coque retirée après coup (nouvel essai avec une seule coque) emporte ses vis
+    presentes = {l["id"] for l in graphe["liaisons"]}
+    resultats[avant:] = [r for r in resultats[avant:] if any(r.id.startswith(f"{x}_") for x in presentes)]
 
 
 def _cle_exigences(exigences: dict[str, Any]) -> str:

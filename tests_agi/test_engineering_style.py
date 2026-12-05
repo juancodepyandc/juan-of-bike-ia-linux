@@ -126,3 +126,62 @@ def test_la_structure_seule_n_est_pas_carenee(demande):
 
 def test_une_voiture_avec_un_chassis_carbone_reste_carenee():
     assert st.choisir_style("une voiture RC avec un châssis en carbone", {})["habiller"]
+
+
+TELECOMMANDE = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text())
+
+
+def test_radiocommande_coque_ouverte_sur_ses_commandes():
+    """Un appareil tenu en main : coque d'une seule face (platine trop mince pour deux), ouverte au-dessus de chaque
+    manche, écran et interrupteur ; aucun « pare-brise » (pas d'engin qui se déplace)."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_assembly import boite_englobante, manifold
+    calc = calculer(copy.deepcopy(TELECOMMANDE), "une radiocommande à deux manches avec écran et deux interrupteurs")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    pieces = calc["pieces"]
+    coque = pieces["coque_dessus"]
+    assert "coque_dessous" not in pieces
+    assert coque.parametres["visiere"] is False
+    m3 = manifold()
+    bc = boite_englobante(coque.final)
+    for pid in ("manche_gauche", "manche_droit", "ecran", "inter_gauche", "inter_droit"):
+        b = boite_englobante(pieces[pid].final)
+        c = (b[0] + b[1]) / 2.0
+        assert np.all(b[0][:2] > bc[0][:2]) and np.all(b[1][:2] < bc[1][:2])     # dans le plan de la coque
+        # au droit du composant, rien de la coque au-dessus de lui : il est visible et accessible
+        colonne = m3.Manifold.cube([0.5 * float(b[1][0] - b[0][0]), 0.5 * float(b[1][1] - b[0][1]), 200.0], True) \
+            .translate((float(c[0]), float(c[1]), float(b[1][2]) + 100.5))
+        assert (coque.final ^ colonne).is_empty(), pid
+
+
+@pytest.mark.parametrize("cat,dims", [("joystick", [40, 40, 36]), ("antenne", [10, 180]), ("ecran", [60, 40, 6]),
+                                      ("interrupteur", [12, 8, 25]), ("bouton_poussoir", [12, 10]),
+                                      ("capteur_ultrason", [45, 15, 20]), ("motoreducteur", [70, 22, 19])])
+def test_organes_de_commande_et_capteurs_dans_leur_enveloppe(cat, dims):
+    from application import engineering_composants as C
+    from application.engineering_assembly import boite_englobante
+    parties = C.CATEGORIES[cat][1](dims)
+    assert len(parties) >= 3 and all(not s.is_empty() and m in C.MATIERES_RENDU for s, m in parties)
+    env = np.array(dims if len(dims) == 3 else [dims[0], dims[0], dims[1]]) / 2.0
+    for s, _m in parties:
+        b = boite_englobante(s)
+        assert np.all(b[0] >= -env - 1e-3) and np.all(b[1] <= env + 1e-3)       # l'ingénierie reste juste
+    assert C.resoudre_categorie(cat, "bloc" if len(dims) == 3 else "cylindre") == cat
+
+
+def test_robot_coque_ouverte_devant_son_capteur():
+    """Un capteur qui regarde devant lui (ultrasons, caméra) : la coque s'ouvre dans sa direction de visée."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_assembly import boite_englobante, manifold
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    pieces = calc["pieces"]
+    coque, sonar = pieces["coque_dessus"], pieces["sonar"]
+    assert coque.parametres["visiere"] is True                       # engin à roues : un nez
+    b = boite_englobante(sonar.final)
+    c = (b[0] + b[1]) / 2.0
+    m3 = manifold()
+    faisceau = m3.Manifold.cube([0.6 * float(b[1][0] - b[0][0]), 200.0, 0.6 * float(b[1][2] - b[0][2])], True) \
+        .translate((float(c[0]), float(b[0][1]) - 100.5, float(c[2])))
+    assert (coque.final ^ faisceau).is_empty()

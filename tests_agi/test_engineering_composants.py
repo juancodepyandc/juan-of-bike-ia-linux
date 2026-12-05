@@ -21,7 +21,9 @@ from application.engineering_assembly import boite_englobante, normaliser, vers_
 
 ENVELOPPES = {"moteur_brushless": [28, 25], "helice": [127, 8], "batterie_lipo": [75, 35, 25],
               "carte_electronique": [36, 36, 8], "moteur_pas_a_pas": [42, 42, 48], "servomoteur": [40, 20, 38],
-              "roulement": [22, 8], "camera": [19, 22, 19], "roue": [60, 25]}
+              "roulement": [22, 8], "camera": [19, 22, 19], "roue": [60, 25],
+              "joystick": [40, 40, 36], "antenne": [10, 180], "ecran": [60, 40, 6], "interrupteur": [12, 8, 25],
+              "bouton_poussoir": [12, 10], "capteur_ultrason": [45, 15, 20], "motoreducteur": [70, 22, 19]}
 
 
 @pytest.mark.parametrize("categorie", sorted(composants.CATEGORIES))
