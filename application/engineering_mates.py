@@ -173,8 +173,17 @@ def repartir(region, n: int) -> list[tuple[float, float]]:
     anneau = region.geom_type == "Polygon" and len(region.interiors) > 0
     if anneau or (largeur_moyenne < 0.2 * L and l > 0.5 * L):
         # anneau ou cadre : abscisse curviligne le long du contour extérieur
-        contour = region.exterior
-        pts = [contour.interpolate((k + 0.5) / n, normalized=True) for k in range(n)]
+        # région d'un seul tenant ou morcelée par les zones déjà occupées : contours mis bout à bout
+        contours = [g.exterior for g in getattr(region, "geoms", [region]) if g.geom_type == "Polygon"]
+        total = sum(c.length for c in contours)
+        pts = []
+        for k in range(n):
+            reste = (k + 0.5) / n * total
+            for c in contours:
+                if reste <= c.length or c is contours[-1]:
+                    pts.append(c.interpolate(min(reste, c.length)))
+                    break
+                reste -= c.length
         sortie = []
         for q in pts:
             if not region.contains(q):

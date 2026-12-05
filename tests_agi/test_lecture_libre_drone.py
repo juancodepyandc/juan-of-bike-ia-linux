@@ -58,3 +58,17 @@ def test_tour_avec_boulon_sur_composant_concu_conforme(tmp_path):
     assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
     nomenclature = json.dumps(rapport.get("nomenclature") or rapport, ensure_ascii=False)
     assert "M3×" in nomenclature
+
+
+def test_cadre_en_h_un_support_par_bras_et_bras_poses_sur_le_plateau(tmp_path):
+    """Run 2 : quatre bras nommés à part, contre les flancs du plateau, un support ×4 relié à chacun, liaisons
+    écrites « piece_1 »/« piece_2 » et motif sous une clé mal orthographiée."""
+    ex = copy.deepcopy(TOURS[4])
+    assert "entre" not in ex["liaisons"][0] and "motif_repition" in json.dumps(ex)
+    g = normaliser(copy.deepcopy(ex))
+    assert all(len(l["entre"]) == 2 for l in g["liaisons"])
+    rapport = concevoir(ex, tmp_path, rendre_f3d=False)
+    assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
+    decisions = json.dumps(rapport.get("decisions") or [], ensure_ascii=False)
+    assert "un exemplaire sur chacun de" in decisions          # un support par bras, pas 16 liaisons croisées
+    assert "recouvrement" in decisions and "chant contre chant" in decisions

@@ -449,6 +449,12 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
         if isinstance(brut.get("position"), dict):
             piece["position"] = dict(brut["position"])
         motif = brut.get("motif")
+        if not isinstance(motif, dict):
+            # clé de motif mal orthographiée par la lecture (« motif_repition ») : jamais un motif de trous de fixation
+            motif = next((v for k, v in brut.items() if isinstance(v, dict) and _slug(str(k)).startswith("motif")
+                          and not any(w in _slug(str(k)) for w in ("fix", "trou", "percage"))), None)
+            if isinstance(motif, dict) and isinstance(motif.get("nombre"), (int, float)):
+                hypotheses_moteur.append(f"{pid} : motif lu sous la clé « {next(k for k, v in brut.items() if v is motif)} »")
         quantite = brut.get("quantite", brut.get("nombre"))
         if isinstance(motif, dict) and isinstance(motif.get("nombre"), (int, float)) and motif["nombre"] >= 2:
             piece["motif"] = dict(motif)
@@ -570,7 +576,12 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(brut, dict):
             ecarts.append(f"liaison {j + 1} : objet requis")
             continue
-        entre = [resoudre(r) for r in (brut.get("entre") or brut.get("pieces") or [])]
+        noms_entre = brut.get("entre") or brut.get("pieces")
+        if not noms_entre:
+            # pièces écrites une par clé (« piece_1 », « piece_2 », « piece_a »…), dans l'ordre des clés
+            noms_entre = [v for k, v in sorted(brut.items()) if re.fullmatch(r"pieces?_?[0-9a-z]", _slug(str(k)))
+                          and isinstance(v, str)]
+        entre = [resoudre(r) for r in (noms_entre or [])]
         if len(entre) < 2 or any(e is None for e in entre) or len(set(entre)) != len(entre):
             ecarts.append(f"liaison {j + 1} : « entre » doit nommer au moins deux pièces distinctes connues "
                           f"(reçu {brut.get('entre')}, pièces : {', '.join(sorted(ids))})")
@@ -655,10 +666,57 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
             return d["dims"][0] * d["dims"][-1]
         return d["dims"][0] * d["dims"][1]
 
+    # Pièce répétée reliée une à une à autant de pièces homologues distinctes (un support par bras, chaque bras
+    # nommé à part) : un exemplaire par homologue, posé sur lui comme la lecture l'a posé sur le premier, une liaison
+    # par paire — et non un motif autour d'un centre dont chaque exemplaire serait relié à tous les homologues.
+    liens: dict[str, list[tuple[dict, str]]] = {}
+    for l in g["liaisons"]:
+        if len(l["entre"]) == 2:
+            for x, y in (l["entre"], l["entre"][::-1]):
+                liens.setdefault(x, []).append((l, y))
+    repartition: dict[str, list[str]] = {}
+    liaison_exemplaire: dict[str, tuple[str, int]] = {}
+    for pid, p in pieces.items():
+        n = nombre_motif(p)
+        if not n:
+            continue
+        autres = [(l, y) for l, y in liens.get(pid, []) if y in pieces and not nombre_motif(pieces[y])
+                  and not pieces[y].get("_panneau_de")]
+        homologues = [y for _, y in autres]
+        pos = p.get("position") or {}
+        if (len(autres) != n or len(set(homologues)) != n or len({l["type"] for l, _ in autres}) != 1
+                or not ({pos.get("par_rapport_a"), pos.get("centre_sur")} & set(homologues))
+                or len({(pieces[y]["forme"], tuple(round(float(x), 1) for x in pieces[y]["dims"])) for y in homologues}) != 1):
+            continue
+        repartition[pid] = homologues
+        for k, (l, _) in enumerate(autres):
+            liaison_exemplaire[l["id"]] = (pid, k)
+
     ordre = _ordre_positions(g)
     nouvelles: list[dict[str, Any]] = []
     for pid in ordre:
         p = pieces[pid]
+        if pid in repartition:
+            homologues = repartition[pid]
+            copies = []
+            for k, h in enumerate(homologues):
+                c = copy.deepcopy(p)
+                c["id"] = f"{pid}_{k + 1}"
+                c["base_id"] = pid
+                c["instance"] = k + 1
+                c.pop("motif", None)
+                cpos = c.setdefault("position", {})
+                if cpos.get("par_rapport_a") in homologues or not cpos.get("par_rapport_a"):
+                    cpos["par_rapport_a"] = h
+                if cpos.get("centre_sur") in homologues:
+                    cpos["centre_sur"] = h
+                copies.append(c)
+            instances[pid] = [c["id"] for c in copies]
+            nouvelles.extend(copies)
+            decisions.append({"sujet": pid, "decision": f"un exemplaire sur chacun de : {', '.join(homologues)}",
+                              "raison": f"{len(homologues)} exemplaires reliés un à un à {len(homologues)} pièces "
+                                        "homologues : chacun posé sur la sienne comme sur la première"})
+            continue
         ref = (p.get("position") or {}).get("par_rapport_a")
         pos = p.get("position") or {}
         if ref in instances and not pos.get("centre_sur") and not nombre_motif(p) \
@@ -731,6 +789,13 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
     g["pieces"] = nouvelles
     liaisons = []
     for l in g["liaisons"]:
+        if l["id"] in liaison_exemplaire:
+            base, k = liaison_exemplaire[l["id"]]
+            c = copy.deepcopy(l)
+            c["base_id"] = l.get("base_id") or l["id"]
+            c["entre"] = [instances[base][k] if e == base else e for e in l["entre"]]
+            liaisons.append(c)
+            continue
         multiples = [e for e in l["entre"] if e in instances]
         if not multiples:
             liaisons.append(l)
@@ -910,6 +975,13 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
         cote = pos["cote"]
         orientation = float(pos.get("orientation_deg") or 0.0)
         p.orientation_deg = centre_ref.orientation_deg + (angle_motif or 0.0) + orientation
+        lateral_rayonnant = isinstance(pos.get("radial"), dict) and cote in ("gauche", "droite", "avant", "arriere") \
+            and angle_motif is None
+        if lateral_rayonnant and not pos.get("orientation_deg"):
+            # déclarée rayonnante mais posée contre un flanc : sa longueur (X local) pointe vers l'extérieur, comme
+            # une pièce rayonnante sur une face ; « x max » dans son repère désigne alors toujours son bout libre
+            nn = rotation_z(ref.orientation_deg)[:3, :3] @ COTES[cote]
+            p.orientation_deg = math.degrees(math.atan2(float(nn[1]), float(nn[0])))
         Rc = rotation_z(centre_ref.orientation_deg)[:3, :3]
         refs_contact = [obtenir(r) for r in pos.get("_contact_multiple", [])] or [ref]
         alignement = pos.get("alignement") or {}
@@ -1024,6 +1096,22 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             dv = np.zeros(3)
             dv[:len(decalage)] = decalage
             c = c + Rc @ dv
+        if lateral_rayonnant and p.forme in ("bloc", "equerre") and cote != "dedans":
+            # pièce rayonnante contre le flanc d'une autre : chant contre chant, rien ne s'y fixe. Elle passe sur la
+            # face du dessus et recouvre la pièce centrale (comme une pièce rayonnante posée dessus), allongée vers
+            # l'intérieur pour garder son bout libre là où la lecture l'a mis.
+            longueur = float(p.taille_locale()[0])
+            sortie = demi_etendue(ref, n_w)
+            recouvrement = min(max(2.0 * float(p.taille_locale()[1]), 0.25 * longueur), 0.6 * sortie)
+            if recouvrement > 0:
+                p.dims[0] = round(longueur + recouvrement, 2)
+                haut = np.array([0.0, 0.0, 1.0])
+                c = c - n_w * (recouvrement / 2.0)
+                c = c - haut * float(c @ haut) + haut * (projection_max(ref, haut) + demi_etendue(p, haut))
+                decisions.append({"sujet": p.id, "decision": f"posée sur {ref.id} avec {recouvrement:.1f} mm de "
+                                                             f"recouvrement, longueur portée à {p.dims[0]:g} mm",
+                                  "raison": f"déclarée rayonnante contre le flanc « {cote} » de {ref.id} : chant contre "
+                                            "chant, aucune fixation n'y tient ; son bout libre reste en place"})
         p.centre = c
         p.solide = solide_de_forme(p)
 

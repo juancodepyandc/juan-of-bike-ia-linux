@@ -1491,7 +1491,13 @@ Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc au
     - Tenue par une sangle, elle réserve en plus la place de la boucle à côté d'elle.
     - Sur le drone : la batterie passe sous le châssis, les bras couvrant le dessus.
   - **Sangle** : la bande libre se cherche (largeurs de la plus large à la plus étroite, sangles écartées ou rapprochées puis décalées) pour passer entre les bras.
-- **Non vérifié à cette date** : un nouveau run réel avec le modèle local, qui seul mesure le « conforme dès le premier essai ».
+- **Run réel n° 2 (même jour, 16 h 10, Qwen 27B, verrou GPU du banc 3D partagé) : refusé après 4 tours en 49 min.** Le dernier tour était de la prose au lieu de JSON. Le modèle a lu un **cadre en H** : quatre bras nommés à part, contre les flancs du plateau ; un support ×4 relié à chacun ; liaisons écrites `piece_1`/`piece_2` ; motif sous la clé `motif_repition`. Les trois tours JSON sont maintenant acceptés, le premier conçu conforme (rendu f3d regardé). Lois ajoutées :
+  - **Pièces d'une liaison écrites une par clé** (`piece_1`, `piece_a`…) et **motif sous une clé mal orthographiée** (jamais un motif de trous de fixation), consignés.
+  - **Répartition sur des homologues** (`developper_motifs`) : une pièce répétée n fois, reliée une à une à n pièces distinctes de même forme et mêmes dimensions, met un exemplaire sur chacune, posé comme la lecture l'a posé sur la première, avec une liaison par paire (avant : chaque exemplaire relié à chaque bras, 16 liaisons dont 12 sans contact).
+  - **Pièce rayonnante contre un flanc** (`placer`) : sa longueur pointe vers l'extérieur (« x max » = bout libre, quel que soit le côté). Chant contre chant, rien ne s'y fixe : elle passe sur le dessus de la pièce centrale avec recouvrement, allongée pour garder son bout libre.
+  - **Motif imposé d'abord** (`generer_liaisons`) : les liaisons aux trous d'un composant acheté passent avant les fixations libres, qui s'écartent de leurs perçages.
+  - `repartir` accepte une région morcelée par les zones occupées.
+- **Limites.** Jeu entre disques d'hélices voisins non contrôlé : sur le cadre en H, les disques de 100 mm se touchent à 100 mm d'entraxe. Prose au lieu de JSON au 4e tour : la réparation la renvoie au modèle sans l'extraire.
 
 ## 2. Vue d’ensemble
 

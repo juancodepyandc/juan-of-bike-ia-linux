@@ -73,7 +73,13 @@ def generer_liaisons(graphe: dict[str, Any], pieces: dict[str, Piece], decisions
     resultats, erreurs = [], []
     occupes: list[tuple[Any, np.ndarray]] = []
     structure = {k: v for k, v in pieces.items() if not v.est_quincaillerie}
-    for liaison in graphe["liaisons"]:
+
+    def motif_impose(l: dict[str, Any]) -> bool:
+        return any(getattr(pieces.get(e), "origine", None) == "achete" and getattr(pieces.get(e), "trous_existants", None)
+                   for e in l["entre"])
+    # une liaison dont le motif est imposé par un composant acheté (trous du fabricant) ne peut pas se déplacer :
+    # elle passe d'abord, les fixations libres se placent ensuite hors de ses perçages
+    for liaison in sorted(graphe["liaisons"], key=lambda l: 0 if motif_impose(l) else 1):
         exclusions: list[Any] = []
         accepte = None
         for essai in range(4):
