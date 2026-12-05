@@ -131,3 +131,18 @@ def test_la_loi_relue_par_elle_meme_ne_change_plus_rien():
     assert r2["rapport"]["faces_confondues"].get("feuilles_sans_epaisseur", 0) == 0
     s3, f3 = _sortie(r2, s2)
     assert pe._topologie_du_juge(s3, f3)["aretes_libres"] == 0
+
+
+def test_une_feuille_rendue_en_quatre_copies_se_ferme_en_une_seule_lentille():
+    """Le décodé remaillé du 28/11 portait ses feuilles en groupes de plus de deux copies (1 673 copies retirées
+    dans 600 groupes) : deux copies de chaque côté, sur des sommets tous distincts. Une seule copie contraire est
+    rendue par triangle, et le bord se ferme quand même."""
+    s, f = _feuille_double()
+    s4, f4 = _reunir((s, f), (s, f))
+    r = _orienter(s4, f4)
+    s2, f2 = _sortie(r, s4)
+    topo = pe._topologie_du_juge(s2, f2)
+    assert topo["aretes_libres"] == 0 and topo["faces_en_double"] == 0 and topo["aretes_multiples"] == 0
+    assert r["rapport"]["feuilles"]["feuilles_epaissies"] == len(f) // 2
+    sans = pe._topologie_du_juge(*_sortie(_orienter(s4, f4, epaissir_les_feuilles=False), s4))
+    assert sans["aretes_libres"] > 0

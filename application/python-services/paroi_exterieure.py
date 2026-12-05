@@ -749,15 +749,17 @@ def _reduire_les_faces_confondues(soudees: np.ndarray, aire: np.ndarray, endroit
         rapport["faces_etroites_retirees"] = int((etroite & ~hors_nappes).sum())
         rapport["faces_degenerees_gardees_pour_ne_rien_ouvrir"] = int((hors_nappes & degeneree).sum())
     rapport["faces_gardees"] = int(gardees.sum())
-    # Les feuilles : un triangle compté deux fois, d'enroulements contraires, dont seule la tête reste. C'est une
-    # paroi sans épaisseur (cape, mèche) : ses deux copies en étaient les deux côtés. `orienter_par_la_vue` les
-    # rend à la fin, écartées en lentille (`_epaissir_les_feuilles`), au lieu de laisser leur bord ouvert.
+    # Les feuilles : un triangle compté plusieurs fois, dans les deux enroulements, dont seule la tête reste. C'est
+    # une paroi sans épaisseur (cape, mèche) : ses copies contraires en étaient l'autre côté (les autres copies,
+    # du même côté qu'une copie déjà comptée, ne font que la doubler : mesuré le 05/12/2026 sur le décodé remaillé
+    # du 28/11, 1 673 copies retirées dans 600 groupes). `orienter_par_la_vue` rend à la fin UNE copie contraire
+    # par groupe, écartée en lentille (`_epaissir_les_feuilles`), au lieu de laisser leur bord ouvert.
     feuilles = np.zeros((0, 2), dtype=np.int64)
     if copie.any():
-        paire = (taille[rang] == 2) & (rang != rep) & ~meme
-        h, p = rep[paire], rang[paire]
-        ok = gardees[h] & ~gardees[p] & ~hors_nappes[p]
-        feuilles = np.column_stack([h[ok], p[ok]]).astype(np.int64)
+        contraire = (rang != rep) & ~meme & gardees[rep] & ~gardees[rang] & ~hors_nappes[rang]
+        h, p = rep[contraire], rang[contraire]
+        _, premiere_contraire = np.unique(h, return_index=True)
+        feuilles = np.column_stack([h[premiere_contraire], p[premiere_contraire]]).astype(np.int64)
     rapport["feuilles_sans_epaisseur"] = int(len(feuilles))
     return {"gardees": gardees, "hors_nappes": hors_nappes, "a_redecider": a_redecider, "endroit": e, "envers": r,
             "feuilles": feuilles, "rapport": rapport}
