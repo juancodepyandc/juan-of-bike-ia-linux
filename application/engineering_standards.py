@@ -159,6 +159,12 @@ DIN7997 = {2.5: 4.7, 3.0: 5.6, 3.5: 6.5, 4.0: 7.5, 4.5: 8.3, 5.0: 9.2, 6.0: 10.9
 SERIE_VIS_BOIS = [10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80]
 NOYAU_VIS_BOIS = 0.70   # diamètre du noyau ≈ 0,7 d (profil DIN 7998)
 
+# Fermetures à loquet du commerce : longueur hors tout de l'élément mobile (patte, levier, crochet), en mm.
+# Moraillon (patte à fente qui coiffe un piton, cadenassable), grenouillère (levier à genouillère qui tire un
+# crampon), loquet à crochet (crochet pivotant qui coiffe un téton).
+LOQUETS = {"moraillon": (35, 45, 55, 65, 75, 90, 115), "grenouillere": (25, 35, 45, 60, 75, 95),
+           "crochet": (20, 30, 40, 50, 65, 80)}
+
 # ISO 2338 goupilles cylindriques (m6) : diamètre -> (longueur min, longueur max).
 ISO2338 = {1.0: (4, 10), 1.5: (4, 16), 2.0: (4, 20), 2.5: (6, 24), 3.0: (6, 30), 4.0: (8, 40), 5.0: (10, 50),
            6.0: (12, 60), 8.0: (14, 80), 10.0: (18, 95), 12.0: (22, 100)}
@@ -417,6 +423,12 @@ def verifier_quincaillerie(article: dict[str, Any]) -> list[str]:
             ecarts.append(f"vis à bois DIN 7997 inexistante en {d:g} mm")
         if longueur not in SERIE_VIS_BOIS:
             ecarts.append(f"longueur {longueur} hors série usuelle")
+    elif norme == "loquet":
+        variante = article.get("variante")
+        if variante not in LOQUETS:
+            ecarts.append(f"fermeture à loquet « {variante} » inconnue")
+        elif int(d) not in LOQUETS[variante]:
+            ecarts.append(f"{variante} de {d:g} mm hors tailles courantes {LOQUETS[variante]}")
     elif norme == "ISO 2338":
         plage = ISO2338.get(d)
         if not plage:

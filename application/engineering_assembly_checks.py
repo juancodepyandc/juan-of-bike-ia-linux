@@ -22,7 +22,7 @@ from application.engineering_assembly import (ErreurConception, Piece, boite_eng
                                               matrice_vers_3x4, union, volume, vers_trimesh)
 
 TOL_VOLUME = 0.02          # mm³ : en dessous, contact numérique
-TYPES_VERROU = ("aimant",)
+TYPES_VERROU = ("aimant", "loquet")
 
 
 # --------------------------------------------------------------------------- construction
@@ -228,14 +228,20 @@ def pieces_flottantes(pieces: dict[str, Piece], resultats, racine: str) -> list[
     return sorted(p for p in pieces if p not in vus)
 
 
+def _ouvert(p: Piece):
+    return p.pose_defaite if getattr(p, "pose_defaite", None) is not None else p.final
+
+
 def balayage_charnieres(pieces: dict[str, Piece], cinematique: dict[str, Any], reg: dict, pas_deg: float = 2.0) -> list[dict[str, Any]]:
     sortie = []
     for art in cinematique["articulations"]:
         mobiles = set(cinematique["corps"][art["corps_mobile"]])
         # tout le sous-arbre porté par le corps mobile bouge avec lui
         obstacles = [p for p in pieces.values() if p.id not in mobiles]
-        mob = union([pieces[i].final for i in mobiles])
-        fixe = union([p.final for p in obstacles])
+        # un organe de fermeture pivotant (patte, levier, crochet de loquet) est balayé DÉFAIT : c'est la position
+        # qu'il a quand on ouvre ; s'il gêne l'ouverture dans cette position, le balayage le voit
+        mob = union([_ouvert(pieces[i]) for i in mobiles])
+        fixe = union([_ouvert(p) for p in obstacles])
         axe, pivot = np.asarray(art["axe"]), np.asarray(art["pivot"])
         demande = float(art["amplitude_demandee_deg"])
         limite = min(180.0, demande + 5.0)

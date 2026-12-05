@@ -29,9 +29,30 @@ DEMANDE = ("un châssis de drone quadrirotor avec quatre supports moteur, quatre
 TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text())["tours"]
 
 
-@pytest.mark.parametrize("k", range(len(TOURS)))
+def _sans_reference(ex: dict) -> dict:
+    ex = copy.deepcopy(ex)
+    for p in ex["pieces"]:
+        p.pop("reference", None)
+    return ex
+
+
+# les tours du run 2 (4 à 6) écrivent « 10x4.5 » (10 pouces = 254 mm) pour une hélice de 100 mm : ils se contredisent
+CONTREDITS = [k for k in range(len(TOURS)) if any(p.get("reference") == "10x4.5" for p in TOURS[k]["pieces"])]
+ACCEPTES = [k for k in range(len(TOURS)) if k not in CONTREDITS]
+
+
+@pytest.mark.parametrize("k", ACCEPTES)
 def test_chaque_tour_reel_est_accepte_par_le_verificateur(k):
     assert verifier_fidele(DEMANDE)(copy.deepcopy(TOURS[k])) is None
+
+
+@pytest.mark.parametrize("k", CONTREDITS)
+def test_taille_contredite_par_le_diametre_revient_au_modele(k):
+    """Une désignation fixe la taille : le moteur ne la réduit pas en silence, il renvoie la contradiction chiffrée."""
+    assert CONTREDITS == [4, 5, 6]
+    message = verifier_fidele(DEMANDE)(copy.deepcopy(TOURS[k]))
+    assert message and "« 10x4.5 »" in message and "254 mm" in message and "100" in message
+    assert verifier_fidele(DEMANDE)(_sans_reference(TOURS[k])) is None
 
 
 def test_normalisation_tolerante_consignee():
@@ -63,7 +84,7 @@ def test_tour_avec_boulon_sur_composant_concu_conforme(tmp_path):
 def test_cadre_en_h_un_support_par_bras_et_bras_poses_sur_le_plateau(tmp_path):
     """Run 2 : quatre bras nommés à part, contre les flancs du plateau, un support ×4 relié à chacun, liaisons
     écrites « piece_1 »/« piece_2 » et motif sous une clé mal orthographiée."""
-    ex = copy.deepcopy(TOURS[4])
+    ex = _sans_reference(TOURS[4])
     assert "entre" not in ex["liaisons"][0] and "motif_repition" in json.dumps(ex)
     g = normaliser(copy.deepcopy(ex))
     assert all(len(l["entre"]) == 2 for l in g["liaisons"])
@@ -83,7 +104,7 @@ def test_prose_au_lieu_du_json_ne_consomme_pas_un_tour():
 
     def interroger(messages):
         appels.append(messages)
-        return prose if len(appels) == 1 else json.dumps(TOURS[4], ensure_ascii=False)
+        return prose if len(appels) == 1 else json.dumps(_sans_reference(TOURS[4]), ensure_ascii=False)
     journal = []
     r = lire_exigences(DEMANDE, interroger=interroger, verifier=verifier_fidele(DEMANDE), reparations=0, journal=journal)
     assert r["ok"] and r["tours"] == 1, r

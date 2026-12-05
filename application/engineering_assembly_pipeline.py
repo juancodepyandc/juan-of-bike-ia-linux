@@ -65,8 +65,17 @@ def fermetures_sans_outil(graphe: dict[str, Any], decisions: list[dict[str, Any]
             decisions.append({"sujet": l["id"], "decision": f"{ancien} remplacé par une fermeture sans outil (aimant)",
                               "raison": "ces deux pièces sont déjà reliées par une charnière : une liaison outillée les rendrait "
                                         "solidaires et bloquerait l'ouverture"})
-        elif l["type"] in ("aimant", "clip") and frozenset(l["entre"]) in articulees:
+        elif l["type"] in ("aimant", "clip", "loquet") and frozenset(l["entre"]) in articulees:
             l["demontable"] = True
+    # un loquet se pose du côté qui s'ouvre : à l'opposé de l'axe de la charnière qui relie les mêmes pièces
+    from application.engineering_assembly import OPPOSE
+    axes = {frozenset(l["entre"]): l.get("bord") or "arriere" for l in graphe["liaisons"] if l["type"] == "charniere"}
+    for l in graphe["liaisons"]:
+        axe = axes.get(frozenset(l["entre"]))
+        if l["type"] == "loquet" and axe and l.get("bord") in (None, axe) and OPPOSE.get(axe):
+            l["bord"] = OPPOSE[axe]
+            decisions.append({"sujet": l["id"], "decision": f"loquet posé côté {l['bord']}",
+                              "raison": f"la charnière est côté {axe} : la fermeture se pose sur le bord qui s'ouvre"})
     return graphe
 
 
@@ -186,6 +195,8 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     graphe = decomposer_contenants(graphe, decisions)
     pieces = placer(graphe, decisions)
     resultats, erreurs = generer_liaisons(graphe, pieces, decisions)
+    # la demande voyage avec la lecture (`_demande`, posée par le vérificateur et par `concevoir`) : même style partout
+    demande = demande or str(exigences.get("_demande") or "")
     style = habillage.choisir_style(demande, exigences)
     _habiller(graphe, pieces, resultats, style, decisions)
     racine = _racine_reelle(graphe, pieces)
@@ -269,10 +280,10 @@ def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", re
     t0 = time.time()
     dossier = Path(dossier)
     dossier.mkdir(parents=True, exist_ok=True)
+    if demande and not exigences.get("_demande"):
+        exigences = dict(exigences, _demande=demande)     # même clé que le vérificateur, même conception
     cle = _cle_exigences(exigences)
-    calcul = _DERNIER_CALCUL.pop(cle, None)
-    if calcul is None or calcul.get("demande") != demande:
-        calcul = calculer(exigences, demande)
+    calcul = _DERNIER_CALCUL.pop(cle, None) or calculer(exigences)
     _DERNIER_CALCUL.clear()
     graphe, pieces, resultats = calcul["graphe"], calcul["pieces"], calcul["resultats"]
     decisions, cinematique, gamme, masse = calcul["decisions"], calcul["cinematique"], calcul["gamme"], calcul["masse"]
@@ -419,11 +430,11 @@ def verifier_fidele(demande: str):
         if manquants:
             return (f"la demande mentionne {', '.join(map(str, manquants))} exemplaire(s) identique(s) mais aucune pièce n'a "
                     "cette quantité : donne quantite (et un motif) à la pièce concernée")
-        return verifier_constructible(exigences, demande)
+        return verifier_constructible(dict(exigences, _demande=demande) if demande else exigences)
     return verifier
 
 
-def verifier_constructible(exigences: dict[str, Any], demande: str = "") -> str | None:
+def verifier_constructible(exigences: dict[str, Any]) -> str | None:
     """Refus d'une lecture valide au contrat mais impossible à assembler : message pour le modèle."""
     try:
         decisions: list[dict[str, Any]] = []
@@ -451,7 +462,7 @@ def verifier_constructible(exigences: dict[str, Any], demande: str = "") -> str 
         # expliqué au modèle maintenant, dans les noms de SA lecture, tous les défauts distincts en une fois
         cle = _cle_exigences(exigences)
         try:
-            calcul = calculer(copy.deepcopy(exigences), demande)
+            calcul = calculer(copy.deepcopy(exigences))
         except ErreurConception as exc:
             return str(exc)
         ecarts.extend(ecarts_de_conception(calcul))
@@ -560,12 +571,29 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
         if ch["amplitude_retenue_deg"] < 15.0:
             ajouter(f"la charnière {ch['liaison']} ne s'ouvre que de {ch['amplitude_retenue_deg']:.0f}° (collision au "
                     "balayage) : mets-la sur le bord où la pièce mobile peut tourner librement")
+    # taille fixée (désignation lue, chiffre de la demande) qui contredit le diamètre lu : la lecture se contredit
+    from application.engineering_composants import TOURNANTES, diametres_de_taille, taille_imposee
+    for d in graphe["pieces"]:
+        p = pieces.get(d["id"]) or next((q for q in pieces.values() if q.base_id == d["id"]), None)
+        if p is None or p.categorie not in TOURNANTES:
+            continue
+        fixee = taille_imposee(p.categorie, graphe.get("demande") or "", d.get("nom"), d.get("reference"), d.get("fonction"))
+        annonces = diametres_de_taille(fixee) if fixee else []
+        if annonces and not any(abs(x - p.dims[0]) <= 0.15 * x for x in annonces):
+            ajouter(f"la taille « {fixee} » de {d['id']} annonce un diamètre de "
+                    f"{' ou '.join(f'{x:.0f}' for x in annonces)} mm mais dimensions_mm en donne {p.dims[0]:g} : accorde "
+                    "le diamètre à la taille (ou la taille au diamètre), puis place les supports en conséquence")
     balayes = controles.get("volumes_balayes") or {}
     for c in balayes.get("paires", []):
         a, b = c["pieces"]
+        gardee = next((d["taille_fixee"] for d in calcul.get("decisions") or []
+                       if d.get("sujet") == base(a) and d.get("taille_fixee")), None)
+        remede = (f"la taille fixée « {gardee} » est gardée : écarte leurs supports (bras plus longs ou plus "
+                  "espacés)" if gardee else
+                  f"écarte leurs supports (bras plus longs ou plus espacés) ou réduis le diamètre de {base(a)}")
         ajouter(f"les volumes balayés de {base(a)} et {base(b)} (pièces tournantes) se recouvrent de "
                 f"{c['recouvrement_mm']:.0f} mm, jeu de {c['jeu_mm']:.0f} mm compris (axes à {c['distance_mm']:.0f} mm) : "
-                f"écarte leurs supports (bras plus longs ou plus espacés) ou réduis le diamètre de {base(a)}")
+                + remede)
     for c in balayes.get("obstacles", []):
         ajouter(f"le volume balayé par {base(c['piece'])} (pièce tournante, jeu de {c['jeu_mm']:.0f} mm) touche "
                 f"{nom(c['gene'])} : éloigne {base(c['piece'])} de cette pièce ou réduis son diamètre")

@@ -24,7 +24,7 @@ from test_assemblage_premier_passage import _drone  # noqa: E402
 
 from application.engineering_assembly import conflits_de_rotors  # noqa: E402
 from application.engineering_assembly_pipeline import calculer, verifier_constructible  # noqa: E402
-from application.engineering_composants import jeu_rotor  # noqa: E402
+from application.engineering_composants import jeu_rotor, taille_imposee  # noqa: E402
 
 TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text())["tours"]
 
@@ -53,12 +53,49 @@ def test_couronne_de_bras_allongee_pour_que_les_disques_tiennent():
     assert d_min >= 254.0 + jeu_rotor(254.0) - 1e-6
 
 
+def _sans_taille(ex: dict) -> dict:
+    ex = copy.deepcopy(ex)
+    for p in ex["pieces"]:
+        p.pop("reference", None)
+    return ex
+
+
 def test_ecartement_fixe_par_la_lecture_donne_le_diametre_du_commerce():
-    """Cadre en H du run réel n° 2 : axes à 100 mm, hélices de 100 mm → 3,5 pouces, consigné."""
-    c = calculer(copy.deepcopy(TOURS[4]))
-    assert any("diamètre ramené" in d["decision"] for d in c["decisions"])
+    """Cadre en H du run réel n° 2, sans taille fixée : axes à 100 mm, hélices de 100 mm → 3,5 pouces, et la
+    réduction est écrite comme une hypothèse (décision et hypothèses du graphe)."""
+    c = calculer(_sans_taille(TOURS[4]))
+    assert any(d.get("hypothese") and "hypothèse : diamètre ramené" in d["decision"] for d in c["decisions"])
+    assert any("diamètre ramené" in h for h in c["graphe"]["hypotheses"])
     assert c["controles"]["volumes_balayes"]["ok"]
     assert {round(p.dims[0], 1) for p in c["pieces"].values() if p.categorie == "helice"} == {88.9}
+
+
+@pytest.mark.parametrize("texte,attendu", [
+    ("un drone avec quatre hélices 5045", "5045"),
+    ("un drone, quatre hélices de 5 pouces et une batterie", "5 pouces"),
+    ("quatre hélices Ø127 sur les moteurs", "o127"),
+    ("quatre moteurs 2306 et leurs hélices", None),
+    ("quatre hélices tripales et une batterie de 1500 mAh", None),
+])
+def test_taille_fixee_lue_dans_la_demande(texte, attendu):
+    assert taille_imposee("helice", texte) == attendu
+
+
+@pytest.mark.parametrize("ex,demande", [
+    (TOURS[4], ""),                                                        # désignation lue : « 10x4.5 »
+    (_sans_taille(TOURS[4]), "un quadrirotor avec des hélices de 4 pouces"),  # chiffre dans la demande
+])
+def test_taille_fixee_gardee_et_ecart_renvoye(ex, demande):
+    """Une taille fixée (désignation lue ou chiffre de la demande) n'est jamais réduite par le moteur : le
+    diamètre reste, et l'écart chiffré revient au modèle pour qu'il écarte les supports."""
+    ex = dict(copy.deepcopy(ex), _demande=demande) if demande else copy.deepcopy(ex)
+    c = calculer(copy.deepcopy(ex))
+    assert not any("diamètre ramené" in d["decision"] for d in c["decisions"])
+    assert any("diamètre gardé" in d["decision"] for d in c["decisions"])
+    assert {round(p.dims[0], 1) for p in c["pieces"].values() if p.categorie == "helice"} == {100.0}
+    assert not c["controles"]["volumes_balayes"]["ok"]
+    message = verifier_constructible(ex)
+    assert message and "est gardée : écarte leurs supports" in message and "réduis le diamètre" not in message
 
 
 def test_recouvrement_impossible_revient_au_modele_avec_un_ecart_chiffre():
