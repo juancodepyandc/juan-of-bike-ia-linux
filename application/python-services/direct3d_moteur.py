@@ -167,6 +167,11 @@ def cubes_apres_le_debruiteur(module_mc, debruiteurs) -> None:
         if etage is not None:
             etage[1].to("meta")
         torch.cuda.empty_cache()
+        # Les tampons épinglés des sauts restent dans le cache de l'allocateur hôte de PyTorch (3,4 Go de mémoire
+        # vive à l'étage 1024, mesuré le 05/12/2026 : 5,4 → 9,4 Go résidents à l'extraction) : ils sont rendus.
+        vider_hote = getattr(torch._C, "_host_emptyCache", None)
+        if vider_hote is not None:
+            vider_hote()
         _etape("extraction etage %d (carte : %.2f Go alloues)" % (voxel_size, torch.cuda.memory_allocated() / 2 ** 30))
         try:
             return d_infer(latent_sdf, latent_index, voxel_size, *reste, **options)
