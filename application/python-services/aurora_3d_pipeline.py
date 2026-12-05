@@ -3713,7 +3713,7 @@ _LECTURES_DEMANDE: dict[str, dict] = {}
 # dépendent l'échelle, le tri de visibilité et la cible d'export (mesuré le 21/11/2026 : deux échelles perdues sans
 # trace, faute de les voir dans l'audit ou au journal).
 CHAMPS_AUDIT_LECTURE = ("source", "demande", "sujet", "sujet_en", "mouvement", "exemplaires", "corps_articule",
-                        "raison", "usages", "cote_m", "taille_usuelle_m", "voit_au_travers", "style")
+                        "raison", "usages", "cote_m", "taille_usuelle_m", "voit_au_travers", "style", "pieces")
 
 
 def decider_tri_visibilite(lecture: dict | None, interrupteur: str | None = None) -> dict:
@@ -8312,6 +8312,17 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                       "reason": ("AURORA_MATERIAL_INTEL=0" if not material_intel_enabled
                                  else "no material manifest")})
 
+    # GÉNÉRATION PAR PIÈCES (05/12/2026, `generation_par_pieces`) : quand la lecture de la demande annonce des pièces
+    # distinctes (champ `pieces`), le maillage fin est découpé en une primitive par pièce sur le guide de PartCrafter,
+    # et ne l'est que si les pièces complétées par HoloPart sont mesurées saines. Après la chaîne de forme et de
+    # matières (qui relit le fichier d'un seul tenant) et avant le rig, qui voit alors les pièces. Une scène, une
+    # pièce de scène ou plusieurs sujets n'y passent pas.
+    if not _piece_de_scene:
+        final_mesh_path = _generer_par_pieces(
+            final_mesh_path, front_ref, lecture=_LECTURES_DEMANDE.get(run_id), run_id=run_id, output_dir=output_dir,
+            audit=audit,
+            sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1))
+
     # Stage 4 (optional) — motion bake via rigify
     # Un humain decrit le mouvement DANS la phrase ("un homme qui marche", "une
     # fontaine qui coule"), pas dans un champ separe. Sans motion_prompt explicite,
@@ -9533,6 +9544,206 @@ def _raffiner_la_forme(maillage, reference, *, run_id: str, output_dir: Path, au
         return r["maillage"] if r["adopte"] else maillage
     except Exception as exc:  # noqa: BLE001 — dite, jamais avalée ; la génération continue sur l'original
         audit.append({"stage": "raffinage_forme", "ok": False, "adopte": False, "motif": "panne : %r" % (exc,)})
+        return maillage
+
+
+def pieces_annoncees(lecture: dict | None) -> list[dict]:
+    """Pièces distinctes que la lecture STRUCTURÉE de la demande annonce (`lecture_demande`, champ `pieces`, chacune
+    justifiée par les mots de la demande). Une lecture non valide n'annonce rien : aucun mot du prompt n'est relu."""
+    if not (isinstance(lecture, dict) and lecture.get("source") == "llm"):
+        return []
+    return [p for p in lecture.get("pieces") or [] if isinstance(p, dict) and p.get("nom")]
+
+
+# Plafond de garde d'un appel de moteur de pièces, pas une mesure : dix-sept fois la plus longue inférence PartCrafter
+# mesurée (104,6 s pour 8 pièces, épreuve du 28/11/2026) ; HoloPart n'a pas encore de durée mesurée (OOM le 28/11).
+DELAI_MOTEUR_PIECES_S = 1800.0
+
+
+def _arete_mediane(chemin) -> float:
+    """Longueur médiane des arêtes d'un maillage : son pas d'échantillonnage de la surface."""
+    import numpy as np
+    import generation_par_pieces as gpp
+    m = gpp.charger_maillage(chemin)
+    return float(np.median(m.edges_unique_length)) if len(m.faces) else 0.0
+
+
+def _cellule_holopart(patch) -> float:
+    """Pas de la grille de décodage de HoloPart pour ce patch, dans le repère du monde (définition, réglages de
+    `generation_par_pieces`) : le patch est centré sur sa boîte et mis à l'échelle pour que sa plus grande
+    demi-étendue vaille 0,95 × HOLOPART_ECHELLE_LOCALE, puis décodé sur [-B, B]³ à 2⁹ cellules par côté."""
+    import numpy as np
+    import generation_par_pieces as gpp
+    demi = float(np.max(patch.extents)) / 2
+    return 2 * gpp.HOLOPART_BORNES / 2 ** 9 * demi / (0.95 * gpp.HOLOPART_ECHELLE_LOCALE)
+
+
+def juger_les_pieces(maillage, verification: dict, scene_patchs) -> dict:
+    """Le découpage complété est-il sain ? Lit les mesures de `generation_par_pieces.verifier_completion`.
+
+    Sain si chaque pièce complétée est fermée et sans arête non variété, si chaque pièce reproduit sa partie
+    visible (95e centile de l'écart du patch d'origine à la pièce) et si aucune pièce n'entre dans une autre (95e
+    centile de la profondeur des points dedans) à plus d'une RÉSOLUTION près. La résolution d'une pièce est, par
+    définition, le plus grand des deux pas d'échantillonnage en jeu : l'arête médiane du maillage fin (pas de la
+    partie visible) et la cellule de la grille où HoloPart décode ce patch (`_cellule_holopart`) ; un écart plus
+    petit n'est pas mesurable entre ces deux surfaces. Elle ne dépend jamais de la pièce rendue : une complétion
+    grossière ne s'excuse pas elle-même. Rend {"sain", "raisons", "tolerances"} (en fraction de la taille, comme
+    les mesures)."""
+    import generation_par_pieces as gpp
+    mesures = verification.get("mesures") or {}
+    pieces, noms = mesures.get("pieces") or [], mesures.get("noms_pieces") or []
+    taille = float(mesures.get("taille") or 0.0)
+    if not pieces or len(noms) != len(pieces) or taille <= 0:
+        return {"sain": False, "raisons": ["mesures de complétion incomplètes"], "tolerances": []}
+    patchs = gpp._patchs_par_nom(scene_patchs)
+    arete_fin = _arete_mediane(maillage)
+    tolerances = [max(arete_fin, _cellule_holopart(patchs[nom])) / taille for nom in noms]
+    raisons = []
+    for i, p in enumerate(pieces):
+        if not p.get("fermee") or p.get("aretes_non_varietes"):
+            raisons.append("pièce %d non fermée ou non variété" % i)
+    fidelite = mesures.get("fidelite_visible") or []
+    for i, f in enumerate(fidelite if len(fidelite) == len(pieces) else [None] * len(pieces)):
+        if not isinstance(f, dict):
+            raisons.append("fidélité de la partie visible %d non mesurée" % i)
+        elif f["p95"] > tolerances[i]:
+            raisons.append("pièce %d s'écarte de sa partie visible (p95 %.4g > %.4g)" % (i, f["p95"], tolerances[i]))
+    for cle, pen in (mesures.get("penetrations") or {}).items():
+        i, j = (int(x) for x in cle.split("->"))
+        if not pen.get("mesurable"):
+            raisons.append("pénétration %s non mesurable" % cle)
+        elif pen["profondeur_p95"] > max(tolerances[i], tolerances[j]):
+            raisons.append("pièce %d entre dans la pièce %d (profondeur p95 %.4g, %.1f %% des points)"
+                           % (i, j, pen["profondeur_p95"], 100 * pen["part_dedans"]))
+    return {"sain": not raisons, "raisons": raisons, "tolerances": tolerances}
+
+
+def ecrire_pieces_texturees(maillage, etiquettes, sortie) -> dict:
+    """Une primitive par pièce sur le GLB TEXTURÉ lui-même (`zones_en_primitives.reecrire_primitives`) : les
+    primitives partagent sommets, UV et matériau d'origine, seules les listes d'indices changent ; texture,
+    extensions de matériau et positions restent intactes, la partie visible est donc celle du maillage d'origine
+    au triangle près. Exige une seule primitive de triangles, dont les faces sont celles qui ont été étiquetées."""
+    import numpy as np
+    import pygltflib
+    import zones_en_primitives as zep
+    g = pygltflib.GLTF2().load(str(maillage))
+    prims = [(i_m, i_p) for i_m, m in enumerate(g.meshes or []) for i_p, _ in enumerate(m.primitives or [])]
+    if len(prims) != 1:
+        return {"ok": False, "motif": "%d primitives dans le maillage : une seule est découpée" % len(prims)}
+    i_m, i_p = prims[0]
+    prim = g.meshes[i_m].primitives[i_p]
+    if int(prim.mode if prim.mode is not None else zep.TRIANGLES) != zep.TRIANGLES:
+        return {"ok": False, "motif": "primitive hors triangles"}
+    blob = g.binary_blob()
+    n_sommets = int(g.accessors[int(prim.attributes.POSITION)].count)
+    faces = zep._faces(g, prim, n_sommets, blob)
+    etiquettes = np.asarray(etiquettes).astype(np.int64)
+    if len(faces) != len(etiquettes):
+        return {"ok": False, "motif": "%d faces dans le GLB pour %d étiquettes" % (len(faces), len(etiquettes))}
+    materiau = prim.material
+    valeurs = sorted(int(e) for e in np.unique(etiquettes))
+    zep.reecrire_primitives(g, {"primitives": [{"maillage": i_m, "primitive": i_p, "faces": faces,
+                                                "etiquettes": etiquettes}]},
+                            {e: (materiau if materiau is not None else 0) for e in valeurs})
+    for e, neuve in zip(valeurs, g.meshes[i_m].primitives):
+        neuve.material = materiau
+        neuve.extras = {**(neuve.extras or {}), "aurora_piece": e}
+    Path(sortie).parent.mkdir(parents=True, exist_ok=True)
+    g.save(str(sortie))
+    relu = pygltflib.GLTF2().load(str(sortie))
+    blob = relu.binary_blob()
+    comptes = [len(zep._faces(relu, p, n_sommets, blob)) for p in relu.meshes[i_m].primitives]
+    if sum(comptes) != len(faces) or len(comptes) != len(valeurs):
+        return {"ok": False, "motif": "relecture : %d faces en %d primitives pour %d faces en %d pièces"
+                % (sum(comptes), len(comptes), len(faces), len(valeurs))}
+    return {"ok": True, "fichier": str(sortie), "faces_par_piece": comptes, "faces_conservees": int(sum(comptes))}
+
+
+def _generer_par_pieces(maillage, reference, *, lecture: dict | None, run_id: str, output_dir: Path, audit: list,
+                        sujet_unique: bool, executer=None):
+    """Génération par pièces (`generation_par_pieces`) : rend le maillage découpé en pièces, ou l'original.
+
+    Déclenchée par la lecture structurée (`pieces_annoncees`). PartCrafter, sur la référence détourée, donne un
+    GUIDE de découpe (une pièce par pièce annoncée, plus la masse principale) ; chaque face du maillage fin est
+    étiquetée par la pièce la plus proche après recalage ; HoloPart complète chaque pièce ; `juger_les_pieces`
+    décide sur les mesures. Seul un découpage sain remplace le maillage, et il découpe le GLB texturé lui-même
+    (`ecrire_pieces_texturees`) ; les pièces complétées restent rangées dans `<run>/pieces/holopart`. Toute
+    impossibilité (environnement absent, panne ou délai d'un moteur, mesure défavorable) est dite dans l'audit avec
+    son motif ; aucune ne bloque la génération, qui continue sur le maillage d'un seul tenant.
+    AURORA_GENERATION_PAR_PIECES=0 coupe l'étape ; `executer` remplace le lanceur de sous-processus (tests)."""
+    etape = {"stage": "generation_par_pieces", "adopte": False}
+    if os.environ.get("AURORA_GENERATION_PAR_PIECES", "1") == "0":
+        audit.append({**etape, "ok": True, "motif": "étape coupée (AURORA_GENERATION_PAR_PIECES=0)"})
+        return maillage
+    annoncees = pieces_annoncees(lecture)
+    if not annoncees:
+        audit.append({**etape, "ok": True, "motif": "la lecture de la demande n'annonce aucune pièce distincte"})
+        return maillage
+    etape["annoncees"] = [p["nom"] for p in annoncees]
+    if not sujet_unique:
+        audit.append({**etape, "ok": True, "motif": "plusieurs sujets : le guide de découpe lit un objet unique"})
+        return maillage
+    try:
+        import numpy as np
+        import generation_par_pieces as gpp
+        import juge_livraison
+        dossier = _racine_du_run(output_dir, run_id) / "pieces"
+        nombre = min(len(annoncees) + 1, gpp.PARTCRAFTER_PIECES_MAX)
+        etape.update(nombre=nombre, dossier=str(dossier))
+        detouree, motif_ref = juge_livraison.reference_detouree(
+            str(reference) if reference and Path(str(reference)).is_file() else None,
+            dossier / "reference_detouree.png")
+        if motif_ref:
+            audit.append({**etape, "ok": False, "motif": "référence : %s" % motif_ref})
+            return maillage
+        moteur = {"python": gpp.PYTHON_PIECES,
+                  "delai": float(os.environ.get("AURORA_PIECES_DELAI_S", DELAI_MOTEUR_PIECES_S)),
+                  **({"executer": executer} if executer is not None else {})}
+        print("PROGRESS:pieces:génération par pièces — guide PartCrafter à %d pièces (%s)"
+              % (nombre, ", ".join(etape["annoncees"])), flush=True)
+        _free_gpu_before_shape(audit)
+        guide = gpp.generer_pieces(detouree, dossier / "partcrafter", [nombre], **moteur)
+        if not guide.get("ok"):
+            audit.append({**etape, "ok": False, "motif": "guide PartCrafter : %s" % guide.get("motif")})
+            return maillage
+        fichiers = (((guide.get("mesures") or {}).get("essais") or {}).get(str(nombre)) or {}).get("fichiers") or []
+        if len(fichiers) < 2:
+            audit.append({**etape, "ok": False, "motif": "guide PartCrafter à %d pièce(s) : rien à découper"
+                          % len(fichiers)})
+            return maillage
+        report = gpp.reporter_pieces_sur_maillage(maillage, fichiers, dossier / "report")
+        etape["report"] = {k: (report.get("mesures") or {}).get(k) for k in ("recalage", "ecart_fin_vs_pieces")}
+        if not report.get("ok"):
+            audit.append({**etape, "ok": False, "motif": "étiquetage : %s" % report.get("motif")})
+            return maillage
+        etiquettes = np.load(dossier / "report" / "etiquettes.npy")
+        if len(np.unique(etiquettes)) < 2:
+            audit.append({**etape, "ok": True, "motif": "toutes les faces vont à la même pièce : rien à découper"})
+            return maillage
+        print("PROGRESS:pieces:complétion HoloPart des pièces", flush=True)
+        completion = gpp.completer_pieces(dossier / "report" / "entree_holopart.glb", dossier / "holopart", **moteur)
+        if not completion.get("ok"):
+            audit.append({**etape, "ok": False, "motif": "complétion HoloPart : %s — fermeture des pièces non "
+                          "mesurable, maillage d'un seul tenant gardé" % completion.get("motif")})
+            return maillage
+        verification = (completion.get("mesures") or {}).get("verification") or {}
+        verdict = juger_les_pieces(maillage, verification, dossier / "report" / "entree_holopart.glb")
+        etape.update(verdict=verdict, completees=(verification.get("mesures") or {}).get("fichiers_verifies"))
+        if not verdict["sain"]:
+            audit.append({**etape, "ok": True, "motif": "découpage écarté par la mesure : %s"
+                          % "; ".join(verdict["raisons"])})
+            print("PROGRESS:pieces:maillage d'un seul tenant gardé — %s" % verdict["raisons"][0], flush=True)
+            return maillage
+        ecrit = ecrire_pieces_texturees(maillage, etiquettes, dossier / ("%s_pieces.glb" % run_id))
+        if not ecrit.get("ok"):
+            audit.append({**etape, "ok": False, "motif": "écriture des pièces : %s" % ecrit.get("motif")})
+            return maillage
+        audit.append({**etape, "ok": True, "adopte": True, "motif": "%d pièces saines" % len(ecrit["faces_par_piece"]),
+                      "maillage": ecrit["fichier"], "faces_par_piece": ecrit["faces_par_piece"]})
+        print("PROGRESS:pieces:%d pièces séparées adoptées" % len(ecrit["faces_par_piece"]), flush=True)
+        return ecrit["fichier"]
+    except Exception as exc:  # noqa: BLE001 — dite, jamais avalée ; la génération continue sur l'original
+        audit.append({**etape, "ok": False, "motif": "panne : %r" % (exc,)})
         return maillage
 
 
