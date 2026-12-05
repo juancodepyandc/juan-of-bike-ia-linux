@@ -48,11 +48,15 @@ def test_chaque_tour_reel_est_accepte_par_le_verificateur(k):
 
 @pytest.mark.parametrize("k", CONTREDITS)
 def test_taille_contredite_par_le_diametre_revient_au_modele(k):
-    """Une désignation fixe la taille : le moteur ne la réduit pas en silence, il renvoie la contradiction chiffrée."""
+    """Désignation « 10x4.5 » écrite à 100 mm. Depuis le 05/12 (tailles_des_designations) : la demande ne fixant aucune
+    taille, la désignation fait foi (254 mm, hypothèse écrite) et la contradiction ne revient plus au modèle ; quand la
+    demande fixe une taille, la contradiction chiffrée lui revient toujours."""
     assert CONTREDITS == [4, 5, 6]
     message = verifier_fidele(DEMANDE)(copy.deepcopy(TOURS[k]))
+    assert not message or "annonce un diamètre" not in message
+    fixee = DEMANDE + " et des hélices de 10 pouces"
+    message = verifier_fidele(fixee)(copy.deepcopy(TOURS[k]))
     assert message and "« 10x4.5 »" in message and "254 mm" in message and "100" in message
-    assert verifier_fidele(DEMANDE)(_sans_reference(TOURS[k])) is None
 
 
 def test_normalisation_tolerante_consignee():

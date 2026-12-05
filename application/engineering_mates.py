@@ -296,9 +296,11 @@ def liaison_vis(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pie
         choix = _essayer_vis(liaison, a, b, itf, d, mode, F, existants)
         if choix.get("ok"):
             break
-        raisons.append(f"M{d:g} : {choix['raison']}" if mode != "bois" else f"Ø{d:g} : {choix['raison']}")
+        raisons.append((d, f"M{d:g} : {choix['raison']}" if mode != "bois" else f"Ø{d:g} : {choix['raison']}"))
     else:
-        raise ErreurConception(f"{liaison['id']} : aucune vis ne convient ({' ; '.join(raisons[-3:])})")
+        # les plus petits diamètres essayés : c'est leur refus qui dit ce qui manque (les grands échouent a fortiori)
+        plus_petits = [x for _, x in sorted(raisons)[:3]]
+        raise ErreurConception(f"{liaison['id']} : aucune vis ne convient ({' ; '.join(plus_petits)})")
     r.decisions.append({"sujet": liaison["id"], "decision": choix["resume"], "raison": choix["justification"]})
     r.calculs.update({"effort_N": round(F, 1), "source_effort": source_F, **choix["calculs"]})
     if mode == "filetage_existant":

@@ -44,7 +44,7 @@ def test_jeu_est_une_regle_de_conception():
 def test_couronne_de_bras_allongee_pour_que_les_disques_tiennent():
     """Hélices 10 pouces sur une croix de bras trop courts : bras allongés, aucun recouvrement, contrôle vert."""
     c = calculer(_avec_helices(_drone(batterie=None), 254.0))
-    assert any("allongés" in d["decision"] for d in c["decisions"])
+    assert any("allongées" in d["decision"] for d in c["decisions"])
     assert not conflits_de_rotors(c["pieces"])
     assert c["controles"]["volumes_balayes"]["ok"], c["controles"]["volumes_balayes"]
     helices = [p for p in c["pieces"].values() if p.categorie == "helice"]
@@ -104,7 +104,9 @@ def test_taille_fixee_gardee_et_ecart_renvoye(ex, demande):
     c = calculer(copy.deepcopy(ex))
     assert not any("diamètre ramené" in d["decision"] for d in c["decisions"])
     assert any("diamètre gardé" in d["decision"] for d in c["decisions"])
-    assert {round(p.dims[0], 1) for p in c["pieces"].values() if p.categorie == "helice"} == {100.0}
+    # désignation seule : elle fait foi (254 mm, tailles_des_designations) ; chiffre de la demande : 100 mm lus gardés
+    attendu = {100.0} if demande else {254.0}
+    assert {round(p.dims[0], 1) for p in c["pieces"].values() if p.categorie == "helice"} == attendu
     assert not c["controles"]["volumes_balayes"]["ok"]
     message = verifier_constructible(ex)
     assert message and "est gardée : écarte leurs supports" in message and "réduis le diamètre" not in message

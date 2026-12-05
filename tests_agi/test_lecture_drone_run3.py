@@ -82,7 +82,10 @@ def test_quatre_bras_distincts_hors_de_la_batterie():
 
 
 def test_seule_la_contradiction_de_taille_revient_au_modele():
-    assert verifier_fidele(DEMANDE)(copy.deepcopy(LECTURE)) == (
+    """Sans taille dans la demande, la désignation « 10x4.5 » fait foi (tailles_des_designations, 05/12) : la lecture
+    réelle du run 3 passe telle quelle. Avec une taille dans la demande, seule la contradiction revient."""
+    assert verifier_fidele(DEMANDE)(copy.deepcopy(LECTURE)) is None
+    assert verifier_fidele(DEMANDE + " et des hélices de 10 pouces")(copy.deepcopy(LECTURE)) == (
         "la taille « 10x4.5 » de helice_1 annonce un diamètre de 254 mm mais dimensions_mm en donne 100 : accorde le "
         "diamètre à la taille (ou la taille au diamètre), puis place les supports en conséquence")
     assert verifier_fidele(DEMANDE)(_corrigee()) is None

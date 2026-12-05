@@ -50,6 +50,20 @@ VUES = {"face": "0,0,-1", "gauche": "-1,0,0", "dos": "0,0,1", "droite": "1,0,0"}
 DEMANDE_VERITE = "reproduis fidelement cet objet"
 
 
+def hauteur_de_la_verite(verite: str | Path) -> float:
+    """Hauteur réelle (axe Y du glTF), en mètres arrondis au millimètre : la cote que la demande annonce."""
+    from juge_3d import maillage
+
+    return round(float(np.ptp(maillage.lire(verite).sommets[:, 1])), 3)
+
+
+def demande_verite(hauteur_m: float) -> str:
+    """La demande donne la hauteur réelle : des photos rendues ne montrent pas l'échelle (la caméra cadre l'objet),
+    et le juge ne peut exiger une cote à 2 % que si la demande l'a dite (mesuré le 05/12/2026 : fauteuil du
+    28/11 refusé à 21 % d'écart sur une taille que rien dans l'entrée ne donnait)."""
+    return "%s, haut de %s cm" % (DEMANDE_VERITE, ("%.1f" % (100.0 * hauteur_m)).replace(".", ","))
+
+
 def charger_corpus() -> dict[str, Any]:
     return json.loads(CORPUS.read_text(encoding="utf-8"))
 
@@ -122,7 +136,8 @@ def preparer_entree(creneau: dict[str, Any], sujet: dict[str, Any], tour: int, d
         prepare = preparer_la_verite(sujet["categorie"], tour, dossier)
         if not prepare["ok"]:
             return prepare
-        return {"ok": True, "demande": DEMANDE_VERITE, "images": prepare["images"], "verite": prepare["verite"],
+        demande = demande_verite(hauteur_de_la_verite(prepare["verite"]))
+        return {"ok": True, "demande": demande, "images": prepare["images"], "verite": prepare["verite"],
                 "dimensions_m": prepare["dimensions_m"]}
     return {"ok": False, "erreur": "type d'entrée inconnu : %s" % creneau["entree"]}
 
@@ -215,7 +230,9 @@ def contexte_du_creneau(dossier_run: Path, creneau: dict[str, Any], livres: dict
         from juge_3d import maillage
 
         contexte["verite"] = str(verite)
-        # La vérité est construite à l'échelle réelle : sa plus grande dimension est la cote attendue.
+        # La vérité est construite à l'échelle réelle ; la demande en annonce la hauteur (`demande_verite`) : c'est
+        # la cote attendue, sur son axe. La plus grande dimension reste donnée aux instruments (impression, en mm).
+        contexte["cote_m"] = {"hauteur": hauteur_de_la_verite(verite)}
         contexte["plus_grande_dimension_m"] = float(np.ptp(maillage.lire(verite).sommets, axis=0).max())
     return contexte
 

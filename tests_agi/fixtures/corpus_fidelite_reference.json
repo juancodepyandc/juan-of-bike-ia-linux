@@ -1,0 +1,10 @@
+{
+ "boite_charniere/achats": false,
+ "boite_charniere/libre": true,
+ "boite_charniere/panneaux": true,
+ "drone_quadrirotor/run1_tour1": true,
+ "drone_quadrirotor/run2_tour1": true,
+ "drone_quadrirotor/run3_tour1": true,
+ "drone_quadrirotor/run4_tour1": true,
+ "voiture_rc_10/ecrite_1": true
+}

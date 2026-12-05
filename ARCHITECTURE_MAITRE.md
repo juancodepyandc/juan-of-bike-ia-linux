@@ -1654,6 +1654,57 @@ Lois générales ajoutées :
 - **Limites** : la couronne n'est formée que pour des pièces identiques (forme et cotes). Le remède de pénétration
   ne propose qu'une translation selon un axe du monde.
 
+**Corpus de fidélité, sortie JSON forcée, tailles désignées (5 décembre, soir).** Trois ajouts contre le
+sur-apprentissage sur le drone :
+- **Corpus** `tests_agi/fixtures/corpus_fidelite.json` : huit sujets variés (drone, boîte à charnière, voiture RC 1/10,
+  table, étagère, support mural, pince à charnière, boîtier vissé), avec les lectures déjà obtenues. Une lecture est
+  « reelle » si elle vient du premier tour d'un vrai run, « ecrite » si elle reprend à la main le style libre du
+  modèle. `scripts/evaluation/corpus_fidelite_assemblage.py` les rejoue sans modèle dans `verifier_fidele` et donne le
+  taux de conformité au premier passage. Il compare le résultat à `corpus_fidelite_reference.json` : une lecture
+  conforme qui devient refusée est une régression, signalée par le code 1, et la correction est refusée.
+  `--enregistrer` ne fait que monter la référence. `--lire MODELE`, à lancer sous le verrou lourd, ajoute des lectures
+  réelles ; les sujets table, étagère, support mural, pince et boîtier attendent leur première lecture. Le test
+  `tests_agi/test_corpus_fidelite.py` tient ce cliquet.
+- **Mesuré le 05/12** : 1 premier passage réel conforme sur 4 avant ces lois (25 %), puis 4 sur 4. La variante
+  « achats » de la boîte reste refusée (charnières achetées sans trous déclarés : « vis trop rapprochées » en Ø2,5 et
+  Ø3) ; c'est une limite connue du moteur, jamais produite par le modèle.
+- **`tailles_des_designations`** (`engineering_assembly.py`, au début de `placer`) : le diamètre d'une pièce tournante
+  du commerce suit sa désignation, par exemple une hélice « 10x4.5 » écrite à 100 mm prend 254 mm. Cela ne vaut que si
+  la demande ne fixe aucune taille, et la décision est écrite comme une hypothèse. Si la demande fixe une taille, la
+  contradiction reste un écart renvoyé au modèle. Cette erreur était celle des tours 1 des runs 2, 3 et 4.
+- **Couronne par centre** (`_jeu_des_rotors`) : les motifs polaires de bras autour d'un même centre forment une seule
+  couronne. C'est le cas de deux paires de bras écrites à part, comme au run 3. n est le nombre total de bras.
+- **Exemplaires écrits un à un** (`quantites_lues`) : des pièces de même forme, mêmes cotes, même catégorie et même
+  origine comptent comme n exemplaires. Exemple : quatre roues nommées une à une, pour « quatre roues ».
+- **Refus de vis** : le message cite les plus petits diamètres essayés, puisque leur refus dit ce qui manque.
+- **Sortie JSON forcée** (`_interroger(..., format_impose=SCHEMA_JSON)`). Ollama a un bug connu (issues 14645 et
+  15260) : avec `think: false`, le schéma est ignoré par un modèle qui raisonne ; si think est omis, il est appliqué.
+  La lecture garde son appel rapide. Si elle revient en prose, un appel court de conversion recopie la réponse dans le
+  schéma imposé, sans think et avec le même `num_ctx` pour ne pas recharger le modèle. La relance en prose reste le
+  dernier recours. Reste à mesurer sur une demande réelle, sous le verrou, la lecture entière au schéma imposé
+  (`AURORA_ASSEMBLAGE_REFLEXION=1`) contre ce mode, et à garder le plus fiable.
+- **Proposé, non implémenté** : un contrôle visuel. Sous le verrou et si la mémoire le permet, un modèle de vision
+  local regarderait les rendus f3d (bras en X, hélices dégagées, loquet visible) et ses écarts reviendraient au modèle
+  comme les autres.
+
+### 1.54 Mouvement : appuis plantés, juge de phrase, vidéo → mouvement, rotations de HY-Motion et contact redéfini — 5 décembre 2026
+
+**Statut.** Implémenté, testé (131 tests des suites mouvement, juge et transfert) et mesuré sur fichiers réels, sur processeur ; branche `claude/project-thread-spw7nx` (worktree `mouvement-20261205`). Rien de cela n'est activé par défaut dans la génération web/native/CLI : ce sont des modules du pipeline (`application/python-services/`) appelés par `mouvement_source.py` et utilisables en ligne de commande. Les mesures détaillées sont en JSON sous `application/output/3d/juge/mouvement/20261205/`.
+
+**Appuis plantés (`appuis_mouvement.py`).** Loi générale appliquée à tout BVH : repérage des appuis (articulation basse ET lente, mêmes définitions que le juge), verrou par cinématique inverse exacte à deux os (rend la source à l'identique quand rien n'est à corriger), écart reporté sur toute l'oscillation (rampe en cosinus), dérive lente du sol nivelée à la racine avant verrou, sol souple. Adoption seulement si la réparation n'ajoute aucun défaut franc, ne plie pas de charnière à rebours, ne fait pas monter le glissement et ne fait tourner aucune articulation plus vite que le plus grand de (pas maximal de la source + 1°) et 450 °/s × pas (vitesse de pointe du genou en marche ordinaire, Winter 2009). Banc de 171 BVH du 28/11 (sans la convention transposée `_rotations_t`, écrite seulement pour être refusée) : 157 adoptés ; glissement médian des adoptés 0,063 → 0,020 taille/s ; 14 refus pour vitesse angulaire.
+
+**Juge texte↔mouvement (`juge_3d/phrase_mouvement.py`, `momask_plongements.py`).** Évaluateur de HumanML3D (Guo et al., 2022 : `text_mot_match`, `Comp_v6_KLD005`, GloVe, spaCy) dans l'environnement conda de MoMask, sur processeur ; distance et rang d'un mouvement contre des phrases témoins. Fiabilité mesurée : 5 phrases sur 5 classent leur propre mouvement premier (p = 0,00032 au hasard). Limite : il accepte un « saut » sans phase de vol ; il ne remplace pas la mesure physique.
+
+**Vidéo → mouvement (`video_mouvement.py`, GVHMR).** Vidéo ramenée à 30 images/s (cadence d'entraînement de GVHMR), prédiction SMPL-X dans le repère du monde par GVHMR (Shen et al., 2024) sans modifier son dépôt ni passer par son rendu, 22 articulations au sol dans la convention de HumanML3D, 20 images/s, BVH au gabarit de MoMask, appuis plantés, juges. Option `--controle` : corps reconstruit posé sur la vidéo d'origine (demande le modèle SMPL, installé sans chumpy). Venv dédié `~/.local/share/auroraia/envs/gvhmr` (545 Mo sur l'environnement `mia`). Essai réel sur processeur (macarena, 4 s) : environ 21 min, 6,1 Go de mémoire vive ; aucun défaut ; glissement 0,055 → 0,026 taille/s ; phrase « a person dances the macarena » classée première sur 5. Non essayé sur la carte graphique.
+
+**HY-Motion : variante « rotations » (`mouvement_source.GenerateurHYMotion`).** En plus du BVH « ik » (cinématique inverse de MoMask, qui choisit les torsions), chaque tirage écrit les rotations locales du modèle sur le squelette de MoMask, dans les deux conventions de matrice ; seule celle dont les articulations retombent sur celles que SMPL-X rend est gardée (3,2 à 3,6 cm d'écart moyen sur 10 tirages ; la transposée, 17 à 75 cm, est refusée). Sur 10 tirages : phrase propre classée première 10 fois sur 10 (ik : 7), sauts francs de la marche (122° et 174°, venus de la cinématique inverse) disparus. Commande `convertir-hymotion` pour les tirages déjà faits. HY-Motion a tourné sur la carte (encodeur Qwen3-8B en bfloat16 sur processeur, 17,4 Go de mémoire vive) avec l'accord de l'utilisateur.
+
+**Contact redéfini et défaut « patinage » (`juge_3d/source_mouvement.py`).** Contact = hauteur ≤ sol + 2 % de la taille ET vitesse horizontale centrée ≤ 0,5 taille/s (détection de contact de HumanML3D, 0,89 m/s). Avant, un pied passant bas à 3 m/s comptait comme glissement. Seuil notable inchangé. Vraies captures presque inchangées (macarena GVHMR 0,055 → 0,048 ; macarena des connaissances 0,043 → 0,042), dérive injectée de 0,2 m/s toujours notable, banc : sources à glissement notable 69 → 46 (toutes des oscillations basses comptées). Nouveau défaut notable « patinage » : un membre d'appui reste bas au moins 0,5 s (durée d'un appui de marche, Winter 2009) sans jamais passer sous la vitesse de contact. Zéro sur les vraies captures, les 28 marches du banc et les 20 HY-Motion ; vu sur un clip réel tiré à 1,5 m/s ; un seul cas au banc (main d'une pompe MotionStreamer, 0,53 s).
+
+**Physique secondaire branchée sur le transfert (`rigify_autorig._physique_secondaire_apres_transfert`).** Après chaque transfert réussi (`_retarget_bvh_on_mia`, option `secondaire=True` par défaut), `physique_secondaire.animer` traite les parties que la mesure reconnaît libres (détour géodésique ≥ π/2 entre la partie et les os qui la portent ; aucun nom de pièce). Méthode : racines des chaînes sur les porteurs au-dessus du centre de masse, poids en chapeau, XPBD (gravité, traînée, flexion α = ℓ³/B, inextensibilité, collisions capsules), cuisson par l'arc le plus court. Le fichier n'est remplacé que si le juge `juge_3d/secondaire.py` (résidu d'attache, retard, suivi rigide d'un membre éloigné, pénétration, étirement des arêtes p99, énergie, tremblement) n'est pas pire après qu'avant ; rapport complet `<glb>.secondaire.json`, une ligne `PHYSIQUE_SECONDAIRE:` dans le journal ; un échec du module laisse le transfert livré. Correction de source du 05/12 : le raccord du premier segment va au porteur commun des racines, plus aux bras d'origine (étirement p99 de la cape de l'escrimeuse 1,71 → 1,26). Épreuve escrimeuse (salue puis garde) : candidat REFUSÉ par la porte (cape : pénétration 0,27 → 0,33, étirement p99 1,06 → 1,26 ; mèches 0,07 → 1,4 à 2,2) ; vu par f3d : la cape pend enfin sous la gravité mais le corps la traverse. Causes encore ouvertes : pliage des chaînes au-delà de ce que le skinning linéaire tient (jusqu'à 179°), discontinuité des poids entre chaînes voisines, collisions par capsules trop grossières. Essai d'un cône de pliage (θ ≤ 2·acos(1 − ε)) gardé hors du code : il borne l'étirement de la cape mais monte la pénétration.
+
+**Limites.** Choix final de la source par le juge de vision et transfert sur un personnage non relancés depuis ces changements (ils demandent la carte graphique et l'accord de l'utilisateur). GVHMR n'a tourné que sur processeur. Le pas de HY-Motion rase le sol (dégagement d'environ 5 cm) : visible, non corrigé.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.
@@ -6327,6 +6378,11 @@ Motion + rigging only. Not pipeline routing, not mesh post-processing.
 - `application/python-services/rigify_autorig.py`
 - `application/python-services/blender_bridge.py` — RIGGING_SCRIPT
 - `application/src/__tests__/fixtures/motion_parser_fixtures.json`
+- `application/python-services/mouvement_source.py` — text→motion sources (MoMask, MotionStreamer, HY-Motion « ik » and « rotations »)
+- `application/python-services/appuis_mouvement.py` — planted supports (two-bone IK, adoption law)
+- `application/python-services/video_mouvement.py` — video→motion through GVHMR (CPU or GPU)
+- `application/python-services/juge_3d/source_mouvement.py` — source judge (contact = low AND slow, skating defect)
+- `application/python-services/juge_3d/phrase_mouvement.py` + `momask_plongements.py` — HumanML3D text↔motion evaluator
 
 ## Hard rules
 

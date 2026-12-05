@@ -1610,10 +1610,31 @@ def _motion_to_english(text: str) -> str:
         return text
 
 
-def _retarget_bvh_on_mia(mia_glb: str, bvh: str, out_glb: str, nom_du_clip: str = ""):
+def _physique_secondaire_apres_transfert(glb: str) -> str:
+    """Après un transfert réussi, ajoute la physique secondaire aux parties que la MESURE reconnaît libres (détour
+    géodésique ≥ π/2 entre la partie et les os qui la portent : cape, pan, mèche — aucun nom de sujet ni de pièce).
+    `physique_secondaire.animer` ne remplace le fichier que si le juge secondaire (pénétration, étirement des
+    arêtes, suivi d'un membre éloigné, tremblement) n'est pas pire après qu'avant ; sinon il le laisse intact et dit
+    pourquoi. Le rapport complet est écrit à côté (`<glb>.secondaire.json`). Ne lève jamais : un échec du module
+    laisse le transfert tel quel et est redit dans le journal."""
+    try:
+        import json as _json
+        import physique_secondaire
+        rapport = physique_secondaire.animer(glb)
+        with open(glb + ".secondaire.json", "w", encoding="utf-8") as f:
+            _json.dump(rapport, f, ensure_ascii=False, indent=1, default=str)
+        return "PHYSIQUE_SECONDAIRE: %s — %s" % ("appliquée" if rapport.get("modifie") else "non appliquée",
+                                                 rapport.get("motif") or "")
+    except Exception as erreur:  # noqa: BLE001 - le transfert reste livré, l'échec est rapporté
+        return "PHYSIQUE_SECONDAIRE: échec du module (%s: %s) ; transfert laissé tel quel" % (
+            type(erreur).__name__, erreur)
+
+
+def _retarget_bvh_on_mia(mia_glb: str, bvh: str, out_glb: str, nom_du_clip: str = "", secondaire: bool = True):
     """Retargete un BVH DEJA GENERE (HY-Motion, MoMask, ...) sur un rig MIA/Mixamo via mia_mocap_retarget.py,
     sous la loi de correspondance de transfert_mouvement.py. `nom_du_clip` dit le mouvement (à défaut : le nom du
-    fichier BVH). Returns (ok, log)."""
+    fichier BVH). `secondaire` : après un transfert réussi, physique secondaire des parties libres, sous la porte
+    du juge secondaire (`_physique_secondaire_apres_transfert`). Returns (ok, log)."""
     blender = find_blender()
     if not blender:
         return False, "Blender introuvable pour le retarget"
@@ -1635,6 +1656,8 @@ def _retarget_bvh_on_mia(mia_glb: str, bvh: str, out_glb: str, nom_du_clip: str 
             motifs = [ln.strip() for ln in log.splitlines() if "Error" in ln or "Erreur" in ln][-1:]
         log += "\nMOTIF: " + (" | ".join(motifs) if motifs else
                                "aucune ligne MIA_MOCAP_OK ni MIA_MOCAP_FAIL (code de sortie %s)" % p.returncode)
+    elif secondaire:
+        log += "\n" + _physique_secondaire_apres_transfert(out_glb)
     return ok, log
 
 

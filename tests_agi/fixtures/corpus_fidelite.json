@@ -1,0 +1,1939 @@
+{
+ "schema": "aurora.corpus-fidelite-assemblage.v1",
+ "but": "Jeu fixe de demandes variées contre le sur-apprentissage sur un sujet : chaque correction du moteur ou de la consigne est rejouée sur tout le corpus et refusée si un sujet baisse (scripts/assemblages/corpus_fidelite.py).",
+ "sujets": [
+  {
+   "id": "drone_quadrirotor",
+   "demande": "un châssis de drone quadrirotor avec quatre supports moteur, quatre moteurs brushless, leurs hélices et une batterie LiPo",
+   "lectures": [
+    {
+     "id": "run1_tour1",
+     "nature": "reelle",
+     "origine": "run réel n° 1 du 05/12/2026, modèle local, tour 1",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "chassis_central",
+        "forme": "plaque",
+        "dimensions_mm": [
+         120,
+         120,
+         5
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": null,
+        "motif_fixation": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "rayon_mm": 60,
+         "trous_existants": [
+          {
+           "diametre_mm": 3.2,
+           "profondeur_mm": 5
+          }
+         ]
+        },
+        "notes": "Plaque centrale percée pour les vis de fixation des bras et la batterie."
+       },
+       {
+        "nom": "bras_moteur",
+        "forme": "barre",
+        "dimensions_mm": [
+         100,
+         20,
+         5
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "radial",
+         "rayon_extremite_mm": 160,
+         "centre_sur": "chassis_central"
+        },
+        "quantite": 4,
+        "motif_fixation": {
+         "type": "lineaire",
+         "nombre": 2,
+         "pas_mm": 80,
+         "direction": "x",
+         "trous_existants": [
+          {
+           "diametre_mm": 3.2,
+           "profondeur_mm": 5
+          }
+         ]
+        },
+        "notes": "Bras rayonnant depuis le centre vers les moteurs."
+       },
+       {
+        "nom": "support_moteur",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         30,
+         15
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "bras_moteur"
+        },
+        "quantite": 4,
+        "motif_fixation": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 0,
+         "rayon_mm": 12,
+         "trous_existants": [
+          {
+           "diametre_mm": 3.2,
+           "profondeur_mm": 5
+          }
+         ]
+        },
+        "notes": "Support surélevé pour le moteur."
+       },
+       {
+        "nom": "moteur_brushless",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         28,
+         30
+        ],
+        "matiere": "acier_et_cuivre",
+        "procede": "achat",
+        "origine": "achete",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "support_moteur"
+        },
+        "quantite": 4,
+        "trous_existants": [
+         {
+          "diametre_mm": 3.2,
+          "profondeur_mm": 5
+         }
+        ],
+        "notes": "Moteur brushless standard."
+       },
+       {
+        "nom": "helice",
+        "forme": "disque",
+        "dimensions_mm": [
+         100,
+         3
+        ],
+        "matiere": "polycarbonate",
+        "procede": "injection",
+        "origine": "achete",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "moteur_brushless"
+        },
+        "quantite": 4,
+        "notes": "Hélice fixée sur l'arbre du moteur."
+       },
+       {
+        "nom": "batterie_lipo",
+        "forme": "bac",
+        "dimensions_mm": [
+         80,
+         50,
+         20
+        ],
+        "paroi_mm": 1,
+        "ouverture": "dessus",
+        "matiere": "polypropylene",
+        "procede": "injection",
+        "origine": "achete",
+        "position": {
+         "cote": "dedans",
+         "hauteur_mm": 0,
+         "centre_sur": "chassis_central"
+        },
+        "notes": "Batterie LiPo standard."
+       }
+      ],
+      "liaisons": [
+       {
+        "pieces": [
+         "bras_moteur",
+         "chassis_central"
+        ],
+        "type": "vis",
+        "bord": "centre",
+        "justification": "Fixation démontable des bras au châssis central."
+       },
+       {
+        "pieces": [
+         "support_moteur",
+         "bras_moteur"
+        ],
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation du support moteur à l'extrémité du bras."
+       },
+       {
+        "pieces": [
+         "moteur_brushless",
+         "support_moteur"
+        ],
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation du moteur au support pour résister aux vibrations."
+       },
+       {
+        "pieces": [
+         "helice",
+         "moteur_brushless"
+        ],
+        "type": "emmanchement",
+        "bord": "dessus",
+        "justification": "L'hélice est emmanchée sur l'arbre du moteur, souvent avec un écrou (considéré comme liaison)."
+       },
+       {
+        "pieces": [
+         "batterie_lipo",
+         "chassis_central"
+        ],
+        "type": "sangle",
+        "bord": "centre",
+        "justification": "La batterie est maintenue par une sangle auto-agrippante pour éviter les vibrations et permettre un remplacement rapide."
+       }
+      ],
+      "hypotheses": [
+       "Dimensions du châssis estimées à 120x120 mm pour un drone de taille moyenne.",
+       "Moteurs brushless de diamètre 28 mm, standard pour cette catégorie.",
+       "Hélices de 100 mm (4 pouces), adaptées aux moteurs choisis.",
+       "Batterie LiPo de dimensions 80x50x20 mm, typique pour un quadrirotor léger.",
+       "Matière principale en aluminium 7075 pour la rigidité et le poids faible."
+      ]
+     }
+    },
+    {
+     "id": "run2_tour1",
+     "nature": "reelle",
+     "origine": "run réel n° 2 du 05/12/2026 (cadre en H), tour 1",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "chassis_central",
+        "forme": "plaque",
+        "dimensions_mm": [
+         120,
+         120,
+         3
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": null,
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": 20,
+         "nombre": 4,
+         "profondeur_mm": 3,
+         "decalage_x_mm": -60,
+         "decalage_y_mm": -60
+        }
+       },
+       {
+        "nom": "bras_avant_gauche",
+        "forme": "barre",
+        "dimensions_mm": [
+         150,
+         20,
+         3
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "gauche",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "min"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 150
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": 20,
+         "nombre": 4,
+         "profondeur_mm": 3,
+         "decalage_x_mm": -60,
+         "decalage_y_mm": -10
+        }
+       },
+       {
+        "nom": "bras_avant_droit",
+        "forme": "barre",
+        "dimensions_mm": [
+         150,
+         20,
+         3
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "droite",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "min"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 150
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": 20,
+         "nombre": 4,
+         "profondeur_mm": 3,
+         "decalage_x_mm": 60,
+         "decalage_y_mm": -10
+        }
+       },
+       {
+        "nom": "bras_arriere_gauche",
+        "forme": "barre",
+        "dimensions_mm": [
+         150,
+         20,
+         3
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "gauche",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "max"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 150
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": 20,
+         "nombre": 4,
+         "profondeur_mm": 3,
+         "decalage_x_mm": -60,
+         "decalage_y_mm": 10
+        }
+       },
+       {
+        "nom": "bras_arriere_droit",
+        "forme": "barre",
+        "dimensions_mm": [
+         150,
+         20,
+         3
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "droite",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "max"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 150
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": 20,
+         "nombre": 4,
+         "profondeur_mm": 3,
+         "decalage_x_mm": 60,
+         "decalage_y_mm": 10
+        }
+       },
+       {
+        "nom": "support_moteur",
+        "forme": "bloc",
+        "dimensions_mm": [
+         25,
+         25,
+         10
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dedans",
+         "centre_sur": "bras_avant_gauche",
+         "alignement": {
+          "axe": "x",
+          "valeur": "max"
+         },
+         "hauteur_mm": 0,
+         "decalage_mm": 125
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "centre_reference": "chassis_central"
+        },
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": 19,
+         "nombre": 4,
+         "profondeur_mm": 10,
+         "decalage_x_mm": -9.5,
+         "decalage_y_mm": -9.5
+        }
+       },
+       {
+        "nom": "moteur_brushless",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         28,
+         30
+        ],
+        "matiere": "aluminium",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "moteur_brushless",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "support_moteur",
+         "alignement": {
+          "axe": "x",
+          "valeur": "max"
+         },
+         "hauteur_mm": 10,
+         "decalage_mm": 0
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "centre_reference": "chassis_central"
+        }
+       },
+       {
+        "nom": "helice",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         100,
+         20
+        ],
+        "matiere": "plastique_carbone",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "helice",
+        "reference": "10x4.5",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "moteur_brushless",
+         "alignement": {
+          "axe": "z",
+          "valeur": "max"
+         },
+         "hauteur_mm": 30,
+         "decalage_mm": 0
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "centre_reference": "chassis_central"
+        }
+       },
+       {
+        "nom": "batterie_lipo",
+        "forme": "bloc",
+        "dimensions_mm": [
+         100,
+         30,
+         20
+        ],
+        "matiere": "polymere",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "batterie_lipo",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "x",
+          "valeur": "min"
+         },
+         "hauteur_mm": 3,
+         "decalage_mm": 0
+        },
+        "quantite": 1
+       }
+      ],
+      "liaisons": [
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_avant_gauche",
+        "type": "vis",
+        "bord": "gauche",
+        "justification": "Assemblage démontable pour maintenance, fixation rigide des bras au châssis central."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_avant_droit",
+        "type": "vis",
+        "bord": "droite",
+        "justification": "Assemblage démontable pour maintenance, fixation rigide des bras au châssis central."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_arriere_gauche",
+        "type": "vis",
+        "bord": "gauche",
+        "justification": "Assemblage démontable pour maintenance, fixation rigide des bras au châssis central."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_arriere_droit",
+        "type": "vis",
+        "bord": "droite",
+        "justification": "Assemblage démontable pour maintenance, fixation rigide des bras au châssis central."
+       },
+       {
+        "piece_1": "bras_avant_gauche",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation rigide du support moteur à l'extrémité du bras pour supporter les vibrations."
+       },
+       {
+        "piece_1": "bras_avant_droit",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation rigide du support moteur à l'extrémité du bras pour supporter les vibrations."
+       },
+       {
+        "piece_1": "bras_arriere_gauche",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation rigide du support moteur à l'extrémité du bras pour supporter les vibrations."
+       },
+       {
+        "piece_1": "bras_arriere_droit",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation rigide du support moteur à l'extrémité du bras pour supporter les vibrations."
+       },
+       {
+        "piece_1": "support_moteur",
+        "piece_2": "moteur_brushless",
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation du moteur au support, démontable pour remplacement rapide."
+       },
+       {
+        "piece_1": "moteur_brushless",
+        "piece_2": "helice",
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation de l'hélice sur l'axe du moteur, démontable pour changement d'hélices."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "batterie_lipo",
+        "type": "sangle",
+        "bord": "dessus",
+        "justification": "Fixation démontable sans outil de la batterie sur le châssis, évite les trous supplémentaires et permet un remplacement rapide."
+       }
+      ],
+      "hypotheses": [
+       "Châssis en aluminium 7075 usiné pour sa rigidité et son poids faible.",
+       "Moteurs brushless de diamètre 28mm (standard 28xx) avec hélices 10x4.5.",
+       "Batterie LiPo standard 3S ou 4S fixée par sangle auto-agrippante pour éviter l'usinage de trous supplémentaires sur le châssis central.",
+       "Les bras sont des barres rectangulaires usinées, assemblées au centre du châssis.",
+       "Les supports moteurs sont des blocs alésés qui se vissent aux extrémités des bras."
+      ]
+     }
+    },
+    {
+     "id": "run3_tour1",
+     "nature": "reelle",
+     "origine": "run réel n° 3 du 05/12/2026, tour 1",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "chassis_central",
+        "forme": "plaque",
+        "dimensions_mm": [
+         120,
+         120,
+         3
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": null,
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "nombre": 4,
+         "entraxe_mm": 80,
+         "profondeur_mm": 2.5,
+         "degagement_central_mm": 0
+        }
+       },
+       {
+        "nom": "bras_avant_gauche",
+        "forme": "barre",
+        "dimensions_mm": [
+         180,
+         10,
+         10
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "gauche",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "min"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 180
+         }
+        },
+        "quantite": 2,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 2,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        }
+       },
+       {
+        "nom": "bras_arriere_droite",
+        "forme": "barre",
+        "dimensions_mm": [
+         180,
+         10,
+         10
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "droite",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "max"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 180
+         }
+        },
+        "quantite": 2,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 2,
+         "angle_depart_deg": -45,
+         "pas_angle_deg": 90
+        }
+       },
+       {
+        "nom": "support_moteur",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         30,
+         15
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "bras_avant_gauche",
+         "alignement": {
+          "axe": "x",
+          "valeur": "max"
+         },
+         "decalage_mm": 0,
+         "radial": null
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        }
+       },
+       {
+        "nom": "moteur_brushless_1",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         28,
+         30
+        ],
+        "matiere": "acier_et_cuivre",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "moteur_brushless",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "support_moteur",
+         "alignement": null,
+         "decalage_mm": 0,
+         "radial": null
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        }
+       },
+       {
+        "nom": "helice_1",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         100,
+         20
+        ],
+        "matiere": "plastique_polypropylene",
+        "procede": "injection",
+        "origine": "achete",
+        "categorie": "helice",
+        "reference": "10x4.5",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "moteur_brushless_1",
+         "alignement": null,
+         "decalage_mm": 0,
+         "radial": null
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        }
+       },
+       {
+        "nom": "batterie_lipo_1300mah",
+        "forme": "bac",
+        "dimensions_mm": [
+         80,
+         40,
+         25
+        ],
+        "matiere": "polymer_et_film_pvc",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "batterie_lipo",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "chassis_central",
+         "alignement": null,
+         "decalage_mm": 0,
+         "radial": null
+        },
+        "quantite": 1
+       }
+      ],
+      "liaisons": [
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_avant_gauche",
+        "type": "vis",
+        "bord": "gauche",
+        "justification": "Fixation démontable de la structure principale, effort modéré, aluminium sur aluminium."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_arriere_droite",
+        "type": "vis",
+        "bord": "droite",
+        "justification": "Fixation démontable de la structure principale, effort modéré, aluminium sur aluminium."
+       },
+       {
+        "piece_1": "bras_avant_gauche",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation rigide du support au bras, transmission des efforts de poussée."
+       },
+       {
+        "piece_1": "bras_arriere_droite",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation rigide du support au bras, transmission des efforts de poussée."
+       },
+       {
+        "piece_1": "support_moteur",
+        "piece_2": "moteur_brushless_1",
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation standard des moteurs brushless (entraxe 19x19 ou 25.5x25.5), démontable pour maintenance."
+       },
+       {
+        "piece_1": "moteur_brushless_1",
+        "piece_2": "helice_1",
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation de l'hélice sur le moyeu du moteur, démontable pour remplacement."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "batterie_lipo_1300mah",
+        "type": "sangle",
+        "bord": "dessus",
+        "justification": "Maintien démontable de la batterie sans usinage du châssis, absorption des vibrations, sécurité en cas de chute."
+       }
+      ],
+      "hypotheses": [
+       "Châssis en aluminium 7075 pour rigidité et légèreté.",
+       "Moteurs brushless de diamètre 28mm (type 2216 ou 2306) adaptés aux hélices 10 pouces.",
+       "Hélices 10x4.5 en plastique pour la sécurité et le poids.",
+       "Batterie LiPo 3S 1300mAh standard pour un quadrirotor de cette taille.",
+       "Fixation des bras par vis M3 traversantes.",
+       "Positionnement des moteurs aux extrémités des bras pour maximiser le couple de giration."
+      ]
+     }
+    },
+    {
+     "id": "run4_tour1",
+     "nature": "reelle",
+     "origine": "run réel n° 4 du 05/12/2026, tour 1",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "chassis_central",
+        "forme": "plaque",
+        "dimensions_mm": [
+         120,
+         120,
+         5
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": null,
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "nombre": 4,
+         "entraxe_mm": 80,
+         "profondeur_mm": 5,
+         "decalage_x_mm": 0,
+         "decalage_y_mm": 0
+        }
+       },
+       {
+        "nom": "bras_avant_gauche",
+        "forme": "barre",
+        "dimensions_mm": [
+         120,
+         15,
+         8
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "gauche",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "min"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 120
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "nombre": 4,
+         "entraxe_mm": 80,
+         "profondeur_mm": 5,
+         "decalage_x_mm": 0,
+         "decalage_y_mm": 0
+        }
+       },
+       {
+        "nom": "bras_avant_droit",
+        "forme": "barre",
+        "dimensions_mm": [
+         120,
+         15,
+         8
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "droite",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "min"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 120
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "nombre": 4,
+         "entraxe_mm": 80,
+         "profondeur_mm": 5,
+         "decalage_x_mm": 0,
+         "decalage_y_mm": 0
+        }
+       },
+       {
+        "nom": "bras_arriere_gauche",
+        "forme": "barre",
+        "dimensions_mm": [
+         120,
+         15,
+         8
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "gauche",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "max"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 120
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "nombre": 4,
+         "entraxe_mm": 80,
+         "profondeur_mm": 5,
+         "decalage_x_mm": 0,
+         "decalage_y_mm": 0
+        }
+       },
+       {
+        "nom": "bras_arriere_droit",
+        "forme": "barre",
+        "dimensions_mm": [
+         120,
+         15,
+         8
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "droite",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "y",
+          "valeur": "max"
+         },
+         "decalage_mm": 0,
+         "radial": {
+          "rayon_extremite_mm": 120
+         }
+        },
+        "quantite": 1,
+        "trous_existants": {
+         "vis": "M3",
+         "nombre": 4,
+         "entraxe_mm": 80,
+         "profondeur_mm": 5,
+         "decalage_x_mm": 0,
+         "decalage_y_mm": 0
+        }
+       },
+       {
+        "nom": "support_moteur",
+        "forme": "bloc",
+        "dimensions_mm": [
+         25,
+         25,
+         10
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dedans",
+         "centre_sur": "bras_avant_gauche",
+         "alignement": {
+          "axe": "x",
+          "valeur": "max"
+         },
+         "hauteur_mm": 0,
+         "decalage_mm": 0
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "centre_reference": "chassis_central"
+        },
+        "trous_existants": {
+         "vis": "M3",
+         "nombre": 4,
+         "entraxe_mm": 19,
+         "profondeur_mm": 10,
+         "decalage_x_mm": 0,
+         "decalage_y_mm": 0
+        }
+       },
+       {
+        "nom": "moteur_brushless",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         28,
+         35
+        ],
+        "matiere": "aluminium",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "moteur_brushless",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "support_moteur",
+         "alignement": {
+          "axe": "x",
+          "valeur": "max"
+         },
+         "decalage_mm": 0
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "centre_reference": "chassis_central"
+        }
+       },
+       {
+        "nom": "helice",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         100,
+         20
+        ],
+        "matiere": "plastique_carbone",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "helice",
+        "reference": "10x4.5",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "moteur_brushless",
+         "alignement": {
+          "axe": "z",
+          "valeur": "max"
+         },
+         "decalage_mm": 0
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "centre_reference": "chassis_central"
+        }
+       },
+       {
+        "nom": "batterie_lipo",
+        "forme": "bloc",
+        "dimensions_mm": [
+         100,
+         30,
+         20
+        ],
+        "matiere": "polymere",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "batterie_lipo",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "chassis_central",
+         "alignement": {
+          "axe": "x",
+          "valeur": "max"
+         },
+         "decalage_mm": 0
+        },
+        "quantite": 1
+       }
+      ],
+      "liaisons": [
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_avant_gauche",
+        "type": "vis",
+        "bord": "gauche",
+        "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_avant_droit",
+        "type": "vis",
+        "bord": "droite",
+        "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_arriere_gauche",
+        "type": "vis",
+        "bord": "gauche",
+        "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "bras_arriere_droit",
+        "type": "vis",
+        "bord": "droite",
+        "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+       },
+       {
+        "piece_1": "bras_avant_gauche",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+       },
+       {
+        "piece_1": "bras_avant_droit",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+       },
+       {
+        "piece_1": "bras_arriere_gauche",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+       },
+       {
+        "piece_1": "bras_arriere_droit",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+       },
+       {
+        "piece_1": "support_moteur",
+        "piece_2": "moteur_brushless",
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation du moteur au support, standard 4 trous M3."
+       },
+       {
+        "piece_1": "moteur_brushless",
+        "piece_2": "helice",
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation de l'hélice sur l'axe du moteur, transmission du couple."
+       },
+       {
+        "piece_1": "chassis_central",
+        "piece_2": "batterie_lipo",
+        "type": "sangle",
+        "bord": "dessus",
+        "justification": "Maintien démontable de la batterie sans usinage complexe, absorption des vibrations."
+       }
+      ],
+      "hypotheses": [
+       "Châssis en aluminium 7075 pour rigidité et légèreté.",
+       "Moteurs brushless de diamètre 28mm (standard 2204 ou similaire).",
+       "Hélices 10x4.5 (diamètre 10 pouces, pas 4.5) adaptées aux moteurs.",
+       "Batterie LiPo standard 3S ou 4S de dimensions approximatives 100x30x20mm.",
+       "Assemblage par visserie M3 pour les structures et le moteur.",
+       "Fixation de la batterie par sangle auto-agrippante pour éviter l'usure des trous et faciliter le remplacement."
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "boite_charniere",
+   "demande": "une boîte en bois avec un couvercle à charnière et un loquet",
+   "lectures": [
+    {
+     "id": "libre",
+     "nature": "ecrite",
+     "origine": "variantes écrites dans le style libre observé chez le modèle local (clés piece_1/piece_2, types hors vocabulaire, position nulle, panneaux séparés, composants achetés)",
+     "lecture": {
+      "assemblage": true,
+      "titre": "Boîte en bois",
+      "pieces": [
+       {
+        "nom": "caisse",
+        "forme": "boite",
+        "dimensions_mm": [
+         250,
+         180,
+         120
+        ],
+        "paroi_mm": 10,
+        "ouverture": "dessus",
+        "matiere": "bois_de_chene",
+        "procede": "menuiserie",
+        "position": null,
+        "quantite": 1
+       },
+       {
+        "nom": "couvercle",
+        "forme": "plaque",
+        "dimensions_mm": [
+         250,
+         180,
+         10
+        ],
+        "matiere": "bois_de_chene",
+        "procede": "menuiserie",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "caisse"
+        },
+        "quantite": 1
+       }
+      ],
+      "liaisons": [
+       {
+        "piece_1": "caisse",
+        "piece_2": "couvercle",
+        "type": "charniere",
+        "bord": "arriere",
+        "justification": "ouverture"
+       },
+       {
+        "piece_1": "couvercle",
+        "piece_2": "caisse",
+        "type": "loquet",
+        "bord": "avant",
+        "justification": "fermeture"
+       }
+      ]
+     }
+    },
+    {
+     "id": "achats",
+     "nature": "ecrite",
+     "origine": "variantes écrites dans le style libre observé chez le modèle local (clés piece_1/piece_2, types hors vocabulaire, position nulle, panneaux séparés, composants achetés)",
+     "lecture": {
+      "assemblage": true,
+      "titre": "Boîte en bois",
+      "pieces": [
+       {
+        "nom": "caisse",
+        "forme": "bac",
+        "dimensions_mm": [
+         250,
+         180,
+         120
+        ],
+        "paroi_mm": 10,
+        "ouverture": "dessus",
+        "matiere": "pin",
+        "procede": "menuiserie",
+        "quantite": 1
+       },
+       {
+        "nom": "couvercle",
+        "forme": "plaque",
+        "dimensions_mm": [
+         250,
+         180,
+         10
+        ],
+        "matiere": "pin",
+        "procede": "menuiserie",
+        "position": {
+         "par_rapport_a": "caisse",
+         "cote": "dessus"
+        },
+        "quantite": 1
+       },
+       {
+        "nom": "charniere",
+        "forme": "plaque",
+        "dimensions_mm": [
+         40,
+         30,
+         2
+        ],
+        "matiere": "laiton",
+        "procede": "achat",
+        "origine": "achete",
+        "position": {
+         "par_rapport_a": "caisse",
+         "cote": "arriere"
+        },
+        "quantite": 2
+       },
+       {
+        "nom": "loquet",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         15,
+         10
+        ],
+        "matiere": "laiton",
+        "procede": "achat",
+        "origine": "achete",
+        "position": {
+         "par_rapport_a": "caisse",
+         "cote": "avant"
+        },
+        "quantite": 1
+       }
+      ],
+      "liaisons": [
+       {
+        "entre": [
+         "caisse",
+         "couvercle"
+        ],
+        "type": "charniere",
+        "bord": "arriere"
+       },
+       {
+        "entre": [
+         "charniere",
+         "caisse"
+        ],
+        "type": "vis"
+       },
+       {
+        "entre": [
+         "charniere",
+         "couvercle"
+        ],
+        "type": "vis"
+       },
+       {
+        "entre": [
+         "loquet",
+         "caisse"
+        ],
+        "type": "vis"
+       },
+       {
+        "entre": [
+         "loquet",
+         "couvercle"
+        ],
+        "type": "clip"
+       }
+      ]
+     }
+    },
+    {
+     "id": "panneaux",
+     "nature": "ecrite",
+     "origine": "variantes écrites dans le style libre observé chez le modèle local (clés piece_1/piece_2, types hors vocabulaire, position nulle, panneaux séparés, composants achetés)",
+     "lecture": {
+      "assemblage": true,
+      "titre": "Boîte",
+      "pieces": [
+       {
+        "nom": "fond",
+        "forme": "plaque",
+        "dimensions_mm": [
+         250,
+         180,
+         10
+        ],
+        "matiere": "chene",
+        "procede": "menuiserie"
+       },
+       {
+        "nom": "paroi_avant",
+        "forme": "plaque",
+        "dimensions_mm": [
+         250,
+         10,
+         110
+        ],
+        "matiere": "chene",
+        "position": {
+         "par_rapport_a": "fond",
+         "cote": "dessus",
+         "alignement": {
+          "y": "min"
+         }
+        }
+       },
+       {
+        "nom": "paroi_arriere",
+        "forme": "plaque",
+        "dimensions_mm": [
+         250,
+         10,
+         110
+        ],
+        "matiere": "chene",
+        "position": {
+         "par_rapport_a": "fond",
+         "cote": "dessus",
+         "alignement": {
+          "y": "max"
+         }
+        }
+       },
+       {
+        "nom": "paroi_gauche",
+        "forme": "plaque",
+        "dimensions_mm": [
+         10,
+         160,
+         110
+        ],
+        "matiere": "chene",
+        "position": {
+         "par_rapport_a": "fond",
+         "cote": "dessus",
+         "alignement": {
+          "x": "min"
+         }
+        }
+       },
+       {
+        "nom": "paroi_droite",
+        "forme": "plaque",
+        "dimensions_mm": [
+         10,
+         160,
+         110
+        ],
+        "matiere": "chene",
+        "position": {
+         "par_rapport_a": "fond",
+         "cote": "dessus",
+         "alignement": {
+          "x": "max"
+         }
+        }
+       },
+       {
+        "nom": "couvercle",
+        "forme": "plaque",
+        "dimensions_mm": [
+         250,
+         180,
+         10
+        ],
+        "matiere": "chene",
+        "position": {
+         "par_rapport_a": "paroi_arriere",
+         "cote": "dessus",
+         "centre_sur": "fond"
+        }
+       }
+      ],
+      "liaisons": [
+       {
+        "entre": [
+         "fond",
+         "paroi_avant"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "fond",
+         "paroi_arriere"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "fond",
+         "paroi_gauche"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "fond",
+         "paroi_droite"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "paroi_avant",
+         "paroi_gauche"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "paroi_avant",
+         "paroi_droite"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "paroi_arriere",
+         "paroi_gauche"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "paroi_arriere",
+         "paroi_droite"
+        ],
+        "type": "colle"
+       },
+       {
+        "entre": [
+         "paroi_arriere",
+         "couvercle"
+        ],
+        "type": "charniere",
+        "bord": "arriere"
+       },
+       {
+        "entre": [
+         "paroi_avant",
+         "couvercle"
+        ],
+        "type": "loquet",
+        "bord": "avant"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "voiture_rc_10",
+   "demande": "une voiture radiocommandée à l'échelle 1/10 avec quatre roues sur leurs porte-moyeux, un châssis et un support de batterie",
+   "lectures": [
+    {
+     "id": "ecrite_1",
+     "nature": "ecrite",
+     "origine": "lecture écrite à la main (tests_agi/fixtures/lecture_voiture_rc.json)",
+     "lecture": {
+      "titre": "Voiture radiocommandée 1/10",
+      "procede": "usinage",
+      "matiere": "aluminium",
+      "fonctions": [
+       "rouler",
+       "porter la propulsion et l'électronique"
+      ],
+      "hypotheses": [],
+      "pieces": [
+       {
+        "id": "chassis",
+        "nom": "Châssis plat",
+        "fonction": "porter",
+        "quantite": 1,
+        "forme": "plaque",
+        "dimensions_mm": [
+         130,
+         300,
+         4
+        ],
+        "origine": "fabrique",
+        "matiere": "carbone",
+        "procede": "decoupe_plaque"
+       },
+       {
+        "id": "porte_moyeu_avg",
+        "nom": "Porte-moyeu avant gauche",
+        "fonction": "porter la roue",
+        "quantite": 1,
+        "forme": "bloc",
+        "dimensions_mm": [
+         20,
+         30,
+         30
+        ],
+        "origine": "fabrique",
+        "position": {
+         "par_rapport_a": "chassis",
+         "cote": "dessous",
+         "alignement": {
+          "x": "min",
+          "y": "min"
+         }
+        }
+       },
+       {
+        "id": "porte_moyeu_avd",
+        "nom": "Porte-moyeu avant droit",
+        "fonction": "porter la roue",
+        "quantite": 1,
+        "forme": "bloc",
+        "dimensions_mm": [
+         20,
+         30,
+         30
+        ],
+        "origine": "fabrique",
+        "position": {
+         "par_rapport_a": "chassis",
+         "cote": "dessous",
+         "alignement": {
+          "x": "max",
+          "y": "min"
+         }
+        }
+       },
+       {
+        "id": "porte_moyeu_arg",
+        "nom": "Porte-moyeu arrière gauche",
+        "fonction": "porter la roue",
+        "quantite": 1,
+        "forme": "bloc",
+        "dimensions_mm": [
+         20,
+         30,
+         30
+        ],
+        "origine": "fabrique",
+        "position": {
+         "par_rapport_a": "chassis",
+         "cote": "dessous",
+         "alignement": {
+          "x": "min",
+          "y": "max"
+         }
+        }
+       },
+       {
+        "id": "porte_moyeu_ard",
+        "nom": "Porte-moyeu arrière droit",
+        "fonction": "porter la roue",
+        "quantite": 1,
+        "forme": "bloc",
+        "dimensions_mm": [
+         20,
+         30,
+         30
+        ],
+        "origine": "fabrique",
+        "position": {
+         "par_rapport_a": "chassis",
+         "cote": "dessous",
+         "alignement": {
+          "x": "max",
+          "y": "max"
+         }
+        }
+       },
+       {
+        "id": "roue_avg",
+        "nom": "Roue avant gauche",
+        "fonction": "rouler",
+        "quantite": 1,
+        "forme": "cylindre",
+        "axe": "x",
+        "dimensions_mm": [
+         100,
+         42
+        ],
+        "origine": "achete",
+        "categorie": "roue",
+        "position": {
+         "par_rapport_a": "porte_moyeu_avg",
+         "cote": "gauche"
+        }
+       },
+       {
+        "id": "roue_avd",
+        "nom": "Roue avant droite",
+        "fonction": "rouler",
+        "quantite": 1,
+        "forme": "cylindre",
+        "axe": "x",
+        "dimensions_mm": [
+         100,
+         42
+        ],
+        "origine": "achete",
+        "categorie": "roue",
+        "position": {
+         "par_rapport_a": "porte_moyeu_avd",
+         "cote": "droite"
+        }
+       },
+       {
+        "id": "roue_arg",
+        "nom": "Roue arrière gauche",
+        "fonction": "rouler",
+        "quantite": 1,
+        "forme": "cylindre",
+        "axe": "x",
+        "dimensions_mm": [
+         100,
+         42
+        ],
+        "origine": "achete",
+        "categorie": "roue",
+        "position": {
+         "par_rapport_a": "porte_moyeu_arg",
+         "cote": "gauche"
+        }
+       },
+       {
+        "id": "roue_ard",
+        "nom": "Roue arrière droite",
+        "fonction": "rouler",
+        "quantite": 1,
+        "forme": "cylindre",
+        "axe": "x",
+        "dimensions_mm": [
+         100,
+         42
+        ],
+        "origine": "achete",
+        "categorie": "roue",
+        "position": {
+         "par_rapport_a": "porte_moyeu_ard",
+         "cote": "droite"
+        }
+       },
+       {
+        "id": "moteur",
+        "nom": "Moteur brushless 540",
+        "fonction": "propulsion",
+        "quantite": 1,
+        "forme": "cylindre",
+        "axe": "z",
+        "dimensions_mm": [
+         36,
+         52
+        ],
+        "origine": "achete",
+        "categorie": "moteur_brushless",
+        "position": {
+         "par_rapport_a": "chassis",
+         "cote": "dessus",
+         "alignement": {
+          "y": "max"
+         }
+        },
+        "trous_existants": {
+         "vis": "M3",
+         "diametre_cercle_mm": 25,
+         "nombre": 2,
+         "profondeur_mm": 5
+        }
+       },
+       {
+        "id": "batterie",
+        "nom": "Batterie LiPo 2S",
+        "fonction": "énergie",
+        "quantite": 1,
+        "forme": "bloc",
+        "dimensions_mm": [
+         47,
+         138,
+         25
+        ],
+        "origine": "achete",
+        "categorie": "batterie_lipo",
+        "position": {
+         "par_rapport_a": "chassis",
+         "cote": "dessus"
+        }
+       },
+       {
+        "id": "variateur",
+        "nom": "Variateur ESC",
+        "fonction": "commander le moteur",
+        "quantite": 1,
+        "forme": "bloc",
+        "dimensions_mm": [
+         36,
+         32,
+         18
+        ],
+        "origine": "achete",
+        "categorie": "carte_electronique",
+        "position": {
+         "par_rapport_a": "chassis",
+         "cote": "dessus",
+         "alignement": {
+          "y": "min"
+         }
+        }
+       }
+      ],
+      "liaisons": [
+       {
+        "entre": [
+         "porte_moyeu_avg",
+         "chassis"
+        ],
+        "type": "vis",
+        "demontable": true,
+        "justification": "démontable"
+       },
+       {
+        "entre": [
+         "porte_moyeu_avd",
+         "chassis"
+        ],
+        "type": "vis",
+        "demontable": true,
+        "justification": "démontable"
+       },
+       {
+        "entre": [
+         "porte_moyeu_arg",
+         "chassis"
+        ],
+        "type": "vis",
+        "demontable": true,
+        "justification": "démontable"
+       },
+       {
+        "entre": [
+         "porte_moyeu_ard",
+         "chassis"
+        ],
+        "type": "vis",
+        "demontable": true,
+        "justification": "démontable"
+       },
+       {
+        "entre": [
+         "batterie",
+         "chassis"
+        ],
+        "type": "sangle",
+        "demontable": true,
+        "justification": "remplacement rapide"
+       },
+       {
+        "entre": [
+         "variateur",
+         "chassis"
+        ],
+        "type": "colle",
+        "demontable": false,
+        "justification": "adhésif double face"
+       },
+       {
+        "entre": [
+         "roue_avg",
+         "porte_moyeu_avg"
+        ],
+        "type": "pivot",
+        "demontable": true,
+        "justification": "la roue tourne sur un arbre du porte-moyeu"
+       },
+       {
+        "entre": [
+         "roue_avd",
+         "porte_moyeu_avd"
+        ],
+        "type": "pivot",
+        "demontable": true,
+        "justification": "la roue tourne sur un arbre du porte-moyeu"
+       },
+       {
+        "entre": [
+         "roue_arg",
+         "porte_moyeu_arg"
+        ],
+        "type": "pivot",
+        "demontable": true,
+        "justification": "la roue tourne sur un arbre du porte-moyeu"
+       },
+       {
+        "entre": [
+         "roue_ard",
+         "porte_moyeu_ard"
+        ],
+        "type": "pivot",
+        "demontable": true,
+        "justification": "la roue tourne sur un arbre du porte-moyeu"
+       },
+       {
+        "entre": [
+         "moteur",
+         "chassis"
+        ],
+        "type": "vis",
+        "demontable": true,
+        "justification": "trous du fabricant"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "table",
+   "demande": "une table en bois de 120 × 70 cm avec quatre pieds vissés sous le plateau et une ceinture",
+   "lectures": []
+  },
+  {
+   "id": "etagere",
+   "demande": "une étagère murale en contreplaqué avec trois tablettes entre deux montants",
+   "lectures": []
+  },
+  {
+   "id": "support_mural",
+   "demande": "un support mural en acier pour une enceinte de 4 kg, fixé au mur par deux vis",
+   "lectures": []
+  },
+  {
+   "id": "pince_charniere",
+   "demande": "une pince à charnière en aluminium : deux mâchoires articulées sur un axe, avec un ressort de rappel",
+   "lectures": []
+  },
+  {
+   "id": "boitier_electronique",
+   "demande": "un boîtier électronique en ABS imprimé avec un couvercle vissé par quatre vis et une carte de 80 × 50 mm sur entretoises",
+   "lectures": []
+  }
+ ]
+}
