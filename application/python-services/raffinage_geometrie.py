@@ -425,3 +425,48 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
         return fin("aucun candidat adopté par le juge : le maillage livré reste l'original")
     rapport.update({"adopte": True, "maillage": meilleur[1]["candidat"], "moteur": meilleur[1]["moteur"]})
     return fin()
+
+
+def porte_sur_un_run_du_banc(run: str | Path, sortie: str | Path) -> dict[str, Any]:
+    """La porte rejouée sur un run livré du banc (`application/output/3d/banc/<vague>/<cas>`), comme le pipeline la
+    pose (`aurora_3d_pipeline._raffiner_la_forme`) : maillage `modele/modele_couleurs.glb`, référence
+    `reference/face.png` détourée dans `sortie` si elle ne l'est pas (`juge_livraison.reference_detouree`),
+    exigences du juge de livraison sur le fichier statique. Écrit `sortie/porte.json` et les planches f3d
+    `sortie/apercus/` du fichier d'origine (« avant ») et du fichier rendu (« apres »). Le run n'est jamais modifié.
+    Sous le verrou des calculs lourds (`scripts/verrou_lourd.sh`), laisser `AURORA_VERROU_CARTE` vide : le verrou est
+    déjà tenu pour toute la porte."""
+    import juge_livraison
+    from monde.rendu import rendre_vues
+
+    run, sortie = Path(run), Path(sortie)
+    sortie.mkdir(parents=True, exist_ok=True)
+    maillage = run / "modele" / "modele_couleurs.glb"
+    deja = run / "reference" / "face_detouree.png"
+    if deja.is_file():
+        detouree, motif = str(deja), None
+    else:
+        detouree, motif = juge_livraison.reference_detouree(
+            str(run / "reference" / "face.png") if (run / "reference" / "face.png").is_file() else None,
+            sortie / "reference_detouree.png")
+    avant = rendre_vues(maillage, sortie / "apercus", prefixe="avant", vues=("face", "gauche", "dos", "droite"))
+    print("avant", json.dumps({k: avant.get(k) for k in ("ok", "planche")}, ensure_ascii=False), flush=True)
+    from aurora_3d_pipeline import _a_de_la_couleur
+    exigences, contexte = juge_livraison.exigences_de_la_demande(
+        sujet_unique=True, forme_attendue="volume", texture=_a_de_la_couleur(str(maillage)), reference=detouree,
+        fichier_anime=False)
+    r = porte(maillage, detouree, exigences, contexte, sortie) if not motif else {
+        "adopte": False, "maillage": str(maillage), "moteur": None, "motif": motif, "candidats": []}
+    apres = rendre_vues(r["maillage"], sortie / "apercus", prefixe="apres", vues=("face", "gauche", "dos", "droite"))
+    print("apres", json.dumps({k: apres.get(k) for k in ("ok", "planche")}, ensure_ascii=False), flush=True)
+    print(json.dumps({k: r.get(k) for k in ("adopte", "moteur", "maillage", "motif")}, ensure_ascii=False), flush=True)
+    return r
+
+
+if __name__ == "__main__":
+    import argparse
+
+    _a = argparse.ArgumentParser(description="Porte de raffinage de forme rejouée sur un run du banc")
+    _a.add_argument("run")
+    _a.add_argument("sortie")
+    _r = _a.parse_args()
+    porte_sur_un_run_du_banc(_r.run, _r.sortie)
