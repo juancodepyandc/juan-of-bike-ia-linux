@@ -7951,6 +7951,16 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
     # dans le viewer). Un mesh "finie" doit porter une vraie couleur.
 
     final_mesh_path = rescue["final_mesh"]
+    # RAFFINAGE DE FORME JUGÉ (05/12/2026, `raffinage_geometrie`) : Direct3D-V3 régénère la surface depuis ce
+    # maillage et la référence détourée ; le candidat, ramené au même budget de faces et texturé à l'identique, ne
+    # remplace le maillage que si le juge mesuré le préfère sur les exigences de la demande. Avant le rig : le
+    # mouvement et la livraison partent de la forme retenue. Une scène, une pièce de scène ou plusieurs sujets ne
+    # passent pas par la porte (le moteur régénère un objet unique).
+    if not _piece_de_scene:
+        final_mesh_path = _raffiner_la_forme(
+            final_mesh_path, front_ref, run_id=run_id, output_dir=output_dir, audit=audit,
+            sujet_unique=not (_PERSONNAGES_PLACES.get(run_id) or (locals().get("_exemplaires_attendus") or 1) > 1),
+            etre_vivant=bool(locals().get("_is_real_human") or locals().get("_corps_articule")))
 
     _a_reel = False
     try:
@@ -9477,6 +9487,53 @@ def _audit_des_poids_de_peau(fichier, rapport: dict) -> dict:
     """Entrée d'audit d'un recalcul réussi des poids de peau, sans les tableaux de calcul du rapport."""
     return {"stage": "poids_de_peau", "ok": True, "fichier": Path(str(fichier)).name,
             **{_k: rapport.get(_k) for _k in _CLES_D_AUDIT_DES_POIDS_DE_PEAU}}
+
+
+def _raffiner_la_forme(maillage, reference, *, run_id: str, output_dir: Path, audit: list, sujet_unique: bool,
+                       etre_vivant: bool):
+    """Porte de raffinage de forme (`raffinage_geometrie.porte`) : rend le maillage à poursuivre, le candidat adopté
+    ou l'original. Les exigences sont celles que le juge de livraison posera sur le fichier statique (même loi,
+    `juge_livraison.exigences_de_la_demande`), sans celles du mouvement, que la forme seule ne porte pas encore.
+    Toute impossibilité est dite dans l'audit ; aucune ne bloque la génération."""
+    if not sujet_unique:
+        audit.append({"stage": "raffinage_forme", "ok": True, "adopte": False,
+                      "motif": "plusieurs sujets : le moteur régénère un objet unique"})
+        return maillage
+    try:
+        import raffinage_geometrie
+        if not raffinage_geometrie.active():
+            audit.append({"stage": "raffinage_forme", "ok": True, "adopte": False,
+                          "motif": "porte coupée (AURORA_RAFFINAGE_FORME=0)"})
+            return maillage
+        import juge_livraison
+        racine = _racine_du_run(output_dir, run_id)
+        dossier = racine / "raffinage_forme"
+        detouree, motif_ref = juge_livraison.reference_detouree(
+            str(reference) if reference and Path(str(reference)).is_file() else None,
+            dossier / "reference_detouree.png")
+        if motif_ref:
+            audit.append({"stage": "raffinage_forme", "ok": False, "adopte": False, "motif": motif_ref})
+            return maillage
+        attente = "volume" if etre_vivant else next(
+            ((e.get("attente") or {}).get("forme") for e in reversed(audit)
+             if e.get("stage") == "volume_mesure" and e.get("attente")), "inconnue")
+        exigences, contexte = juge_livraison.exigences_de_la_demande(
+            sujet_unique=True, forme_attendue="volume" if attente in ("volume", "inconnue") else attente,
+            texture=_a_de_la_couleur(str(maillage)), reference=detouree, fichier_anime=False)
+        print("PROGRESS:forme:raffinage de la forme — candidat jugé contre le maillage (%s)" % ", ".join(exigences),
+              flush=True)
+        _free_gpu_before_shape(audit)
+        r = raffinage_geometrie.porte(maillage, detouree, exigences, contexte, dossier)
+        audit.append({"stage": "raffinage_forme", "ok": True, "adopte": r["adopte"], "moteur": r.get("moteur"),
+                      "motif": r.get("motif"), "maillage": r["maillage"], "rapport": str(dossier / "porte.json"),
+                      "candidats": [{k: c.get(k) for k in ("moteur", "adopte", "motif", "raisons", "gain")}
+                                    for c in r["candidats"]]})
+        print("PROGRESS:forme:%s" % ("forme raffinée adoptée (%s)" % r["moteur"] if r["adopte"]
+                                     else "forme d'origine gardée — %s" % r.get("motif")), flush=True)
+        return r["maillage"] if r["adopte"] else maillage
+    except Exception as exc:  # noqa: BLE001 — dite, jamais avalée ; la génération continue sur l'original
+        audit.append({"stage": "raffinage_forme", "ok": False, "adopte": False, "motif": "panne : %r" % (exc,)})
+        return maillage
 
 
 def _juger_la_livraison_mesuree(livraison: dict | None, statique, anime, reference, *, run_id: str, output_dir: Path,
