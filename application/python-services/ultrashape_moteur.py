@@ -108,6 +108,45 @@ def _substituts() -> None:
         sys.modules.pop("flash_attn", None)
 
 
+def indices_vers_boite(indices, forme_grille, bbox_min, bbox_size):
+    """Indices (fractionnaires) de la grille décodée → coordonnées dans la boîte.
+
+    La grille finale de FlashVDM n'a pas `octree_resolution` intervalles : sa première résolution est arrondie
+    à un multiple de 4 moins 1 (63), puis doublée, soit 1 008 intervalles pour une demande de 1 024
+    (`FlashVDMVolumeDecoding.__call__`), chaque niveau étant `bbox_min + i · bbox_size / profondeur`. L'extracteur
+    d'origine divise par `octree_resolution + 1` : l'objet sortait rétréci de 1,6 % vers le coin `bbox_min`
+    (mesuré le 05/12/2026 sur le fauteuil : centre décalé de −0,018, étendue × 0,979 dans le repère normalisé).
+    La taille réelle de la grille, `forme − 1` intervalles, donne la correspondance exacte."""
+    import numpy as np
+
+    intervalles = np.asarray(forme_grille[-3:], dtype=np.float64) - 1.0
+    return np.asarray(indices, dtype=np.float64) / intervalles * np.asarray(bbox_size) + np.asarray(bbox_min)
+
+
+def recaler_grille_supposee(sommets, intervalles_supposes, intervalles_reels, bbox_min):
+    """Corrige, dans le repère normalisé, des sommets convertis avec `intervalles_supposes` au lieu des
+    `intervalles_reels` de la grille (sorties produites avant `indices_vers_boite`) : transformation affine exacte
+    autour de `bbox_min`."""
+    import numpy as np
+
+    b = np.asarray(bbox_min, dtype=np.float64)
+    return b + (np.asarray(sommets, dtype=np.float64) - b) * (intervalles_supposes / intervalles_reels)
+
+
+def resolution_finale_flashvdm(octree_resolution: int, min_resolution: int = 63, mini_grid_num: int = 4) -> int:
+    """Nombre d'intervalles de la grille finale de `FlashVDMVolumeDecoding` pour une demande donnée (même calcul)."""
+    resolutions = []
+    r = octree_resolution
+    if r < min_resolution:
+        resolutions.append(r)
+    while r >= min_resolution:
+        resolutions.append(r)
+        r = r // 2
+    resolutions.reverse()
+    premiere = round(resolutions[0] / mini_grid_num) * mini_grid_num - 1
+    return premiere * 2 ** (len(resolutions) - 1)
+
+
 def _extracteur_par_tranches(base):
     """Sous-classe de l'extracteur d'UltraShape : marching cubes de scikit-image, tranche par tranche."""
     import numpy as np
@@ -158,11 +197,8 @@ def _extracteur_par_tranches(base):
             uniques, inverse = np.unique(v, axis=0, return_inverse=True)
             f = inverse.reshape(-1)[f]
             f = f[(f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 0] != f[:, 2])]
-            grid_size, bbox_min, bbox_size = self._compute_box_stat(bounds, octree_resolution)
-            # La grille décodée est `linspace(min, max, n + 1)` (`generate_dense_grid_points`) : l'indice i est à
-            # i / n de la boîte. L'extracteur d'origine divise par n + 1 et rétrécit l'objet de n / (n + 1)
-            # (0,1 % à 1024) ; la correspondance exacte est employée ici.
-            uniques = uniques / (np.asarray(grid_size, dtype=np.float64) - 1.0) * bbox_size + bbox_min
+            _, bbox_min, bbox_size = self._compute_box_stat(bounds, octree_resolution)
+            uniques = indices_vers_boite(uniques, grid_logit.shape, bbox_min, bbox_size)
             torch.cuda.empty_cache()
             return uniques, f
 

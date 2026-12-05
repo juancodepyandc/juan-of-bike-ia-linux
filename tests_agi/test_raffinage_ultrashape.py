@@ -151,6 +151,39 @@ def test_l_extraction_par_tranches_rend_une_sphere_fermee_et_soudee():
     assert abs(abs(m.volume) / (4 / 3 * np.pi * 0.6 ** 3) - 1) < 0.02
 
 
+def test_l_extraction_lit_la_taille_reelle_de_la_grille_et_non_la_resolution_demandee():
+    """FlashVDM rend 1 008 intervalles pour 1 024 demandés : la sphère doit rester centrée et à son rayon."""
+    torch = pytest.importorskip("torch")
+
+    import ultrashape_moteur as um
+
+    class Base:
+        def _compute_box_stat(self, bounds, octree_resolution):
+            return [octree_resolution + 1] * 3, np.array([-bounds] * 3), np.array([2 * bounds] * 3)
+
+    demande = 128
+    reel = um.resolution_finale_flashvdm(demande)
+    assert reel == 126 and um.resolution_finale_flashvdm(1024) == 1008 and um.resolution_finale_flashvdm(512) == 504
+    x = torch.linspace(-1, 1, reel + 1)
+    X, Y, Z = torch.meshgrid(x, x, x, indexing="ij")
+    logits = 0.5 - torch.sqrt((X - 0.2) ** 2 + Y ** 2 + Z ** 2)
+    v, _ = um._extracteur_par_tranches(Base)().run(logits, mc_level=0.0, bounds=1.0, octree_resolution=demande)
+    centre = (v.max(axis=0) + v.min(axis=0)) / 2
+    assert np.allclose(centre, [0.2, 0.0, 0.0], atol=0.5 / reel)
+    assert np.allclose(v.max(axis=0) - v.min(axis=0), 1.0, atol=2.0 / reel)
+
+
+def test_le_recalage_d_une_ancienne_sortie_egale_la_conversion_exacte():
+    import ultrashape_moteur as um
+
+    rng = np.random.default_rng(0)
+    indices = rng.uniform(0, 1008, size=(50, 3))
+    bmin, taille = np.array([-1.01] * 3), np.array([2.02] * 3)
+    ancien = indices / 1024 * taille + bmin
+    exact = um.indices_vers_boite(indices, (1009, 1009, 1009), bmin, taille)
+    assert np.allclose(um.recaler_grille_supposee(ancien, 1024, 1008, bmin), exact, atol=1e-12)
+
+
 def _verdict(mesures: dict, statuts: dict | None = None, exigences: dict | None = None):
     controles = [{"cle": c, "instrument": c.split(".")[0], "sens": s, "mesure": m,
                   "statut": (statuts or {}).get(c, "tenu")} for c, (s, m) in mesures.items()]
