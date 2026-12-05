@@ -77,6 +77,12 @@ DESCENTE_MAX = 0.05                       # × taille : le bassin ne descend jam
 #                                           à portée (5 % de la taille, la pénétration franche du juge : un corps entier
 #                                           déplacé de plus se voit). Banc du 05/12/2026 : sans borne, des pompes faisaient
 #                                           descendre le bassin de 44 cm ; au-delà, le reste hors de portée est rendu
+VITESSE_GESTE_ORDINAIRE = 450.0           # °/s : vitesse angulaire de pointe du genou dans la marche ordinaire (350 à
+#                                           450 °/s : Winter, Biomechanics and Motor Control of Human Movement, 4e éd.,
+#                                           2009, annexe A : données de marche normale). Une réparation peut faire tourner une
+#                                           articulation aussi vite qu'un genou qui marche, même si la source est plus
+#                                           lente (banc du 05/12/2026 : marches HY-Motion très lisses, 8,4° par image au
+#                                           plus, refusées pour un genou réparé à 10,5° par image, soit 315 °/s)
 TOLERANCE_PAS_DEG = 1.0                   # ° : arrondi des angles écrits dans un BVH (six décimales) et de la
 #                                           réécriture en angles d'Euler, très au-dessus ; en dessous, aucun geste ajouté
 DERIVE_SIGMA_S = 0.5                      # s : écart-type du lissage de la dérive du sol ; un pas de marche dure 0,5 à
@@ -549,13 +555,16 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
     g0, g1 = rapport["avant"]["glissement_tailles_s"], rapport["apres"]["glissement_tailles_s"]
     if nouveaux:
         rapport["motif"] = "la réparation ajoute un défaut franc : %s" % ", ".join(nouveaux)
-    elif max(v["apres_max_deg"] for v in pas_angulaires.values()) > pas_source_max + TOLERANCE_PAS_DEG:
+    elif max(v["apres_max_deg"] for v in pas_angulaires.values()) > max(pas_source_max + TOLERANCE_PAS_DEG,
+                                                                         VITESSE_GESTE_ORDINAIRE * pas):
         # une réparation ne fait jamais tourner une articulation plus vite que la source ne fait tourner la plus
         # rapide des siennes : elle n'ajoute pas de geste que le mouvement n'a pas (banc du 05/12/2026 : genoux de
         # marche passés de 18 à 42° par image à la sortie des verrous, laissés passer par le seul défaut franc)
         pire = max(pas_angulaires.items(), key=lambda kv: kv[1]["apres_max_deg"])
         rapport["motif"] = ("la réparation fait tourner %s de %.1f° en une image (image %d) ; la source ne dépasse "
-                            "jamais %.1f°" % (pire[0], pire[1]["apres_max_deg"], pire[1]["image"], pas_source_max))
+                            "jamais %.1f° et un geste ordinaire %.1f°" % (pire[0], pire[1]["apres_max_deg"],
+                                                                         pire[1]["image"], pas_source_max,
+                                                                         VITESSE_GESTE_ORDINAIRE * pas))
     elif hyper_apres > hyper_avant:
         rapport["motif"] = "la réparation plie une charnière à rebours"
     elif g0 is not None and g1 is not None and g1 > g0:
