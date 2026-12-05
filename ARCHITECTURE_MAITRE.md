@@ -1608,6 +1608,36 @@ charnière de bord (charnons et goupille Ø12 entre roue et porte-moyeu) ; liée
 - **Limites** : pas de fusée orientable (direction), pas de transmission (la roue tourne libre) ; l'écrou n'a pas de
   filet réel ; la section radiale de l'anneau DIN 471 est un encombrement de dessin.
 
+**Drone run 4 : bras contre les flancs, lecture répétée, délai dépassé (5 décembre).** Le run réel n° 4 a été refusé
+trois fois, puis perdu sur un délai dépassé. Au tour 2, les quatre bras étaient déclarés rayonnants (`radial`) mais
+posés contre les flancs gauche et droit du châssis : deux par flanc, hélices aux axes à 100 mm. Le tour 3 a renvoyé la
+même lecture, puisque le constat « helice et helice se pénètrent » ne disait au modèle ni quoi changer ni de combien.
+Lois générales ajoutées :
+- **`couronnes_rayonnantes`** (`engineering_assembly.py`, dans `placer` après `arbres_des_pivots`) : des pièces de même
+  forme et mêmes cotes, déclarées rayonnantes contre des flancs latéraux de la même pièce sans orientation imposée,
+  forment une couronne régulière autour de son centre. Leurs angles sont espacés de 360/n, avec un décalage égal à la
+  moyenne circulaire des directions lues : un bras « gauche, y min » part vers 225°. La couronne est marquée `_couronne`,
+  et `_jeu_des_rotors` l'allonge comme un motif polaire jusqu'à 2 ρ sin(π/n) ≥ D + jeu.
+- **Départ hors des empreintes** (`_depart_hors_empreintes`) : une pièce posée sur la même face compte à sa place réelle,
+  alignée sur un bord ou décalée, et plus seulement si elle est centrée. Exemple : la batterie « x max » repousse le
+  départ des bras.
+- **Écarts par exemplaire** (`ecarts_de_conception`) : deux exemplaires d'une même pièce sont nommés « helice n° 1
+  (centre en x=…, y=… mm) et helice n° 3 (…) », et non « helice et helice ».
+- **Remède chiffré** (`remedes_chiffres`, rendu par `verifier.remede`) : quand une lecture revient inchangée, ou
+  avec le même écart, `lire_exigences` remplace le constat par un remède calculé sur la conception.
+  - Pièces tournantes d'une même pièce trop proches : couronne aux angles 180/n + k·360/n (45°, 135°, 225°, 315°, bras en
+    X), axes à ρ ≥ (D + jeu)/(2 sin(π/n)), ou axes voisins écartés d'au moins D + jeu.
+  - Pénétration : la plus petite translation qui sépare les deux pièces, avec un jeu de 2 mm, exprimée par un côté
+    de la lecture.
+- **Délai dépassé** (`_est_un_delai_depasse`) : le tour est relancé une fois, avec la répartition de couches retenue
+  (`_REPARTITION_RETENUE`), et ne compte pas dans les réparations. Un second délai au même tour, ou une autre panne,
+  est rapporté tel quel.
+- **Vérifié** : la lecture du tour 2 (`tests_agi/fixtures/lecture_drone_run4_bras_lateraux.json`) passe les 10 contrôles.
+  Bras à 45°/135°/225°/315°, hélices Ø254 à 189 mm du centre, batterie sanglée entre les bras. Rendu f3d vu dans
+  `assemblages-run-sorties/drone-run4-rejeu-couronne/apercus`. 8 tests dans `tests_agi/test_lecture_drone_run4.py`.
+- **Limites** : la couronne n'est formée que pour des pièces identiques (forme et cotes). Le remède de pénétration
+  ne propose qu'une translation selon un axe du monde.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.

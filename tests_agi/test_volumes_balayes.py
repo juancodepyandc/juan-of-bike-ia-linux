@@ -53,6 +53,18 @@ def test_couronne_de_bras_allongee_pour_que_les_disques_tiennent():
     assert d_min >= 254.0 + jeu_rotor(254.0) - 1e-6
 
 
+def _cadre_en_h(ex: dict) -> dict:
+    """Le cadre en H du run réel n° 2, écartement imposé : chaque bras garde l'orientation de la normale de son flanc
+    (« orientation_deg » écrite). Sans orientation, des bras rayonnants contre les flancs forment une couronne
+    régulière en X (couronnes_rayonnantes) et la loi des rotors les allonge : il n'y aurait plus d'écartement fixé."""
+    ex = copy.deepcopy(ex)
+    for p in ex["pieces"]:
+        pos = p.get("position") or {}
+        if isinstance(pos.get("radial"), dict) and pos.get("cote") in ("gauche", "droite"):
+            pos["orientation_deg"] = 180 if pos["cote"] == "gauche" else 0
+    return ex
+
+
 def _sans_taille(ex: dict) -> dict:
     ex = copy.deepcopy(ex)
     for p in ex["pieces"]:
@@ -63,7 +75,7 @@ def _sans_taille(ex: dict) -> dict:
 def test_ecartement_fixe_par_la_lecture_donne_le_diametre_du_commerce():
     """Cadre en H du run réel n° 2, sans taille fixée : axes à 100 mm, hélices de 100 mm → 3,5 pouces, et la
     réduction est écrite comme une hypothèse (décision et hypothèses du graphe)."""
-    c = calculer(_sans_taille(TOURS[4]))
+    c = calculer(_sans_taille(_cadre_en_h(TOURS[4])))
     assert any(d.get("hypothese") and "hypothèse : diamètre ramené" in d["decision"] for d in c["decisions"])
     assert any("diamètre ramené" in h for h in c["graphe"]["hypotheses"])
     assert c["controles"]["volumes_balayes"]["ok"]
@@ -82,8 +94,8 @@ def test_taille_fixee_lue_dans_la_demande(texte, attendu):
 
 
 @pytest.mark.parametrize("ex,demande", [
-    (TOURS[4], ""),                                                        # désignation lue : « 10x4.5 »
-    (_sans_taille(TOURS[4]), "un quadrirotor avec des hélices de 4 pouces"),  # chiffre dans la demande
+    (_cadre_en_h(TOURS[4]), ""),                                           # désignation lue : « 10x4.5 »
+    (_sans_taille(_cadre_en_h(TOURS[4])), "un quadrirotor avec des hélices de 4 pouces"),  # chiffre dans la demande
 ])
 def test_taille_fixee_gardee_et_ecart_renvoye(ex, demande):
     """Une taille fixée (désignation lue ou chiffre de la demande) n'est jamais réduite par le moteur : le

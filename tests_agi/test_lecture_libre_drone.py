@@ -82,8 +82,8 @@ def test_tour_avec_boulon_sur_composant_concu_conforme(tmp_path):
 
 
 def test_cadre_en_h_un_support_par_bras_et_bras_poses_sur_le_plateau(tmp_path):
-    """Run 2 : quatre bras nommés à part, contre les flancs du plateau, un support ×4 relié à chacun, liaisons
-    écrites « piece_1 »/« piece_2 » et motif sous une clé mal orthographiée."""
+    """Run 2 : quatre bras nommés à part, rayonnants contre les flancs du plateau (posés en X), un support ×4 relié à
+    chacun, liaisons écrites « piece_1 »/« piece_2 » et motif sous une clé mal orthographiée."""
     ex = _sans_reference(TOURS[4])
     assert "entre" not in ex["liaisons"][0] and "motif_repition" in json.dumps(ex)
     g = normaliser(copy.deepcopy(ex))
@@ -92,7 +92,9 @@ def test_cadre_en_h_un_support_par_bras_et_bras_poses_sur_le_plateau(tmp_path):
     assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
     decisions = json.dumps(rapport.get("decisions") or [], ensure_ascii=False)
     assert "un exemplaire sur chacun de" in decisions          # un support par bras, pas 16 liaisons croisées
-    assert "recouvrement" in decisions and "chant contre chant" in decisions
+    # bras rayonnants déclarés contre les flancs : depuis le 05/12 (couronnes_rayonnantes), une couronne régulière en X
+    # autour du centre du plateau, et non plus deux bras par flanc en chant contre chant (cadre en H)
+    assert "couronne régulière" in decisions
 
 
 def test_prose_au_lieu_du_json_ne_consomme_pas_un_tour():

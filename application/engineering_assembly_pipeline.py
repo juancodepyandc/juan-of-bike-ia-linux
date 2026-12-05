@@ -289,6 +289,9 @@ def _cle_exigences(exigences: dict[str, Any]) -> str:
 
 # Dernier calcul du vérificateur : la lecture acceptée est conçue une seule fois (le vérificateur l'a déjà fait).
 _DERNIER_CALCUL: dict[str, Any] = {}
+# Remèdes chiffrés de la dernière lecture vérifiée (clé de ses exigences) : rendus au modèle quand sa lecture revient
+# inchangée après un écart (le constat seul ne lui a pas suffi, run drone n° 4 du 05/12 : tours 2 et 3 identiques).
+_DERNIERS_REMEDES: dict[str, list[str]] = {}
 
 
 def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", rendre_f3d: bool = True) -> dict[str, Any]:
@@ -452,7 +455,17 @@ def verifier_fidele(demande: str):
             return (f"la demande mentionne {', '.join(map(str, manquants))} exemplaire(s) identique(s) mais aucune pièce n'a "
                     "cette quantité : donne quantite (et un motif) à la pièce concernée")
         return verifier_constructible(dict(exigences, _demande=demande) if demande else exigences)
+
+    def remede(exigences: dict[str, Any]) -> str | None:
+        return remede_de_lecture(dict(exigences, _demande=demande) if demande else exigences)
+    verifier.remede = remede  # type: ignore[attr-defined]
     return verifier
+
+
+def remede_de_lecture(exigences: dict[str, Any]) -> str | None:
+    """Remède concret et chiffré de la dernière vérification de cette lecture (None s'il n'y en a pas)."""
+    remedes = _DERNIERS_REMEDES.get(_cle_exigences(exigences)) or []
+    return " ; ".join(remedes) or None
 
 
 def verifier_constructible(exigences: dict[str, Any]) -> str | None:
@@ -488,6 +501,9 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
             return str(exc)
         ecarts.extend(ecarts_de_conception(calcul))
         _DERNIER_CALCUL.clear()
+        _DERNIERS_REMEDES.clear()
+        if ecarts:
+            _DERNIERS_REMEDES[cle] = remedes_chiffres(calcul)
         if not ecarts:
             _DERNIER_CALCUL[cle] = calcul
     return " ; ".join(ecarts) or None
@@ -538,6 +554,12 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
             return f"la fixation {article}"
         return base(pid)
 
+    def paire(a: str, b: str) -> tuple[str, str]:
+        """Deux exemplaires de la même pièce sont nommés chacun (numéro et position), pas « helice et helice »."""
+        if base(a) == base(b) and a != b and a in pieces and b in pieces:
+            return exemplaire(pieces, a), exemplaire(pieces, b)
+        return nom(a), nom(b)
+
     sortie: list[str] = []
 
     def ajouter(texte: str) -> None:
@@ -558,7 +580,8 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
                 f"{', '.join(flottantes)}")
     for c in controles["interferences"]["collisions"]:
         a, b = c["pieces"]
-        ajouter(f"{nom(a)} et {nom(b)} se pénètrent ({c['volume_mm3']:.0f} mm³) : déplace l'une des deux pièces "
+        na, nb = paire(a, b)
+        ajouter(f"{na} et {nb} se pénètrent ({c['volume_mm3']:.0f} mm³) : déplace l'une des deux pièces "
                 "(cote, décalage, alignement) ou change la liaison qui pose cette fixation")
     for bl in controles["montage"]["blocages"]:
         if "piece" in bl:
@@ -612,7 +635,8 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
         remede = (f"la taille fixée « {gardee} » est gardée : écarte leurs supports (bras plus longs ou plus "
                   "espacés)" if gardee else
                   f"écarte leurs supports (bras plus longs ou plus espacés) ou réduis le diamètre de {base(a)}")
-        ajouter(f"les volumes balayés de {base(a)} et {base(b)} (pièces tournantes) se recouvrent de "
+        na, nb = paire(a, b)
+        ajouter(f"les volumes balayés de {na} et {nb} (pièces tournantes) se recouvrent de "
                 f"{c['recouvrement_mm']:.0f} mm, jeu de {c['jeu_mm']:.0f} mm compris (axes à {c['distance_mm']:.0f} mm) : "
                 + remede)
     for c in balayes.get("obstacles", []):
@@ -627,6 +651,78 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
                     f"{d['ligament_exige_mm']} mm de matière autour d'un trou de rayon {d['rayon_mm']} mm ; élargis ou "
                     f"épaissis {base(d['piece'])}")
     return sortie[:MAX_ECARTS]
+
+
+def exemplaire(pieces: dict[str, Piece], pid: str) -> str:
+    """« helice n° 3 (axe en x=-50, y=50 mm) » : l'exemplaire désigné sans réutiliser l'identifiant interne (que la
+    lecture ne connaît pas), avec sa place mesurée."""
+    p = pieces[pid]
+    b = p.base_id or p.id
+    num = p.id[len(b) + 1:] if p.id.startswith(b + "_") else p.id
+    x, y = (float(v) for v in np.asarray(p.centre, dtype=float)[:2])
+    return f"{b} n° {num} (centre en x={x:.0f}, y={y:.0f} mm)"
+
+
+COTE_DE_DIRECTION = {(0, 1): "droite", (0, -1): "gauche", (1, 1): "arriere", (1, -1): "avant", (2, 1): "dessus",
+                     (2, -1): "dessous"}
+
+
+def remedes_chiffres(calcul: dict[str, Any]) -> list[str]:
+    """Remèdes concrets et chiffrés des écarts géométriques, calculés sur les solides construits.
+
+    - Pièces tournantes d'une même pièce trop proches (volumes balayés ou pénétration) : les n exemplaires en
+      couronne régulière autour du centre de la base, orientations radiales à 180/n + k·360/n degrés (bras en X pour
+      quatre), axes à au moins ρ = (D + jeu) / (2 sin(π/n)) du centre, soit D + jeu entre deux axes voisins.
+    - Deux pièces qui se pénètrent : la plus petite translation selon un axe du monde qui les sépare (recouvrement des
+      boîtes englobantes + 2 mm), dite en côté de la lecture (droite, avant, dessus…).
+    """
+    from application.engineering_composants import TOURNANTES, jeu_rotor
+    pieces, graphe, controles = calcul["pieces"], calcul["graphe"], calcul["controles"]
+    sortie: list[str] = []
+    rotors_serres: dict[str, list[float]] = {}
+    paires = [(c["pieces"], c.get("distance_mm")) for c in (controles.get("volumes_balayes") or {}).get("paires", [])]
+    paires += [(c["pieces"], None) for c in controles["interferences"]["collisions"]]
+    for (a, b), dist in paires:
+        pa, pb = pieces.get(a), pieces.get(b)
+        if pa is None or pb is None or pa.categorie not in TOURNANTES or (pa.base_id or pa.id) != (pb.base_id or pb.id):
+            continue
+        if dist is None:
+            dist = float(np.linalg.norm(np.asarray(pa.centre, dtype=float)[:2] - np.asarray(pb.centre, dtype=float)[:2]))
+        rotors_serres.setdefault(pa.base_id or pa.id, []).append(float(dist))
+    racine = graphe.get("racine")
+    for b, distances in rotors_serres.items():
+        exemplaires = [p for p in pieces.values() if (p.base_id or p.id) == b and not p.est_quincaillerie]
+        n = len(exemplaires)
+        D = max(float(p.dims[0]) for p in exemplaires)
+        d_min = D + jeu_rotor(D)
+        rho = d_min / (2.0 * np.sin(np.pi / n)) if n >= 2 else d_min / 2.0
+        angles = ", ".join(f"{(180.0 / n + k * 360.0 / n) % 360:g}°" for k in range(n))
+        sortie.append(f"place les {n} {b} en couronne régulière autour du centre de {racine} : orientations radiales "
+                      f"à {angles}" + (" (bras en X)" if n == 4 else "") +
+                      f", axes à au moins {np.ceil(rho):.0f} mm du centre (rayon_extremite_mm ≥ {np.ceil(rho):.0f} sur "
+                      f"les pièces qui les portent) ; ou écarte les axes de deux {b} voisins d'au moins {np.ceil(d_min):.0f} mm "
+                      f"(aujourd'hui {min(distances):.0f} mm) : Ø{D:g} mm + jeu {jeu_rotor(D):.0f} mm")
+    for c in controles["interferences"]["collisions"]:
+        a, b = c["pieces"]
+        pa, pb = pieces.get(a), pieces.get(b)
+        if pa is None or pb is None or (pa.categorie in TOURNANTES and (pa.base_id or pa.id) == (pb.base_id or pb.id)):
+            continue
+        if pb.est_quincaillerie and not pa.est_quincaillerie:
+            pa, pb = pb, pa
+        ba, bb = boite_englobante(pa.solide), boite_englobante(pb.solide)
+        recouvre = np.minimum(ba[1], bb[1]) - np.maximum(ba[0], bb[0])
+        if np.any(recouvre <= 0):
+            continue
+        i = int(np.argmin(recouvre))
+        signe = 1 if float((ba[0][i] + ba[1][i]) - (bb[0][i] + bb[1][i])) >= 0 else -1
+        bouge = pb if pa.est_quincaillerie or (pa.base_id or pa.id) == racine else pa
+        if bouge is pb:
+            signe = -signe
+        cote = COTE_DE_DIRECTION[(i, signe)]
+        sortie.append(f"déplace {bouge.base_id or bouge.id} de {np.ceil(recouvre[i] + 2.0):.0f} mm vers « {cote} » "
+                      f"(decalage_mm ou une autre cote) : elle recouvre {(pb if bouge is pa else pa).base_id or (pb if bouge is pa else pa).id} "
+                      f"de {recouvre[i]:.1f} mm selon {'xyz'[i]}")
+    return list(dict.fromkeys(sortie))[:MAX_ECARTS]
 
 
 def _conseil_geometrique(entre: list[str], pieces: dict[str, Piece]) -> str:
