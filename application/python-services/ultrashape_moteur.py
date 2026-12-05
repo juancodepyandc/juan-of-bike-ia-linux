@@ -169,6 +169,172 @@ def _extracteur_par_tranches(base):
     return TranchesMC
 
 
+def _dilater_par_tranches(grille, rayon: int, torch, tranche: int = 32):
+    """`grille > 0` après `rayon` dilatations par le noyau 3³ de uns d'UltraShape (`dilate`, Conv3d) : sur des
+    valeurs positives, une somme de voisins est > 0 ssi le maximum l'est, et deux noyaux 3³ font un cube 5³. Calculé
+    par tranches de `tranche` plans (plus un halo de `rayon`) pour ne jamais tenir la grille en flottants."""
+    import torch.nn.functional as F
+
+    n = grille.shape[0]
+    sortie = torch.zeros(grille.shape, dtype=torch.bool, device=grille.device)
+    for debut in range(0, n, tranche):
+        bas, haut = max(0, debut - rayon), min(n, debut + tranche + rayon)
+        bloc = grille[bas:haut].to(torch.float32)[None, None]
+        bloc = F.max_pool3d(bloc, 2 * rayon + 1, stride=1, padding=rayon)[0, 0]
+        sortie[debut:debut + tranche] = bloc[debut - bas:debut - bas + min(tranche, n - debut)] > 0
+    return sortie
+
+
+def _decodage_econome(module, torch, np):
+    """Copie de `FlashVDMVolumeDecoding.__call__` (volume_decoders.py) aux mêmes valeurs, sans les tenseurs à la
+    taille de la grille fine.
+
+    L'original rassemble tous les points proches de la surface du niveau suivant (indices, coordonnées, clé de
+    cellule triée : 1,3 Go pour le seul tri, 8,5 Go occupés sur la carte au décodage du fauteuil, 05/12/2026).
+    Ici : la grille des points à interroger est un tableau de booléens (dilatation exacte par maximum, par
+    tranches) ; les 6³ cellules de requête, monotones sur chaque axe, sont des boîtes de cette grille, parcourues
+    dans l'ordre croissant de leur clé comme après le tri ; les paquets passés au décodeur ont les mêmes
+    compositions (cellule, effectif) que l'original, et la grille finale de logits attend sur le processeur, où
+    l'extracteur par tranches la lit."""
+    import torch.nn as nn
+    from einops import repeat
+    from tqdm import tqdm
+
+    def appel(self, latents, geo_decoder, bounds=1.01, num_chunks=10000, mc_level=0.0, octree_resolution=None,
+              min_resolution=63, mini_grid_num=4, enable_pbar=True, **kwargs):
+        processor = self.processor
+        geo_decoder.set_cross_attention_processor(processor)
+        device, dtype = latents.device, latents.dtype
+        resolutions = []
+        if octree_resolution < min_resolution:
+            resolutions.append(octree_resolution)
+        while octree_resolution >= min_resolution:
+            resolutions.append(octree_resolution)
+            octree_resolution = octree_resolution // 2
+        resolutions.reverse()
+        resolutions[0] = round(resolutions[0] / mini_grid_num) * mini_grid_num - 1
+        for i, _ in enumerate(resolutions[1:]):
+            resolutions[i + 1] = resolutions[0] * 2 ** (i + 1)
+        if isinstance(bounds, float):
+            bounds = [-bounds, -bounds, -bounds, bounds, bounds, bounds]
+        bbox_min = np.array(bounds[0:3])
+        bbox_max = np.array(bounds[3:6])
+        bbox_size = bbox_max - bbox_min
+        xyz_samples, grid_size, _ = module.generate_dense_grid_points(
+            bbox_min=bbox_min, bbox_max=bbox_max, octree_resolution=resolutions[0], indexing="ij")
+        dilate = nn.Conv3d(1, 1, 3, padding=1, bias=False, device=device, dtype=dtype)
+        dilate.weight = torch.nn.Parameter(torch.ones(dilate.weight.shape, dtype=dtype, device=device))
+        grid_size = np.array(grid_size)
+        # 1. premier niveau, dense : identique à l'original
+        xyz_samples = torch.from_numpy(xyz_samples).to(device, dtype=dtype)
+        batch_size = latents.shape[0]
+        mini_grid_size = xyz_samples.shape[0] // mini_grid_num
+        xyz_samples = xyz_samples.view(mini_grid_num, mini_grid_size, mini_grid_num, mini_grid_size,
+                                       mini_grid_num, mini_grid_size, 3).permute(0, 2, 4, 1, 3, 5, 6).reshape(
+            -1, mini_grid_size * mini_grid_size * mini_grid_size, 3)
+        batch_logits = []
+        num_batchs = max(num_chunks // xyz_samples.shape[1], 1)
+        for start in tqdm(range(0, xyz_samples.shape[0], num_batchs), desc="FlashVDM Volume Decoding",
+                          disable=not enable_pbar):
+            queries = xyz_samples[start: start + num_batchs, :]
+            batch = queries.shape[0]
+            batch_latents = repeat(latents.squeeze(0), "p c -> b p c", b=batch)
+            processor.topk = True
+            if queries.shape[1] > num_chunks:
+                sous = [geo_decoder(queries=queries[:, a:a + num_chunks, :], latents=batch_latents)
+                        for a in range(0, queries.shape[1], num_chunks)]
+                logits = torch.cat(sous, dim=1)
+            else:
+                logits = geo_decoder(queries=queries, latents=batch_latents)
+            batch_logits.append(logits)
+        grid_logits = torch.cat(batch_logits, dim=0).reshape(
+            mini_grid_num, mini_grid_num, mini_grid_num, mini_grid_size, mini_grid_size, mini_grid_size
+        ).permute(0, 3, 1, 4, 2, 5).contiguous().view((batch_size, grid_size[0], grid_size[1], grid_size[2]))
+        del xyz_samples, batch_logits
+        # 2. niveaux suivants
+        query_grid_num = 6
+        for profondeur in resolutions[1:]:
+            finale = profondeur == resolutions[-1]
+            n = profondeur + 1
+            resolution = bbox_size / profondeur
+            g = grid_logits.squeeze(0)
+            proches = module.extract_near_surface_volume_fn(g, mc_level)
+            proches = (proches > 0) | (g.abs() < 0.95)          # `curr_points += …` puis `curr_points > 0`
+            if not finale:                                       # expand_num = 1 : deux dilatations
+                proches = _dilater_par_tranches(proches, 2, torch)
+            depart = torch.zeros((n, n, n), dtype=torch.bool, device=device)
+            cx, cy, cz = torch.where(proches)
+            depart[cx * 2, cy * 2, cz * 2] = True
+            del proches, cx, cy, cz
+            points = _dilater_par_tranches(depart, 1 if not finale else 2, torch)
+            del depart
+            torch.cuda.empty_cache()
+            # coordonnées : même expression que l'original, indice par indice sur chaque axe
+            ids = torch.arange(n, device=device, dtype=torch.int64).unsqueeze(1).expand(n, 3)
+            coords = (ids * torch.tensor(resolution, dtype=torch.float32, device=device)
+                      + torch.tensor(bbox_min, dtype=torch.float32, device=device))
+            occupe = [points.any(dim=(1, 2)), points.any(dim=(0, 2)), points.any(dim=(0, 1))]
+            bornes = [(int(torch.nonzero(o)[0]), int(torch.nonzero(o)[-1])) for o in occupe]
+            min_val = torch.stack([coords[bornes[a][0], a] for a in range(3)])
+            max_val = torch.stack([coords[bornes[a][1], a] for a in range(3)])
+            cellule = torch.floor((coords - min_val) / (max_val - min_val) * (query_grid_num - 0.001)).long()
+            plages = []                                          # par axe : indices de chaque valeur de cellule
+            for a in range(3):
+                lo, hi = bornes[a]
+                ca = cellule[lo:hi + 1, a].cpu().numpy()
+                plages.append({int(v): (lo + int(np.argmax(ca == v)), lo + len(ca) - int(np.argmax(ca[::-1] == v)))
+                               for v in np.unique(ca)})
+            if finale:
+                suivante = torch.full((n, n, n), -10000., dtype=dtype, device="cpu")
+            else:
+                suivante = torch.full((n, n, n), -10000., dtype=dtype, device=device)
+            tampon, morceaux, remplis = [[], []], [], 0
+
+            def vider():
+                processor.topk = tampon
+                requetes = torch.cat([
+                    torch.stack([coords[m[:, 0], 0], coords[m[:, 1], 1], coords[m[:, 2], 2]], dim=1)
+                    for m in morceaux]).unsqueeze(0)
+                logits = geo_decoder(queries=requetes, latents=latents).squeeze(0).squeeze(-1).to(dtype)
+                ip = torch.cat(morceaux)
+                if finale:
+                    ip, logits = ip.cpu(), logits.cpu()
+                suivante[ip[:, 0], ip[:, 1], ip[:, 2]] = logits
+
+            for ax in sorted(plages[0]):
+                for ay in sorted(plages[1]):
+                    for az in sorted(plages[2]):
+                        (x0, x1), (y0, y1), (z0, z1) = plages[0][ax], plages[1][ay], plages[2][az]
+                        ip = torch.nonzero(points[x0:x1, y0:y1, z0:z1])
+                        if not len(ip):
+                            continue
+                        ip += torch.tensor([x0, y0, z0], device=device)
+                        cle = ax * query_grid_num ** 2 + ay * query_grid_num + az
+                        reste, pris = len(ip), 0
+                        while reste > 0:
+                            place = num_chunks - remplis
+                            if place <= 0:
+                                vider()
+                                tampon, morceaux, remplis = [[], []], [], 0
+                                place = num_chunks
+                            prendre = min(reste, place)
+                            tampon[0].append(cle)
+                            tampon[1].append(prendre)
+                            morceaux.append(ip[pris:pris + prendre])
+                            remplis += prendre
+                            reste -= prendre
+                            pris += prendre
+            if remplis > 0:
+                vider()
+            del points, coords, cellule
+            grid_logits = suivante.unsqueeze(0)
+            torch.cuda.empty_cache()
+        grid_logits[grid_logits == -10000.] = float("nan")
+        return grid_logits
+
+    module.FlashVDMVolumeDecoding.__call__ = torch.no_grad()(appel)
+
+
 def _etape(nom: str) -> None:
     """Jalon dans le journal : mémoire résidente et pic, pour situer une panne de mémoire."""
     import resource
@@ -346,6 +512,8 @@ def raffiner(args: argparse.Namespace) -> dict:
         module.eval()
     if hasattr(vae, "enable_flashvdm_decoder"):
         vae.enable_flashvdm_decoder()
+    import ultrashape.models.autoencoders.volume_decoders as decodeurs_de_volume
+    _decodage_econome(decodeurs_de_volume, torch, np)
     vae.surface_extractor = _extracteur_par_tranches(se.SurfaceExtractor)()
     poids_fp16 = sum(t.numel() * 2 for m in (vae, dit, conditioner) for t in list(m.parameters()) + list(m.buffers()))
     carte = _attendre_la_carte(int(poids_fp16 + MARGE_CARTE_GO * 2 ** 30), args.attente_carte_s)

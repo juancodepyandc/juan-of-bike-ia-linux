@@ -240,3 +240,53 @@ def test_la_boucle_aux_sauts_sur_le_processeur_rend_la_sortie_du_dit_d_origine()
         um._un_element_a_la_fois(dit, torch)
         obtenu = dit(x, t, ctx, voxel_cond=voxels)
     assert torch.allclose(obtenu, attendu, atol=1e-5)
+
+
+def test_le_decodage_econome_rend_la_grille_et_les_paquets_de_l_original():
+    """Mêmes logits partout, et mêmes paquets passés au décodeur : pour chaque appel, la même liste
+    (cellule, effectif) donnée au processeur de sélection des latents, et le même ensemble de points."""
+    torch = pytest.importorskip("torch")
+    racine = Path.home() / ".local/share/auroraia/external/UltraShape-1.0"
+    if not (racine / "ultrashape").is_dir():
+        pytest.skip("code UltraShape absent")
+    sys.path.insert(0, str(racine))
+    import ultrashape_moteur as um
+
+    um._substituts()
+    import ultrashape.models.autoencoders.volume_decoders as vd
+
+    class Decodeur:
+        def __init__(self):
+            self.appels = []
+
+        def set_cross_attention_processor(self, p):
+            self.p = p
+
+        def __call__(self, queries, latents):
+            q = queries.reshape(-1, 3).double()
+            cle = self.p.topk if isinstance(self.p.topk, bool) else (tuple(self.p.topk[0]), tuple(self.p.topk[1]))
+            self.appels.append((cle, np.array(sorted(map(tuple, q.numpy().round(6))))))
+            d = ((q / torch.tensor([0.55, 0.35, 0.45], dtype=torch.float64)) ** 2).sum(-1).sqrt()
+            return (4.0 * (1.0 - d)).reshape(*queries.shape[:-1], 1).to(latents.dtype)
+
+    latents = torch.zeros(1, 4, 8)
+    reglages = dict(bounds=1.01, num_chunks=700, mc_level=0.0, octree_resolution=128, enable_pbar=False)
+    original, econome = Decodeur(), Decodeur()
+    d_appel = vd.FlashVDMVolumeDecoding.__call__
+    try:
+        attendu = vd.FlashVDMVolumeDecoding()(latents, original, **reglages)
+        um._decodage_econome(vd, torch, np)
+        obtenu = vd.FlashVDMVolumeDecoding()(latents, econome, **reglages)
+    finally:
+        vd.FlashVDMVolumeDecoding.__call__ = d_appel
+    assert attendu.shape == obtenu.shape
+    a, b = attendu.cpu().numpy(), obtenu.cpu().numpy()
+    assert np.array_equal(np.isnan(a), np.isnan(b)) and np.array_equal(a[~np.isnan(a)], b[~np.isnan(b)])
+    assert len(original.appels) == len(econome.appels) > 3
+    for (ca, qa), (cb, qb) in zip(original.appels, econome.appels):
+        assert ca == cb and qa.shape == qb.shape
+    # dans un paquet, l'ordre des points d'une même cellule n'est pas fixé par l'original (tri instable) :
+    # l'ensemble des points de chaque cellule, sur toute la passe, est le même
+    tous_a = np.concatenate([q for c, q in original.appels if not isinstance(c, bool)])
+    tous_b = np.concatenate([q for c, q in econome.appels if not isinstance(c, bool)])
+    assert np.array_equal(np.array(sorted(map(tuple, tous_a))), np.array(sorted(map(tuple, tous_b))))
