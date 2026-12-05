@@ -34,10 +34,11 @@ def _erreur(code: int, corps: bytes) -> urllib.error.HTTPError:
 @pytest.fixture()
 def serveur(monkeypatch):
     """Un faux serveur de modèles : une file de réponses, et le compte des libérations de mémoire."""
-    etat = {"reponses": [], "appels": 0, "liberations": 0}
+    etat = {"reponses": [], "appels": 0, "liberations": 0, "corps": []}
 
     def ouvrir(requete, timeout=None):
         etat["appels"] += 1
+        etat["corps"].append(json.loads(requete.data.decode("utf-8")) if getattr(requete, "data", None) else None)
         suivante = etat["reponses"].pop(0)
         if isinstance(suivante, Exception):
             raise suivante
@@ -58,11 +59,41 @@ def test_un_manque_de_memoire_fait_de_la_place_puis_reussit(serveur):
     assert serveur["liberations"] == 1 and serveur["appels"] == 2
 
 
-def test_un_second_manque_de_memoire_est_rapporte_tel_quel(serveur):
+def test_un_second_manque_de_memoire_est_rapporte_tel_quel(serveur, monkeypatch):
+    monkeypatch.setattr(exigences, "_couches_sur_carte", lambda modele, essai: None)   # carte ou modèle illisibles
     serveur["reponses"] = [_erreur(500, MANQUE), _erreur(500, MANQUE)]
     with pytest.raises(RuntimeError, match="out of memory"):
         exigences._interroger("modele", [{"role": "user", "content": "x"}])
     assert serveur["liberations"] == 1 and serveur["appels"] == 2      # une seule reprise, jamais une boucle
+
+
+def test_repartition_trop_juste_reposee_couche_par_couche(serveur, monkeypatch):
+    """Carte libérée et manque persistant : la répartition d'Ollama est trop juste. Les couches sont posées
+    explicitement (num_gpu), de moins en moins, au plus trois fois."""
+    monkeypatch.setattr(exigences, "_couches_sur_carte", lambda modele, essai: [31, 26, 22][essai])
+    serveur["reponses"] = [_erreur(500, MANQUE), _erreur(500, MANQUE), _erreur(500, MANQUE), '{"assemblage": true}']
+    assert exigences._interroger("modele", [{"role": "user", "content": "x"}]) == '{"assemblage": true}'
+    assert [c["options"].get("num_gpu") for c in serveur["corps"]] == [None, None, 31, 26]
+
+
+def test_repartition_bornee_a_trois_essais(serveur, monkeypatch):
+    monkeypatch.setattr(exigences, "_couches_sur_carte", lambda modele, essai: 30 - 5 * essai)
+    serveur["reponses"] = [_erreur(500, MANQUE) for _ in range(5)]
+    with pytest.raises(RuntimeError, match="out of memory"):
+        exigences._interroger("modele", [{"role": "user", "content": "x"}])
+    assert serveur["appels"] == 5                                           # 1 + reprise + 3 répartitions
+
+
+def test_couches_sur_carte_selon_la_memoire_libre(monkeypatch):
+    monkeypatch.setattr(exigences, "_modeles", lambda: ({"m": 17.0}, set()))
+    monkeypatch.setattr(memoire_gpu, "_lire_vram", lambda: {"libre_mo": 12000.0, "total_mo": 16000.0})
+
+    def ouvrir(requete, timeout=None):
+        return _Reponse(json.dumps({"model_info": {"qwen.block_count": 64}}).encode("utf-8"))
+    monkeypatch.setattr(exigences.urllib.request, "urlopen", ouvrir)
+    par_couche = 17.0 * 1024 / 65
+    assert exigences._couches_sur_carte("m", 0) == int((12000 - exigences.MARGE_CALCUL_MO) / par_couche)
+    assert exigences._couches_sur_carte("m", 1) < exigences._couches_sur_carte("m", 0)
 
 
 def test_une_autre_erreur_ne_declenche_aucune_liberation(serveur):

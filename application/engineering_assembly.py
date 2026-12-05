@@ -41,15 +41,24 @@ SYNONYMES_FORMES = {"plaque": "bloc", "panneau": "bloc", "barre": "bloc", "bras"
 # Liaisons de mouvement : un degré de liberté chacune (translation, rotation, ou les deux liées par le pas).
 TYPES_MOUVEMENT = ("glissiere", "pivot", "helicoidale")
 TYPES_LIAISON = ("vis", "boulon_ecrou", "emmanchement", "clip", "charniere", "colle", "soudure", "queue_aronde",
-                 "aimant", "sangle") + TYPES_MOUVEMENT
+                 "aimant", "sangle", "loquet") + TYPES_MOUVEMENT
+# Fermetures à loquet visibles, posées en façade sur le joint (moraillon, grenouillère, loquet à crochet).
+VARIANTES_LOQUET = {"moraillon": "moraillon", "porte_cadenas": "moraillon", "grenouillere": "grenouillere",
+                    "attache_rapide": "grenouillere", "sauterelle": "grenouillere", "crochet": "crochet",
+                    "loquet_a_crochet": "crochet", "crochet_de_fermeture": "crochet"}
 SYNONYMES_LIAISON = {"visse": "vis", "vissage": "vis", "boulon": "boulon_ecrou", "boulonnage": "boulon_ecrou",
                      "tourillon": "emmanchement", "goupille": "emmanchement", "chevillage": "emmanchement",
                      "ajustement_serre": "emmanchement", "clips": "clip", "clipsage": "clip", "encliquetage": "clip",
                      "loquet_clip": "clip", "charnière": "charniere", "collage": "colle",
-                     # fermetures sans outil : un loquet, un fermoir, un verrou, un crochet ou une agrafe ferment
-                     # sans outil comme un clip (les replis choisissent l'aimant si la matière ne se clipse pas)
-                     "loquet": "clip", "fermoir": "clip", "verrou": "clip", "crochet": "clip", "agrafe": "clip",
-                     "fermeture": "clip", "loqueteau": "clip", "fermeture_magnetique": "aimant", "aimante": "aimant",
+                     # fermetures : un loquet, un fermoir, un verrou, un moraillon, une grenouillère ou un crochet
+                     # sont des fermetures VISIBLES posées en façade ; une agrafe se clipse ; seule une fermeture
+                     # dite invisible, cachée ou magnétique devient des aimants
+                     "loquet": "loquet", "fermoir": "loquet", "verrou": "loquet", "loqueteau": "loquet",
+                     "fermeture": "loquet", "fermeture_a_loquet": "loquet", "targette": "loquet",
+                     "agrafe": "clip", "fermeture_magnetique": "aimant", "aimante": "aimant",
+                     "fermeture_invisible": "aimant", "fermeture_cachee": "aimant", "loquet_invisible": "aimant",
+                     "loquet_cache": "aimant", "loquet_magnetique": "aimant",
+                     **{v: "loquet" for v in VARIANTES_LOQUET},
                      "charnieres": "charniere", "gond": "charniere", "paumelle": "charniere", "penture": "charniere",
                      "adhesif": "colle", "queue_d_aronde": "queue_aronde", "queue d'aronde": "queue_aronde",
                      "magnetique": "aimant", "aimants": "aimant",
@@ -251,6 +260,7 @@ class Piece:
     parametres: dict[str, Any] = field(default_factory=dict)   # composant acheté : pas_mm, nombre_pales…
     categorie: str | None = None         # composant acheté : type du commerce (rendu détaillé, engineering_composants)
     arrondi: bool = True                 # arêtes verticales adoucies selon le procédé (pas les panneaux d'un bac)
+    pose_defaite: Any = None             # solide d'un organe pivotant (loquet) en position défaite, pour le balayage
     usinages: Any = None                 # union des retraits de la pièce (pour usiner aussi son modèle de rendu)
 
     @property
@@ -597,18 +607,21 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
         if type_ not in TYPES_LIAISON:
             ecarts.append(f"liaison {j + 1} : type « {brut.get('type')} » inconnu ({', '.join(TYPES_LIAISON)})")
             continue
+        variante = VARIANTES_LOQUET.get(_slug(brut.get("variante") or "")) or VARIANTES_LOQUET.get(type_brut)
         if type_ != "boulon_ecrou" and len(entre) != 2:
             ecarts.append(f"liaison {j + 1} : une liaison {type_} relie exactement deux pièces")
             continue
         liaison = {"id": _slug(brut.get("id") or f"{type_}_{'_'.join(entre)}")[:60], "type": type_, "entre": entre,
-                   "demontable": bool(brut.get("demontable", type_ in ("vis", "boulon_ecrou", "aimant", "clip")
-                                               + TYPES_MOUVEMENT)),
+                   "demontable": bool(brut.get("demontable", type_ in ("vis", "boulon_ecrou", "aimant", "clip",
+                                                                     "loquet") + TYPES_MOUVEMENT)),
                    "justification": str(brut.get("justification") or "")[:300]}
         if type_ in TYPES_MOUVEMENT + ("emmanchement", "colle"):
             ecart = _normaliser_mouvement(liaison, brut, j + 1)
             if ecart:
                 ecarts.append(ecart)
                 continue
+        if type_ == "loquet" and variante:
+            liaison["variante"] = variante
         bord = normaliser_cote(brut.get("bord")) if brut.get("bord") else None
         if bord in COTES:
             liaison["bord"] = bord
@@ -2323,7 +2336,7 @@ def _corps(graphe: dict[str, Any], pieces: dict[str, Piece], avec_quincaillerie:
             x = parent[x]
         return x
     for l in graphe["liaisons"]:
-        if l["type"] in TYPES_MOUVEMENT or l["type"] in ("charniere", "aimant", "clip"):
+        if l["type"] in TYPES_MOUVEMENT or l["type"] in ("charniere", "aimant", "clip", "loquet"):
             continue
         membres = [m for e in l["entre"] for m in _membres_de(e, pieces)]
         for m in membres[1:]:

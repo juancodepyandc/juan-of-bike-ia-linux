@@ -64,8 +64,17 @@ def fermetures_sans_outil(graphe: dict[str, Any], decisions: list[dict[str, Any]
             decisions.append({"sujet": l["id"], "decision": f"{ancien} remplacé par une fermeture sans outil (aimant)",
                               "raison": "ces deux pièces sont déjà reliées par une charnière : une liaison outillée les rendrait "
                                         "solidaires et bloquerait l'ouverture"})
-        elif l["type"] in ("aimant", "clip") and frozenset(l["entre"]) in articulees:
+        elif l["type"] in ("aimant", "clip", "loquet") and frozenset(l["entre"]) in articulees:
             l["demontable"] = True
+    # un loquet se pose du côté qui s'ouvre : à l'opposé de l'axe de la charnière qui relie les mêmes pièces
+    from application.engineering_assembly import OPPOSE
+    axes = {frozenset(l["entre"]): l.get("bord") or "arriere" for l in graphe["liaisons"] if l["type"] == "charniere"}
+    for l in graphe["liaisons"]:
+        axe = axes.get(frozenset(l["entre"]))
+        if l["type"] == "loquet" and axe and l.get("bord") in (None, axe) and OPPOSE.get(axe):
+            l["bord"] = OPPOSE[axe]
+            decisions.append({"sujet": l["id"], "decision": f"loquet posé côté {l['bord']}",
+                              "raison": f"la charnière est côté {axe} : la fermeture se pose sur le bord qui s'ouvre"})
     return graphe
 
 
