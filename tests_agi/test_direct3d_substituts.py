@@ -154,3 +154,22 @@ def test_les_reperes_releves_placent_la_surface_dans_les_pieces_occupees():
                 assert len(coords) <= 60 and np.ptp(u, axis=0).max() < 0.95 * 0.99
     finally:
         vox.mesh_patches, vox.voxelize = d_patches, d_vox
+
+
+def test_le_mlp_par_blocs_rend_la_sortie_d_un_seul_passage():
+    torch = pytest.importorskip("torch")
+    import direct3d_moteur as dm
+
+    class MLP(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc1, self.fc2, self.gelu = torch.nn.Linear(16, 64), torch.nn.Linear(64, 16), torch.nn.GELU()
+
+        def forward(self, x):
+            return self.fc2(self.gelu(self.fc1(x)))
+
+    torch.manual_seed(1)
+    m, x = MLP(), torch.randn(1000, 16)
+    attendu = m(x)
+    dm.mlp_par_blocs(MLP, 128)
+    assert torch.allclose(m(x), attendu, atol=1e-6) and m(x[:100]).shape == (100, 16)

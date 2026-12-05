@@ -209,6 +209,36 @@ def _attendre_la_carte(besoin_octets: int, delai_s: float = ATTENTE_CARTE_S) -> 
         time.sleep(10.0)
 
 
+def _tranche(valeur, i: int, n: int):
+    """L'élément i d'un lot de n (tenseurs, dictionnaires et listes de tenseurs) ; le reste est rendu tel quel."""
+    import torch
+
+    if isinstance(valeur, torch.Tensor) and valeur.dim() > 0 and valeur.shape[0] == n:
+        return valeur[i:i + 1]
+    if isinstance(valeur, dict):
+        return {k: _tranche(v, i, n) for k, v in valeur.items()}
+    if isinstance(valeur, (list, tuple)):
+        return type(valeur)(_tranche(v, i, n) for v in valeur)
+    return valeur
+
+
+def _un_element_a_la_fois(dit, torch) -> None:
+    """Le guidage sans classifieur passe conditionné et non conditionné en un lot de deux (2 × 32 768 jetons et dix
+    activations de saut de 268 Mo) : carte dépassée le 05/12/2026. Chaque élément du lot est indépendant (attention
+    et mélange d'experts jeton par jeton à l'inférence), les deux passent l'un après l'autre et sont recollés."""
+    d_forward = dit.forward
+
+    def forward(x, t, contexts, **kwargs):
+        n = x.shape[0]
+        if n == 1:
+            return d_forward(x, t, contexts, **kwargs)
+        sorties = [d_forward(_tranche(x, i, n), _tranche(t, i, n), _tranche(contexts, i, n),
+                             **{k: _tranche(v, i, n) for k, v in kwargs.items()}) for i in range(n)]
+        return torch.cat(sorties, dim=0)
+
+    dit.forward = forward
+
+
 def _repere_normalise(chemin: str, echelle: float) -> dict:
     """Centre et facteur de `normalize_mesh` sur le maillage tel que le chargeur d'UltraShape le lit."""
     import numpy as np
@@ -297,6 +327,18 @@ def raffiner(args: argparse.Namespace) -> dict:
     for module in (vae, dit, conditioner):
         module.to(device="cuda", dtype=torch.float16)
     _etape("modules sur la carte")
+    _un_element_a_la_fois(dit, torch)
+    # Le conditionneur (DINOv2) ne sert qu'une fois, avant la diffusion : il quitte la carte après son dernier usage
+    # (`unconditional_embedding`, qui crée ses zéros sur le device de ses propres paramètres).
+    d_incond = conditioner.unconditional_embedding
+
+    def incond_puis_liberer(*a, **k):
+        sortie = d_incond(*a, **k)
+        conditioner.to("cpu")
+        torch.cuda.empty_cache()
+        return sortie
+
+    conditioner.unconditional_embedding = incond_puis_liberer
     pipeline = UltraShapePipeline(vae=vae, model=dit, scheduler=scheduler, conditioner=conditioner,
                                   image_processor=processeur)
     # `__call__` reprend un extracteur par son nom (`mc_algo`) ; le nôtre est installé par le point d'extension.

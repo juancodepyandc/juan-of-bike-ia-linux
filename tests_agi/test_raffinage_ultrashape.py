@@ -191,3 +191,25 @@ def test_le_repere_normalise_s_inverse_exactement(tmp_path):
     assert abs(np.ptp(norme, axis=0).max() - 2 * 0.99) < 1e-9          # comme normalize_mesh
     retour = norme / r["facteur"] + r["centre"]                          # la transformation du moteur
     assert np.allclose(retour, lu.vertices, atol=1e-12)
+
+
+def test_le_lot_du_guidage_passe_element_par_element_sans_changer_la_sortie():
+    torch = pytest.importorskip("torch")
+    import ultrashape_moteur as um
+
+    class Jouet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(8, 8)
+
+        def forward(self, x, t, contexts, **kwargs):
+            a = torch.softmax(x @ contexts["main"].transpose(1, 2), dim=-1) @ contexts["main"]
+            return self.lin(a + x) * t[:, None, None] + kwargs["voxel_cond"].sum(dim=1, keepdim=True)
+
+    torch.manual_seed(0)
+    m = Jouet()
+    x, t = torch.randn(2, 5, 8), torch.rand(2)
+    ctx, vox = {"main": torch.randn(2, 3, 8)}, torch.randn(2, 4, 8)
+    attendu = m(x, t, ctx, voxel_cond=vox, guidance_cond=None)
+    um._un_element_a_la_fois(m, torch)
+    assert torch.allclose(m(x, t, ctx, voxel_cond=vox, guidance_cond=None), attendu, atol=1e-6)

@@ -59,6 +59,24 @@ def suivre_les_reperes(vox) -> list:
     return reperes
 
 
+def mlp_par_blocs(classe_mlp, bloc: int) -> None:
+    """Le MLP traite chaque jeton séparément : il passe par blocs de `bloc` jetons. L'étage 1024 du fauteuil
+    (138 284 jetons × 6 144 en couche cachée) demandait 1,58 Go d'un coup et dépassait la carte (05/12/2026)."""
+    import torch
+
+    d_forward = classe_mlp.forward
+    if getattr(d_forward, "par_blocs", False):
+        return
+
+    def forward(self, x):
+        if x.shape[0] <= bloc:
+            return d_forward(self, x)
+        return torch.cat([d_forward(self, x[i:i + bloc]) for i in range(0, x.shape[0], bloc)], dim=0)
+
+    forward.par_blocs = True
+    classe_mlp.forward = forward
+
+
 def raffiner(args: argparse.Namespace) -> dict:
     debut = time.monotonic()
     rapport: dict = {"schema": SCHEMA, "ok": False, "entree": {"maillage": args.mesh, "image": args.image}}
@@ -73,6 +91,7 @@ def raffiner(args: argparse.Namespace) -> dict:
     import trimesh
     from PIL import Image
 
+    import direct3d.models.sparse_atten as attention
     import direct3d.utils.voxelization as vox
     from direct3d.pipeline import Direct3DV3Pipeline
 
@@ -90,6 +109,7 @@ def raffiner(args: argparse.Namespace) -> dict:
     _etape("poids charges")
 
     reperes = suivre_les_reperes(vox)
+    mlp_par_blocs(attention.MLP, args.bloc_jetons)
 
     besoin = max(sum(t.numel() * t.element_size() for t in d.parameters()) for _, d in pipeline._denoisers.values())
     besoin += sum(t.numel() * t.element_size() for t in pipeline._encoder.parameters())
@@ -141,7 +161,7 @@ def raffiner(args: argparse.Namespace) -> dict:
         "ok": True, "sortie": str(sortie),
         "reglages": {"resolution": args.resolution, "etages": list(etages), "pas": args.steps or "défaut du modèle",
                      "guidage": args.cfg if args.cfg is not None else "défaut du modèle",
-                     "max_jetons": args.max_tokens, "graine": args.seed, "decimation": None, "etages_sur_la_carte": "un à la fois",
+                     "max_jetons": args.max_tokens, "graine": args.seed, "decimation": None, "etages_sur_la_carte": "un à la fois", "mlp_par_blocs_de": args.bloc_jetons,
                      "encodeur": args.encodeur or "celui de model_index.json",
                      "attention": "SDPA groupée par longueurs (substitut exact de flash-attn)",
                      "voxelisation": "axes séparateurs numba (substitut exact de cudavoxelize)"},
@@ -171,6 +191,7 @@ def main(arguments: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--marge-carte-go", type=float, default=3.0)
     ap.add_argument("--attente-carte-s", type=float, default=900.0)
+    ap.add_argument("--bloc-jetons", type=int, default=16384, help="jetons par passage du MLP (mémoire de carte)")
     args = ap.parse_args(arguments)
     try:
         rapport = raffiner(args)
