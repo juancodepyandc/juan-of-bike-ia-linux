@@ -500,3 +500,28 @@ def test_sans_instrument_choisi_mesure_toutes_les_mesures_de_la_demande_decident
     assert r["adopte"] and set(r["instruments_decisifs"]) == {"impression", "echelle"}
     jeux["b.glb"] = v(0.1, 0.004)                                    # une mesure de la demande recule : refus
     assert not ru.epreuve(tmp_path / "a.glb", tmp_path / "b.glb", ["imprimable"], {}, tmp_path / "e")["adopte"]
+
+
+def test_les_pincements_sont_separes_sans_deplacer_ni_retirer_de_face():
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    def aretes(f):
+        e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+        return np.unique(e, axis=0, return_counts=True)[1]
+
+    # Deux tétraèdres qui se touchent par un sommet, et un troisième qui partage une arête avec le premier.
+    t = trimesh.creation.box().subdivide()
+    a = trimesh.Trimesh(t.vertices, t.faces)
+    b = trimesh.Trimesh(t.vertices - [1.0, 1.0, 1.0], t.faces)       # coin (−0,5 ; −0,5 ; −0,5) commun
+    c = trimesh.Trimesh(t.vertices + [1.0, 1.0, 0.0], t.faces)       # arête x = 0,5, y = 0,5 commune
+    m = trimesh.util.concatenate([a, b, c])
+    m.merge_vertices()
+    assert (aretes(m.faces) > 2).any()
+    v, f = ru.separer_pincements(m.vertices, m.faces)
+    assert len(f) == len(m.faces) and np.allclose(v[f], m.vertices[m.faces])
+    assert (aretes(f) == 2).all()                                   # trois volumes fermés, séparés
+    assert trimesh.Trimesh(v, f, process=False).body_count == 3
+    v2, f2 = ru.separer_pincements(t.vertices, t.faces)              # une surface saine est rendue telle quelle
+    assert len(v2) == len(t.vertices) and (aretes(f2) == 2).all()

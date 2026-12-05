@@ -225,6 +225,108 @@ def decimer_par_tranches(v, f, faces_visees: int, *, faces_par_tranche: int = 5_
 FACES_MAX_MESHLAB = 12_000_000
 
 
+def _paires_autour_des_aretes(v, f, inverse, compte):
+    """Demi-arêtes appariées autour des arêtes non variétés (voir `separer_pincements`)."""
+    import numpy as np
+
+    idx = np.nonzero(compte[inverse] > 2)[0]
+    if not len(idx):
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    ordre = idx[np.argsort(inverse[idx], kind="stable")]
+    groupes = np.split(ordre, np.nonzero(np.diff(inverse[ordre]))[0] + 1)
+    p1, p2 = [], []
+    for demi in groupes:
+        face, k = demi // 3, demi % 3
+        a = v[f[face[0], k[0]]]
+        b = v[f[face[0], (k[0] + 1) % 3]]
+        d = (b - a) / max(np.linalg.norm(b - a), 1e-30)
+        tiers = v[f[face, (k + 2) % 3]] - a
+        u = tiers - np.outer(tiers @ d, d)
+        u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-30)
+        e1 = u[0]
+        theta = np.arctan2(np.cross(e1, u) @ d, u @ e1)
+        tri = v[f[face]]
+        normale = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        # Tangent de rotation croissante en u : d × u ; l'intérieur est du côté de −normale.
+        vers_plus = np.einsum("ij,ij->i", -normale, np.cross(d, u)) > 0
+        rang = np.argsort(theta, kind="stable")
+        position = np.empty(len(rang), dtype=np.int64)
+        position[rang] = np.arange(len(rang))
+        m = len(rang)
+        partenaire = np.where(vers_plus, rang[(position + 1) % m], rang[(position - 1) % m])
+        for i in range(m):
+            j = partenaire[i]
+            if i < j and partenaire[j] == i:
+                p1.append(demi[i])
+                p2.append(demi[j])
+    return np.asarray(p1, dtype=np.int64), np.asarray(p2, dtype=np.int64)
+
+
+def separer_pincements(v, f):
+    """Sépare chaque pincement (arête portée par plus de deux faces, sommet où se touchent deux nappes) en dédoublant
+    les sommets, sans déplacer ni retirer de face. Chaque coin (face, sommet) est réuni aux coins du même sommet dans
+    les faces voisines par une arête variété (portée par exactement deux faces) ; chaque groupe devient un sommet.
+    Mémoire linéaire : la réparation de MeshLab (`meshing_repair_non_manifold_edges`) dépassait 10 Go sur 135 000
+    faces portant 14 arêtes non variétés (fauteuil raffiné par UltraShape, 05/12/2026)."""
+    import numpy as np
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    v = np.asarray(v)
+    f = np.asarray(f, dtype=np.int64)
+    n = len(f)
+    # Arêtes orientées (face, côté k : sommets k et k+1), clé non orientée.
+    a = f.reshape(-1)
+    b = f[:, [1, 2, 0]].reshape(-1)
+    cle = np.sort(np.stack([a, b], axis=1), axis=1)
+    _, inverse, compte = np.unique(cle, axis=0, return_inverse=True, return_counts=True)
+    inverse = inverse.reshape(-1)
+    variete = compte[inverse] == 2
+    idx = np.nonzero(variete)[0]
+    ordre = idx[np.argsort(inverse[idx], kind="stable")]
+    h1, h2 = ordre[0::2], ordre[1::2]                     # les deux demi-arêtes de chaque arête variété
+    # Arête portée par plus de deux faces (deux volumes qui se touchent le long d'une arête) : autour de l'arête, chaque
+    # face est appariée à sa voisine angulaire du côté opposé à sa normale (l'intérieur de son volume) ; l'appariement
+    # mutuel referme chaque volume séparément. Une face sans partenaire mutuel reste seule (bord libre).
+    p1, p2 = _paires_autour_des_aretes(v, f, inverse, compte)
+    h1, h2 = np.concatenate([h1, p1]), np.concatenate([h2, p2])
+    face1, k1 = h1 // 3, h1 % 3
+    face2, k2 = h2 // 3, h2 % 3
+    coin = lambda face, k: face * 3 + k                    # noqa: E731
+    # Coin du sommet a de h1 : (face1, k1) ; dans face2 ce sommet est en k2 si l'arête est de même sens, sinon k2+1.
+    meme_sens = f[face1, k1] == f[face2, k2]
+    a2 = np.where(meme_sens, k2, (k2 + 1) % 3)
+    b2 = np.where(meme_sens, (k2 + 1) % 3, k2)
+    lignes = np.concatenate([coin(face1, k1), coin(face1, (k1 + 1) % 3)])
+    colonnes = np.concatenate([coin(face2, a2), coin(face2, b2)])
+    g = coo_matrix((np.ones(len(lignes), dtype=np.int8), (lignes, colonnes)), shape=(3 * n, 3 * n))
+    _, groupe = connected_components(g, directed=False)
+    nouveaux, premier = np.unique(groupe, return_index=True)
+    sommet_du_groupe = a[premier]
+    renumero = np.empty(groupe.max() + 1, dtype=np.int64)
+    renumero[nouveaux] = np.arange(len(nouveaux))
+    v2, f2 = v[sommet_du_groupe], renumero[groupe].reshape(-1, 3)
+    # Reste une arête à plus de deux faces quand deux nappes se TRAVERSENT (leurs coins restent reliés par les
+    # éventails des deux extrémités) : dédoubler des sommets n'y suffit pas. Les faces en trop y sont détachées :
+    # leurs deux coins sur l'arête reçoivent des sommets propres (bord libre local, aucune face retirée).
+    a2, b2 = f2.reshape(-1), f2[:, [1, 2, 0]].reshape(-1)
+    _, inv2, compte2 = np.unique(np.sort(np.stack([a2, b2], axis=1), axis=1), axis=0, return_inverse=True,
+                                 return_counts=True)
+    inv2 = inv2.reshape(-1)
+    reste = np.nonzero(compte2[inv2] > 2)[0]
+    if len(reste):
+        ordre = reste[np.argsort(inv2[reste], kind="stable")]
+        rang = np.arange(len(ordre)) - np.searchsorted(inv2[ordre], inv2[ordre], side="left")
+        detacher = ordre[rang >= 2]                         # les deux premières faces gardent l'arête
+        coins = np.concatenate([detacher, (detacher // 3) * 3 + (detacher % 3 + 1) % 3])
+        coins = np.unique(coins)
+        plat = f2.reshape(-1).copy()
+        nouveaux_sommets = v2[plat[coins]]
+        plat[coins] = len(v2) + np.arange(len(coins))
+        v2, f2 = np.concatenate([v2, nouveaux_sommets]), plat.reshape(-1, 3)
+    return v2, f2
+
+
 def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, *, materiau=None,
                       faces_max_meshlab: int = FACES_MAX_MESHLAB) -> dict[str, Any]:
     """Le maillage raffiné décimé au nombre de faces du maillage qu'il remplace : un raffineur rend des millions de
@@ -239,7 +341,6 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
     import gc
 
     import numpy as np
-    import pymeshlab
     import trimesh
 
     v, f = lire_sommets_faces(source)
@@ -261,10 +362,8 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
     ms = _decimer_meshlab(v, f, faces_cible)
     del v, f
     gc.collect()
-    ms.meshing_repair_non_manifold_edges(method=1)
-    ms.meshing_repair_non_manifold_vertices()
     c = ms.current_mesh()
-    r = trimesh.Trimesh(c.vertex_matrix(), c.face_matrix(), process=False)
+    r = trimesh.Trimesh(*separer_pincements(c.vertex_matrix(), c.face_matrix()), process=False)
     passes.append({"methode": "pymeshlab quadric_edge_collapse (topologie préservée, pincements séparés)",
                    "faces": int(len(r.faces))})
     _avec_materiau(r, materiau).export(str(sortie))
