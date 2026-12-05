@@ -259,6 +259,9 @@ def liaison_vis(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pie
     F, source_F = effort(liaison, a, b)
     existants = b.trous_existants if b.origine == "achete" else None     # côté B : filets du composant
     fam_b = famille(b)
+    if existants or (a.origine == "achete" and a.trous_existants):
+        fabriquee = a if existants else b
+        liaison = {**liaison, "_appuis_voisins": _appuis_voisins(fabriquee, {a.id, b.id}, pieces)}
     if existants:
         mode = "filetage_existant"
     elif fam_b == "bois":
@@ -447,7 +450,7 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
     renfort = None
     if existants or motif_a:
         porteur = b if existants else a
-        points = _points_motif(existants or motif_a, itf, porteur)
+        points = _points_motif(existants or motif_a, itf, porteur, liaison.get("_appuis_voisins"))
         if not points:
             return {"ok": False, "raison": "motif de trous existants illisible"}
         nombre = len(points)
@@ -614,8 +617,33 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
                         "marge_bord_mm": round(marge, 2), "bossage": itf.ecart > 1e-3}}
 
 
-def _points_motif(existants: dict[str, Any], itf: Interface, b: Piece) -> list[tuple[float, float]]:
-    """Trous existants d'un composant acheté (entraxe carré/rectangulaire ou cercle) dans le plan."""
+def _appuis_voisins(fabriquee: Piece, exclus: set[str], pieces: dict[str, Piece]) -> list[np.ndarray]:
+    """Empreintes (points du monde) des autres pièces en contact avec une pièce fabriquée : là où elle reçoit
+    déjà, ou recevra, d'autres fixations."""
+    sortie = []
+    if fabriquee.solide is None:
+        return sortie
+    bf = boite_englobante(fabriquee.solide)
+    for p in pieces.values():
+        if p.id in exclus or p.est_quincaillerie or p.solide is None:
+            continue
+        bp = boite_englobante(p.solide)
+        if np.any(bp[0] > bf[1] + 0.5) or np.any(bf[0] > bp[1] + 0.5):
+            continue
+        itf = interface_principale(fabriquee, p)
+        if itf is None or itf.ecart > 1e-3:
+            continue
+        for poly in getattr(itf.polygone, "geoms", [itf.polygone]):
+            sortie.append(np.array([itf.monde(u, v) for u, v in poly.exterior.coords]))
+    return sortie
+
+
+def _points_motif(existants: dict[str, Any], itf: Interface, b: Piece,
+                  voisins: list[np.ndarray] | None = None) -> list[tuple[float, float]]:
+    """Trous existants d'un composant acheté (entraxe carré/rectangulaire ou cercle) dans le plan. Le motif du
+    fabricant tourne librement autour de l'axe du composant : parmi les orientations qui tiennent dans la face,
+    celle qui éloigne le plus ses trous des autres appuis de la pièce qui le porte (un bras sous un support moteur
+    reçoit ses propres vis), puis celle qui laisse le plus de matière."""
     centre = np.asarray(b.centre, dtype=float)
     u0, v0 = itf.plan(centre)
     entraxe = existants.get("entraxe_mm")
@@ -631,15 +659,23 @@ def _points_motif(existants: dict[str, Any], itf: Interface, b: Piece) -> list[t
         pts = [(diam / 2 * math.cos(2 * math.pi * k / nb), diam / 2 * math.sin(2 * math.pi * k / nb)) for k in range(nb)]
     if not pts:
         return []
-    # orientation du motif : celle qui laisse le plus de matière dans la pièce qui porte la tête
-    from shapely.geometry import Point
-    meilleur, score = None, -1e9
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+    zones = []
+    for pts_v in voisins or []:
+        poly = Polygon([itf.plan(q) for q in pts_v])
+        if poly.is_valid and poly.area > 1e-6:
+            zones.append(poly)
+    appuis = unary_union(zones) if zones else None
+    meilleur, score = None, None
     for angle in (0.0, 45.0, 90.0, 22.5, 67.5):
         c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
         cand = [(u0 + x * c - y * s, v0 + x * s + y * c) for x, y in pts]
         sc = min(itf.polygone.boundary.distance(Point(q)) if itf.polygone.contains(Point(q)) else -1.0 for q in cand)
-        if sc > score:
-            meilleur, score = cand, sc
+        eloigne = min(50.0, min(appuis.distance(Point(q)) for q in cand)) if appuis is not None else 0.0
+        cle = (sc > 0.5, round(eloigne, 2), sc)
+        if score is None or cle > score:
+            meilleur, score = cand, cle
     return meilleur
 
 
