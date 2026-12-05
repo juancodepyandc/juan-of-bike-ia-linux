@@ -353,13 +353,15 @@ def test_un_verrou_de_carte_jamais_obtenu_est_dit(tmp_path, monkeypatch):
 
 
 def test_la_fidelite_a_la_reference_est_toujours_mesuree(tmp_path):
-    vues = []
+    vues, contextes = [], []
 
     def juge(o, c, exigences, x, d):
         vues.append(list(exigences))
+        contextes.append(x.get("reference"))
         return _juge(True)(o, c, exigences, x, d)
 
     m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
     rg.porte(m, im, ["imprimable", "volume_ferme"], {}, tmp_path / "porte", moteurs=("a",),
              raffineurs={"a": _raffineur()}, ramener=_ramener, juger=juge)
     assert vues == [["imprimable", "volume_ferme", "fidelite_reference"]]
+    assert contextes == [str(im)]

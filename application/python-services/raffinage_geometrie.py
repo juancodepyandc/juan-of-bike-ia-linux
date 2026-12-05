@@ -356,6 +356,9 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
     # visage moins net — rien de la référence ne l'avait mesuré.
     exigences = list(dict.fromkeys([*exigences, EXIGENCE_TOUJOURS_MESUREE]))
     rapport["exigences"] = exigences
+    # …et la mesure de fidélité lit la référence dans le contexte : la référence détourée de la porte y est mise
+    # quand le contexte n'en porte pas (sans elle, l'instrument de fidélité ne mesure rien).
+    contexte = {**contexte, "reference": contexte.get("reference") or str(image)}
     raffineurs = raffineurs or RAFFINEURS
     transferer = transferer or __import__("transfert_texture").transferer
     juger = juger or ru.epreuve
