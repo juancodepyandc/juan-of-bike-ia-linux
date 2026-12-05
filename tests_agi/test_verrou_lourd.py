@@ -175,3 +175,27 @@ def test_une_demande_sans_ticket_deja_en_attente_passe_avant_les_nouvelles(tmp_p
     nouveau = _demande(env, tmp_path, "nouveau")
     assert tenant.wait(timeout=60) == 0 and ancien.wait(timeout=60) == 0 and nouveau.wait(timeout=60) == 0
     assert _ordre(tmp_path) == ["ancien", "nouveau"]
+
+
+def test_reecrire_le_script_pendant_qu_une_demande_attend_ne_la_casse_pas(tmp_path):
+    """Contre le blocage du 05/12 (version réécrite en place pendant des attentes) : une copie du script est
+    réécrite EN PLACE, avec du texte qui casserait toute relecture, pendant qu'une demande attend son tour ; la demande
+    passe quand même, car bash a lu toute la fonction `main` avant de l'exécuter."""
+    copie = tmp_path / "verrou_lourd.sh"
+    copie.write_bytes(SCRIPT.read_bytes())
+    copie.chmod(0o755)
+    env = _env(tmp_path)
+    tenant = subprocess.Popen([str(copie), "--carte", "0", "--nom", "tenant", "--", "sleep", "2"], env=env)
+    time.sleep(0.5)
+    attente = subprocess.Popen([str(copie), "--carte", "0", "--nom", "attente", "--", "sh", "-c",
+                                f"echo passe >> {tmp_path / 'ordre'}"], env=env)
+    time.sleep(0.5)
+    with open(copie, "r+b") as f:                       # réécriture en place, même inode
+        f.write(b"echo CASSE; exit 99\n" * 400)
+    assert tenant.wait(timeout=60) == 0 and attente.wait(timeout=60) == 0
+    assert (tmp_path / "ordre").read_text().split() == ["passe"]
+
+
+def test_le_script_se_termine_par_l_appel_de_main():
+    lignes = [l for l in SCRIPT.read_text().splitlines() if l.strip()]
+    assert lignes[-1] == 'main "$@"; exit $?' and "main() {" in SCRIPT.read_text()
