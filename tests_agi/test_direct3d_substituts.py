@@ -254,3 +254,19 @@ def test_l_attention_tete_par_tete_rend_la_sortie_d_origine(groupe):
     finally:
         sa.Attention.forward = d_forward
     assert torch.allclose(obtenu, attendu, atol=1e-5)
+
+
+def test_fermeture_et_volume_rejoint_trimesh():
+    import trimesh
+
+    import direct3d_moteur as dm
+
+    m = trimesh.creation.icosphere(subdivisions=3, radius=0.5)
+    e = dm.fermeture_et_volume(m.vertices, m.faces, bloc=100)
+    assert e["volume_ferme"] and abs(e["volume"] - m.volume) < 1e-9
+    e = dm.fermeture_et_volume(m.vertices, m.faces[:, ::-1])
+    assert e["volume_ferme"] and abs(e["volume"] + m.volume) < 1e-9
+    assert not dm.fermeture_et_volume(m.vertices, m.faces[1:])["volume_ferme"]
+    f = m.faces.copy()
+    f[0] = f[0, ::-1]                                              # une face retournée : orientation incohérente
+    assert not dm.fermeture_et_volume(m.vertices, f)["volume_ferme"]

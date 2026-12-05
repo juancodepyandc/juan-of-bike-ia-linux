@@ -186,6 +186,27 @@ def cubes_apres_le_debruiteur(module_mc, debruiteurs) -> None:
     module_mc.sparse_mc_infer = infer
 
 
+def fermeture_et_volume(sommets, faces, bloc: int = 2_000_000) -> dict:
+    """Surface fermée (chaque arête partagée par exactement deux faces), orientation cohérente (chaque arête
+    orientée n'apparaît qu'une fois) et volume signé (somme des produits mixtes / 6), sans la structure d'adjacence
+    complète de trimesh."""
+    import numpy as np
+
+    n = np.int64(len(sommets))
+    a = np.concatenate([faces[:, 0], faces[:, 1], faces[:, 2]]).astype(np.int64)
+    b = np.concatenate([faces[:, 1], faces[:, 2], faces[:, 0]]).astype(np.int64)
+    orientees = a * n + b
+    ferme = len(np.unique(orientees)) == len(orientees)
+    _, comptes = np.unique(np.minimum(a, b) * n + np.maximum(a, b), return_counts=True)
+    ferme = bool(ferme and (comptes == 2).all())
+    del a, b, orientees, comptes
+    volume = 0.0
+    for i in range(0, len(faces), bloc):
+        t = sommets[faces[i:i + bloc]]
+        volume += float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum()) / 6.0
+    return {"volume_ferme": ferme, "volume": volume}
+
+
 def raffiner(args: argparse.Namespace) -> dict:
     debut = time.monotonic()
     rapport: dict = {"schema": SCHEMA, "ok": False, "entree": {"maillage": args.mesh, "image": args.image}}
@@ -268,16 +289,23 @@ def raffiner(args: argparse.Namespace) -> dict:
                         background_removed=True)
     _etape("generation finie")
     v = np.asarray(sortie_t.vertices, dtype=np.float64)
+    f = np.asarray(sortie_t.faces, dtype=np.int64)
+    del sortie_t, pipeline
+    import gc
+    gc.collect()
+    torch.cuda.empty_cache()
     for centre, facteur in reversed(reperes):
         v = v / facteur + centre
-    maillage = trimesh.Trimesh(v, np.asarray(sortie_t.faces), process=False)
-    if len(maillage.faces) == 0:
+    if len(f) == 0:
         rapport["motif"] = "aucune surface extraite"
         return rapport
-    volume = float(maillage.volume) if maillage.is_volume else None
-    retourne = volume is not None and volume < 0
+    # `trimesh.is_volume` sur des millions de faces dépassait le plafond de 10 Go (05/12/2026, tué après la
+    # génération) : même définition (fermé, orientation cohérente), par des clés d'arêtes entières.
+    etat = fermeture_et_volume(v, f)
+    retourne = etat["volume_ferme"] and etat["volume"] < 0
     if retourne:
-        maillage.invert()
+        f = f[:, ::-1].copy()
+    maillage = trimesh.Trimesh(v, f, process=False)
     sortie = Path(args.sortie)
     sortie.parent.mkdir(parents=True, exist_ok=True)
     maillage.export(str(sortie))
@@ -291,7 +319,7 @@ def raffiner(args: argparse.Namespace) -> dict:
                      "voxelisation": "axes séparateurs numba (substitut exact de cudavoxelize)"},
         "reperes_etages": [{"centre": [round(float(x), 6) for x in c], "facteur": round(f, 9)} for c, f in reperes],
         "maillage": {"sommets": int(len(maillage.vertices)), "faces": int(len(maillage.faces)),
-                     "volume_ferme": bool(maillage.is_volume), "orientation_retournee": bool(retourne),
+                     "volume_ferme": bool(etat["volume_ferme"]), "orientation_retournee": bool(retourne),
                      "boite": np.asarray(maillage.bounds).round(6).tolist(),
                      "boite_entree": np.asarray(maillage_entree.bounds).round(6).tolist()},
         "memoire_carte_max_mo": round(torch.cuda.max_memory_allocated() / 2 ** 20, 1),
