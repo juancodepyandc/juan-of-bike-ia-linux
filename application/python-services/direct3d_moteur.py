@@ -147,20 +147,37 @@ def attention_par_tetes(classe_attention, groupe: int = 2) -> None:
     classe_attention.forward = forward
 
 
-def cubes_sur_le_processeur(module_mc) -> None:
-    """`sparse_mc_infer` (extraction de la surface et bouche-trou) exécuté sur le processeur : même algorithme, mêmes
-    entiers ; sur la carte, son `torch.unique` manquait de place à la fin de l'étage 1024 (05/12/2026, débruiteur
-    encore présent)."""
+def cubes_apres_le_debruiteur(module_mc, debruiteurs) -> None:
+    """`sparse_mc_infer` (extraction de la surface et bouche-trou) une fois le débruiteur de l'étage abandonné.
+
+    Le 05/12/2026, à la fin de l'étage 1024, son `torch.unique` manquait de place sur la carte (débruiteur de 2,5 Go
+    encore présent), et le même calcul sur le processeur dépassait le plafond de 10 Go de mémoire vive (4,6 Go de
+    pic mesurés pour 102 000 pièces, 138 000 ici). Le débruiteur a fini son travail quand l'extraction commence :
+    il est abandonné (device meta) et l'extraction reste sur la carte. Si elle y manque encore de place, elle est
+    refaite sur le processeur — même algorithme, mêmes entiers — et c'est écrit dans le journal."""
+    import torch
+    from ultrashape_moteur import _etape
+
     d_infer = module_mc.sparse_mc_infer
-    if getattr(d_infer, "processeur", False):
+    if getattr(d_infer, "apres_debruiteur", False):
         return
 
-    def infer(latent_sdf, latent_index, *reste, **options):
-        lieu = latent_sdf.device
-        sommets, faces = d_infer(latent_sdf.float().cpu(), latent_index.cpu(), *reste, **options)
-        return sommets.to(lieu), faces.to(lieu)
+    def infer(latent_sdf, latent_index, voxel_size, *reste, **options):
+        etage = debruiteurs.get(int(voxel_size))
+        if etage is not None:
+            etage[1].to("meta")
+        torch.cuda.empty_cache()
+        _etape("extraction etage %d (carte : %.2f Go alloues)" % (voxel_size, torch.cuda.memory_allocated() / 2 ** 30))
+        try:
+            return d_infer(latent_sdf, latent_index, voxel_size, *reste, **options)
+        except torch.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            _etape("extraction etage %d sur le processeur (carte pleine)" % voxel_size)
+            lieu = latent_sdf.device
+            sommets, faces = d_infer(latent_sdf.float().cpu(), latent_index.cpu(), voxel_size, *reste, **options)
+            return sommets.to(lieu), faces.to(lieu)
 
-    infer.processeur = True
+    infer.apres_debruiteur = True
     module_mc.sparse_mc_infer = infer
 
 
@@ -199,7 +216,7 @@ def raffiner(args: argparse.Namespace) -> dict:
     mlp_par_blocs(attention.MLP, args.bloc_jetons)
     attention_par_tetes(attention.Attention, args.groupe_tetes)
     import direct3d.utils.sparse_mc as cubes_creux
-    cubes_sur_le_processeur(cubes_creux)
+    cubes_apres_le_debruiteur(cubes_creux, pipeline._denoisers)
     import direct3d.models.sparse_dit as dit_creux
     sauts_sur_le_processeur(dit_creux.SparseDiT)
 
