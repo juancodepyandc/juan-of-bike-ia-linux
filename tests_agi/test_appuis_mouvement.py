@@ -73,3 +73,17 @@ def test_mouvement_sans_glissement_presque_inchange(tmp_path):
     r = am.nettoyer_appuis(src, tmp_path / "bras_plante.bvh")
     if r["fait"]:
         assert r["ecart_membres_max_sur_taille"] < 0.01 and r["adopte"]
+
+
+def test_corps_qui_coule_est_releve_avant_le_verrou(tmp_path):
+    images = _debout_qui_glisse(glisse_m=0.0)
+    for k, im in enumerate(images):
+        x, y, z = im["_racine"]
+        im["_racine"] = (x, y - 0.15 * k / (len(images) - 1), z)      # le corps s'enfonce de 15 cm sur le clip
+    src = ecrire_bvh(tmp_path / "coule.bvh", images)
+    avant = sm.mesurer(src)
+    assert "derive_verticale" in {d["type"] for d in avant["defauts"]}
+    r = am.nettoyer_appuis(src, tmp_path / "releve.bvh")
+    assert r["derive_du_sol"]["corrigee"] and r["fait"]
+    assert "derive_verticale" not in r["apres"]["francs"], r["apres"]
+    assert r["adopte"], r["motif"]

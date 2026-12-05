@@ -79,6 +79,9 @@ DESCENTE_MAX = 0.05                       # × taille : le bassin ne descend jam
 #                                           descendre le bassin de 44 cm ; au-delà, le reste hors de portée est rendu
 TOLERANCE_PAS_DEG = 1.0                   # ° : arrondi des angles écrits dans un BVH (six décimales) et de la
 #                                           réécriture en angles d'Euler, très au-dessus ; en dessous, aucun geste ajouté
+DERIVE_SIGMA_S = 0.5                      # s : écart-type du lissage de la dérive du sol ; un pas de marche dure 0,5 à
+#                                           0,6 s (cadence de 100 à 120 pas/min, Winter 2009) : ce qui varie plus
+#                                           lentement que cela n'est pas un pas mais le corps entier qui coule
 POIDS_EN_VOL = 1e-3                       # poids d'une articulation hors appui dans la moyenne d'un pied : assez petit
 #                                           pour qu'un appui commande, non nul pour que la moyenne existe en vol
 EPS = 1e-9
@@ -261,6 +264,50 @@ def deplacements_voulus(pos: np.ndarray, masques: np.ndarray, sol: float, groupe
     return out, verrous
 
 
+def derive_du_sol(pos: np.ndarray, masques: np.ndarray, pas: float, h: float) -> dict[str, Any]:
+    """Dérive verticale LENTE du point d'appui : hauteur du plus bas des appuis aux images d'appui, interpolée sur les
+    vols, lissée par une gaussienne d'écart-type DERIVE_SIGMA_S (ce qui reste est plus lent qu'un pas). Corrigée si
+    son étendue dépasse CONTACT × taille (la tolérance de contact : en dessous, ce n'est pas une dérive mesurable).
+    Une marche dans un escalier monte aussi lentement : la loi ne le distingue pas ; c'est le juge de la source qui
+    nomme la dérive un défaut franc (aucun sol unique ne porte le clip) — elle ne s'applique pas sans appuis."""
+    t_n = len(pos)
+    hauteur = pos @ HAUT
+    # appui sans masque : le point le plus bas du corps à chaque image, quand il va moins vite qu'un appui (dans les
+    # trois directions : un pied qui tombe ou qui s'élève n'appuie pas). Les masques d'appui, eux, se rapportent à la
+    # hauteur basse de chaque articulation sur le clip, que la dérive fausse.
+    plus_bas = np.argmin(hauteur, axis=1)
+    p = pos[np.arange(t_n), plus_bas]
+    v = np.zeros(t_n)
+    v[1:] = np.linalg.norm(np.diff(pos, axis=0)[np.arange(t_n - 1), plus_bas[1:]], axis=1) / pas / h
+    v[0] = v[1] if t_n > 1 else 0.0
+    appui = v <= VITESSE_APPUI
+    out: dict[str, Any] = {"corrigee": False, "etendue_sur_taille": 0.0, "correction": np.zeros(t_n)}
+    if appui.sum() < 2:
+        out["motif"] = "moins de deux images d'appui"
+        return out
+    bas = p @ HAUT
+    # un sommet de saut est immobile aussi : n'est appui que ce qui reste près du plus bas des appuis voisins (fenêtre
+    # de ±DERIVE_SIGMA_S, sur laquelle une dérive lente bouge moins que la tolérance de contact)
+    r = max(1, int(round(DERIVE_SIGMA_S / pas)))
+    bas_appui = np.where(appui, bas, np.inf)
+    voisin = np.array([bas_appui[max(0, i - r):i + r + 1].min() for i in range(t_n)])
+    appui &= bas <= voisin + CONTACT * h
+    t = np.arange(t_n)
+    g = np.interp(t, t[appui], bas[appui])
+    sigma = max(1.0, DERIVE_SIGMA_S / pas)
+    k = np.arange(-int(3 * sigma), int(3 * sigma) + 1)
+    noyau = np.exp(-0.5 * (k / sigma) ** 2)
+    noyau /= noyau.sum()
+    lisse = np.convolve(np.pad(g, len(k) // 2, mode="edge"), noyau, mode="valid")
+    correction = lisse - float(np.median(lisse))
+    etendue = float(np.ptp(lisse)) / h
+    out.update({"etendue_sur_taille": round(etendue, 5), "correction_max_sur_taille": round(
+        float(np.abs(correction).max()) / h, 5)})
+    if etendue > CONTACT:
+        out.update({"corrigee": True, "correction": correction})
+    return out
+
+
 def _dilater_lisser(besoin: np.ndarray, rayon: int) -> np.ndarray:
     """Enveloppe lisse qui couvre `besoin` (≥ 0) : dilatation (maximum glissant de demi-largeur 2·rayon) puis lissage
     triangulaire de demi-largeur rayon ; la dilatation précède : le résultat couvre le besoin partout."""
@@ -349,7 +396,15 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
         return rapport
     avant = sm.mesurer(chemin)
     rapport["avant"] = _resume(avant)
+    pos0 = pos
     ap = reperer_appuis(pos, parents, pas, h)
+    derive = derive_du_sol(pos, ap["masques"], pas, h)
+    rapport["derive_du_sol"] = {k: v for k, v in derive.items() if k != "correction"}
+    if derive["corrigee"]:
+        # le corps entier coule (ou monte) lentement sous ses appuis : la racine est relevée de cette dérive lente
+        # AVANT de verrouiller, sinon les jambes rattrapent un corps qui s'enfonce (banc du 05/12/2026)
+        pos = pos - derive["correction"][:, None, None] * HAUT
+        ap = reperer_appuis(pos, parents, pas, h)
     masques, sol = ap["masques"], ap["sol"]
     enfants = _enfants(parents)
 
@@ -429,7 +484,7 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
         w2[:, kk] = r2 @ r1 @ w[:, kk]
         # cheville et pied : rotation monde de la source (w2[:, a] = w[:, a] déjà)
     locales = tm.locales_depuis_monde(w2, parents)
-    racine_pos = cin["positions"][:, racine] + decalage
+    racine_pos = pos[:, racine] + decalage
     nouvelles = ms._fk(b, locales, racine_pos)
     ms.ecrire_bvh(b, locales, racine_pos, sortie)
     apres = sm.mesurer(sortie)
@@ -437,7 +492,7 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
     for a, (hh, kk, _) in chaines.items():
         membres.update([hh, kk, a] + descendants[a])
     autres = [j for j in range(len(parents)) if j not in membres]
-    ecart = np.linalg.norm(nouvelles - pos, axis=2)
+    ecart = np.linalg.norm(nouvelles - pos0, axis=2)
     rapport.update({
         "sortie": str(sortie), "fait": True, "apres": _resume(apres),
         "descente_bassin_max_sur_taille": round(float(descente.max()) / h, 6),
