@@ -72,3 +72,21 @@ def test_cadre_en_h_un_support_par_bras_et_bras_poses_sur_le_plateau(tmp_path):
     decisions = json.dumps(rapport.get("decisions") or [], ensure_ascii=False)
     assert "un exemplaire sur chacun de" in decisions          # un support par bras, pas 16 liaisons croisées
     assert "recouvrement" in decisions and "chant contre chant" in decisions
+
+
+def test_prose_au_lieu_du_json_ne_consomme_pas_un_tour():
+    """4e tour du run réel n° 2 : une explication en prose, pas d'objet. Le modèle est relancé pour l'objet seul,
+    son explication gardée, et le tour n'est pas perdu."""
+    from application.engineering_requirements import lire_exigences
+    prose = "Le problème vient de l'ambiguïté dans le positionnement des supports moteurs. Je restructure..."
+    appels = []
+
+    def interroger(messages):
+        appels.append(messages)
+        return prose if len(appels) == 1 else json.dumps(TOURS[4], ensure_ascii=False)
+    journal = []
+    r = lire_exigences(DEMANDE, interroger=interroger, verifier=verifier_fidele(DEMANDE), reparations=0, journal=journal)
+    assert r["ok"] and r["tours"] == 1, r
+    assert len(appels) == 2 and appels[1][-2]["content"].startswith("Le problème")
+    assert "UNIQUEMENT l'objet JSON" in appels[1][-1]["content"]
+    assert journal[0].get("relance_json")

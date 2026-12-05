@@ -817,3 +817,39 @@ def masse_et_stabilite(pieces: dict[str, Piece]) -> dict[str, Any]:
     return {"masse_totale_g": round(total, 1), "centre_gravite_mm": [round(float(x), 2) for x in cg],
             "stable_au_repos": marge is not None and marge > 0, "marge_stabilite_mm": None if marge is None else round(marge, 2),
             "masses_g": {p.id: round(m, 2) for p, m in zip(pieces.values(), masses)}}
+
+
+# --------------------------------------------------------------------------- volumes balayés
+
+def controle_volumes_balayes(pieces: dict[str, Piece], resultats) -> dict[str, Any]:
+    """Une pièce tournante (hélice) réserve son volume balayé élargi du jeu radial : aucune autre pièce ni aucun autre
+    volume balayé n'y entre, hors les pièces et articles de ses propres liaisons (moteur porteur, écrou d'arbre)."""
+    import copy as _copy
+    from application.engineering_assembly import conflits_de_rotors, solide_de_forme, _chevauchent
+    from application.engineering_composants import TOURNANTES, jeu_rotor
+    paires = conflits_de_rotors(pieces)
+    deja = {frozenset(c["pieces"]) for c in paires}
+    touches = []
+    for p in pieces.values():
+        if p.est_quincaillerie or p.categorie not in TOURNANTES or p.forme not in ("cylindre", "tube"):
+            continue
+        jeu = jeu_rotor(p.dims[0])
+        e = _copy.copy(p)
+        e.dims = list(p.dims)
+        e.dims[0] = float(p.dims[0]) + 2.0 * jeu
+        balaye = solide_de_forme(e)
+        liaisons = {r.id for r in resultats if p.id in r.entre}
+        exempts = {x for r in resultats if r.id in liaisons for x in r.entre} | {
+            q.id for q in pieces.values() if q.est_quincaillerie and q.liaison in liaisons}
+        bp = boite_englobante(balaye)
+        for q in pieces.values():
+            if q.id == p.id or q.id in exempts or frozenset((p.id, q.id)) in deja or q.categorie in TOURNANTES:
+                continue
+            s = q.final if q.final is not None else q.solide
+            if s is None or not _chevauchent(bp, boite_englobante(s)):
+                continue
+            v = volume(balaye ^ s)
+            if v > TOL_VOLUME:
+                touches.append({"piece": p.id, "gene": q.id, "volume_mm3": round(v, 2), "jeu_mm": round(jeu, 2)})
+    return {"ok": not paires and not touches, "paires": paires, "obstacles": touches,
+            "regle_jeu": "jeu radial = max(3 mm, R/10) — règle de conception (flexion, battement, tolérance)"}

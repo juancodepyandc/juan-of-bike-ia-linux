@@ -1149,6 +1149,7 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
         pieces[pid] = p
         faits.add(pid)
     _degager_pieces_posees(graphe, donnees, pieces, poser, obtenir, decisions)
+    _jeu_des_rotors(donnees, pieces, decisions)
     preparer_mecanismes(graphe, pieces, decisions)
     for p in pieces.values():
         p.teinte = 0.94 + 0.12 * ((sum(map(ord, p.id)) % 7) / 6.0)
@@ -1241,6 +1242,119 @@ def _degager_pieces_posees(graphe, donnees, pieces, poser, obtenir, decisions) -
         decisions.append({"sujet": pid, "decision": ", ".join(changement),
                           "raison": f"la place demandée sur {ref.nom} est déjà occupée par d'autres pièces : "
                                     "place libre la plus proche, appui gardé sur au moins 90 % de sa surface"})
+
+
+def conflits_de_rotors(pieces: dict[str, Piece]) -> list[dict[str, Any]]:
+    """Paires de pièces tournantes (axes verticaux parallèles, même hauteur) dont les volumes balayés, jeu compris,
+    se recouvrent : distance des axes inférieure à la somme des rayons plus le plus grand des deux jeux."""
+    from application.engineering_composants import TOURNANTES, jeu_rotor
+    rotors = [p for p in pieces.values() if not p.est_quincaillerie and p.categorie in TOURNANTES
+              and p.forme in ("cylindre", "tube") and p.axe == "z"]
+    sortie = []
+    for i, a in enumerate(rotors):
+        for b in rotors[i + 1:]:
+            ca, cb = np.asarray(a.centre, dtype=float), np.asarray(b.centre, dtype=float)
+            if abs(ca[2] - cb[2]) > (a.dims[-1] + b.dims[-1]) / 2.0:
+                continue
+            d = float(np.linalg.norm(ca[:2] - cb[:2]))
+            jeu = max(jeu_rotor(a.dims[0]), jeu_rotor(b.dims[0]))
+            besoin = a.dims[0] / 2.0 + b.dims[0] / 2.0 + jeu
+            if d < besoin - 1e-6:
+                sortie.append({"pieces": [a.id, b.id], "distance_mm": round(d, 2), "jeu_mm": round(jeu, 2),
+                               "recouvrement_mm": round(besoin - d, 2)})
+    return sortie
+
+
+def _jeu_des_rotors(donnees, pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+    """Les volumes balayés de pièces tournantes voisines (hélices) ne se recouvrent pas, jeu compris.
+
+    1. Portées par une couronne de pièces rayonnantes (bras en motif polaire) : les bras s'allongent vers
+       l'extérieur jusqu'au rayon où n disques de diamètre D tiennent, 2 ρ sin(π/n) ≥ D + jeu ; le bout intérieur
+       reste en place et tout ce que porte chaque bras le suit.
+    2. Sinon (écartement fixé par la lecture) : le diamètre est ramené à la plus grande taille du commerce qui
+       laisse le jeu, s'il en reste au moins la moitié ; à défaut, le contrôle des volumes balayés renvoie l'écart.
+    """
+    from application.engineering_composants import TOURNANTES, diametres_commerce, jeu_rotor
+    conflits = conflits_de_rotors(pieces)
+    if not conflits:
+        return
+
+    def parent(pid: str) -> str | None:
+        pos = (donnees.get(pid) or {}).get("position") or {}
+        return pos.get("par_rapport_a")
+
+    def ancetres(pid: str) -> list[str]:
+        chaine, vus, x = [], {pid}, parent(pid)
+        while x and x not in vus and x in pieces:
+            chaine.append(x)
+            vus.add(x)
+            x = parent(x)
+        return chaine
+
+    def descendants(pid: str) -> list[str]:
+        return [q for q in pieces if q != pid and pid in ancetres(q)]
+
+    impliques = {x for c in conflits for x in c["pieces"]}
+    ancres: dict[str, str] = {}
+    for r in impliques:
+        a = next((x for x in ancetres(r) if (donnees.get(x) or {}).get("_motif_angle") is not None
+                  and (donnees.get(x) or {}).get("_motif_nombre")), None)
+        if a:
+            ancres[r] = a
+    groupes: dict[str, list[str]] = {}
+    for r, a in ancres.items():
+        groupes.setdefault(pieces[a].base_id or a, []).append(r)
+    for base, rotors_g in groupes.items():
+        bras = sorted({ancres[r] for r in rotors_g})
+        n = int(donnees[bras[0]]["_motif_nombre"])
+        if len(bras) < 2 or n < 2:
+            continue
+        tous = [q for q in pieces.values() if q.base_id == base and not q.est_quincaillerie]
+        ids_tous = {q.id for q in tous}
+        centre = np.mean([np.asarray(q.centre, dtype=float)[:2] for q in tous], axis=0)
+        rotors_tous = [r for r in pieces if pieces[r].categorie in TOURNANTES and set(ancetres(r)) & ids_tous]
+        D = max(pieces[r].dims[0] for r in rotors_tous)
+        rho = min(float(np.linalg.norm(np.asarray(pieces[r].centre, dtype=float)[:2] - centre)) for r in rotors_tous)
+        voulu = (D + jeu_rotor(D)) / (2.0 * math.sin(math.pi / n)) + 0.5
+        delta = voulu - rho
+        if delta <= 0:
+            continue
+        for q in tous:
+            direction = np.zeros(3)
+            v = np.asarray(q.centre, dtype=float)[:2] - centre
+            if np.linalg.norm(v) < 1e-6:
+                continue
+            direction[:2] = v / np.linalg.norm(v)
+            q.dims[0] = round(float(q.dims[0]) + delta, 2)
+            q.centre = np.asarray(q.centre, dtype=float) + direction * (delta / 2.0)
+            q.solide = solide_de_forme(q)
+            for x in descendants(q.id):
+                pieces[x].centre = np.asarray(pieces[x].centre, dtype=float) + direction * delta
+                pieces[x].solide = solide_de_forme(pieces[x])
+        decisions.append({"sujet": base, "decision": f"{len(tous)} {base} allongés de {delta:.1f} mm vers l'extérieur",
+                          "raison": f"{n} disques de Ø{D:.0f} mm (jeu {jeu_rotor(D):.0f} mm) ne tiennent qu'à "
+                                    f"{voulu:.1f} mm du centre : 2·ρ·sin(π/{n}) ≥ D + jeu"})
+    # 2. écartement imposé : diamètre du commerce qui laisse le jeu
+    for c in conflits_de_rotors(pieces):
+        a, b = (pieces[x] for x in c["pieces"])
+        base = a.base_id or a.id
+        if (b.base_id or b.id) != base:
+            continue
+        tailles = [t for t in diametres_commerce(a.categorie) if t + jeu_rotor(t) <= c["distance_mm"] + 1e-6]
+        if not tailles or tailles[-1] < 0.5 * a.dims[0]:
+            continue
+        nouveau = tailles[-1]
+        ancien = a.dims[0]
+        if ancien <= nouveau:
+            continue
+        for q in pieces.values():
+            if (q.base_id or q.id) == base and q.dims[0] > nouveau:
+                q.dims[0] = round(nouveau, 2)
+                q.solide = solide_de_forme(q)
+        decisions.append({"sujet": base, "decision": f"diamètre ramené de {ancien:g} à {nouveau:.1f} mm "
+                                                     f"({nouveau / 25.4:g} pouces)",
+                          "raison": f"axes voisins à {c['distance_mm']:.1f} mm, fixés par la lecture : plus grande taille "
+                                    f"du commerce qui laisse un jeu de {jeu_rotor(nouveau):.0f} mm entre volumes balayés"})
 
 
 def demi_etendue(p: Piece, direction) -> float:

@@ -1497,7 +1497,14 @@ Chaque modèle est mis à l'échelle de l'enveloppe et y tient toujours, donc au
   - **Pièce rayonnante contre un flanc** (`placer`) : sa longueur pointe vers l'extérieur (« x max » = bout libre, quel que soit le côté). Chant contre chant, rien ne s'y fixe : elle passe sur le dessus de la pièce centrale avec recouvrement, allongée pour garder son bout libre.
   - **Motif imposé d'abord** (`generer_liaisons`) : les liaisons aux trous d'un composant acheté passent avant les fixations libres, qui s'écartent de leurs perçages.
   - `repartir` accepte une région morcelée par les zones occupées.
-- **Limites.** Jeu entre disques d'hélices voisins non contrôlé : sur le cadre en H, les disques de 100 mm se touchent à 100 mm d'entraxe. Prose au lieu de JSON au 4e tour : la réparation la renvoie au modèle sans l'extraire.
+- **Volumes balayés (10e contrôle `volumes_balayes`).** Une pièce tournante (catégorie de `TOURNANTES`, aujourd'hui l'hélice) a pour enveloppe le cylindre de révolution qu'elle balaie.
+  - Ce volume, élargi du jeu radial, reste libre de toute autre pièce, hors celles de ses propres liaisons (moteur porteur, écrou d'arbre), et de tout autre volume balayé.
+  - Le jeu radial vaut `jeu_rotor` = max(3 mm, R/10). C'est une règle de conception (flexion, battement, tolérance), pas une norme.
+  - **Au placement** (`_jeu_des_rotors`), deux cas :
+    - Disques portés par une couronne de pièces rayonnantes : les bras s'allongent vers l'extérieur jusqu'à 2 ρ sin(π/n) ≥ D + jeu. Le bout intérieur reste, la charge suit.
+    - Écartement fixé par la lecture : le diamètre est ramené à la plus grande taille du commerce qui laisse le jeu, si elle garde au moins la moitié du diamètre. Sur le cadre en H : 100 mm → 3,5 pouces. Décision consignée.
+  - Sinon, l'écart chiffré revient au modèle : « les volumes balayés de X et Y se recouvrent de N mm… écarte leurs supports ou réduis le diamètre ». 4 tests dans `tests_agi/test_volumes_balayes.py`.
+- **Prose au lieu de JSON** (`lire_exigences`). Ollama 0.31.1 ignore `format` quand la réflexion est coupée. Une réponse sans objet ne consomme plus de tour : le modèle est relancé une fois pour l'objet seul, son explication gardée en contexte ; le journal marque `relance_json`. Test avec un modèle simulé.
 
 ## 2. Vue d’ensemble
 

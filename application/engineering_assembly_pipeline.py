@@ -30,6 +30,7 @@ from application.engineering_assembly import (ErreurConception, Piece, boite_eng
                                               developper_motifs, interface_principale, normaliser, placer, volume,
                                               _slug)
 from application.engineering_assembly_checks import (balayage_charnieres, construire, controle_interferences,  # noqa: E402
+                                                      controle_volumes_balayes,
                                                       controle_ligaments, controle_quincaillerie, controle_solides,
                                                       corps_rigides, gamme_de_montage, masse_et_stabilite,
                                                       pieces_flottantes, registre, vecteurs_eclates)
@@ -212,6 +213,7 @@ def calculer(exigences: dict[str, Any]) -> dict[str, Any]:
                         "erreur": cine_erreur, "charnieres": charnieres},
         "montage": {"ok": gamme["ok"], "blocages": gamme["blocages"], "etapes": len(gamme["etapes"])},
         "stabilite": {"ok": True, **{k: v for k, v in masse.items() if k != "masses_g"}},
+        "volumes_balayes": controle_volumes_balayes(pieces, resultats),
     }
     return {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
             "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse, "controles": controles,
@@ -521,6 +523,15 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
         if ch["amplitude_retenue_deg"] < 15.0:
             ajouter(f"la charnière {ch['liaison']} ne s'ouvre que de {ch['amplitude_retenue_deg']:.0f}° (collision au "
                     "balayage) : mets-la sur le bord où la pièce mobile peut tourner librement")
+    balayes = controles.get("volumes_balayes") or {}
+    for c in balayes.get("paires", []):
+        a, b = c["pieces"]
+        ajouter(f"les volumes balayés de {base(a)} et {base(b)} (pièces tournantes) se recouvrent de "
+                f"{c['recouvrement_mm']:.0f} mm, jeu de {c['jeu_mm']:.0f} mm compris (axes à {c['distance_mm']:.0f} mm) : "
+                f"écarte leurs supports (bras plus longs ou plus espacés) ou réduis le diamètre de {base(a)}")
+    for c in balayes.get("obstacles", []):
+        ajouter(f"le volume balayé par {base(c['piece'])} (pièce tournante, jeu de {c['jeu_mm']:.0f} mm) touche "
+                f"{nom(c['gene'])} : éloigne {base(c['piece'])} de cette pièce ou réduis son diamètre")
     for d in controles["ligaments"]["defauts"]:
         if d.get("defaut") == "trou borgne débouchant":
             ajouter(f"un logement de la liaison {d['liaison']} perce {base(d['piece'])} (profondeur {d['profondeur_mm']} mm) : "

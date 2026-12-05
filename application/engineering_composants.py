@@ -417,6 +417,23 @@ CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie
 MOTEURS = {"moteur_brushless", "moteur_pas_a_pas", "servomoteur"}
 # Composants qui se montent sur l'arbre d'un autre composant acheté (écrou d'arbre du fabricant), jamais dans ses trous
 SUR_ARBRE = {"helice"}
+# Composants qui tournent librement autour de leur axe : leur enveloppe d'ingénierie (cylindre [diamètre, hauteur])
+# est le VOLUME BALAYÉ par la rotation, qui doit rester libre de toute autre pièce, jeu compris.
+TOURNANTES = {"helice"}
+# Diamètres d'hélice du commerce (pouces), du micro-drone au gros multirotor
+DIAMETRES_HELICE_POUCES = (2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+                           17.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0)
+
+
+def jeu_rotor(diametre: float) -> float:
+    """Jeu radial minimal autour d'un volume balayé. Règle de conception (pas une norme) : un dixième du rayon,
+    pour la flexion des pales en charge, le battement et la tolérance de montage ; au moins 3 mm."""
+    return max(3.0, 0.05 * float(diametre))
+
+
+def diametres_commerce(categorie: str) -> list[float]:
+    """Diamètres du commerce (mm) d'une catégorie tournante, croissants ; vide si la catégorie n'en a pas."""
+    return [p * 25.4 for p in DIAMETRES_HELICE_POUCES] if categorie == "helice" else []
 SYNONYMES_CATEGORIES = {
     "moteur_sans_balais": "moteur_brushless", "brushless": "moteur_brushless", "moteur_bldc": "moteur_brushless",
     "propeller": "helice", "helices": "helice", "batterie": "batterie_lipo", "lipo": "batterie_lipo",

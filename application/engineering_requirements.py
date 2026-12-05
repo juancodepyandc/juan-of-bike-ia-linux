@@ -327,9 +327,21 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
     for tour in range(reparations + 1):
         try:
             texte = interroger(messages)
+            brut = _extraire(texte)
+            if brut is None:
+                # Prose au lieu de l'objet (observé au 4e tour du run réel du 5/12, malgré format=json : Ollama ignore
+                # la contrainte de sortie quand la réflexion est coupée). Ce n'est pas un défaut de conception : le
+                # tour n'est pas consommé, le modèle est relancé une fois pour l'objet seul, son explication gardée.
+                journal.append({"tour": tour + 1, "relance_json": True, "reponse": texte[:2000]})
+                texte_prose = texte
+                texte = interroger(messages + [
+                    {"role": "assistant", "content": texte_prose[:12000]},
+                    {"role": "user", "content": "Ta réponse n'est pas l'objet JSON demandé. Applique exactement ce que tu "
+                                                "viens d'expliquer et renvoie UNIQUEMENT l'objet JSON complet (toutes les "
+                                                "pièces et toutes les liaisons), sans aucun texte avant ni après."}])
+                brut = _extraire(texte)
         except Exception as exc:  # noqa: BLE001 — panne du modèle : dite, pas maquillée
             return {"ok": False, "raison": f"modèle indisponible : {exc}", "schema": SCHEMA, "modele": choix.get("modele")}
-        brut = _extraire(texte)
         journal.append({"tour": tour + 1, "reponse": brut if brut is not None else texte[:2000]})
         if brut is None:
             ecart = "la réponse n'est pas un objet JSON"
