@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from application import engineering_standards as normes
-from application.engineering_assembly import (COTES, ErreurConception, Interface, Piece, cone,
+from application.engineering_assembly import (COTES, ErreurConception, Interface, Piece, boite_englobante, cone,
                                               cylindre, extrusion_profil, interface_principale, prisme_hexagonal,
                                               profondeur, union, volume)
 
@@ -481,8 +481,10 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
     else:
         ep_a = min(profondeur(a.solide, itf.monde(u, v), -n) for u, v in points)
     ep_b = min(profondeur(b.solide, itf.monde(u, v, itf.ecart), n) for u, v in points)
-    if ep_a < noyage + paroi_sous_tete * (1.0 if noyage else 0.0) + 0.2:
-        return {"ok": False, "raison": f"{a.nom} trop mince sous la tête ({ep_a:.1f} mm)"}
+    exige_a = noyage + paroi_sous_tete * (1.0 if noyage else 0.0) + 0.2
+    if ep_a < exige_a:
+        return {"ok": False, "raison": f"{a.nom} trop mince sous la tête ({ep_a:.1f} mm, au moins {exige_a:.1f} mm pour "
+                                       f"loger la tête M{d:g}) : épaissis {a.nom} ou pose la tête sur une face plus épaisse"}
     disponible_b = ep_b + itf.ecart
     if mode == "bois":
         e_min, e_cible = 3.0 * d, 5.0 * d
@@ -1192,6 +1194,142 @@ def liaison_aimant(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, 
     return r
 
 
+# --------------------------------------------------------------------------- sangle (composant tenu sans usinage)
+
+def _etendue_selon(solide, u: np.ndarray) -> tuple[float, float]:
+    from application.engineering_assembly import vers_trimesh
+    x = np.asarray(vers_trimesh(solide).vertices, dtype=float) @ np.asarray(u, dtype=float)
+    return float(x.min()), float(x.max())
+
+
+def _pave(origine, x, y, z, xs, ys, zs):
+    """Pavé orienté : x ∈ xs, y ∈ ys, z ∈ zs dans le repère (origine ; x, y, z) orthonormé direct."""
+    M = np.eye(4)
+    M[:3, 0], M[:3, 1], M[:3, 2] = x, y, z
+    M[:3, 3] = np.asarray(origine, dtype=float) + z * zs[0]
+    rect = [(xs[0], ys[0]), (xs[1], ys[0]), (xs[1], ys[1]), (xs[0], ys[1])]
+    return extrusion_profil(rect, zs[1] - zs[0], M)
+
+
+def liaison_sangle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
+    """Sangle auto-agrippante : A (souvent un composant acheté sans trous : batterie, réservoir, module) est plaqué sur
+    B par une boucle qui passe sur A, traverse B par deux fentes juste à côté de A et se referme sous B.
+
+    Seul B est usiné (deux fentes par sangle, ligament contrôlé jusqu'au bord de la face) ; A n'est jamais entamé.
+    La direction de la boucle et sa position sont choisies pour ne toucher aucune autre pièce ni les zones déjà
+    occupées par d'autres fixations ; la sangle se pose souple (enfilée puis refermée), sans trajet rectiligne.
+    """
+    from shapely.geometry import box as rectangle
+    r = Resultat(liaison["id"], "sangle", [a.id, b.id])
+    n = np.asarray(itf.normale, dtype=float)            # de A (tenu) vers B (porteur)
+    ep, jeu, jeu_fente = normes.SANGLE_EPAISSEUR, 0.5, 0.5
+    autres = [p for p in pieces.values() if not p.est_quincaillerie and p.id not in (a.id, b.id) and p.solide is not None]
+    exclusions = list(liaison.get("_exclusions") or [])
+    lig = ligament_min(b, ep + 2 * jeu_fente)
+    face_b = itf.face_b if itf.face_b is not None else itf.polygone
+    o = itf.origine
+    w0, w1 = _etendue_selon(a.solide, -n)               # hauteur de A au-dessus de la face (vers -n)
+    hauteur_a = w1 + float(o @ n)
+    essais = []
+    for d in (itf.e1, itf.e2):
+        d = np.asarray(d, dtype=float)
+        t = np.cross(d, -n)                               # repère direct (d, -n, t) : -n monte vers A
+        d0, d1 = _etendue_selon(a.solide, d)
+        t0, t1 = _etendue_selon(a.solide, t)
+        od, ot = float(o @ d), float(o @ t)
+        d0, d1, t0, t1 = d0 - od, d1 - od, t0 - ot, t1 - ot
+        portee_t = t1 - t0
+        nombre = 2 if portee_t >= 60.0 else 1
+        largeurs = [L for L in normes.SANGLE_LARGEURS if L <= (0.3 if nombre == 2 else 0.6) * portee_t]
+        if not largeurs:
+            essais.append(f"{a.nom} trop étroit ({portee_t:.0f} mm) pour la plus petite sangle ({normes.SANGLE_LARGEURS[0]} mm)")
+            continue
+        largeur = largeurs[-1]
+        # fentes de part et d'autre de A, dans la face de B
+        xi0, xi1 = d0 - jeu, d1 + jeu                   # intérieur de la boucle
+        xe0, xe1 = xi0 - ep, xi1 + ep                   # extérieur
+        for k_ in range(9):
+            # positions candidates le long de t : réparties, puis décalées pour fuir les obstacles
+            decal = (k_ // 2 + 0.0) * 0.08 * portee_t * (1 if k_ % 2 else -1)
+            if nombre == 2:
+                centres = [t0 + 0.25 * portee_t + decal, t0 + 0.75 * portee_t + decal]
+            else:
+                centres = [0.5 * (t0 + t1) + decal]
+            if any(c - largeur / 2 < t0 - 1e-6 or c + largeur / 2 > t1 + 1e-6 for c in centres):
+                continue
+            # le plan d'interface a pour coordonnées (e1, e2) ; d vaut e1 ou e2 : passer en coordonnées du polygone
+            def plan(xd, xt):
+                P = o + d * xd + t * xt
+                return itf.plan(P)
+            fentes_ok, raison = True, ""
+            for c in centres:
+                for xa, xb in ((xe0 - jeu_fente, xi0 + jeu_fente), (xi1 - jeu_fente, xe1 + jeu_fente)):
+                    coins = [plan(xa, c - largeur / 2 - jeu_fente), plan(xb, c + largeur / 2 + jeu_fente)]
+                    us, vs = zip(*coins)
+                    fente = rectangle(min(us), min(vs), max(us), max(vs))
+                    if not face_b.buffer(-lig + 0.05).contains(fente):
+                        fentes_ok, raison = False, (f"{b.nom} ne dépasse pas assez de {a.nom} pour y percer les fentes de la "
+                                                     f"sangle : il faut {ep + 2 * jeu_fente + lig:.1f} mm de face libre de "
+                                                     "chaque côté de la pièce tenue")
+            if not fentes_ok:
+                essais.append(raison)
+                break
+            # épaisseur de B au droit des fentes (traversée complète)
+            epaisseurs = [profondeur(b.solide, o + d * x + t * c + n * 1e-3, n)
+                          for c in centres for x in (0.5 * (xe0 + xi0), 0.5 * (xi1 + xe1))]
+            e_b = max(epaisseurs) + 1e-3                  # mesurée depuis 1 µm sous la face
+            if e_b <= 0 or e_b > 120.0:
+                essais.append(f"{b.nom} n'a pas de traversée nette au droit des fentes")
+                break
+            bas, haut = -(e_b + ep), hauteur_a + ep        # selon -n, origine sur la face de contact
+            boucles, fentes = [], []
+            for c in centres:
+                ts = (c - largeur / 2, c + largeur / 2)
+                ext = _pave(o, d, -n, t, (xe0, xe1), (bas, haut), ts)
+                inte = _pave(o, d, -n, t, (xi0, xi1), (bas + ep, haut - ep), (ts[0] - 1, ts[1] + 1))
+                boucles.append(ext - inte)
+                for xa, xb in ((xe0 - jeu_fente, xi0 + jeu_fente), (xi1 - jeu_fente, xe1 + jeu_fente)):
+                    fentes.append(_pave(o, d, -n, t, (xa, xb), (-(e_b + 1.0), 1.0),
+                                        (ts[0] - jeu_fente, ts[1] + jeu_fente)))
+            gene = None
+            for boucle in boucles:
+                bb = boite_englobante(boucle)
+                for p in autres:
+                    pb = boite_englobante(p.solide)
+                    if np.all(bb[0] <= pb[1]) and np.all(pb[0] <= bb[1]) and volume(boucle ^ p.solide) > 0.01:
+                        gene = p.nom
+                for x in exclusions:
+                    if volume(boucle ^ x) > 0.01:
+                        gene = gene or "une fixation déjà posée"
+            if gene:
+                essais.append(f"la sangle toucherait {gene}")
+                continue
+            if volume(boucles[0] ^ a.solide) > 0.01:
+                essais.append(f"la sangle pénètre {a.nom}")
+                continue
+            longueur_dev = 2 * ((xe1 - xe0) + (haut - bas)) + 40.0       # boucle + recouvrement auto-agrippant
+            for k, (boucle, c) in enumerate(zip(boucles, centres)):
+                art = article(f"sangle auto-agrippante {largeur} mm, polyamide, longueur ≥ {math.ceil(longueur_dev / 10) * 10:.0f} mm",
+                              "sangle auto-agrippante", float(largeur), float(math.ceil(longueur_dev / 10) * 10), e=ep)
+                r.quincaillerie.append(quincaillerie(f"{liaison['id']}_sangle_{k + 1}", f"sangle {largeur} mm", boucle,
+                                                     "nylon_pa12", art, b.id, -n, liaison["id"]))
+            for f in fentes:
+                r.retirer(b.id, f)
+            F, source_F = effort(liaison, a)
+            r.calculs.update({"sangles": len(centres), "largeur_mm": largeur, "epaisseur_mm": ep,
+                              "longueur_developpee_mm": round(longueur_dev, 1), "fentes": len(fentes),
+                              "fente_mm": [round(ep + 2 * jeu_fente, 2), round(largeur + 2 * jeu_fente, 2)],
+                              "ligament_fente_mm": round(lig, 2), "effort_N": round(F, 1), "source_effort": source_F,
+                              "capacite": "à vérifier sur la fiche de la sangle (aucune valeur supposée)"})
+            r.decisions.append({"sujet": liaison["id"], "decision": f"{len(centres)} sangle(s) auto-agrippante(s) de {largeur} mm",
+                                "raison": f"{a.nom} est tenu sans être usiné ; la boucle traverse {b.nom} par {len(fentes)} fente(s) "
+                                          f"de {ep + 2 * jeu_fente:.1f} × {largeur + 2 * jeu_fente:.1f} mm"})
+            r.etapes.append(f"Enfiler la sangle dans les fentes de {b.nom}, la passer sur {a.nom} et la refermer en tension.")
+            r.interface = _resume_interface(itf)
+            return r
+    raise ErreurConception(f"{liaison['id']} : aucune sangle possible — " + " ; ".join(dict.fromkeys(essais)))
+
+
 # --------------------------------------------------------------------------- clip (crochet en porte-à-faux)
 
 def liaison_clip(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
@@ -1499,10 +1637,10 @@ def _resume_interface(itf: Interface) -> dict[str, Any]:
 # Repli d'un ingénieur quand une liaison est impossible ici : même fonction, autre moyen.
 REPLIS = {"clip": ["aimant", "vis"], "queue_aronde": ["emmanchement"], "soudure": ["boulon_ecrou", "vis"],
           "aimant": ["clip", "vis"], "emmanchement": ["vis"], "vis": ["boulon_ecrou"], "boulon_ecrou": ["vis"],
-          "colle": [], "charniere": []}
+          "colle": [], "charniere": [], "sangle": []}
 GENERATEURS = {"vis": liaison_vis, "emmanchement": liaison_emmanchement, "colle": liaison_colle,
                "soudure": liaison_soudure, "queue_aronde": liaison_queue_aronde, "aimant": liaison_aimant,
-               "clip": liaison_clip, "charniere": liaison_charniere}
+               "clip": liaison_clip, "charniere": liaison_charniere, "sangle": liaison_sangle}
 
 
 def profondeur_arbre(pid: str, pieces: dict[str, Piece], memo: dict[str, int] | None = None) -> int:
@@ -1560,6 +1698,13 @@ def _roles(type_: str, x: Piece, y: Piece, pieces: dict[str, Piece]) -> tuple[Pi
         if x.forme == "bac" and y.forme != "bac":
             return y, x
         return enfant, parent
+    if type_ == "sangle":
+        # A = la pièce tenue (un composant acheté s'il y en a un), B = la pièce qui porte la sangle
+        if x.origine == "achete" and y.origine != "achete":
+            return x, y
+        if y.origine == "achete" and x.origine != "achete":
+            return y, x
+        return enfant, parent
     if type_ in ("queue_aronde", "charniere", "soudure", "emmanchement", "colle", "aimant"):
         return parent, enfant
     return x, y
@@ -1608,6 +1753,12 @@ def _generer_avec_replis(liaison: dict[str, Any], pieces: dict[str, Piece]) -> R
     essais = [liaison["type"]] + REPLIS.get(liaison["type"], [])
     if not liaison.get("demontable"):
         essais = [t for t in essais if t != "aimant" or t == liaison["type"]]
+    membres = [pieces[e] for e in liaison["entre"] if e in pieces]
+    if liaison.get("demontable") and "sangle" not in essais and len(membres) == 2 and \
+            any(p.origine == "achete" and not p.trous_existants for p in membres) and \
+            any(p.origine == "fabrique" for p in membres):
+        # un composant acheté sans trous déclarés ne se visse, ne se perce ni ne se poche : démontable, il se sangle
+        essais.append("sangle")
     echecs = []
     for type_ in essais:
         l = {**liaison, "type": type_}

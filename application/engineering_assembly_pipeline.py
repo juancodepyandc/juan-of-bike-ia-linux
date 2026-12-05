@@ -11,6 +11,7 @@ sinon le dossier dit précisément ce qui manque. Sorties sous `application/outp
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 import time
@@ -162,12 +163,15 @@ def _racine_reelle(graphe: dict[str, Any], pieces: dict[str, Piece]) -> str:
     return (fond or sorted(membres, key=lambda p: -volume(p.solide)))[0].id
 
 
-def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", rendre_f3d: bool = True) -> dict[str, Any]:
-    """Conçoit, contrôle et exporte. Rend le rapport (aussi écrit dans `rapport.json`)."""
-    from application import engineering_assembly_export as export
-    t0 = time.time()
-    dossier = Path(dossier)
-    dossier.mkdir(parents=True, exist_ok=True)
+CONTROLES_DE_LECTURE = ("liaisons_realisees", "pieces_fixees", "interferences", "montage", "cinematique", "ligaments")
+
+
+def calculer(exigences: dict[str, Any]) -> dict[str, Any]:
+    """Toute la conception et tous les contrôles mesurés, sans aucun fichier écrit (≈ 10 s sans rendu).
+
+    Partagé par `concevoir` (qui exporte ensuite) et par le vérificateur de lecture : une lecture n'est acceptée
+    que si la conception qu'elle produit passe les mêmes contrôles que le verdict final.
+    """
     decisions: list[dict[str, Any]] = []
     graphe = fermetures_sans_outil(normaliser(exigences), decisions)
     graphe = developper_motifs(graphe, decisions)
@@ -190,9 +194,7 @@ def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", re
         cine_erreur = str(exc)
     charnieres = balayage_charnieres(pieces, cinematique, reg)
     gamme = gamme_de_montage(pieces, resultats, racine, reg)
-    ecarts = vecteurs_eclates(pieces, gamme)
     masse = masse_et_stabilite(pieces)
-    nomen = nomenclature(pieces, masse["masses_g"])
     controles = {
         "solides_fermes": {"ok": all(s["ferme"] for s in solides), "pieces": solides},
         "interferences": interferences,
@@ -205,6 +207,33 @@ def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", re
         "montage": {"ok": gamme["ok"], "blocages": gamme["blocages"], "etapes": len(gamme["etapes"])},
         "stabilite": {"ok": True, **{k: v for k, v in masse.items() if k != "masses_g"}},
     }
+    return {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
+            "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse, "controles": controles,
+            "registre": reg}
+
+
+def _cle_exigences(exigences: dict[str, Any]) -> str:
+    return json.dumps(exigences, ensure_ascii=False, sort_keys=True, default=str)
+
+
+# Dernier calcul du vérificateur : la lecture acceptée est conçue une seule fois (le vérificateur l'a déjà fait).
+_DERNIER_CALCUL: dict[str, Any] = {}
+
+
+def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", rendre_f3d: bool = True) -> dict[str, Any]:
+    """Conçoit, contrôle et exporte. Rend le rapport (aussi écrit dans `rapport.json`)."""
+    from application import engineering_assembly_export as export
+    t0 = time.time()
+    dossier = Path(dossier)
+    dossier.mkdir(parents=True, exist_ok=True)
+    cle = _cle_exigences(exigences)
+    calcul = _DERNIER_CALCUL.pop(cle, None) or calculer(exigences)
+    _DERNIER_CALCUL.clear()
+    graphe, pieces, resultats = calcul["graphe"], calcul["pieces"], calcul["resultats"]
+    decisions, cinematique, gamme, masse = calcul["decisions"], calcul["cinematique"], calcul["gamme"], calcul["masse"]
+    controles = calcul["controles"]
+    ecarts = vecteurs_eclates(pieces, gamme)
+    nomen = nomenclature(pieces, masse["masses_g"])
     verdict = all(c["ok"] for c in controles.values())
     # exports
     chemins_stl = export.exporter_stl(pieces, dossier)
@@ -363,7 +392,7 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
             and p.base_id != g["racine"]]
     ecarts = []
     if sans:
-        ecarts.append(f"ces pièces n'ont aucune liaison : {', '.join(sorted(sans))}")
+        ecarts.append(f"ces pièces n'ont aucune liaison : {', '.join(sorted({pieces[x].base_id or x for x in sans}))}")
     for l in g["liaisons"]:
         membres = [[e] if e in pieces else [p.id for p in pieces.values() if p.base_id == e] for e in l["entre"]]
         if len(membres) >= 2 and all(membres[:2]):
@@ -373,13 +402,128 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
                               "touchent pas : corrige leurs positions (cote, centre_sur, décalage)")
     del bases
     if not ecarts:
-        # essai à blanc des liaisons : une liaison impossible est expliquée au modèle, avec ce qu'il faut changer
-        g2 = fermetures_sans_outil(g, [])
-        _, erreurs = generer_liaisons(g2, dict(pieces), [])
-        for e in erreurs[:4]:
-            conseil = _conseil_geometrique(e["entre"], pieces)
-            ecarts.append(f"liaison {e['type']} entre {', '.join(e['entre'])} impossible : {e['raison'][:260]}" + conseil)
+        # conception complète à blanc (mêmes contrôles que le verdict final) : ce qui échouerait plus tard est
+        # expliqué au modèle maintenant, dans les noms de SA lecture, tous les défauts distincts en une fois
+        cle = _cle_exigences(exigences)
+        try:
+            calcul = calculer(copy.deepcopy(exigences))
+        except ErreurConception as exc:
+            return str(exc)
+        ecarts.extend(ecarts_de_conception(calcul))
+        _DERNIER_CALCUL.clear()
+        if not ecarts:
+            _DERNIER_CALCUL[cle] = calcul
     return " ; ".join(ecarts) or None
+
+
+MAX_ECARTS = 6
+
+
+def _noms_de_lecture(pieces: dict[str, Piece], graphe: dict[str, Any]):
+    """Remplace dans un texte les identifiants d'exemplaires (bras_3, vis_bras_support_2) par ceux que la lecture a
+    écrits (bras, vis_bras_support) : le modèle ne connaît que les siens."""
+    import re
+    table: dict[str, str] = {}
+    for p in pieces.values():
+        if p.base_id and p.base_id != p.id and not p.est_quincaillerie:
+            table[p.id] = p.base_id
+    for l in graphe.get("liaisons", []):
+        if l.get("base_id") and l["base_id"] != l["id"]:
+            table[l["id"]] = l["base_id"]
+    if not table:
+        return lambda t: t
+    motif = re.compile(r"(?<![\w])(" + "|".join(re.escape(k) for k in sorted(table, key=len, reverse=True)) + r")(?![\w])")
+    return lambda t: motif.sub(lambda m: table[m.group(1)], str(t))
+
+
+def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
+    """Contrôles en échec que la lecture peut corriger, traduits en consignes pour le modèle, sans doublon d'exemplaire.
+
+    Solides fermés et articles normalisés relèvent du moteur, pas de la lecture : ils restent dans le verdict mais ne
+    sont pas renvoyés (le modèle ne peut rien y changer)."""
+    pieces, graphe, controles = calcul["pieces"], calcul["graphe"], calcul["controles"]
+    resultats = {r.id: r for r in calcul["resultats"]}
+    lire = _noms_de_lecture(pieces, graphe)
+
+    def base(pid: str) -> str:
+        p = pieces.get(pid)
+        return (p.base_id or p.id) if p is not None else pid
+
+    def nom(pid: str) -> str:
+        p = pieces.get(pid)
+        if p is None:
+            return pid
+        if p.est_quincaillerie:
+            r = resultats.get(p.liaison or "")
+            article = (p.article or {}).get("designation") or p.nom
+            if r is not None:
+                return f"la fixation {article} de la liaison {r.type} entre {', '.join(dict.fromkeys(base(e) for e in r.entre))}"
+            return f"la fixation {article}"
+        return base(pid)
+
+    sortie: list[str] = []
+
+    def ajouter(texte: str) -> None:
+        texte = lire(texte)
+        if texte not in sortie:
+            sortie.append(texte)
+
+    # une pièce dont la liaison a échoué flotte et ne se monte pas : conséquences de cet échec, pas des défauts de plus
+    consequences = {base(x) for e in controles["liaisons_realisees"]["erreurs"] for x in e["entre"]}
+    for e in controles["liaisons_realisees"]["erreurs"]:
+        conseil = _conseil_geometrique(e["entre"], pieces)
+        ajouter(f"liaison {e['type']} entre {', '.join(dict.fromkeys(base(x) for x in e['entre']))} impossible : "
+                f"{lire(e['raison'])[:320]}{conseil}")
+    flottantes = sorted({base(p) for p in controles["pieces_fixees"]["non_fixees"] if not pieces[p].est_quincaillerie}
+                        - consequences)
+    if flottantes:
+        ajouter(f"ces pièces ne tiennent à rien une fois conçues (aucune liaison réalisée ne les relie à la base) : "
+                f"{', '.join(flottantes)}")
+    for c in controles["interferences"]["collisions"]:
+        a, b = c["pieces"]
+        ajouter(f"{nom(a)} et {nom(b)} se pénètrent ({c['volume_mm3']:.0f} mm³) : déplace l'une des deux pièces "
+                "(cote, décalage, alignement) ou change la liaison qui pose cette fixation")
+    for bl in controles["montage"]["blocages"]:
+        if "piece" in bl:
+            q = bl["piece"]
+            r_q = resultats.get(getattr(pieces.get(q), "liaison", None) or "")
+            if bl["raison"].startswith("fixation jamais posée") and r_q is not None and \
+                    {base(x) for x in r_q.entre} & consequences:
+                continue
+            if bl["raison"] == "outil sans accès":
+                ajouter(f"{nom(q)} est inaccessible à l'outil (obstacle à {bl.get('obstacle_a_mm', 0):.0f} mm de la tête) : "
+                        "la tête doit rester accessible une fois les pièces en place ; place la liaison sur une face "
+                        "dégagée, change de type de liaison ou déplace la pièce qui gêne")
+            elif bl["raison"] == "trajet d'insertion bloqué":
+                gene = base(bl["bloque_par"]) if bl.get("bloque_par") in pieces else bl.get("bloque_par")
+                ajouter(f"{nom(q)} ne peut pas être posée : {gene} barre son trajet d'insertion à {bl.get('a_mm', 0):.0f} mm ; "
+                        "la tête doit arriver par une face dégagée : change le côté ou le type de la liaison, ou déplace "
+                        f"{gene}")
+            else:
+                ajouter(f"{nom(q)} : {bl['raison']}")
+        else:
+            restant = sorted({base(p) for p in bl.get("pieces", []) if p in pieces and not pieces[p].est_quincaillerie}
+                             - consequences)
+            if restant:
+                ajouter(f"montage impossible : {', '.join(restant)} ne rejoint sa place par aucune translation depuis "
+                        "l'extérieur (enfermée par ses voisines ou sans appui sur une pièce déjà posée) : change sa position "
+                        "ou celle des pièces qui l'entourent")
+    cine = controles["cinematique"]
+    if cine.get("erreur"):
+        ajouter(f"cinématique impossible : {cine['erreur']}")
+    for ch in cine.get("charnieres", []):
+        if ch["amplitude_retenue_deg"] < 15.0:
+            ajouter(f"la charnière {ch['liaison']} ne s'ouvre que de {ch['amplitude_retenue_deg']:.0f}° (collision au "
+                    "balayage) : mets-la sur le bord où la pièce mobile peut tourner librement")
+    for d in controles["ligaments"]["defauts"]:
+        if d.get("defaut") == "trou borgne débouchant":
+            ajouter(f"un logement de la liaison {d['liaison']} perce {base(d['piece'])} (profondeur {d['profondeur_mm']} mm) : "
+                    f"épaissis {base(d['piece'])}")
+        else:
+            ajouter(f"un trou de la liaison {d['liaison']} est trop près du bord de {base(d['piece'])} : il faut "
+                    f"{d['ligament_exige_mm']} mm de matière autour d'un trou de rayon {d['rayon_mm']} mm ; élargis ou "
+                    f"épaissis {base(d['piece'])}")
+    return sortie[:MAX_ECARTS]
 
 
 def _conseil_geometrique(entre: list[str], pieces: dict[str, Piece]) -> str:

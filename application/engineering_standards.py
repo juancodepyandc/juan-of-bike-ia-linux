@@ -383,6 +383,13 @@ def designation_vis(norme: str, d: float, longueur: float, classe: str) -> str:
     return f"{norme} M{format_mm(d)}×{format_mm(longueur)} – {classe}"
 
 
+# Sangles auto-agrippantes (boucle crochets + velours) : largeurs commerciales courantes des catalogues de fournitures,
+# épaisseur de la bande refermée (crochets sur velours) ≈ 2 mm. Valeurs d'enveloppe à vérifier sur l'article choisi ;
+# aucune capacité de maintien n'est supposée.
+SANGLE_LARGEURS = (10, 12, 16, 20, 25, 30, 38, 50)
+SANGLE_EPAISSEUR = 2.0
+
+
 def verifier_quincaillerie(article: dict[str, Any]) -> list[str]:
     """Écarts d'un article de quincaillerie à sa norme : la liste vide signifie conforme."""
     ecarts: list[str] = []
@@ -425,6 +432,11 @@ def verifier_quincaillerie(article: dict[str, Any]) -> list[str]:
     elif norme == "insert à chaud":
         if d not in INSERTS_CHAUD:
             ecarts.append(f"insert M{d:g} inconnu")
+    elif norme == "sangle auto-agrippante":
+        if int(d) not in SANGLE_LARGEURS:
+            ecarts.append(f"sangle de {d:g} mm hors largeurs courantes {SANGLE_LARGEURS}")
+        if not longueur or longueur <= 0:
+            ecarts.append("longueur de sangle absente")
     elif norme == "entretoise F/F":
         if d not in ISO4032 or longueur not in (5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40):
             ecarts.append("entretoise hors série")
