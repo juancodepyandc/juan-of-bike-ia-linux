@@ -9658,8 +9658,9 @@ def dry_run_prompt_preview(prompt: str, *, motion_prompt: str | None = None,
 
 
 def render_pretty(result: dict) -> str:
+    from pipeline_delivery import lignes_du_verdict
     if not result.get("ok"):
-        return f"FAIL: {result.get('error')}\n"
+        return "\n".join([f"FAIL: {result.get('error')}", *lignes_du_verdict(result)]) + "\n"
     pipeline = result.get("pipeline") or "ai_generation"
     lines = [
         f"Aurora 3D pipeline — run_id: {result['run_id']}",
@@ -9684,6 +9685,7 @@ def render_pretty(result: dict) -> str:
         ]
     lines += [
         f"  total elapsed: {result['elapsed_s']}s",
+        *("  " + ligne for ligne in lignes_du_verdict(result)),
         "",
         "Audit:",
     ]
@@ -9767,8 +9769,19 @@ def main() -> int:
                              "running FLUX/Hunyuan3D. Verifies prompt fidelity offline.")
     parser.add_argument("--engine", choices=["auto", "hunyuan3d", "trellis"], default="auto",
                         help="Select 3D neural generation engine: hunyuan3d (ideal for electronics, hardware, detailed relief, complex textures), trellis (single-image organic/character), or auto (intelligent routing)")
+    parser.add_argument("--raffinage-forme", choices=["on", "off"], default=None, dest="raffinage_forme",
+                        help="Porte de raffinage de forme (raffinage_geometrie) : off la coupe "
+                             "(AURORA_RAFFINAGE_FORME=0), on la rouvre ; absent, l'environnement décide.")
+    parser.add_argument("--raffinage-moteurs", default=None, dest="raffinage_moteurs",
+                        help="Moteurs candidats de la porte de forme, séparés par des virgules "
+                             "(AURORA_RAFFINAGE_MOTEURS, ex. direct3d_v3,ultrashape).")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
+    # Mêmes réglages que les interrupteurs d'environnement de raffinage_geometrie : l'option explicite l'emporte.
+    if args.raffinage_forme:
+        os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"
+    if args.raffinage_moteurs:
+        os.environ["AURORA_RAFFINAGE_MOTEURS"] = args.raffinage_moteurs
     if args.check_runtime:
         sys.stdout.write(json.dumps(check_neural_runtime(args.engine), ensure_ascii=True) + "\n")
         # This inspector executed successfully even when the engines are down.

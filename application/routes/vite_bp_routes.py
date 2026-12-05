@@ -6,6 +6,7 @@ import time as _time
 import urllib.request as _urllib_req
 from bridge_server import WORKSPACE, sortie_module, _proxy, _clean_headers, COMFYUI_PORT, OLLAMA_URL, COMFYUI_URL, _admin_ok
 from bridge_server import resolve_node_exe
+from bridge_server import options_3d_en_arguments, verdict_3d
 import base64
 import urllib.request
 from urllib.parse import urlparse
@@ -586,7 +587,13 @@ def three_d_run_pipeline():
 
     POST body:
        {"prompt": "...", "run_id": "...", "motion_prompt"?: "...",
-        "multi_view"?: bool, "force"?: bool}
+        "multi_view"?: bool, "force"?: bool, "max_precision"?: bool,
+        "engine"?: "auto|hunyuan3d|trellis", "animation"?: "auto|on|off",
+        "allow_scene"?: bool, "defer_motion"?: bool,
+        "raffinage_forme"?: bool|"on"|"off", "raffinage_moteurs"?: "a,b"|[..]}
+
+    La réponse porte `juge` (verdict du juge mesuré, inchangé) et `raffinage_forme` (adopté, moteur, motif), en
+    succès comme en refus : le motif d'un refus est celui que le juge a écrit.
     """
     data = request.get_json(silent=True) or {}
     prompt = (data.get("prompt") or "").strip()
@@ -606,6 +613,9 @@ def three_d_run_pipeline():
             images.append(value)
     if not prompt or not run_id:
         return jsonify({"ok": False, "error": "missing 'prompt' or 'run_id'"}), 400
+    options_args, options_erreur = options_3d_en_arguments(data)
+    if options_erreur:
+        return jsonify({"ok": False, "error": options_erreur}), 400
     if run_id in {".", ".."} or any(char in run_id for char in ("/", "\\", "\x00")):
         return jsonify({"ok": False, "error": "run_id must be a single directory name"}), 400
 
@@ -636,6 +646,7 @@ def three_d_run_pipeline():
         cmd += ["--motion-prompt", motion_prompt]
     if force:
         cmd.append("--force")
+    cmd += options_args
 
     try:
         _run_env = {**os.environ}
@@ -684,10 +695,10 @@ def three_d_run_pipeline():
         # processus a fini proprement ET que le pipeline ne dit pas ok:false.
         _vrai_ok = proc.returncode == 0 and result.get("ok") is not False
         if _vrai_ok:
-            return jsonify({"ok": True, "pipeline": result, "returncode": proc.returncode})
+            return jsonify({"ok": True, "pipeline": result, "returncode": proc.returncode, **verdict_3d(result)})
         return jsonify({
             "ok": False, "returncode": proc.returncode,
-            "pipeline_partiel": result,
+            "pipeline_partiel": result, **verdict_3d(result),
             "error": (result.get("error") or "pipeline interrompu (returncode %s)" % proc.returncode),
             "stderr": stderr_text[-4000:],
         }), 500
@@ -1011,15 +1022,23 @@ def _aurora_3d(action, data):
                 cmd += ["--image", staged]
     if data.get("motion_prompt"):
         cmd += ["--motion-prompt", str(data.get("motion_prompt"))]
+    options_args, options_erreur = options_3d_en_arguments(data)
+    if options_erreur:
+        return jsonify({"ok": False, "error": options_erreur, "module": "3d"}), 400
+    cmd += options_args
     _env = {**os.environ, "AURORA_REF_CONFIRM": "0", "AURORA_WEB_ADDITIONAL_VIEW": "0"}
     proc = subprocess.run(cmd, capture_output=True, timeout=2400, cwd=WORKSPACE, check=False, env=_env)
+    # Le résultat du pipeline (avec le verdict du juge) est lu AVANT le code de sortie : un refus du juge sort en
+    # code 1 avec son motif sur la sortie standard, que la seule sortie d'erreur ne disait pas.
+    result = _aurora_last_json_line((proc.stdout or b"").decode("utf-8", errors="replace"))
     if proc.returncode != 0:
-        return jsonify({"ok": False, "error": (proc.stderr or b"").decode("utf-8", errors="replace")[-400:]}), 500
-    try:
-        result = json.loads((proc.stdout or b"").decode("utf-8", errors="replace"))
-    except Exception as exc:
-        return jsonify({"ok": False, "error": f"sortie pipeline 3D invalide: {exc}"}), 500
-    return jsonify({"ok": True, "output": "Modele 3D genere.", "pipeline": result, "module": "3d"})
+        erreur = (result or {}).get("error") if isinstance(result, dict) else None
+        return jsonify({"ok": False, "module": "3d", "pipeline_partiel": result if isinstance(result, dict) else None,
+                        "error": erreur or (proc.stderr or b"").decode("utf-8", errors="replace")[-400:],
+                        **verdict_3d(result)}), 500
+    if not isinstance(result, dict):
+        return jsonify({"ok": False, "error": "sortie pipeline 3D invalide: aucun JSON final"}), 500
+    return jsonify({"ok": True, "output": "Modele 3D genere.", "pipeline": result, "module": "3d", **verdict_3d(result)})
 
 
 def _aurora_voice(action, data):

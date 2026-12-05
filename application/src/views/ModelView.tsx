@@ -72,6 +72,7 @@ import { prepareContextFiles, type PreparedContextFile } from '../utils/multimod
 import { pickPrimaryPreparedImage, stageBlobToComfyInput } from '../utils/referenceMedia.ts'
 import type { HardwareProfile } from '../types/app.ts'
 import { readUiSkin } from '../utils/uiSkin.ts'
+import { describeThreeDVerdict, pipelineOptionArgs, summarizeThreeDVerdict, type PipelineVerdictSource } from '../services/threeDVerdict.ts'
 
 const AURORA_V4_SKIN = readUiSkin() === 'aurora_v4'
 const COLORS = ['#ff6a3d', '#37c7bf', '#ffd166', '#4dd5a4', '#7fb7ff']
@@ -4108,6 +4109,17 @@ export default function ModelView() {
   // Le pipeline libere le processus TRELLIS avant de charger Hunyuan, ce qui
   // evite de cumuler les deux modeles en VRAM.
   const trellisOnly = (() => { try { return localStorage.getItem('aurora3d_trellis_only') === '1' } catch { return false } })()
+  // Options du pipeline exposées aussi par le pont et la ligne de commande (moteur, porte de raffinage de forme) :
+  // préférences expertes, absentes = décision du pipeline.
+  const pipelineOptionPrefs = (() => {
+    try {
+      return pipelineOptionArgs({
+        engine: localStorage.getItem('aurora3d_engine'),
+        raffinageForme: localStorage.getItem('aurora3d_raffinage_forme'),
+        raffinageMoteurs: localStorage.getItem('aurora3d_raffinage_moteurs'),
+      })
+    } catch { return [] as string[] }
+  })()
   const confirmReqHandledRef = useRef<Set<string>>(new Set())
   const renderRefBlobRef = useRef<((promptText: string, stepsOverride?: number, label?: string) => Promise<Blob>) | null>(null)
   const baseRefPromptRef = useRef<string>('')
@@ -6317,6 +6329,7 @@ export default function ModelView() {
               await fsMkdir(genDir).catch(() => {})
               const auroraArgs = ['--prompt', userRequirementsPrompt, '--run-id', runId, '--output-dir', genDir, '--purpose', intent.purpose, '--max-precision', '--defer-motion', '--defer-matter', '--animation', requestedMotion ? 'on' : 'off']
               if (referenceConfirmEnabled) auroraArgs.push('--confirm-ref')
+              auroraArgs.push(...pipelineOptionPrefs)
               if (requestContractPath) auroraArgs.push('--contrat', requestContractPath)
               // la référence d'un sujet nommé est rendue par le pipeline : le moteur d'images doit tourner
               if (delegateIdentity) { try { await ensureComfy() } catch { /* le pipeline le redemande au pont */ } }
@@ -6411,11 +6424,10 @@ export default function ModelView() {
               }
               // Le juge mesuré dit ce qui tient et ce qui manque, avec la mesure et le seuil : on l'affiche tel quel
               // plutôt que de laisser croire qu'une livraison « réussie » n'a aucune réserve.
-              const mesuredJudge = (parsedAurora as unknown as { juge?: { verdict?: string; resume?: string } | null })?.juge
-              if (mesuredJudge?.verdict) {
-                const verdictLabel = mesuredJudge.verdict === 'accepte' ? 'accepté' : mesuredJudge.verdict === 'refuse' ? 'refusé' : 'incomplet'
-                judgeReport = `Verdict mesuré : ${verdictLabel}${mesuredJudge.resume ? ` — ${String(mesuredJudge.resume).slice(0, 420)}` : ''}.`
-              }
+              // Le motif d'un refus (résumé et manques) et le sort de la forme raffinée sont dits de la même façon.
+              const verdictSource = parsedAurora as unknown as PipelineVerdictSource
+              judgeReport = describeThreeDVerdict(verdictSource)
+              const judgeMotive = summarizeThreeDVerdict(verdictSource).motive
               if (parsedAurora?.dcc_traceability?.message_fr) {
                 pipelineDccSummary = parsedAurora.dcc_traceability.message_fr
               }
@@ -6500,7 +6512,7 @@ export default function ModelView() {
                 lastMeshPathRef.current = existingMeshPath
                 setModelUrl(toAssetUrl(existingMeshPath))
                 setWorkspace('model')
-                producedButRejected = `Maillage produit et conservé, mais conformité non validée : ${parsedAurora.error || 'voir le journal du run'}. Fichier : ${existingMeshPath}`
+                producedButRejected = `Maillage produit et conservé, mais conformité non validée : ${judgeReport || parsedAurora.error || 'voir le journal du run'} Fichier : ${existingMeshPath}`
               } else if (existingMeshPath) {
                 const finalRel = existingMeshPath.startsWith(`${workspacePath}/`)
                   ? existingMeshPath.slice(workspacePath.length + 1)
@@ -6527,6 +6539,7 @@ export default function ModelView() {
                   const errMatch = auroraOutput.match(/"error":\s*"((?:[^"\\]|\\.)*)"/)
                   if (errMatch) auroraFailReason = JSON.parse(`"${errMatch[1]}"`)
                 } catch { /* raison illisible */ }
+                if (judgeMotive) auroraFailReason = judgeReport
                 if (!auroraFailReason) {
                   const sentinel = auroraOutput.split('\n').reverse().find((l) => l.startsWith('PROGRESS:error:'))
                   if (sentinel) auroraFailReason = sentinel.slice('PROGRESS:error:'.length)
@@ -6552,16 +6565,17 @@ export default function ModelView() {
               // alors que la protection anti-gel venait de lui sauver son PC.
               const excMsg = auroraExc instanceof Error ? auroraExc.message : String(auroraExc)
               const failed = parsePythonResult<{ final_mesh?: string; livraison?: Record<string, string>; error?: string }>((auroraExc as { output?: string })?.output || '')
+              const failedVerdict = describeThreeDVerdict(failed as unknown as PipelineVerdictSource)
               const preview = failed?.livraison?.modele_couleurs || failed?.final_mesh
               if (preview?.startsWith(runPaths.root + '/') && preview.endsWith('.glb') && await fsExists(preview)) {
                 setModelUrl(toAssetUrl(preview))
                 lastMeshPathRef.current = preview
-                producedButRejected = `Maillage produit et conservé, mais validation échouée : ${failed?.error || excMsg}. Fichier : ${preview}`
+                producedButRejected = `Maillage produit et conservé, mais validation échouée : ${failedVerdict || `${failed?.error || excMsg}.`} Fichier : ${preview}`
               }
               const sentinelle = excMsg.split('\n').reverse().find((l) => l.includes('SENTINELLE ANTI-GEL'))
               auroraFailReason = sentinelle
                 ? `Protection anti-gel: ${sentinelle.replace(/^.*SENTINELLE ANTI-GEL/, 'SENTINELLE ANTI-GEL')}`
-                : excMsg
+                : (failedVerdict || excMsg)
               if (!requiresScopedValidation) setProgress('Pipeline Aurora indisponible, repli ancien chemin...')
             } finally {
               if (auroraWatch !== undefined) window.clearInterval(auroraWatch)
