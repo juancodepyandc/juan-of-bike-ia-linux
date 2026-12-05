@@ -2532,7 +2532,8 @@ def origine_de_l_interieur_visible(fichier: str, *, orienter: bool = False, dire
 
 def rejouer_l_aval_sur_processeur(fichier: str, *, remaillage: bool = False, orienter: bool = False,
                                   directions_simulees: int = 26, vue: str = "simulee",
-                                  directions_tramees: int = 64, resolution_tramee: int = 1024) -> dict[str, Any]:
+                                  directions_tramees: int = 64, resolution_tramee: int = 1024,
+                                  reglages: dict[str, Any] | None = None) -> dict[str, Any]:
     """Rejoue, sur processeur, ce que l'export fait de la surface APRÈS l'orientation, et mesure à chaque étape
     l'étanchéité du juge (`_topologie_du_juge`) et ce qu'une étape suivante pourrait encore réduire
     (`_copies_et_aires_nulles`).
@@ -2579,7 +2580,8 @@ def rejouer_l_aval_sur_processeur(fichier: str, *, remaillage: bool = False, ori
         if vue == "tramage":
             o = orienter_par_la_vue(s0, f0, directions=directions_tramees, resolution=resolution_tramee,
                                     dessiner_pixels=dessiner_pixels_par_le_tramage_du_juge,
-                                    dessiner_image=dessiner_image_par_le_tramage_du_juge)
+                                    dessiner_image=dessiner_image_par_le_tramage_du_juge, **(reglages or {}))
+            rapport["reglages_de_la_loi"] = dict(reglages or {})
             libelle = "loi (vue tramée avec occultation, %d directions, %d px)" % (directions_tramees,
                                                                                    resolution_tramee)
         else:
@@ -2990,7 +2992,16 @@ def main(arguments: list[str] | None = None) -> int:
                             "interieur : appliquer d'abord la loi entière (vue tramée, processeur)")
         g.add_argument("--vue-tramee", action="store_true",
                        help="aval --orienter : la loi entière avec une vue tramée AVEC occultation (processeur)")
+        for option, aide in (("--sans-torsions-cachees", "loi : ne pas retirer les faces cachées sur une torsion"),
+                             ("--sans-coupe-des-torsions", "loi : ne pas couper les torsions restantes"),
+                             ("--sans-plis-vus", "loi : ne pas retirer les plis vus"),
+                             ("--sans-lentille", "loi : ne pas épaissir les feuilles (règle 8)")):
+            g.add_argument(option, action="store_true", help=aide)
         a_g = g.parse_args(arguments[1:])
+        reglages_loi = {k: False for k, actif in (
+            ("retirer_les_torsions_cachees", a_g.sans_torsions_cachees),
+            ("couper_les_torsions_restantes", a_g.sans_coupe_des_torsions),
+            ("retirer_les_plis_vus", a_g.sans_plis_vus), ("epaissir_les_feuilles", a_g.sans_lentille)) if actif}
         if arguments[0] == "diagnostiquer":
             resultat = diagnostiquer_l_orientation(a_g.fichier)
         elif arguments[0] == "bords":
@@ -2999,7 +3010,8 @@ def main(arguments: list[str] | None = None) -> int:
             resultat = origine_de_l_interieur_visible(a_g.fichier, orienter=a_g.orienter)
         else:
             resultat = rejouer_l_aval_sur_processeur(a_g.fichier, remaillage=a_g.remaillage, orienter=a_g.orienter,
-                                                     vue="tramage" if a_g.vue_tramee else "simulee")
+                                                     vue="tramage" if a_g.vue_tramee else "simulee",
+                                                     reglages=reglages_loi)
         Path(a_g.sortie).parent.mkdir(parents=True, exist_ok=True)
         Path(a_g.sortie).write_text(json.dumps(resultat, ensure_ascii=False, indent=1), encoding="utf-8")
         print(json.dumps({k: w for k, w in resultat.items() if not isinstance(w, (list, dict)) or k == "torsion"},
