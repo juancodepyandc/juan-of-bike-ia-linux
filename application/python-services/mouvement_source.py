@@ -715,8 +715,86 @@ class GenerateurHYMotion:
             if sortie.is_file():
                 cands.append({"generateur": self.nom, "graine": int(graine), "tirage": k, "variante": "ik",
                               "bvh": str(sortie), "texte": texte})
+        rot = self.convertir_rotations([{"npz": f, "graine": int(graine), "tirage": k, "texte": texte}
+                                        for k, f in enumerate(sorted(x for x in r.get("files", [])
+                                                                     if x.endswith(".npz")))], dossier)
+        cands += rot["candidats"]
         return {"ok": bool(cands), "motif": None if cands else "conversion HY-Motion → BVH impossible",
-                "candidats": cands, "duree_s": round(time.time() - t0, 1)}
+                "candidats": cands, "refus": rot["refus"], "duree_s": round(time.time() - t0, 1)}
+
+    def convertir_rotations(self, tirages: list[dict[str, Any]], dossier: str | Path) -> dict[str, Any]:
+        """Variante « rotations » : les rotations LOCALES que HY-Motion génère (ses poses axe-angle SMPL-X, lissées
+        sur S³ comme pour la variante « ik ») écrites telles quelles sur le squelette de MoMask, sans cinématique
+        inverse, donc sans torsion choisie. Les deux conventions de matrice sont écrites ; on garde celle dont les
+        articulations retombent sur celles que le modèle SMPL-X rend pour ces mêmes poses
+        (`choisir_convention_rotations`), sinon la variante est refusée et le refus dit l'écart."""
+        dossier = Path(dossier)
+        travaux, cands, refus = [], [], []
+        for t in tirages:
+            base = dossier / ("hymotion_g%d_t%d" % (t["graine"], t["tirage"]))
+            try:
+                r = rotations_hymotion(t["npz"], str(base) + "_rotations.npz", cadence=self.cadence)
+            except (OSError, ValueError, KeyError, ImportError) as exc:
+                refus.append({"travail": base.name, "variante": "rotations", "motif": "npz illisible : %s" % exc})
+                continue
+            travaux.append({"npz": r, "sorties": {"rotations": str(base) + "_rotations.bvh",
+                                                  "rotations_t": str(base) + "_rotations_t.bvh"},
+                            "tirage": t})
+        if not travaux:
+            return {"candidats": cands, "refus": refus}
+        code, texte = _executer_dans_env(MOMASK_ENV, MOMASK, _PROGRAMME_CONVERSION,
+                                         {"travaux": [{"npz": w["npz"], "sorties": w["sorties"]} for w in travaux],
+                                          "dispositif": "cpu"},
+                                         dossier / "journal_conversion_rotations.txt", 1800.0)
+        ordre = None
+        for ligne in (texte or "").splitlines():
+            if ligne.startswith("ORDRE_DES_ARTICULATIONS "):
+                try:
+                    ordre = [int(x) for x in json.loads(ligne.split(" ", 1)[1])]
+                except (ValueError, TypeError):
+                    ordre = None
+        for w in travaux:
+            t = w["tirage"]
+            choix = choisir_convention_rotations(w["npz"], w["sorties"]["rotations"], w["sorties"]["rotations_t"],
+                                                 ordre=ordre)
+            if choix.get("bvh"):
+                cands.append({"generateur": self.nom, "graine": int(t["graine"]), "tirage": int(t["tirage"]),
+                              "variante": "rotations", "bvh": choix["bvh"], "texte": t["texte"],
+                              "convention": choix})
+            else:
+                refus.append({"travail": Path(w["npz"]).name, "variante": "rotations", "motif": choix.get("motif"),
+                              "ecarts": choix.get("ecarts"), "code_conversion": code})
+        return {"candidats": cands, "refus": refus}
+
+
+def rotations_hymotion(npz: str | Path, sortie: str | Path, *, cadence: float = 30.0) -> str:
+    """Sortie brute de HY-Motion (poses axe-angle SMPL-X (T,156), trans, betas) → npz du convertisseur de rotations :
+    `rotations` (T,22,3,3) locales dans l'ordre de SMPL, `positions` (T,22,3) des articulations que SMPL-X rend pour
+    ces poses (la référence de la vérification), `translation` (T,3) position absolue du bassin (convention de
+    MoMask), `cadence`. Même lissage S³ que hymotion_to_bvh (les deux variantes partent des mêmes poses)."""
+    import torch
+    import smplx as _smplx
+    import hymotion_to_bvh as h2b
+    d = np.load(npz, allow_pickle=True)
+    poses = np.asarray(d["poses"], dtype=np.float32)
+    trans = np.asarray(d["trans"], dtype=np.float32)
+    betas = np.asarray(d["betas"], dtype=np.float32).reshape(1, -1)[:, :10]
+    if poses.ndim != 2 or poses.shape[1] < 66 or len(poses) < 2:
+        raise ValueError("poses attendues (T≥2, ≥66), reçu %s" % (poses.shape,))
+    poses, trans, locales = h2b._smooth_poses_s3(poses, trans)
+    n = len(poses)
+    corps = _smplx.create(str(h2b.SMPLX_DIR), model_type="smplx", gender="neutral", use_pca=False,
+                          flat_hand_mean=True, batch_size=n)
+    with torch.no_grad():
+        o = corps(betas=torch.from_numpy(np.repeat(betas, n, axis=0)),
+                  global_orient=torch.from_numpy(poses[:, 0:3]), body_pose=torch.from_numpy(poses[:, 3:66]),
+                  transl=torch.from_numpy(trans))
+    positions = o.joints.numpy()[:, :22].astype(np.float64)
+    sortie = str(sortie)
+    Path(sortie).parent.mkdir(parents=True, exist_ok=True)
+    np.savez(sortie, positions=positions, rotations=np.asarray(locales[:, :22], dtype=np.float64),
+             translation=positions[:, 0].copy(), cadence=float(cadence))
+    return sortie
 
 
 def generateurs_installes(memoire_vive_max_go: float | None = None) -> dict[str, Any]:
@@ -1536,6 +1614,9 @@ def main(arguments: list[str] | None = None) -> int:
                    help="HY-Motion : durée du clip en secondes (sans elle : 4 s)")
     s = sous.add_parser("convertir", help="convertir en BVH les sorties de MotionStreamer d'un dossier (processeur)")
     s.add_argument("--dossier", required=True)
+    s = sous.add_parser("convertir-hymotion",
+                        help="variante « rotations » de HY-Motion depuis ses sorties brutes déjà faites (processeur)")
+    s.add_argument("--dossier", required=True)
     s = sous.add_parser("mesurer", help="mesurer (et réparer) les candidats d'un dossier")
     s.add_argument("--dossier", required=True)
     s = sous.add_parser("juger", help="juger la phrase sur les candidats utilisables (sous le verrou de la carte)")
@@ -1641,6 +1722,26 @@ def main(arguments: list[str] | None = None) -> int:
                                                                                "candidats": len(r.get("candidats", []))},
                          ensure_ascii=False))
         return 0 if r.get("ok") else 2
+    if a.etape == "convertir-hymotion":
+        dossier = Path(a.dossier)
+        g = GenerateurHYMotion()
+        index = _lister_candidats(dossier)
+        # tirage k = k-ième .npz brut dans l'ordre des noms (même règle que GenerateurHYMotion.generer) ; graine et
+        # texte repris des candidats « ik » déjà indexés pour ce tirage
+        ik = {int(c.get("tirage", 0)): c for c in index if c.get("generateur") == g.nom and c.get("variante") == "ik"}
+        bruts = sorted((dossier / g.nom / "hymotion_brut").glob("*.npz"))
+        tirages = [{"npz": str(f), "graine": int(ik[k]["graine"]), "tirage": k, "texte": ik[k].get("texte")}
+                   for k, f in enumerate(bruts) if k in ik]
+        r = g.convertir_rotations(tirages, dossier / g.nom)
+        for c in r["candidats"]:
+            c["voie"] = "phrase"
+            c["id"] = Path(c["bvh"]).stem
+        vus = {str(c.get("bvh")): c for c in index + r["candidats"]}
+        _ecrire_json(dossier / "candidats.json", list(vus.values()))
+        _ecrire_json(dossier / "conversion_hymotion.json", {"refus": r["refus"], "candidats": [
+            {"id": c["id"], "convention": c["convention"]} for c in r["candidats"]]})
+        print(json.dumps({"candidats": len(r["candidats"]), "refus": len(r["refus"])}, ensure_ascii=False))
+        return 0 if r["candidats"] else 2
     if a.etape == "mesurer":
         dossier = Path(a.dossier)
         cands = [c for c in _lister_candidats(dossier) if c.get("voie") != "segments"]
