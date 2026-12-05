@@ -98,6 +98,16 @@ def _poser_textures(doc: dict[str, Any], tampon: "_Tampon", materiaux: list[dict
             materiaux[i]["normalTexture"] = {"index": indices[1], "scale": float(ECHELLE_NORMALE[etat] > 0)}
 
 
+def _aspect_de_piece(p: Piece) -> dict[str, Any]:
+    """Aspect de rendu d'une pièce : sa finition de livrée, sinon la teinte de sa matière."""
+    f = (p.parametres or {}).get("finition")
+    if f:
+        return dict(f)
+    m = normes.MATIERES[p.matiere]
+    return {"couleur": tuple(min(255, c * p.teinte) for c in m["couleur"]), "metal": float(m["metal"]),
+            "rugosite": float(m["rugosite"]), "texture": None}
+
+
 def _materiau_aspect(aspect: dict[str, Any], nom: str) -> dict[str, Any]:
     """Matériau PBR d'un aspect de livrée {couleur sRGB, metal, rugosite, texture}."""
     return {"name": nom, "pbrMetallicRoughness": {"baseColorFactor": [*normes.lineaire(tuple(aspect["couleur"])), 1.0],
@@ -177,6 +187,12 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
             fab = parties_de_rendu_fabriquee(p) if p.origine == "fabrique" else None
             if fab:
                 rendus[p.id] = fab
+            elif p.origine == "fabrique":
+                # arêtes cassées au rendu (cosmétique) : même matériau que la pièce
+                from application.engineering_style import arete_cassee
+                s_ = arete_cassee(p)
+                if s_ is not None:
+                    rendus[p.id] = [(s_, _aspect_de_piece(p))]
     solides = solides or {p.id: p.final for p in pieces.values()}
     tampon = _Tampon()
     materiaux: list[dict[str, Any]] = []

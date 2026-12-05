@@ -114,6 +114,10 @@ def choisir_style(demande: str = "", exigences: dict[str, Any] | None = None) ->
     # « sans coque » prime sur tout : la demande l'exclut explicitement
     if sans:
         style["habiller"] = False
+    # l'allègement sert la masse d'un engin (vol, autonomie, inertie) ou une demande explicite ; un panneau de
+    # boîtier ou de meuble ajouré perdrait sa fonction (poussière, rigidité, aspect)
+    allege = any(f" {m} " in t for m in ("allege", "allegee", "leger", "legere", "ajoure", "ajouree", "evide", "evidee"))
+    style["alleger"] = bool(style["alleger"] and (engin or allege))
     style["habiller"] = bool(style["habiller"] and engin)
     return style
 
@@ -747,34 +751,26 @@ RAYON_ARETE_3D = {"usinage": 0.8, "decoupe_plaque": 0.5, "impression_fdm": 1.2, 
                   "impression_resine": 0.8, "moulage": 1.5, "tolerie": 0.5}
 
 
-def adoucir_aretes(pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> int:
-    """Casse TOUTES les arêtes des pièces fabriquées en bloc (dessus et dessous compris, pas seulement les coins du
-    contour) : la pièce finale est intersectée avec son pavé aux arêtes arrondies. Ne retire que de la matière aux
-    arêtes ; les contrôles qui suivent la voient telle quelle."""
+def arete_cassee(p: Piece):
+    """Solide de rendu d'une pièce fabriquée en bloc aux arêtes cassées (rayon d'ébavurage du procédé, au plus le
+    quart de la plus petite cote), ou None. Cosmétique comme le filetage au noyau : la pièce d'ingénierie (contrôles,
+    STL, masses) garde ses arêtes vives, l'écart est de l'ordre du dixième de millimètre cube par arête."""
     from application.engineering_assembly import matrice_vers_3x4
     from application.engineering_composants import _coussin
-    n = 0
-    for p in pieces.values():
-        if p.origine != "fabrique" or p.forme != "bloc" or p.final is None or (p.parametres or {}).get("habillage"):
-            continue
-        r0 = RAYON_ARETE_3D.get(p.procede)
-        if not r0:
-            continue
-        t = p.taille_locale()
-        r = min(r0, 0.25 * float(min(t)))
-        if r < 0.3:
-            continue
-        enveloppe = _coussin(float(t[0]), float(t[1]), float(t[2]), r).transform(matrice_vers_3x4(p.repere()))
-        apres = p.final ^ enveloppe
-        if apres.is_empty() or len(apres.decompose()) != len(p.final.decompose()):
-            continue
-        p.final = apres
-        n += 1
-    if n:
-        decisions.append({"sujet": "finition", "decision": f"arêtes cassées sur {n} pièce(s) fabriquée(s)",
-                          "raison": "rayon d'ébavurage du procédé (0,5 à 1,5 mm, au plus le quart de la plus petite "
-                                    "cote) : arêtes vives supprimées comme sur une pièce finie"})
-    return n
+    if p.origine != "fabrique" or p.forme != "bloc" or p.final is None or (p.parametres or {}).get("habillage"):
+        return None
+    r0 = RAYON_ARETE_3D.get(p.procede)
+    if not r0:
+        return None
+    t = p.taille_locale()
+    r = min(r0, 0.25 * float(min(t)))
+    if r < 0.3:
+        return None
+    enveloppe = _coussin(float(t[0]), float(t[1]), float(t[2]), r).transform(matrice_vers_3x4(p.repere()))
+    apres = p.final ^ enveloppe
+    if apres.is_empty() or len(apres.decompose()) != len(p.final.decompose()):
+        return None
+    return apres
 
 
 def parties_de_rendu_fabriquee(p: Piece) -> list[tuple[Any, dict[str, Any]]] | None:

@@ -202,7 +202,6 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     racine = _racine_reelle(graphe, pieces)
     construire(pieces, resultats)
     allegement = habillage.alleger(pieces, style, decisions)
-    habillage.adoucir_aretes(pieces, decisions)
     for p in pieces.values():
         f = habillage.finition(p, style)
         p.parametres = {**(p.parametres or {}), "livree": style["livree"], **({"finition": f} if f else {})}

@@ -1546,11 +1546,13 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   (une coque), ou dans des puits à fond plat depuis l'extérieur (deux coques). Coque refusée et raison consignée si
   elle ne loge pas tout, coupe une pièce, se fragmente ou ne peut pas être vissée. Véhicule à roues : dessous libre.
   Gamme : un carénage se pose en dernier.
-- **Allègement** (`alleger`) : poches traversantes des pièces plates fabriquées hors des appuis et perçages (marge ≥
+- **Allègement** (`alleger`, engins ou demande « allégé / ajouré » seulement : un panneau de boîtier ajouré perdrait
+  sa fonction) : poches traversantes des pièces plates fabriquées hors des appuis et perçages (marge ≥
   épaisseur), nervures en treillis (Warren pour un bras, triangulé à ±60° pour une plaque), ouverture morphologique au
   rayon d'outil, petites poches écartées ; pièce gardée d'un seul tenant.
-- **Arêtes cassées** (`adoucir_aretes`) : toute pièce fabriquée en bloc est intersectée avec son pavé aux arêtes
-  arrondies au rayon d'ébavurage du procédé (0,5 à 1,5 mm, au plus le quart de la plus petite cote).
+- **Arêtes cassées au rendu** (`arete_cassee`, cosmétique comme le filetage au noyau) : toute pièce fabriquée en bloc est intersectée avec son pavé aux arêtes
+  arrondies au rayon d'ébavurage du procédé (0,5 à 1,5 mm, au plus le quart de la plus petite cote) ; la pièce
+  d'ingénierie (contrôles, STL, masses) garde ses arêtes vives.
 - **Rendu** : coque bicolore (bandeau bas) et visière fumée sur le haut du nez (parties de rendu, même géométrie) ;
   pièces colorées des composants (cloche de moteur) à la teinte d'accent. **Textures** procédurales
   (`engineering_textures.py`) : sergé carbone 2/2 (mèches de 3 mm), brossage, cordons FDM de 0,2 mm, bois ; couleur +
