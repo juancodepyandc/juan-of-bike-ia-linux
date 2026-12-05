@@ -1,0 +1,89 @@
+"""Appuis plantés (appuis_mouvement.py) : un pied qui glisse pendant son appui est planté, rien d'autre ne bouge.
+
+Squelette et écrivain de BVH du test du juge (test_juge_3d_source_mouvement) : aucun modèle n'est chargé.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+import appuis_mouvement as am
+import transfert_mouvement as tm
+from juge_3d import source_mouvement as sm
+
+from test_juge_3d_source_mouvement import NOMS, ecrire_bvh, mouvement_lisse
+
+
+def _debout_qui_glisse(n: int = 120, pas: float = 1.0 / 30.0, glisse_m: float = 0.25) -> list[dict]:
+    """Debout, pieds au sol, bras qui se balancent ; la racine glisse de `glisse_m` sur le clip sans que les jambes ne
+    compensent : les deux pieds au sol glissent de la vitesse de la racine (le défaut des générateurs)."""
+    images = mouvement_lisse(n=n, pas=pas)
+    for k, im in enumerate(images):
+        im["_racine"] = (glisse_m * k / (n - 1), -0.03, 0.0)
+        for nom in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"):
+            im[nom] = (0.0, 0.0, 0.0)
+        im["LeftLeg"] = (0.0, 0.0, 12.0)
+        im["RightLeg"] = (0.0, 0.0, 12.0)
+        im["LeftUpLeg"] = (0.0, 0.0, -6.0)
+        im["RightUpLeg"] = (0.0, 0.0, -6.0)
+    return images
+
+
+def _sans_jambes(n: int = 90) -> list[dict]:
+    images = mouvement_lisse(n=n)
+    for im in images:
+        for nom in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"):
+            im[nom] = (0.0, 0.0, 0.0)
+    return images
+
+
+def test_chaine_d_appui_reconnue_par_la_structure(tmp_path):
+    b = tm.lire_bvh(ecrire_bvh(tmp_path / "s.bvh", mouvement_lisse(n=4)))
+    repos = tm.cinematique_bvh(b)["positions_repos"]
+    pied = NOMS.index("LeftFoot")
+    h, k, a = am.chaine_d_appui(pied, b["parents"], repos)
+    assert [NOMS[h], NOMS[k], NOMS[a]] == ["LeftUpLeg", "LeftLeg", "LeftFoot"]
+    assert am.chaine_d_appui(NOMS.index("Hips"), b["parents"], repos) is None
+
+
+def test_glissement_reduit_et_reste_du_corps_intact(tmp_path):
+    src = ecrire_bvh(tmp_path / "glisse.bvh", _debout_qui_glisse())
+    avant = sm.mesurer(src)
+    r = am.nettoyer_appuis(src, tmp_path / "plante.bvh")
+    assert r["fait"], r["motif"]
+    assert r["verrous"] >= 1 and set(r["appuis"]) >= {"LeftFoot", "RightFoot"}
+    g0 = avant["mesures"]["sol"]["glissement"]["vitesse_moyenne_tailles_s"]
+    g1 = r["apres"]["glissement_tailles_s"]
+    assert g1 < 0.5 * g0, (g0, g1)
+    assert r["ecart_hors_membres_max_sur_taille"] <= r["descente_bassin_max_sur_taille"] + 1e-6
+    assert r["rotation_monde_des_pieds_gardee"]
+    assert r["adopte"], r["motif"]
+    # longueurs d'os exactes et aucun saut ajouté
+    b = tm.lire_bvh(tmp_path / "plante.bvh")
+    p = tm.cinematique_bvh(b)["positions"]
+    for j, q in enumerate(b["parents"]):
+        if q >= 0:
+            assert np.allclose(np.linalg.norm(p[:, j] - p[:, q], axis=1), np.linalg.norm(b["decalages"][j]), atol=1e-4)
+    assert not r["apres"]["francs"]
+
+
+def test_mouvement_sans_glissement_presque_inchange(tmp_path):
+    src = ecrire_bvh(tmp_path / "bras.bvh", _sans_jambes())
+    r = am.nettoyer_appuis(src, tmp_path / "bras_plante.bvh")
+    if r["fait"]:
+        assert r["ecart_membres_max_sur_taille"] < 0.01 and r["adopte"]
+
+
+def test_corps_qui_coule_est_releve_avant_le_verrou(tmp_path):
+    images = _debout_qui_glisse(glisse_m=0.0)
+    for k, im in enumerate(images):
+        x, y, z = im["_racine"]
+        im["_racine"] = (x, y - 0.15 * k / (len(images) - 1), z)      # le corps s'enfonce de 15 cm sur le clip
+    src = ecrire_bvh(tmp_path / "coule.bvh", images)
+    avant = sm.mesurer(src)
+    assert "derive_verticale" in {d["type"] for d in avant["defauts"]}
+    r = am.nettoyer_appuis(src, tmp_path / "releve.bvh")
+    assert r["derive_du_sol"]["corrigee"] and r["fait"]
+    assert "derive_verticale" not in r["apres"]["francs"], r["apres"]
+    assert r["adopte"], r["motif"]
