@@ -190,3 +190,48 @@ def test_le_candidat_est_remis_a_la_taille_et_a_la_place_de_l_original(tmp_path)
     v, _ = lire_sommets_faces(tmp_path / "c.glb")
     assert np.allclose(v, o.vertices, atol=1e-7)
     assert abs(r["facteur"] - 1 / 0.996) < 1e-6
+
+
+def test_le_verrou_de_la_carte_n_est_tenu_que_pendant_le_moteur(tmp_path, monkeypatch):
+    import fcntl
+
+    verrou = tmp_path / "carte.verrou"
+    monkeypatch.setenv("AURORA_VERROU_CARTE", str(verrou))
+    pris = {}
+
+    def libre():
+        with open(verrou, "a+") as f:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                return True
+            except BlockingIOError:
+                return False
+
+    def raffineur(maillage, image, dossier, **_):
+        pris["moteur"] = libre()
+        return _raffineur()(maillage, image, dossier)
+
+    def ramener(*a, **k):
+        pris["budget"] = libre()
+        return _ramener(*a, **k)
+
+    m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+    r = rg.porte(m, im, [], {}, tmp_path / "porte", moteurs=("a",), raffineurs={"a": raffineur}, ramener=ramener,
+                 juger=_juge(True))
+    assert pris == {"moteur": False, "budget": True} and r["adopte"]
+    assert r["candidats"][0]["attente_verrou_carte_s"] is not None
+
+
+def test_un_verrou_de_carte_jamais_obtenu_est_dit(tmp_path, monkeypatch):
+    import fcntl
+
+    verrou = tmp_path / "carte.verrou"
+    monkeypatch.setenv("AURORA_VERROU_CARTE", str(verrou))
+    monkeypatch.setenv("AURORA_VERROU_CARTE_ATTENTE_S", "0")
+    m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+    with open(verrou, "a+") as tenu:
+        fcntl.flock(tenu.fileno(), fcntl.LOCK_EX)
+        r = rg.porte(m, im, [], {}, tmp_path / "porte", moteurs=("a",), raffineurs={"a": _raffineur()},
+                     ramener=_ramener, juger=_juge(True))
+    assert not r["adopte"] and "verrou de la carte non obtenu" in r["candidats"][0]["motif"]

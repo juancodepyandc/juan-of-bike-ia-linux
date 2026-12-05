@@ -178,6 +178,48 @@ def _gain(epreuve: dict[str, Any]) -> float:
     return total
 
 
+VERROU_CARTE_ATTENTE_S = 7200.0
+
+
+class carte_reservee:
+    """Verrou partagé de la carte graphique (`AURORA_VERROU_CARTE` : chemin d'un fichier `flock` commun aux chantiers
+    qui se partagent la carte), pris SEULEMENT autour d'une étape qui tourne sur la carte et rendu dès sa fin.
+    Mesuré le 05/12/2026 : une porte qui gardait le verrou pendant tout son passage tenait la carte réservée près
+    d'une heure pendant le dépliage UV du report de texture, qui tourne sur le processeur. Sans variable, rien n'est
+    pris (le pont a sa propre réservation). Rend la durée d'attente en secondes (None sans verrou) ; une attente
+    au-delà de `AURORA_VERROU_CARTE_ATTENTE_S` lève TimeoutError."""
+
+    def __init__(self, chemin: str | None = None):
+        self.chemin = chemin if chemin is not None else os.environ.get("AURORA_VERROU_CARTE")
+        self.flux = None
+
+    def __enter__(self):
+        if not self.chemin:
+            return None
+        import fcntl
+        limite = float(os.environ.get("AURORA_VERROU_CARTE_ATTENTE_S", VERROU_CARTE_ATTENTE_S))
+        self.flux = open(self.chemin, "a+")
+        debut = time.monotonic()
+        while True:
+            try:
+                fcntl.flock(self.flux.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return round(time.monotonic() - debut, 1)
+            except BlockingIOError:
+                if time.monotonic() - debut > limite:
+                    self.flux.close()
+                    self.flux = None
+                    raise TimeoutError("verrou de la carte non obtenu en %.0f s (%s)" % (limite, self.chemin))
+                time.sleep(5)
+
+    def __exit__(self, *exc):
+        if self.flux is not None:
+            import fcntl
+            fcntl.flock(self.flux.fileno(), fcntl.LOCK_UN)
+            self.flux.close()
+            self.flux = None
+        return False
+
+
 def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], contexte: dict[str, Any],
           dossier: str | Path, *, moteurs: tuple[str, ...] | None = None,
           raffineurs: dict[str, Callable[..., dict[str, Any]]] | None = None,
@@ -220,7 +262,13 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
             ligne["motif"] = "moteur inconnu"
             continue
         ici = dossier / nom
-        r = raffineurs[nom](maillage, image, ici / "moteur")
+        try:
+            with carte_reservee() as attente:
+                r = raffineurs[nom](maillage, image, ici / "moteur")
+        except TimeoutError as exc:
+            ligne["motif"] = str(exc)
+            continue
+        ligne["attente_verrou_carte_s"] = attente
         ligne["raffinage"] = {k: r.get(k) for k in ("ok", "candidat", "motif", "duree_s")}
         if not r.get("ok"):
             ligne["motif"] = r.get("motif") or "moteur en échec"
