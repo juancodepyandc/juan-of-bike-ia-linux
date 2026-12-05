@@ -21,7 +21,8 @@
 #      au gel du 05/12 (20 h 59) le journal montrait 14 Gio d'échange occupés dès 20 h 10 (Ollama, free_swap
 #      50 Gio sur 64) puis une pression mémoire continue de 20 h 53 au gel, sans aucun processus tué : le poste
 #      échangeait au lieu de tuer ;
-#   4. écrit dans le journal qui tient le verrou, depuis quand, avec quel minimum, quel plafond, et la fin.
+#   4. sert les demandes dans leur ORDRE D'ARRIVÉE (tickets, voir plus bas), les anciennes demandes sans ticket d'abord ;
+#   5. écrit dans le journal qui tient le verrou, depuis quand, avec quel minimum, quel plafond, et la fin.
 #
 # Un minimum plus grand que la mémoire totale moins la garde (ou que la carte) est refusé tout de suite (code 3) :
 # attendre ne le rendrait jamais possible.
@@ -37,7 +38,9 @@
 #   AURORA_VERROU_LOURD_MARGE_MO (garde de mémoire vive laissée au système, défaut 3072 Mio),
 #   AURORA_VERROU_LOURD_GARDE_CARTE_MO (garde de la carte, défaut 1024 Mio),
 #   AURORA_VERROU_LOURD_SANS_SCOPE=1 (lance sans systemd-run, quand le gestionnaire utilisateur manque),
-#   AURORA_VERROU_LOURD_PAS_S (pas d'attente de la mémoire, défaut 30 s).
+#   AURORA_VERROU_LOURD_PAS_S (pas d'attente de la mémoire, défaut 30 s),
+#   AURORA_VERROU_LOURD_FILE (file des tickets, défaut <verrou>.file),
+#   AURORA_VERROU_LOURD_PAS_TOUR_S (pas d'attente de son tour, défaut 0,5 s).
 # Codes : celui de la commande ; 3 besoin impossible ; 4 verrou ou mémoire non obtenus dans le délai ; 2 usage.
 set -u
 RACINE_SORTIES=/home/juan/AuroraIA/application/output/3d/juge
@@ -93,38 +96,92 @@ if [ "$CARTE" -gt 0 ]; then
   fi
 fi
 
+# Ordre d'arrivée (05/12/2026) : flock seul ne sert pas les demandes dans l'ordre où elles arrivent ; un calcul en
+# attente depuis 22 h 32 voyait passer devant lui chaque nouvelle demande des autres fils. Chaque demande prend donc un
+# ticket dans une file (fichier « <verrou>.file », protégée par son propre flock court) et n'essaie le verrou que
+# lorsqu'elle est la première demande PRÊTE de la file. Un ticket dont le processus n'existe plus (même PID, même date
+# de démarrage) est sauté et retiré. Une demande qui attend de la mémoire passe « memoire » : elle garde sa place mais
+# laisse passer celles qui tiennent dans le reste, et redevient « prete » à chaque essai.
+# Compatibilité : un processus qui a le verrou ouvert sans ticket (ancienne version du script en attente, ou appel
+# historique `flock carte.verrou …`) passe avant toute demande à ticket.
+FILE_ATT=${AURORA_VERROU_LOURD_FILE:-$VERROU.file}
+PAS_TOUR=${AURORA_VERROU_LOURD_PAS_TOUR_S:-0.5}
+VR=$(realpath -m "$VERROU")
+champ_stat() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk -v n="$2" '{print $n}'; }   # n compté après « ) »
+DEMARRAGE=$(champ_stat $$ 20)
+sous_file() { ( flock -w 30 8 || exit 1; "$@" ) 8>>"$FILE_ATT.verrou"; }
+_prendre() { echo "$$ $DEMARRAGE prete" >> "$FILE_ATT"; }
+_etat() { [ -f "$FILE_ATT" ] && sed -i "s/^$$ $DEMARRAGE .*/$$ $DEMARRAGE $1/" "$FILE_ATT"; }
+_retirer() { [ -f "$FILE_ATT" ] && sed -i "/^$$ $DEMARRAGE /d" "$FILE_ATT"; }
+_nettoyer() {   # garde les tickets vivants, dans leur ordre
+  [ -f "$FILE_ATT" ] || return 0
+  local tmp="$FILE_ATT.tmp.$$" pid dem etat
+  : > "$tmp"
+  while read -r pid dem etat; do
+    [ -n "$pid" ] && [ "$(champ_stat "$pid" 20)" = "$dem" ] && echo "$pid $dem $etat" >> "$tmp"
+  done < "$FILE_ATT"
+  mv -f "$tmp" "$FILE_ATT"
+}
+_mon_tour() { _nettoyer; [ "$(awk '$3 == "prete" {print $1; exit}' "$FILE_ATT")" = "$$" ]; }
+est_de_la_file() {   # le processus ou l'un de ses ancêtres a un ticket (un calcul lancé, une sous-commande du script)
+  local p=$1 i=0
+  while [ "${p:-0}" -gt 1 ] && [ $i -lt 64 ]; do
+    awk -v p="$p" '$1 == p {t=1} END {exit !t}' "$FILE_ATT" 2>/dev/null && return 0
+    p=$(champ_stat "$p" 2); i=$((i + 1))
+    [ -n "$p" ] || return 0      # processus disparu entre-temps (une sous-commande éphémère) : il n'attend rien
+  done
+  return 1
+}
+anciens_en_attente() {   # processus qui ont le verrou ouvert sans ticket
+  local fd pid
+  for fd in $(find /proc/[0-9]*/fd -maxdepth 1 -lname "$VR" 2>/dev/null); do
+    pid=${fd#/proc/}; pid=${pid%%/*}
+    est_de_la_file "$pid" || return 0
+  done
+  return 1
+}
+trap 'sous_file _retirer' EXIT
+sous_file _prendre
 exec 9>>"$VERROU"
 debut=$(date +%s)
-noter "ATTENTE verrou=$VERROU besoin_ram=${BESOIN_MO}Mo besoin_carte=${CARTE}Mio"
+noter "ATTENTE verrou=$VERROU besoin_ram=${BESOIN_MO}Mo besoin_carte=${CARTE}Mio ticket=$(grep -c . "$FILE_ATT")"
 # Le verrou n'est gardé que si la mémoire suffit : un calcul qui attend de la mémoire le RELÂCHE pendant son attente,
 # sinon un besoin que le poste ne couvre pas encore (24 Gio déclarés, 23 Gio disponibles au repos, 05/12 21 h 50)
 # bloque toute la file jusqu'à son délai.
+MOTIF_ATTENTE=verrou
 while :; do
-  reste=$(( ATTENTE - ($(date +%s) - debut) )); [ "$reste" -lt 0 ] && reste=0
-  if ! flock -w "$reste" 9; then
-    noter "ABANDON verrou non obtenu en ${ATTENTE}s"
-    echo "verrou_lourd: verrou non obtenu en ${ATTENTE} s" >&2
-    exit 4
-  fi
-  D=$(dispo_mo); C=$(carte_libre_mo); C=${C:-0}
-  if [ "$D" -gt $((BESOIN_MO + MARGE_MO)) ] && { [ "$CARTE" -eq 0 ] || [ "$C" -ge "$CARTE" ]; }; then break; fi
-  flock -u 9
   if [ $(( $(date +%s) - debut )) -ge "$ATTENTE" ]; then
-    noter "ABANDON memoire insuffisante dispo=${D}Mo carte_libre=${C}Mio"
-    echo "verrou_lourd: mémoire insuffisante après ${ATTENTE} s (dispo ${D} Mo, carte ${C} Mio)" >&2
+    if [ "$MOTIF_ATTENTE" = memoire ]; then
+      noter "ABANDON memoire insuffisante dispo=${D}Mo carte_libre=${C}Mio"
+      echo "verrou_lourd: mémoire insuffisante après ${ATTENTE} s (dispo ${D} Mo, carte ${C} Mio)" >&2
+    else
+      noter "ABANDON verrou non obtenu en ${ATTENTE}s"
+      echo "verrou_lourd: verrou non obtenu en ${ATTENTE} s" >&2
+    fi
     exit 4
   fi
-  noter "ATTENTE_MEMOIRE dispo=${D}Mo carte_libre=${C}Mio (verrou relâché)"
-  sleep "$PAS_S"
+  if sous_file _mon_tour && ! anciens_en_attente && flock -n 9; then
+    D=$(dispo_mo); C=$(carte_libre_mo); C=${C:-0}
+    if [ "$D" -gt $((BESOIN_MO + MARGE_MO)) ] && { [ "$CARTE" -eq 0 ] || [ "$C" -ge "$CARTE" ]; }; then break; fi
+    flock -u 9
+    MOTIF_ATTENTE=memoire
+    sous_file _etat memoire
+    noter "ATTENTE_MEMOIRE dispo=${D}Mo carte_libre=${C}Mio (verrou relâché)"
+    sleep "$PAS_S"
+    sous_file _etat prete
+  else
+    LC_ALL=C sleep "$PAS_TOUR"
+  fi
 done
 PLAFOND_MO=$(( D - MARGE_MO ))
 noter "DEBUT dispo=${D}Mo plafond=${PLAFOND_MO}Mo carte_libre=${C}Mio attendu=$(( $(date +%s) - debut ))s commande=\"$*\""
 t0=$(date +%s)
 if [ "${AURORA_VERROU_LOURD_SANS_SCOPE:-0}" = 1 ]; then
-  "$@"
+  "$@" 9>&-
 else
-  systemd-run --user --scope -q -p MemoryMax="${PLAFOND_MO}M" -p MemorySwapMax=0 "$@"
+  systemd-run --user --scope -q -p MemoryMax="${PLAFOND_MO}M" -p MemorySwapMax=0 "$@" 9>&-
 fi
 code=$?
+flock -u 9
 noter "FIN code=$code duree=$(( $(date +%s) - t0 ))s"
 exit $code

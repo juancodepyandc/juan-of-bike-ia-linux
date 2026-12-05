@@ -17,6 +17,7 @@ def _env(tmp_path, **extra):
     env = dict(os.environ, AURORA_VERROU_LOURD=str(tmp_path / "verrou"),
                AURORA_VERROU_LOURD_JOURNAL=str(tmp_path / "journal.log"), AURORA_VERROU_LOURD_MARGE_MO="0",
                AURORA_VERROU_LOURD_SANS_SCOPE="1", AURORA_VERROU_LOURD_PAS_S="1",
+               AURORA_VERROU_LOURD_PAS_TOUR_S="0.2",
                AURORA_VERROU_LOURD_GARDE_CARTE_MO=str(10**9))     # sans exigence de carte dans les tests
     env.update(extra)
     return env
@@ -128,3 +129,49 @@ def test_sans_carte_declaree_toute_la_carte_est_exigee(tmp_path):
                        env=_env(tmp_path, AURORA_VERROU_LOURD_GARDE_CARTE_MO="0"), capture_output=True, text=True,
                        timeout=60)
     assert r.returncode == 4 and not (tmp_path / "lance").exists()
+
+
+def _ordre(tmp_path):
+    return (tmp_path / "ordre").read_text().split()
+
+
+def _demande(env, tmp_path, nom, duree="0"):
+    return subprocess.Popen([str(SCRIPT), "--carte", "0", "--nom", nom, "--", "sh", "-c",
+                             f"echo {nom} >> {tmp_path / 'ordre'}; sleep {duree}"], env=env)
+
+
+def test_les_demandes_sont_servies_dans_leur_ordre_d_arrivee(tmp_path):
+    """Contre l'attente du 05/12 (une demande de 22 h 32 dépassée par chaque nouvelle) : trois demandes concurrentes
+    passent dans l'ordre où elles sont arrivées, quel que soit le moment où le verrou se libère."""
+    env = _env(tmp_path)
+    tenant = _demande(env, tmp_path, "tenant", "2")
+    time.sleep(0.6)
+    attente = []
+    for nom in ("a", "b", "c"):
+        attente.append(_demande(env, tmp_path, nom, "0.3"))
+        time.sleep(0.4)
+    assert tenant.wait(timeout=60) == 0 and all(p.wait(timeout=60) == 0 for p in attente)
+    assert _ordre(tmp_path) == ["tenant", "a", "b", "c"]
+    assert (tmp_path / "verrou.file").read_text().strip() == ""          # chaque ticket est rendu
+
+
+def test_un_ticket_dont_le_processus_est_mort_est_saute(tmp_path):
+    mort = subprocess.Popen(["true"])
+    mort.wait()
+    (tmp_path / "verrou.file").write_text(f"{mort.pid} 1 prete\n{os.getpid()} 0 prete\n")   # mort, et PID réutilisé
+    r = subprocess.run([str(SCRIPT), "--carte", "0", "--attente", "10", "--", "true"], env=_env(tmp_path), timeout=60)
+    assert r.returncode == 0
+
+
+def test_une_demande_sans_ticket_deja_en_attente_passe_avant_les_nouvelles(tmp_path):
+    """Compatibilité : un appel historique `flock carte.verrou …` (ou l'ancienne version du script) qui attend déjà le
+    verrou passe avant une demande à ticket arrivée après lui."""
+    env = _env(tmp_path)
+    verrou = str(tmp_path / "verrou")
+    tenant = subprocess.Popen(["flock", verrou, "sleep", "1.5"])
+    time.sleep(0.3)
+    ancien = subprocess.Popen(["flock", verrou, "sh", "-c", f"echo ancien >> {tmp_path / 'ordre'}; sleep 0.5"])
+    time.sleep(0.3)
+    nouveau = _demande(env, tmp_path, "nouveau")
+    assert tenant.wait(timeout=60) == 0 and ancien.wait(timeout=60) == 0 and nouveau.wait(timeout=60) == 0
+    assert _ordre(tmp_path) == ["ancien", "nouveau"]
