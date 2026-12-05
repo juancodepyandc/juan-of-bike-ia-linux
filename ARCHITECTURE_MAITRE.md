@@ -1027,6 +1027,7 @@ Défaut signalé : « penser aux pièces dont on a besoin et surtout comment les
 - La lecture rapide (sans réflexion) varie d'un essai à l'autre : un plan faux est refusé et renvoyé au modèle, mais il peut épuiser ses tours (voir les dossiers `lecture_refusee_*`).
 - Composants achetés : enveloppes et motifs supposés par le modèle, à vérifier sur la fiche du fabricant.
 - La route `/api/3d/assembly` et le libellé « Vue éclatée » exigent un redémarrage du pont pour être servis.
+- Suite (5 décembre) : premier passage fiabilisé, voir §1.51.
 
 ### 1.42 Module 3D : animation ON = sujet au repos, couleurs du générateur intactes, mouvement toujours livré — 15 novembre 2026
 
@@ -1426,6 +1427,31 @@ Suite du chantier du § 1.48. Tout ce qui suit est du code du dépôt avec ses t
 6. Contrôle de `fidelite_identite` et de l'orientation du modèle livré.
 7. Choix du moteur par la mesure quand la forme est refusée ; raffinage de forme (UltraShape) ; vues multiples par édition d'image.
 8. Jugement du fichier composé après les matières (émissions, liquide contenu) ; affichage du verdict dans l'interface.
+
+### 1.51 Module 3D : assemblages conformes dès le premier passage (vérificateur complet, sous-ensembles, sangle) — 5 décembre 2026
+
+Défaut signalé : le châssis de drone quadrirotor (§1.41) n'était conforme qu'en repassant une lecture déjà faite. La lecture « relue » du 14 novembre ne passait que parce que le défaut de motifs avait été corrigé entre-temps ; aucun run de bout en bout n'avait abouti. Les dossiers `application/output/3d/assemblages/` cités au §1.41 n'existent plus sur le poste (constaté le 4 décembre) : causes établies en rejouant le moteur sur des lectures de drone écrites comme celles du modèle.
+
+**Causes mesurées.**
+- Le vérificateur de lecture (`verifier_constructible`) ne contrôlait que le placement, les contacts et les liaisons à blanc. Gamme de montage, interférences, pièces fixées, ligaments et cinématique n'étaient mesurés qu'après, dans `concevoir`, sans retour au modèle. Une lecture plateau + 4 bras + 4 supports collés + 4 moteurs vissés était acceptée puis déclarée non conforme : les 16 vis M3 entrent par-dessous le support et le bras, déjà posé, barre leur trajet.
+- Les écarts renvoyés gardaient les 4 premières erreurs, soit les 4 exemplaires d'un même défaut (`moteur_1`…`moteur_4`), dans des noms que la lecture ne contient pas. Les autres défauts n'apparaissaient qu'au tour suivant, sur un budget de 4 tours.
+- Une batterie achetée sans trous refusait vis, boulon, aimant et clip : seule la colle passait, non démontable.
+- « Support moteur trop mince sous la tête (5.0 mm) » ne disait pas l'épaisseur exigée.
+
+**Corrections à la source (aucune règle propre à un sujet).**
+- `engineering_assembly_pipeline.calculer` : toute la conception et tous les contrôles sans écrire de fichier (≈ 10 s sans rendu). Le vérificateur l'exécute sur chaque lecture et traduit en consignes les contrôles corrigibles par la lecture (liaisons, pièces fixées, collisions, blocages de montage, charnières, ligaments) via `ecarts_de_conception`. Les conséquences d'une liaison échouée ne sont pas répétées. Solides fermés et articles normalisés relèvent du moteur et ne sont pas renvoyés. Le calcul accepté est réutilisé par `concevoir` (clé : exigences sérialisées), donc aucune conception n'est faite deux fois.
+- Messages au modèle dans les noms de SA lecture (`_noms_de_lecture` : exemplaires et liaisons répétées ramenés à leur `base_id`, désormais porté aussi par les liaisons de motif). Un défaut n'apparaît qu'une fois, et jusqu'à 6 défauts distincts sont renvoyés en un tour.
+- `engineering_assembly_checks.gamme_de_montage` : quand une fixation est barrée une fois en place (trajet d'insertion ou accès outil), les pièces de sa liaison sont prémontées à l'établi. Seules les pièces du groupe y font obstacle, et les fixations internes y sont posées avec contrôle de l'outil. Le sous-ensemble rejoint ensuite sa place par une translation libre. La gamme gardée est celle qui laisse le moins de blocages, avec les étapes « Prémonter à l'établi le sous-ensemble… ».
+- Liaison `sangle` (`engineering_mates.liaison_sangle`) : sangle auto-agrippante qui plaque la pièce tenue sur la pièce porteuse sans l'usiner. Seule la porteuse reçoit deux fentes par sangle, avec un ligament contrôlé jusqu'au bord de la face. La largeur est prise dans les largeurs commerciales (`normes.SANGLE_LARGEURS`), et la direction et la position évitent les autres pièces et les fixations déjà posées. Le refus est chiffré quand la porteuse ne dépasse pas assez. La sangle se pose souple, sans trajet rectiligne (`NORMES_SOUPLES`). C'est aussi le repli justifié d'une liaison démontable vers un achat sans trous. Elle figure dans le contrat et la consigne de lecture, avec des synonymes (velcro, scratch…).
+- Message chiffré « au moins X mm pour loger la tête M3 ».
+
+**Vérifié le 5 décembre** (dans le cloud, moteur natif, rendus par libf3d 4.0.1 hors écran avec les options de `engineering_assembly_export.rendre`, PNG regardés un par un). Le drone complet (plateau 120×120×4, 4 bras, 4 supports collés, 4 moteurs 2205 vissés dans leurs filets, batterie 3S sanglée) est accepté par le vérificateur et conçu conforme, les 9 contrôles passés : 2 sangles de 20 mm, 4 fentes, moteurs vissés à l'établi puis collés. `tests_agi/test_assemblage_premier_passage.py` : 8 tests (sous-ensemble, « accepté ⇒ conforme », collision renvoyée avant le verdict, écarts regroupés et chiffrés, sangle, repli aimant → sangle avec batterie intacte, refus chiffré, contrat de lecture). `test_engineering_assembly.py`, `test_assemblage_memoire.py` et `test_mecanisme_traversant.py` passent ; un test adapté : une vis démontable demandée sur une batterie sans trous devient une sangle.
+
+**Non établi et limites.**
+- Aucun run réel avec le modèle local depuis ces corrections : la variabilité de la lecture rapide reste à mesurer sur le poste (`python -m application.engineering_assembly_pipeline --demande "…"`).
+- Capacité de maintien des sangles non estimée (à lire sur la fiche de l'article). Bande modélisée comme une boucle rectangulaire de 2 mm.
+- Sous-ensembles déclenchés seulement par une fixation inaccessible ; pas de recherche générale de sous-ensembles.
+- Dans l'animation, les pièces d'un sous-ensemble rejoignent leur position finale étape par étape, et non d'un bloc.
 
 ## 2. Vue d’ensemble
 

@@ -379,10 +379,18 @@ def test_un_composant_achete_n_est_jamais_usine(tmp_path):
           "pieces": [{"id": "plaque", "nom": "Plaque", "forme": "plaque", "dimensions_mm": [120, 80, 4], "origine": "fabrique"},
                      {"id": "batterie", "nom": "Batterie", "forme": "bloc", "dimensions_mm": [70, 35, 25], "origine": "achete",
                       "position": {"par_rapport_a": "plaque", "cote": "dessus"}}],
-          "liaisons": [{"entre": ["batterie", "plaque"], "type": "vis", "demontable": True}]}
-    rapport = concevoir(ex, tmp_path, rendre_f3d=False)
+          "liaisons": [{"entre": ["batterie", "plaque"], "type": "vis", "demontable": False}]}
+    rapport = concevoir(json.loads(json.dumps(ex)), tmp_path / "fixe", rendre_f3d=False)
     [erreur] = rapport["controles"]["liaisons_realisees"]["erreurs"]
     assert "acheté" in erreur["raison"]
+    batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
+    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * normes.MATIERES["composant"]["densite"] * 1e-3, abs=0.01)
+    # démontable : la vis refusée (on ne perce pas la batterie) se replie sur une sangle, batterie toujours intacte
+    ex["liaisons"][0]["demontable"] = True
+    rapport = concevoir(json.loads(json.dumps(ex)), tmp_path / "demontable", rendre_f3d=False)
+    [l] = rapport["liaisons"]
+    assert l["type"] == "sangle" and l["type_demande"] == "vis"
+    assert any("acheté" in x for x in l["calculs"]["replis"])
     batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
     assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * normes.MATIERES["composant"]["densite"] * 1e-3, abs=0.01)
 

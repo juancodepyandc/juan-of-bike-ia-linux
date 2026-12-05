@@ -41,13 +41,15 @@ SYNONYMES_FORMES = {"plaque": "bloc", "panneau": "bloc", "barre": "bloc", "bras"
 # Liaisons de mouvement : un degré de liberté chacune (translation, rotation, ou les deux liées par le pas).
 TYPES_MOUVEMENT = ("glissiere", "pivot", "helicoidale")
 TYPES_LIAISON = ("vis", "boulon_ecrou", "emmanchement", "clip", "charniere", "colle", "soudure", "queue_aronde",
-                 "aimant") + TYPES_MOUVEMENT
+                 "aimant", "sangle") + TYPES_MOUVEMENT
 SYNONYMES_LIAISON = {"visse": "vis", "vissage": "vis", "boulon": "boulon_ecrou", "boulonnage": "boulon_ecrou",
                      "tourillon": "emmanchement", "goupille": "emmanchement", "chevillage": "emmanchement",
                      "ajustement_serre": "emmanchement", "clips": "clip", "clipsage": "clip", "encliquetage": "clip",
                      "loquet_clip": "clip", "charnière": "charniere", "collage": "colle",
                      "adhesif": "colle", "queue_d_aronde": "queue_aronde", "queue d'aronde": "queue_aronde",
                      "magnetique": "aimant", "aimants": "aimant",
+                     "sangles": "sangle", "velcro": "sangle", "scratch": "sangle", "auto_agrippant": "sangle",
+                     "sangle_velcro": "sangle", "strap": "sangle",
                      "glissement": "glissiere", "coulisse": "glissiere", "coulissement": "glissiere",
                      "coulissante": "glissiere", "prismatique": "glissiere", "glissiere_lineaire": "glissiere",
                      "rotation": "pivot", "pivotante": "pivot", "rotoide": "pivot", "palier": "pivot",
@@ -656,6 +658,7 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
         for k in range(n):
             c = copy.deepcopy(l)
             c["id"] = f"{l['id']}_{k + 1}"
+            c["base_id"] = l.get("base_id") or l["id"]      # liaison écrite par la lecture (messages au modèle)
             c["entre"] = [instances[e][k] if e in instances else e for e in l["entre"]]
             liaisons.append(c)
     g["liaisons"] = liaisons
