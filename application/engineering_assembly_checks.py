@@ -316,6 +316,9 @@ def _trajet_libre(groupe, obstacles, autorise: dict[str, float], u: np.ndarray, 
 NORMES_PREMONTEES = ("aimant N42", "insert à chaud", "pièce rapportée")
 NORMES_VIS = ("ISO 4762", "ISO 10642", "ISO 7380", "ISO 4017", "DIN 7997")
 NORMES_SOUPLES = ("sangle auto-agrippante",)      # se posent ouvertes et se referment : aucun trajet rectiligne
+# s'ouvrent à la pince pour passer sur l'arbre et se referment dans leur gorge : le trajet se vérifie anneau OUVERT,
+# c'est-à-dire à l'alésage du diamètre de l'arbre (la gorge ne se traverse pas à l'état libre)
+NORMES_EXPANSIBLES = ("DIN 471",)
 
 
 RAISONS_SOUS_ENSEMBLE = ("trajet d'insertion bloqué", "outil sans accès")
@@ -390,7 +393,10 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
             elastiques.setdefault(e["piece"], []).append(e)
     centre_base = boite_englobante(pieces[racine].final).mean(axis=0)
     premonte = {q.id for q in quinc if (q.article or {}).get("norme") in NORMES_PREMONTEES}
-    chevilles = {q.id for q in quinc if q.liaison in par_liaison and par_liaison[q.liaison].type == "emmanchement"}
+    # goupilles et tourillons d'un emmanchement : ils entrent dans la première pièce posée, vers l'autre. Une rondelle
+    # rattachée à un emmanchement (rondelle d'appui d'un arbre emmanché) n'est pas une cheville : elle s'enfile.
+    chevilles = {q.id for q in quinc if q.liaison in par_liaison and par_liaison[q.liaison].type == "emmanchement"
+                 and (q.article or {}).get("norme") != "ISO 7089"}
     cache_trajets: dict[tuple, tuple] = {}
     # union des pièces posées et son étendue par direction : calculées une fois par ensemble de pièces posées (la
     # recherche teste de nombreux trajets contre le même ensemble)
@@ -433,9 +439,9 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
                 a[x] = a.get(x, 0.0) + e["volume_attendu_mm3"]
         return a
 
-    def essayer(poses, ids, directions, court=False):
+    def essayer(poses, ids, directions, court=False, solides=None):
         obstacles_ids = [i for i in poses if i not in ids]
-        cle_base = (tuple(sorted(ids)), tuple(sorted(obstacles_ids)))
+        cle_base = (tuple(sorted(ids)), tuple(sorted(obstacles_ids)), bool(solides))
         g = None
         dernier = None
         for u in directions:
@@ -444,6 +450,9 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
                 compteur["essais"] += 1
                 if g is None:
                     g = solide_groupe(ids)
+                    if solides:                      # forme que prend la pièce pendant sa pose (anneau ouvert)
+                        s_pose = union([solides.get(i, pieces[i].final) for i in ids])
+                        g = {"solide": s_pose, "solide_sans_becs": s_pose}
                 contre = {e["contre"] for i in ids for e in elastiques.get(i, [])}
                 course = None
                 if court:
@@ -491,6 +500,26 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
                     etat["support"][q.id] = q.hote
                     etapes.append({"pieces": [q.id], "type": "fixation", "approche": etat["approches"][q.id], "liaison": r.id,
                                    "texte": f"Enfiler la {art.get('designation')} dans ses fentes et la refermer en tension."})
+                    progres = True
+                    continue
+                elif art.get("norme") in NORMES_EXPANSIBLES:
+                    hote = pieces.get(q.hote)
+                    ouvert = q.final
+                    if hote is not None and hote.forme == "cylindre":
+                        from application.engineering_assembly import _axe_tige, cylindre
+                        a_h, k_h = _axe_tige(hote)
+                        ouvert = q.final - cylindre(float(hote.dims[0]) / 2.0 + 0.01, float(hote.taille_locale()[k_h]) + 2.0,
+                                                    a_h, hote.centre)
+                    u = np.asarray(q.approche, dtype=float)
+                    u_ok, info = essayer(poses, [q.id], [u], court=True, solides={q.id: ouvert})
+                    if u_ok is None:
+                        etat["blocages"].append({"piece": q.id, "raison": "trajet d'insertion bloqué (anneau ouvert)", **(info or {})})
+                        u_ok = u
+                    poses.append(q.id)
+                    etat["approches"][q.id] = u_ok.tolist()
+                    etat["support"][q.id] = q.hote
+                    etapes.append({"pieces": [q.id], "type": "fixation", "approche": u_ok.tolist(), "liaison": r.id, "trajet": info,
+                                   "texte": f"Ouvrir à la pince l'{art.get('designation')} et la refermer dans sa gorge."})
                     progres = True
                     continue
                 elif r.type == "soudure":

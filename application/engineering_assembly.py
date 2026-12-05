@@ -1041,6 +1041,7 @@ def _englobante(p: Piece) -> np.ndarray:
 
 def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Piece]:
     """Pose chaque pièce par contact avec sa référence. Rend les pièces placées (repère monde)."""
+    arbres_des_pivots(graphe, decisions)
     donnees = {d["id"]: d for d in graphe["pieces"]}
     enveloppes: dict[str, Piece] = {}     # enveloppe d'un contenant décomposé, pour s'y référer
     pieces: dict[str, Piece] = {}
@@ -2230,6 +2231,42 @@ def _paroi_autour(solide, point, a, rayon_dans, stations: list[float], n_dir: in
     return 0.0 if mini is math.inf else mini
 
 
+def _dans_alesage_existant(t: Piece, q: Piece) -> bool:
+    """Tige cylindrique coaxiale à l'alésage d'un composant acheté en tube (roue, roulement), qu'elle traverse sans
+    toucher sa matière : elle le « rencontre » sans qu'on perce rien."""
+    if q.origine != "achete" or q.forme != "tube" or t.forme != "cylindre" or t.solide is None or q.solide is None:
+        return False
+    a, k = _axe_tige(t)
+    aq, kq = _axe_tige(q)
+    if abs(abs(float(a @ aq)) - 1.0) > 1e-6 or float(t.dims[0]) > float(q.dims[1]) + 1e-9:
+        return False
+    dv = np.asarray(q.centre, dtype=float) - np.asarray(t.centre, dtype=float)
+    if float(np.linalg.norm(dv - a * float(dv @ a))) > 0.05:
+        return False
+    return abs(float(dv @ a)) < (float(t.taille_locale()[k]) + float(q.taille_locale()[kq])) / 2.0 - 1e-6
+
+
+def _portee_dans_alesage_existant(t: Piece, q: Piece, l: dict[str, Any], nature: str) -> dict[str, Any]:
+    if nature not in ("tournant", "glissant"):
+        raise ErreurConception(f"{t.id} dans l'alésage du composant acheté {q.id} : une liaison {l['type']} y exigerait un "
+                               "usinage (taraudage, serrage) qu'on ne fait pas sur un achat — écris pivot ou glissiere")
+    a, k = _axe_tige(t)
+    aq, kq = _axe_tige(q)
+    o = np.asarray(t.centre, dtype=float)
+    L = float(t.taille_locale()[k])
+    t0, t1 = float(o @ a) - L / 2.0, float(o @ a) + L / 2.0
+    cq, Lq = float(np.asarray(q.centre, dtype=float) @ a), float(q.taille_locale()[kq])
+    e, x = max(t0, cq - Lq / 2.0), min(t1, cq + Lq / 2.0)
+    D, bore = float(t.dims[0]), float(q.dims[1])
+    return {"tige": t.id, "piece": q.id, "liaison": l["id"], "type": l["type"], "nature": nature, "axe": a.tolist(),
+            "point": o.tolist(), "intervalle_tige": [t0, t1], "intervalle_alesage": [e, x], "matiere": [[e, x]],
+            "diametre_nominal_mm": D, "alesage_mm": round(bore, 4), "jeu_mm": round(bore - D, 4),
+            "ajustement": {"nature": nature, "retenu_mm": round(bore - D, 4),
+                           "origine": "alésage du fabricant du composant (rien n'est usiné dans un achat)"},
+            "paroi_mesuree_mm": round((float(q.dims[0]) - bore) / 2.0, 2), "ligament_exige_mm": 0.0,
+            "borgne": [False, False], "alesage_existant": True}
+
+
 def _traversees(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
     """Pour chaque tige traversante : pièces rencontrées, liaison avec chacune, alésage percé au bon jeu."""
     from application.engineering_mates import ligament_min
@@ -2242,7 +2279,7 @@ def _traversees(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: lis
         for q in pieces.values():
             if q is t or q.est_quincaillerie or not _chevauchent(bt, boite_englobante(q.solide)):
                 continue
-            if volume(t.solide ^ q.solide) > TOL_PENETRATION_MM3:
+            if volume(t.solide ^ q.solide) > TOL_PENETRATION_MM3 or _dans_alesage_existant(t, q):
                 rencontrees.append(q)
         if not ref_ids & {q.id for q in rencontrees}:
             raise ErreurConception(f"{t.id} : placée « traverse » de {t.position['par_rapport_a']} mais ne la rencontre pas "
@@ -2274,6 +2311,15 @@ def _traversees(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: lis
                                    f"(reçu {', '.join(l['type'] for l in admises)})")
         l = admises[0]
         nature = NATURE_PAR_LIAISON[l["type"]]
+        if _dans_alesage_existant(t, q):
+            info = _portee_dans_alesage_existant(t, q, l, nature)
+            t.traversees[q.id] = info
+            q.traversees[t.id] = info
+            l.setdefault("_traversees", []).append(info)
+            decisions.append({"sujet": f"{t.id}/{q.id}",
+                              "decision": f"{t.id} dans l'alésage Ø{info['alesage_mm']:g} du fabricant de {q.id} ({l['type']})",
+                              "raison": f"composant acheté alésé : rien à percer ; jeu {info['jeu_mm']:+.3f} mm"})
+            continue
         if q.origine == "achete":
             raise ErreurConception(f"{t.id} traverse le composant acheté {q.id}, qu'on ne perce pas : décris-le en tube "
                                    "(forme tube, son alésage existe) ou fais passer la tige ailleurs")
@@ -2396,7 +2442,272 @@ def interface_de_traversee(a: Piece, b: Piece, info: dict[str, Any]) -> Interfac
                      face_a=poly, face_b=poly)
 
 
+# --------------------------------------------------------------------------- pivot sur arbre (roue, roulement, disque)
+
+LETTRE_DU_COTE = {"gauche": "x", "droite": "x", "avant": "y", "arriere": "y", "dessus": "z", "dessous": "z"}
+
+
+def _etendue_selon(d: dict[str, Any], lettre: str) -> float | None:
+    """Épaisseur d'une pièce du graphe le long d'un de ses axes locaux (None pour une forme sans réponse simple)."""
+    if d["forme"] in ("cylindre", "tube"):
+        return float(d["dims"][-1] if d.get("axe", "z") == lettre else d["dims"][0])
+    if d["forme"] in ("bloc", "bac"):
+        return float(d["dims"]["xyz".index(lettre)])
+    return None
+
+
+def _axe_dans_repere_porteur(d: dict[str, Any]) -> str:
+    """Axe d'une pièce tournante exprimé dans le repère de sa référence (un quart de tour échange x et y)."""
+    lettre = d.get("axe", "z")
+    quarts = int(round(float((d.get("position") or {}).get("orientation_deg") or 0.0) / 90.0)) % 2
+    if quarts and lettre in ("x", "y"):
+        lettre = "y" if lettre == "x" else "x"
+    return lettre
+
+
+def arbres_des_pivots(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> None:
+    """Une pièce ronde qui tourne (pivot) sur la pièce contre laquelle elle est posée, sans tige déclarée, tourne sur
+    un ARBRE : le moteur le crée, emmanché dans le porteur et sortant par la face où la pièce est posée, la pièce
+    centrée sur lui, et choisit l'arrêt axial en bout d'arbre selon ce qui tourne.
+
+    - composant du commerce (engineering_composants.SUR_AXE) : il arrive avec l'alésage de son fabricant (tube) ;
+      une roue est retenue par un écrou autofreiné ISO 10511 sur rondelle ISO 7089, un roulement par un anneau
+      élastique DIN 471 dans une gorge de l'arbre ;
+    - pièce fabriquée (disque, poulie, volant) : percée au jeu tournant, retenue par une goupille ISO 2338 transversale.
+
+    Dans tous les cas une rondelle d'appui sépare la pièce de la face du porteur, avec le jeu axial du procédé : la
+    pièce frotte sur la rondelle, jamais sur le porteur. Sans cette loi, un pivot sans tige devenait une charnière
+    posée sur un bord, ce qui n'a pas de sens pour une roue."""
+    from application.engineering_composants import SUR_AXE, arbre_de_rotation
+    donnees = {d["id"]: d for d in graphe["pieces"]}
+    traversees = {frozenset((d["id"], (d.get("position") or {}).get("par_rapport_a"))) for d in graphe["pieces"]
+                  if (d.get("position") or {}).get("cote") == "traverse"}
+    ids_liaisons = {l["id"] for l in graphe["liaisons"]}
+    for l in list(graphe["liaisons"]):
+        if l["type"] != "pivot" or l.get("_arret_bout") or len(l["entre"]) != 2:
+            continue
+        a, b = l["entre"]
+        if a not in donnees or b not in donnees or frozenset((a, b)) in traversees:
+            continue
+        tournant = porteur = None
+        for r, p_ in ((a, b), (b, a)):
+            dr = donnees[r]
+            pos = dr.get("position") or {}
+            if pos.get("par_rapport_a") == p_ and pos.get("cote") in LETTRE_DU_COTE and dr["forme"] in ("cylindre", "tube") \
+                    and not pos.get("centre_sur") and (dr["origine"] == "fabrique" or dr.get("categorie") in SUR_AXE):
+                tournant, porteur = dr, donnees[p_]
+                break
+        if tournant is None:
+            continue
+        pos = tournant["position"]
+        cote = pos["cote"]
+        lettre = LETTRE_DU_COTE[cote]
+        if _axe_dans_repere_porteur(tournant) != lettre or (l.get("axe") and l["axe"] != lettre):
+            if tournant.get("categorie") in SUR_AXE:
+                raise ErreurConception(
+                    f"{tournant['id']} tourne (pivot) sur {porteur['id']}, mais son axe ({tournant.get('axe', 'z')}) ne "
+                    f"traverse pas la face « {cote} » contre laquelle elle est posée : pose-la contre la face que son axe "
+                    f"traverse ({', '.join(c for c, x in LETTRE_DU_COTE.items() if x == tournant.get('axe', 'z'))})")
+            continue                       # pièce fabriquée posée de chant : un pivot de bord (charnière)
+        if porteur["origine"] == "achete":
+            raise ErreurConception(f"{tournant['id']} tourne sur le composant acheté {porteur['id']}, qu'on ne perce pas "
+                                   "pour y emmancher un arbre : porte-la par une pièce fabriquée (porte-moyeu, palier)")
+        T = _etendue_selon(porteur, lettre)
+        if T is None:
+            continue
+        cat = tournant.get("categorie")
+        d, regle = arbre_de_rotation(cat, tournant["forme"], tournant["dims"])
+        W = float(tournant["dims"][-1])
+        procedes = ["usinage", tournant["procede"]]
+        jeu_ax = max(float(normes.PROCEDES[pp]["axial"]) for pp in procedes)
+        rondelle = normes.ISO7089.get(d)
+        h_r = float(rondelle[2]) if rondelle else 0.0
+        arret = SUR_AXE.get(cat, "goupille")
+        if arret == "ecrou":
+            s_e, m_e = normes.ISO10511[d]
+            apres = jeu_ax + h_r + m_e + max(1.0, 0.3 * d)
+            texte_arret = f"écrou autofreiné ISO 10511 M{normes.format_mm(d)} sur rondelle ISO 7089"
+        elif arret == "circlip":
+            if d not in normes.DIN471:
+                raise ErreurConception(f"{tournant['id']} : aucun anneau élastique DIN 471 pour un arbre Ø{d:g}")
+            _d2, m_g, _s = normes.DIN471[d]
+            apres = jeu_ax + m_g + max(1.5 * m_g, 1.0)
+            texte_arret = f"anneau élastique DIN 471 {normes.format_mm(d)}×{normes.format_mm(_s)}"
+        else:
+            d_g = next((x for x in sorted(normes.ISO2338) if x >= 0.25 * d), max(normes.ISO2338))
+            apres = jeu_ax + h_r + d_g + max(d_g, 1.5)
+            texte_arret = f"goupille ISO 2338 Ø{normes.format_mm(d_g)} transversale"
+        j_tour, _ = jeu_fonctionnel(d, "tournant", procedes)
+        ecart = h_r + jeu_ax
+        depasse = round(ecart + W + apres, 2)
+        aid = f"arbre_{tournant['id']}"[:60]
+        while aid in donnees:
+            aid = aid + "_"
+        signe = float(COTES[cote]["xyz".index(lettre)])
+        donnees[aid] = {"id": aid, "nom": f"Arbre de {tournant['nom']}"[:80], "fonction": f"porter {tournant['nom']} en rotation",
+                        "forme": "cylindre", "dims": [float(d), round(T + depasse, 2)], "matiere": "acier",
+                        "procede": "usinage", "origine": "fabrique", "reference": "", "axe": lettre,
+                        "position": {"par_rapport_a": porteur["id"], "cote": "traverse", "axe": lettre, "sortie": cote,
+                                     "depassement_mm": depasse}}
+        graphe["pieces"].append(donnees[aid])
+        if tournant["origine"] == "achete" and tournant["forme"] == "cylindre":
+            # le composant arrive alésé par son fabricant pour cet arbre : son enveloppe devient un tube
+            tournant["forme"] = "tube"
+            tournant["dims"] = [float(tournant["dims"][0]), round(d + j_tour, 3), W]
+        # centrée sur l'arbre dans le plan de la face, écartée de la rondelle d'appui et du jeu axial
+        plan = [x for x in "xyz" if x != lettre]
+        ancien = pos.get("alignement")
+        pos["alignement"] = {x: "centre" for x in plan}
+        dv = list(pos.get("decalage_mm") or [0.0, 0.0, 0.0]) + [0.0, 0.0, 0.0]
+        dv = [0.0 if x in plan else float(dv[i]) for i, x in enumerate("xyz")]
+        dv["xyz".index(lettre)] += signe * ecart
+        pos["decalage_mm"] = dv
+        eid = f"{aid}_{porteur['id']}"[:60]
+        while eid in ids_liaisons:
+            eid = eid + "_"
+        ids_liaisons.add(eid)
+        graphe["liaisons"].append({"id": eid, "type": "emmanchement", "entre": [aid, porteur["id"]], "demontable": False,
+                                   "justification": f"arbre de {tournant['id']} emmanché dans son porteur"})
+        l["entre"] = [aid, tournant["id"]]
+        l["_arret_bout"] = {"type": arret, "porteur": porteur["id"], "rondelle": d if rondelle else None,
+                            "jeu_axial_mm": jeu_ax, "liaison_appui": eid}
+        decisions.append({"sujet": l["id"], "decision": f"{tournant['id']} tourne sur un arbre acier Ø{d:g} emmanché dans "
+                                                        f"{porteur['id']}, arrêté par {texte_arret}",
+                          "raison": f"pivot sans tige déclarée entre une pièce ronde et la face de {porteur['id']} que son "
+                                    f"axe traverse : arbre Ø{d:g} ({regle}) ; rondelle d'appui contre {porteur['id']} et "
+                                    f"jeu axial {jeu_ax:g} mm (procédé) ; "
+                                    + ("alésage du fabricant au jeu tournant " f"{j_tour:+.2f} mm ; " if tournant["origine"] == "achete" else "")
+                                    + ("centrage imposé par l'arbre (alignement lu : " f"{ancien}) ; " if ancien else "")
+                                    + "une charnière de bord n'a pas de sens pour une pièce qui tourne sur son axe"})
+
+
 # --------------------------------------------------------------------------- arrêt axial d'un pivot
+
+def _anneau(r_in: float, r_out: float, s0: float, s1: float, a, o):
+    """Anneau d'axe a entre les abscisses s0 et s1 (le long de a), autour de la droite (o, a)."""
+    o = np.asarray(o, dtype=float)
+    p0, p1 = o + a * (min(s0, s1) - float(o @ a)), o + a * (max(s0, s1) - float(o @ a))
+    from application.engineering_mates import cyl_entre
+    return cyl_entre(p0, p1, r_out) - cyl_entre(p0 - a * 0.5, p1 + a * 0.5, r_in)
+
+
+def _arret_en_bout(l: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
+    """Arrêt axial d'une pièce qui tourne sur un arbre fixe (posé par `arbres_des_pivots`) : rondelle d'appui contre le
+    porteur, et en bout d'arbre l'organe que la catégorie appelle (écrou autofreiné, anneau élastique ou goupille)."""
+    from application.engineering_mates import ligament_min
+    spec = l["_arret_bout"]
+    info = l["_traversees"][0]
+    t, q = pieces[info["tige"]], pieces[info["piece"]]
+    porteur = pieces[spec["porteur"]]
+    a = np.asarray(info["axe"], dtype=float)
+    o = np.asarray(info["point"], dtype=float)
+    e = min(s for s, _ in info["matiere"])
+    x = max(s for _, s in info["matiere"])
+    sortant = 1.0 if float(np.asarray(porteur.centre, dtype=float) @ a) < e else -1.0
+    u = a * sortant                                         # du porteur vers le bout libre de l'arbre
+    face = x if sortant > 0 else e                          # face extérieure de la pièce qui tourne
+    face_porteur = sortant * projection_max(porteur, u)     # face du porteur d'où sort l'arbre
+    t0, t1 = info["intervalle_tige"]
+    bout = t1 if sortant > 0 else t0
+    D = float(t.dims[0])
+    jeu = float(spec["jeu_axial_mm"])
+    articles: list[dict[str, Any]] = []
+    sur_arbre: list[Any] = []
+    minces: list[float] = []
+    if spec.get("rondelle"):
+        d1, d2, h = normes.ISO7089[spec["rondelle"]]
+        for nom, s0, liaison_r, rang in (("appui", face_porteur, spec["liaison_appui"], 0),
+                                         ("exterieure", face + sortant * jeu, l["id"], 0)):
+            if nom == "exterieure" and spec["type"] == "circlip":
+                continue
+            solide = _anneau(d1 / 2.0, d2 / 2.0, s0, s0 + sortant * h, a, o)
+            art_r = {"norme": "ISO 7089", "d": spec["rondelle"], "longueur": None,
+                     "designation": f"rondelle plate ISO 7089 – {normes.format_mm(spec['rondelle'])} – acier"}
+            articles.append({"suffixe": f"rondelle_{nom}", "nom": f"rondelle {'d’appui' if nom == 'appui' else 'extérieure'}",
+                             "solide": solide, "article": art_r, "liaison": liaison_r, "rang": rang})
+            sur_arbre.append(solide)
+            minces.append(h)
+        h_r = h
+    else:
+        h_r = 0.0
+    if spec["type"] == "ecrou":
+        s_e, m_e = normes.ISO10511[spec["rondelle"] or D]
+        s0 = face + sortant * (jeu + h_r)
+        c = o + a * (s0 + sortant * m_e / 2.0 - float(o @ a))
+        ecrou = prisme_hexagonal(s_e, m_e, a, c) - cylindre(D / 2.0, m_e + 2.0, a, c)
+        reste = sortant * (bout - (s0 + sortant * m_e))
+        if reste < -1e-6:
+            raise ErreurConception(f"pivot {l['id']} : {t.id} ne dépasse pas de l'écrou d'arrêt ({reste:.1f} mm)")
+        articles.append({"suffixe": "ecrou", "nom": f"écrou autofreiné M{normes.format_mm(D)}", "solide": ecrou,
+                         "article": {"norme": "ISO 10511", "d": D, "longueur": None,
+                                     "designation": f"écrou hexagonal bas autofreiné ISO 10511 – M{normes.format_mm(D)} – acier"},
+                         "liaison": l["id"], "rang": 1})
+        sur_arbre.append(ecrou)
+        minces.append(m_e)
+        texte = (f"écrou autofreiné ISO 10511 M{normes.format_mm(D)} (s {s_e:g}, m {m_e:g}) sur rondelle, filet "
+                 f"cosmétique en bout d'arbre ({reste:.1f} mm de saillie)")
+        etape = f"Visser l'écrou autofreiné M{normes.format_mm(D)} sur sa rondelle, sans bloquer la rotation."
+    elif spec["type"] == "circlip":
+        d2g, m_g, s_a = normes.DIN471[D]
+        g0 = face + sortant * jeu
+        g1 = g0 + sortant * m_g
+        n = sortant * (bout - g1)
+        if n < 1.5 * m_g - 1e-6:
+            raise ErreurConception(f"pivot {l['id']} : il ne reste que {n:.1f} mm d'arbre après la gorge DIN 471 "
+                                   f"(≥ {1.5 * m_g:.1f} exigés) : allonge {t.id}")
+        gorge = _anneau(d2g / 2.0, D / 2.0 + 1.0, g0, g1, a, o)
+        t.solide = t.solide - gorge
+        b = 0.15 * D + 0.6                                  # section radiale du dessin (encombrement, non normative)
+        r_ext = D / 2.0 + b
+        if r_ext >= float(q.dims[0]) / 2.0:
+            raise ErreurConception(f"pivot {l['id']} : l'anneau DIN 471 Ø{2 * r_ext:.1f} déborde de {q.id}")
+        anneau = _anneau(d2g / 2.0, r_ext, g0, g0 + sortant * s_a, a, o)
+        w = _radial(a)
+        ouverture = cylindre(0.12 * D + 0.3, 4.0 * s_a + 2.0, a, o + a * (g0 - float(o @ a)) + w * (D / 2.0 + b / 2.0))
+        anneau = anneau - ouverture                     # un anneau élastique est ouvert
+        articles.append({"suffixe": "circlip", "nom": f"anneau élastique {normes.format_mm(D)}", "solide": anneau,
+                         "article": {"norme": "DIN 471", "d": D, "longueur": None,
+                                     "designation": f"anneau élastique pour arbre DIN 471 – {normes.format_mm(D)}×{normes.format_mm(s_a)} – acier ressort"},
+                         "liaison": l["id"], "rang": 1})
+        sur_arbre.append(anneau)
+        minces.append(s_a)
+        texte = (f"anneau élastique DIN 471 {normes.format_mm(D)}×{normes.format_mm(s_a)} dans une gorge Ø{d2g:g}×{m_g:g} mm, "
+                 f"{n:.1f} mm d'arbre au-delà")
+        etape = f"Clipser l'anneau élastique DIN 471 {normes.format_mm(D)} dans sa gorge à la pince."
+    else:
+        candidats = [d for d in sorted(normes.ISO2338) if (D - d) / 2.0 >= ligament_min(t, d)]
+        if not candidats:
+            raise ErreurConception(f"pivot {l['id']} : {t.id} (Ø{D:g}) trop fine pour une goupille d'arrêt ISO 2338")
+        d_g = next((d for d in candidats if d >= 0.25 * D), candidats[-1])
+        L_g = normes.longueur_normalisee(normes.SERIE_GOUPILLES, D + 2.0 * d_g, None, normes.ISO2338[d_g])
+        if L_g is None:
+            raise ErreurConception(f"pivot {l['id']} : aucune goupille ISO 2338 Ø{d_g:g} assez longue pour Ø{D:g}")
+        s_g = face + sortant * (jeu + h_r + d_g / 2.0)
+        reste = sortant * (bout - s_g) - d_g / 2.0
+        lig_g = float(ligament_min(t, d_g))
+        if reste < lig_g - 1e-6:
+            raise ErreurConception(f"pivot {l['id']} : {t.id} ne dépasse pas assez pour sa goupille d'arrêt "
+                                   f"({reste:.1f} mm au-delà du trou, ≥ {lig_g:.1f} exigés) : allonge {t.id}")
+        w = _radial(a)
+        c_g = o + a * (s_g - float(o @ a))
+        serrage = float(normes.PROCEDES[t.procede]["serrage"])
+        goupille = cylindre(d_g / 2.0, float(L_g), w, c_g)
+        t.solide = t.solide - cylindre((d_g - serrage) / 2.0, D + 2.0, w, c_g)
+        articles.append({"suffixe": "goupille", "nom": f"goupille d'arrêt Ø{d_g:g}×{L_g}", "solide": goupille,
+                         "article": {"norme": "ISO 2338", "d": d_g, "longueur": L_g,
+                                     "designation": f"goupille cylindrique ISO 2338 – {normes.format_mm(d_g)} m6 × {L_g} – acier (arrêt axial)"},
+                         "liaison": l["id"], "rang": 1, "approche": w.tolist(), "serrage": True})
+        sur_arbre.append(goupille)
+        minces.append(d_g)
+        texte = f"goupille ISO 2338 Ø{normes.format_mm(d_g)}×{L_g} en travers de l'arbre, sur rondelle"
+        etape = f"Enfoncer la goupille d'arrêt Ø{d_g:g} en travers de {t.nom}."
+    l["_arret"] = {"type": spec["type"], "articles": articles, "solides_corps": sur_arbre, "d": min(minces),
+                   "jeu_axial_mm": jeu, "approche": u.tolist(), "etape": etape, "texte": texte}
+    l["_unilateral"] = False
+    decisions.append({"sujet": l["id"], "decision": f"arrêt axial en bout d'arbre : {texte}",
+                      "raison": f"{q.id} tourne sur {t.id}, fixe dans {porteur.id} ; il appuie d'un côté sur la rondelle "
+                                f"contre {porteur.id}, de l'autre sur l'arrêt, avec {jeu:g} mm de jeu axial"})
+
 
 def _arrets_axiaux(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> None:
     """Un pivot à arrêt axial : épaulement contre une face de la pièce, goupille ISO 2338 transversale contre l'autre.
@@ -2406,6 +2717,9 @@ def _arrets_axiaux(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: 
     from application.engineering_mates import ligament_min
     for l in graphe["liaisons"]:
         if l["type"] != "pivot" or not l.get("_traversees"):
+            continue
+        if l.get("_arret_bout"):
+            _arret_en_bout(l, pieces, decisions)
             continue
         info = l["_traversees"][0]
         t, q = pieces[info["tige"]], pieces[info["piece"]]
@@ -2778,7 +3092,8 @@ def _resoudre_chaine(graphe, pieces, corps_de, comp, js, sol_global, decisions) 
     for j in js:
         arret = j["liaison"].get("_arret")
         if arret:
-            extras.setdefault(corps_de[j["liaison"]["_traversees"][0]["tige"]], []).append(arret["goupille"])
+            extras.setdefault(corps_de[j["liaison"]["_traversees"][0]["tige"]], []).extend(
+                arret.get("solides_corps") or [arret["goupille"]])
 
     def solides_corps():
         return {b: union([pieces[p].solide for p in membres[b]] + extras.get(b, [])) for b in comp}
@@ -3116,7 +3431,21 @@ def realiser_liaison_mouvement(liaison: dict[str, Any], pieces: dict[str, Piece]
                           "borgne": any(inf["borgne"])})
         r.etapes.append(f"Engager {pieces[inf['tige']].nom} dans {pieces[inf['piece']].nom} le long de son axe.")
     arret = liaison.get("_arret")
-    if arret:
+    if arret and arret.get("articles"):
+        tige = infos[0]["tige"]
+        for k_a, art in enumerate(arret["articles"]):
+            g = em.quincaillerie(f"{liaison['id']}_{art['suffixe']}", art["nom"], art["solide"], "acier", art["article"],
+                                 tige, art.get("approche") or arret["approche"], art["liaison"],
+                                 groupe=f"{liaison['id']}_arret_{art['liaison']}", rang=art["rang"])
+            r.quincaillerie.append(g)
+            if art.get("serrage"):
+                v = volume(art["solide"] ^ pieces[tige].solide)
+                if v > 0:
+                    r.interferences.append({"pieces": [g.id, tige], "nature": "serrage", "volume_attendu_mm3": v,
+                                            "liaison": liaison["id"]})
+        r.calculs["arret_axial"] = _json_sur({k: v for k, v in arret.items() if k not in ("articles", "solides_corps")})
+        r.etapes.append(arret["etape"])
+    elif arret:
         tige = infos[0]["tige"]
         art = em.article(f"goupille cylindrique ISO 2338 – {normes.format_mm(arret['d'])} m6 × {arret['L']} – acier (arrêt axial)",
                          "ISO 2338", arret["d"], arret["L"])

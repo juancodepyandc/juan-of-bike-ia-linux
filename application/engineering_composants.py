@@ -384,7 +384,8 @@ def camera(dims: list[float]) -> list[Partie]:
 
 
 def roue(dims: list[float]) -> list[Partie]:
-    """Roue : pneu sculpté sur jante à rayons et moyeu. Enveloppe : cylindre [diamètre, largeur], axe de la pièce."""
+    """Roue : pneu sculpté sur jante à rayons et moyeu. Enveloppe : cylindre [diamètre, largeur], axe de la pièce, ou
+    tube [diamètre, alésage du moyeu, largeur] quand elle tourne sur un arbre."""
     d, h = dims[0], dims[-1]
     R = d / 2.0
     e_pneu = 0.22 * R
@@ -396,7 +397,10 @@ def roue(dims: list[float]) -> list[Partie]:
     jante = _cyl(R - e_pneu, -0.44 * h, 0.44 * h) - _cyl(R - e_pneu - 0.08 * R, -h, h)
     moyeu = _cyl(0.22 * R, -h / 2, h / 2)
     rayons = [_rot_z(_boite(0.62 * R, 0.10 * R, 0.4 * h, (0.5 * R, 0.0, 0.0)), 72.0 * k) for k in range(5)]
-    return [(pneu, "caoutchouc"), (m3.Manifold.batch_boolean([jante, moyeu, *rayons], m3.OpType.Add), "aluminium")]
+    jante = m3.Manifold.batch_boolean([jante, moyeu, *rayons], m3.OpType.Add)
+    if len(dims) == 3:                                   # tube [diamètre, alésage du moyeu, largeur] : roue sur arbre
+        jante = jante - _cyl(dims[1] / 2.0, -h, h)
+    return [(pneu, "caoutchouc"), (jante, "aluminium")]
 
 
 # --------------------------------------------------------------------------- registre
@@ -411,7 +415,7 @@ CATEGORIES: dict[str, tuple[tuple[str, ...], Callable[[list[float]], list[Partie
     "servomoteur": (("bloc",), servomoteur),
     "roulement": (("cylindre", "tube"), roulement),
     "camera": (("bloc",), camera),
-    "roue": (("cylindre",), roue),
+    "roue": (("cylindre", "tube"), roue),
 }
 # Composants qui entraînent un composant monté sur leur arbre
 MOTEURS = {"moteur_brushless", "moteur_pas_a_pas", "servomoteur"}
@@ -420,6 +424,34 @@ SUR_ARBRE = {"helice"}
 # Composants qui tournent librement autour de leur axe : leur enveloppe d'ingénierie (cylindre [diamètre, hauteur])
 # est le VOLUME BALAYÉ par la rotation, qui doit rester libre de toute autre pièce, jeu compris.
 TOURNANTES = {"helice"}
+# Composants du commerce qui tournent sur un arbre (liaison pivot avec la pièce qui les porte), et l'arrêt axial qui
+# les retient en bout d'arbre : une roue par un écrou autofreiné (ISO 10511) sur rondelle, la bague intérieure d'un
+# roulement par un anneau élastique (DIN 471). Une pièce fabriquée qui tourne sur un arbre est arrêtée par une
+# goupille transversale (ISO 2338).
+SUR_AXE = {"roue": "ecrou", "roulement": "circlip"}
+
+
+def arbre_de_rotation(categorie: str | None, forme: str, dims: list[float]) -> tuple[float, str]:
+    """Diamètre nominal de l'arbre sur lequel tourne une pièce, et la règle qui le donne.
+
+    Roulement : son alésage (déclaré en tube, sinon l'alésage normalisé ISO 15 le plus proche de 0,4 × D). Roue ou pièce
+    fabriquée : le plus petit diamètre de filetage ISO qui atteint 5 % du diamètre extérieur (règle de proportion des
+    essieux de modèles réduits et de chariots, au moins M3), plafonné à 20 % pour garder un moyeu autour."""
+    from application import engineering_standards as normes
+    D = float(dims[0])
+    if categorie == "roulement":
+        if forme == "tube" and len(dims) == 3:
+            return float(dims[1]), "alésage déclaré du roulement"
+        d = min((x for x in normes.ALESAGES_ROULEMENTS if x <= 0.5 * D), key=lambda x: abs(x - 0.4 * D),
+                default=normes.ALESAGES_ROULEMENTS[0])
+        return d, f"alésage normalisé ISO 15 le plus proche de 0,4 × D ({0.4 * D:.1f} mm)"
+    serie = sorted(normes.ISO10511)
+    cible = max(3.0, 0.05 * D)
+    d = next((x for x in serie if x >= cible - 1e-9), serie[-1])
+    d = max([x for x in serie if x <= max(serie[0], 0.2 * D)] or [serie[0]]) if d > 0.2 * D else d
+    return d, f"plus petit filetage ISO ≥ 5 % du diamètre ({cible:.1f} mm), au plus 20 % pour garder un moyeu"
+
+
 # Diamètres d'hélice du commerce (pouces), du micro-drone au gros multirotor
 DIAMETRES_HELICE_POUCES = (2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
                            17.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0)

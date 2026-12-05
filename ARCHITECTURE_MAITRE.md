@@ -1575,9 +1575,38 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
 (`tests_agi/fixtures/lecture_voiture_rc.json`, châssis carbone) : carrosserie galbée plus large que le châssis, passages
 de roue, conforme en 8 s. `tests_agi/test_engineering_style.py` (17 tests). Rendus f3d et Blender regardés.
 
-**Limites.** Une seule famille de forme (superellipsoïde galbé) ; pas encore de lignes de caractère ni d'ouïes. La
-fixation d'une roue sur son porte-moyeu échoue dans le moteur de liaisons (la lecture de test colle les roues).
+**Limites.** Une seule famille de forme (superellipsoïde galbé) ; pas encore de lignes de caractère ni d'ouïes.
 `doc_master --write` reste à lancer sur le PC.
+
+**Pivot sur arbre : roue, roulement, disque (5 décembre).** Une roue liée en pivot à son porte-moyeu devenait une
+charnière de bord (charnons et goupille Ø12 entre roue et porte-moyeu) ; liée par vis ou boulon, elle était refusée
+(un achat n'a pas de trous déclarés). La lecture de test collait donc ses roues. Loi générale `arbres_des_pivots`
+(`application/engineering_assembly.py`, appelée au début de `placer`), rien de propre à la voiture :
+- **Quand** : pivot sans tige déclarée entre une pièce de révolution (cylindre ou tube) et la pièce contre laquelle elle
+  est posée, son axe traversant cette face. Composants du commerce concernés : `SUR_AXE` de
+  `engineering_composants.py` (roue, roulement) ; une pièce fabriquée (poulie, disque, volant) aussi. Une roue posée
+  de chant est refusée avec le remède (la face que son axe traverse) ; un couvercle ou une pièce posée de chant reste
+  une charnière de bord.
+- **Arbre** acier usiné, emmanché (H7/p6 ou serrage du procédé) de part en part dans le porteur et sortant par la face
+  de la pièce ; diamètre `arbre_de_rotation` : alésage du roulement (déclaré, sinon ISO 15 le plus proche de 0,4 D) ;
+  sinon plus petit filetage ISO ≥ 5 % du diamètre, au plus 20 % (roue de 100 mm → M5). Le porteur doit être fabriqué.
+- **Pièce centrée sur l'arbre** dans le plan de la face (son alignement lu est remplacé, consigné), écartée de la
+  rondelle d'appui ISO 7089 et du jeu axial du procédé : elle ne frotte jamais sur le porteur. Un composant acheté
+  devient un tube à l'alésage du fabricant (d + jeu tournant), rien n'y est percé (`_dans_alesage_existant`) ; une
+  pièce fabriquée est percée au jeu tournant par la traversée.
+- **Arrêt en bout d'arbre** (`_arret_en_bout`) selon ce qui tourne : roue → écrou autofreiné ISO 10511 sur rondelle
+  (filet cosmétique, saillie ≈ 0,3 d) ; roulement → anneau élastique DIN 471 dans une gorge réellement usinée (≥ 1,5 m
+  d'arbre au-delà) ; pièce fabriquée → goupille ISO 2338 transversale sur rondelle. Normes ajoutées à
+  `engineering_standards.py` (`ISO10511`, `DIN471`, `ALESAGES_ROULEMENTS`) et à `verifier_quincaillerie`.
+- **Gamme** : la rondelle d'appui se pose avec l'arbre (avant la pièce qui tourne), elle s'enfile et n'est pas une
+  cheville ; l'anneau DIN 471 se vérifie ouvert à la pince (`NORMES_EXPANSIBLES`).
+- **Vérifié** : voiture de `lecture_voiture_rc.json` (désormais en pivots) conforme sur les 10 contrôles, quatre
+  roues d'un tour complet sans heurt ; rendu f3d vu (`assemblages-run-sorties/voiture-roues-sur-arbre/apercus` :
+  écrou au centre de chaque moyeu, éclaté arbre-rondelles-écrou). 6 tests dans `tests_agi/test_pivot_sur_arbre.py`
+  (roue/écrou, jeu entre roue et porteur, roulement/anneau et gorge mesurée, poulie/goupille, refus de chant,
+  couvercle inchangé). La CONSIGNE dit au modèle d'écrire une roue en pivot, sans arbre déclaré.
+- **Limites** : pas de fusée orientable (direction), pas de transmission (la roue tourne libre) ; l'écrou n'a pas de
+  filet réel ; la section radiale de l'anneau DIN 471 est un encombrement de dessin.
 
 ## 2. Vue d’ensemble
 

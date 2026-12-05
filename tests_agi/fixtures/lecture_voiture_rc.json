@@ -306,36 +306,36 @@
     "roue_avg",
     "porte_moyeu_avg"
    ],
-   "type": "colle",
+   "type": "pivot",
    "demontable": true,
-   "justification": "écrou de roue"
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
   },
   {
    "entre": [
     "roue_avd",
     "porte_moyeu_avd"
    ],
-   "type": "colle",
+   "type": "pivot",
    "demontable": true,
-   "justification": "écrou de roue"
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
   },
   {
    "entre": [
     "roue_arg",
     "porte_moyeu_arg"
    ],
-   "type": "colle",
+   "type": "pivot",
    "demontable": true,
-   "justification": "écrou de roue"
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
   },
   {
    "entre": [
     "roue_ard",
     "porte_moyeu_ard"
    ],
-   "type": "colle",
+   "type": "pivot",
    "demontable": true,
-   "justification": "écrou de roue"
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
   },
   {
    "entre": [
