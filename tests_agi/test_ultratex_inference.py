@@ -72,5 +72,9 @@ def test_blocs_amenes_puis_rendus_a_la_memoire_vive():
     assert dit.double_blocks[0].lin.weight.device.type == "cuda"
     for b, m in zip(list(dit.double_blocks)[1:] + list(dit.single_blocks), maitres[1:]):
         assert b.lin.weight.data_ptr() == m.data_ptr()
+    poids = dit.double_blocks[0].lin.weight.detach().cpu().clone()
     dech.placer(0)
-    assert dit.double_blocks[0].lin.weight.data_ptr() == maitres[0].data_ptr()
+    assert dit.double_blocks[0].lin.weight.device.type == "cpu"
+    assert torch.equal(dit.double_blocks[0].lin.weight.data, poids)
+    dit.double_blocks[0].forward_kv_extract(x)
+    assert dit.double_blocks[0].vu == "cuda" and dit.double_blocks[0].lin.weight.device.type == "cpu"

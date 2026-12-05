@@ -57,8 +57,9 @@ class TexteEnCache:
         return torch.cat([self.plongements[t] for t in textes], dim=0)
 
 
-def encoder_textes(textes: list[str]) -> dict[str, Any]:
-    """Qwen3-8B sur le processeur, en bf16 (son type d'origine), libéré aussitôt."""
+def encoder_textes(textes: list[str], marge_carte_gio: float = 1.5) -> dict[str, Any]:
+    """Qwen3-8B en bf16 (son type d'origine), réparti par couches entre la carte (tout ce qui y tient, la carte
+    est encore vide) et la mémoire vive pour le reste, puis libéré aussitôt."""
     import torch
     from ultratex.backbones.flux2 import text_encoder as module_texte
 
@@ -71,11 +72,14 @@ def encoder_textes(textes: list[str]) -> dict[str, Any]:
         def from_pretrained(*a, **k):
             k.pop("torch_dtype", None)
             k["dtype"] = torch.bfloat16
+            libre = torch.cuda.mem_get_info()[0] / 2 ** 30 - marge_carte_gio
+            k["device_map"] = "auto"
+            k["max_memory"] = {0: "%.1fGiB" % max(libre, 0.5), "cpu": "64GiB"}
             return origine.from_pretrained(*a, **k)
 
     module_texte.AutoModelForCausalLM = _EnBf16
     try:
-        encodeur = module_texte.load_qwen3_embedder(variant="8B", device="cpu")
+        encodeur = module_texte.load_qwen3_embedder(variant="8B", device="auto")
     finally:
         module_texte.AutoModelForCausalLM = origine
     if next(encodeur.model.parameters()).dtype != torch.bfloat16:
@@ -85,71 +89,111 @@ def encoder_textes(textes: list[str]) -> dict[str, Any]:
         sortie = {t: encodeur([t]).to(torch.bfloat16).cpu() for t in dict.fromkeys(textes)}
     del encodeur
     gc.collect()
+    torch.cuda.empty_cache()
     return sortie
 
 
 class Dechargement:
-    """Blocs du DiT : résidents sur la carte ou amenés depuis la mémoire vive le temps de leur calcul."""
+    """Blocs du DiT : résidents sur la carte (leur seule copie y vit) ou maîtres en mémoire vive, amenés sur la
+    carte le temps de leur calcul ; la copie amenée est jetée ensuite, sans recopie retour."""
 
     def __init__(self, dit, appareil):
-        self.dit = dit
         self.appareil = appareil
         self.blocs = list(dit.double_blocks) + list(dit.single_blocks)
-        self.maitres = [{n: p.data for n, p in b.named_parameters()} | {n: t for n, t in b.named_buffers()}
-                        for b in self.blocs]
-        self.residents: set[int] = set()
+        self.residents = {i for i, b in enumerate(self.blocs)
+                          if all(t.device.type == appareil.type for t in self._tenseurs(b).values())}
+        self.maitres = {i: self._tenseurs(b) for i, b in enumerate(self.blocs) if i not in self.residents}
         self.octets_amenes = 0
         for i, bloc in enumerate(self.blocs):
             origine = bloc.forward_kv_extract
 
             def enveloppe(*a, _i=i, _origine=origine, **k):
                 if _i not in self.residents:
-                    self._poser(_i, sur_carte=True)
+                    self._poser(_i, {n: t.to(self.appareil, non_blocking=True) for n, t in self.maitres[_i].items()})
+                    self.octets_amenes += self.taille(_i)
                 try:
                     return _origine(*a, **k)
                 finally:
                     if _i not in self.residents:
-                        self._poser(_i, sur_carte=False)
+                        self._poser(_i, self.maitres[_i])
 
             bloc.forward_kv_extract = enveloppe
 
-    def taille(self, i: int) -> int:
-        return sum(t.numel() * t.element_size() for t in self.maitres[i].values())
+    @staticmethod
+    def _tenseurs(bloc) -> dict[str, Any]:
+        return {n: p.data for n, p in bloc.named_parameters()} | {n: t for n, t in bloc.named_buffers()}
 
-    def _poser(self, i: int, sur_carte: bool) -> None:
+    def _poser(self, i: int, tenseurs: dict[str, Any]) -> None:
         bloc = self.blocs[i]
         for nom, p in list(bloc.named_parameters()) + list(bloc.named_buffers()):
-            maitre = self.maitres[i][nom]
-            if sur_carte:
-                p.data = maitre.to(self.appareil, non_blocking=True)
-                self.octets_amenes += maitre.numel() * maitre.element_size()
-            else:
-                p.data = maitre
+            p.data = tenseurs[nom]
+
+    def taille(self, i: int) -> int:
+        return sum(t.numel() * t.element_size() for t in self._tenseurs(self.blocs[i]).values())
 
     def placer(self, nombre_residents: int) -> None:
-        """Les `nombre_residents` premiers blocs sur la carte, les autres en mémoire vive."""
+        """Les `nombre_residents` premiers blocs résidents sur la carte, les autres en mémoire vive."""
         import torch
 
         voulus = set(range(min(nombre_residents, len(self.blocs))))
-        for i in sorted(self.residents - voulus):
-            self._poser(i, sur_carte=False)
-        for i in sorted(voulus - self.residents):
-            self._poser(i, sur_carte=True)
-        self.residents = voulus
+        for i in sorted(self.residents - voulus, reverse=True):
+            self.maitres[i] = {n: t.to("cpu") for n, t in self._tenseurs(self.blocs[i]).items()}
+            self._poser(i, self.maitres[i])
+            self.residents.discard(i)
         gc.collect()
         torch.cuda.empty_cache()
+        for i in sorted(voulus - self.residents):
+            self._poser(i, {n: t.to(self.appareil) for n, t in self.maitres.pop(i).items()})
+            self.residents.add(i)
 
-    def residents_possibles(self, reserve_octets: int) -> int:
-        import torch
 
-        libre = torch.cuda.mem_get_info()[0] - reserve_octets
-        n = 0
-        for i in range(len(self.blocs)):
-            libre -= self.taille(i)
-            if libre < 0:
+def charger_dit_place(nom_modele: str, appareil, reserve_octets: int) -> tuple[Any, int]:
+    """Construit le DiT et lit ses poids tenseur par tenseur : hors blocs et premiers blocs directement vers la
+    carte (tant que la mémoire libre moins `reserve_octets` le permet), le reste en mémoire vive. La mémoire vive
+    ne porte jamais que la part déchargée (le chargement d'origine lit les 18,2 Go en mémoire vive d'abord)."""
+    import re
+
+    import torch
+    from safetensors import safe_open
+    from ultratex.backbones.flux2.model import Flux2
+    from ultratex.backbones.flux2.util import FLUX2_MODEL_INFO
+
+    info = FLUX2_MODEL_INFO[nom_modele.lower()]
+    chemin = os.environ[info["model_path"]]
+    with torch.device("meta"):
+        dit = Flux2(info["params"]).to(torch.bfloat16)
+    with safe_open(chemin, "pt", device="cpu") as f:
+        cles = list(f.keys())
+        tailles: dict[str, int] = {}
+        for cle in cles:
+            forme = f.get_slice(cle).get_shape()
+            tailles[cle] = int(torch.Size(forme).numel()) * 2
+        def bloc_de(cle: str) -> int | None:
+            m = re.match(r"(double|single)_blocks\.(\d+)\.", cle)
+            if not m:
+                return None
+            return int(m.group(2)) + (0 if m.group(1) == "double" else len(dit.double_blocks))
+        hors_blocs = sum(t for c, t in tailles.items() if bloc_de(c) is None)
+        libre = torch.cuda.mem_get_info(appareil)[0] - reserve_octets - hors_blocs
+        par_bloc: dict[int, int] = {}
+        for c, t in tailles.items():
+            if bloc_de(c) is not None:
+                par_bloc[bloc_de(c)] = par_bloc.get(bloc_de(c), 0) + t
+        residents = 0
+        for i in range(len(par_bloc)):
+            if libre - par_bloc[i] < 0:
                 break
-            n += 1
-        return n
+            libre -= par_bloc[i]
+            residents += 1
+        etat = {}
+        for cle in cles:
+            t = f.get_tensor(cle)
+            b = bloc_de(cle)
+            etat[cle] = t.to(appareil) if (b is None or b < residents) else t
+    dit.load_state_dict(etat, strict=True, assign=True)
+    del etat
+    gc.collect()
+    return dit, residents
 
 
 class DitSansDoublonCfg:
@@ -193,7 +237,7 @@ def executer(a: argparse.Namespace) -> dict[str, Any]:
 
     import inference_flux2 as inf
     from ultratex.backbones.flux2.model import configure_sparse_attention
-    from ultratex.backbones.flux2.util import load_ae, load_flow_model
+    from ultratex.backbones.flux2.util import load_ae
 
     debut = time.time()
     appareil = torch.device("cuda")
@@ -217,7 +261,7 @@ def executer(a: argparse.Namespace) -> dict[str, Any]:
 
     t = time.time()
     torch.manual_seed(args.seed)
-    dit = load_flow_model(args.model_name, device="cpu")
+    dit, residents_charges = charger_dit_place(args.model_name, appareil, int(a.reserve_gio * 2 ** 30))
     ae = load_ae(args.model_name, device="cpu")
     entraineur.load_decoder_checkpoint(ae, args.decoder_ckpt)
     ae.requires_grad_(False).eval().to(appareil)
@@ -251,8 +295,7 @@ def executer(a: argparse.Namespace) -> dict[str, Any]:
 
     texte = TexteEnCache(textes, appareil)
     enveloppe = DitSansDoublonCfg(modele)
-    residents = dechargement.residents_possibles(int(a.reserve_gio * 2 ** 30)) if a.residents is None \
-        else a.residents
+    residents = residents_charges if a.residents is None else a.residents
     essais = []
     while True:
         dechargement.placer(residents)
