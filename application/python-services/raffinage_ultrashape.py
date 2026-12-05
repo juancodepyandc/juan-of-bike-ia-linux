@@ -115,6 +115,31 @@ def raffiner(maillage: str | Path, image: str | Path, dossier: str | Path, *, pa
     return rapport
 
 
+def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path) -> dict[str, Any]:
+    """Le maillage raffiné décimé au nombre de faces du maillage qu'il remplace : un raffineur rend des millions de
+    faces (13,7 M sur le fauteuil, 05/12/2026) que la livraison ramène de toute façon au budget de l'export. La
+    comparaison avant → après se fait donc à budget égal, par la même décimation quadrique que le nettoyage du
+    pipeline (`mesh_sanitize._soft_clean` : normales et bords préservés), sans rien retirer d'autre."""
+    import pymeshlab
+    import trimesh
+
+    m = trimesh.load(str(source), force="mesh", process=False)
+    avant = int(len(m.faces))
+    if avant <= faces_cible:
+        m.export(str(sortie))
+        return {"ok": True, "faces_avant": avant, "faces_apres": avant, "decime": False}
+    ms = pymeshlab.MeshSet()
+    ms.add_mesh(pymeshlab.Mesh(vertex_matrix=m.vertices.astype("float64"), face_matrix=m.faces.astype("int32")))
+    del m
+    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=int(faces_cible), preservenormal=True,
+                                                planarquadric=True, preserveboundary=True, boundaryweight=2.0,
+                                                qualitythr=0.3)
+    c = ms.current_mesh()
+    r = trimesh.Trimesh(c.vertex_matrix(), c.face_matrix(), process=False)
+    r.export(str(sortie))
+    return {"ok": True, "faces_avant": avant, "faces_apres": int(len(r.faces)), "decime": True}
+
+
 def _controles(verdict_fichier: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Tous les contrôles d'un verdict de fichier, par clé (la même clé peut servir plusieurs exigences)."""
     sortie: dict[str, dict[str, Any]] = {}

@@ -290,3 +290,18 @@ def test_le_decodage_econome_rend_la_grille_et_les_paquets_de_l_original():
     tous_a = np.concatenate([q for c, q in original.appels if not isinstance(c, bool)])
     tous_b = np.concatenate([q for c, q in econome.appels if not isinstance(c, bool)])
     assert np.array_equal(np.array(sorted(map(tuple, tous_a))), np.array(sorted(map(tuple, tous_b))))
+
+
+def test_le_budget_ramene_le_raffine_au_nombre_de_faces_sans_deformer(tmp_path):
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    fine = trimesh.creation.icosphere(subdivisions=6, radius=0.4)
+    fine.export(tmp_path / "fine.glb")
+    r = ru.ramener_au_budget(tmp_path / "fine.glb", 4000, tmp_path / "budget.glb")
+    m = trimesh.load(tmp_path / "budget.glb", force="mesh")
+    assert r["decime"] and len(m.faces) <= 4000 and r["faces_apres"] == len(m.faces)
+    assert m.is_watertight and abs(np.linalg.norm(m.vertices, axis=1) - 0.4).max() < 0.004
+    r = ru.ramener_au_budget(tmp_path / "budget.glb", 10 ** 6, tmp_path / "meme.glb")
+    assert not r["decime"] and r["faces_apres"] == len(m.faces)
