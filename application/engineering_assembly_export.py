@@ -57,6 +57,14 @@ def exporter_stl(pieces: dict[str, Piece], dossier: Path) -> dict[str, str]:
 # --------------------------------------------------------------------------- glTF
 
 def _materiau(p: Piece) -> dict[str, Any]:
+    f = (p.parametres or {}).get("finition")
+    if f:
+        # livrée du style (engineering_style.finition) : teinte et état de surface, matière déclarée inchangée
+        m = normes.MATIERES[p.matiere]
+        return {"name": f"{m['nom']} · {p.id}",
+                "pbrMetallicRoughness": {"baseColorFactor": [*normes.lineaire(tuple(f["couleur"])), 1.0],
+                                         "metallicFactor": float(f["metal"]), "roughnessFactor": float(f["rugosite"])},
+                "doubleSided": False, "extras": {"texture": f.get("texture")}}
     m = normes.MATIERES[p.matiere]
     rgb = [min(255, c * p.teinte) for c in m["couleur"]]
     lin = normes.lineaire(tuple(rgb))
@@ -64,6 +72,59 @@ def _materiau(p: Piece) -> dict[str, Any]:
             "pbrMetallicRoughness": {"baseColorFactor": [*lin, 1.0], "metallicFactor": float(m["metal"]),
                                      "roughnessFactor": float(m["rugosite"])},
             "doubleSided": False}
+
+
+def _poser_textures(doc: dict[str, Any], tampon: "_Tampon", materiaux: list[dict[str, Any]],
+                    utilisees: dict[str, list[int]]) -> None:
+    """Images (PNG dans le binaire), textures et échantillonneur répété ; chaque matériau texturé reçoit sa texture
+    de couleur (qui module la teinte de livrée) et sa carte de normales."""
+    from application.engineering_textures import ECHELLE_NORMALE, images
+    doc["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]
+    doc["images"], doc["textures"] = [], []
+    for etat, mats in utilisees.items():
+        couleur, normale = images(etat)
+        indices = []
+        for octets, nom in ((couleur, f"{etat}_couleur"), (normale, f"{etat}_normales")):
+            while len(tampon.donnees) % 4:
+                tampon.donnees.append(0)
+            debut = len(tampon.donnees)
+            tampon.donnees.extend(octets)
+            tampon.vues.append({"buffer": 0, "byteOffset": debut, "byteLength": len(octets)})
+            doc["images"].append({"name": nom, "mimeType": "image/png", "bufferView": len(tampon.vues) - 1})
+            doc["textures"].append({"sampler": 0, "source": len(doc["images"]) - 1})
+            indices.append(len(doc["textures"]) - 1)
+        for i in set(mats):
+            materiaux[i]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": indices[0]}
+            materiaux[i]["normalTexture"] = {"index": indices[1], "scale": float(ECHELLE_NORMALE[etat] > 0)}
+
+
+def _aspect_de_piece(p: Piece) -> dict[str, Any]:
+    """Aspect de rendu d'une pièce : sa finition de livrée, sinon la teinte de sa matière."""
+    f = (p.parametres or {}).get("finition")
+    if f:
+        return dict(f)
+    m = normes.MATIERES[p.matiere]
+    return {"couleur": tuple(min(255, c * p.teinte) for c in m["couleur"]), "metal": float(m["metal"]),
+            "rugosite": float(m["rugosite"]), "texture": None}
+
+
+def _materiau_aspect(aspect: dict[str, Any], nom: str) -> dict[str, Any]:
+    """Matériau PBR d'un aspect de livrée {couleur sRGB, metal, rugosite, texture}."""
+    return {"name": nom, "pbrMetallicRoughness": {"baseColorFactor": [*normes.lineaire(tuple(aspect["couleur"])), 1.0],
+                                                  "metallicFactor": float(aspect["metal"]),
+                                                  "roughnessFactor": float(aspect["rugosite"])},
+            "doubleSided": False, "extras": {"texture": aspect.get("texture")}}
+
+
+def _aspect_livree(p: Piece, cle: str):
+    """Les pièces colorées d'un composant (cloche anodisée d'un moteur…) prennent la teinte d'accent de la livrée."""
+    livree = (p.parametres or {}).get("livree")
+    if cle == "anodise_couleur" and livree:
+        from application.engineering_composants import MATIERES_RENDU
+        couleur, metal, rugo = livree["accent"]
+        return {"couleur": tuple(couleur), "metal": max(0.8, float(metal)), "rugosite": float(rugo),
+                "texture": None, "nom": MATIERES_RENDU[cle]["nom"]}
+    return cle
 
 
 def _maillage_lisse(solide):
@@ -110,6 +171,28 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
                 ecarts: dict[str, np.ndarray], extras: dict[str, Any], *, eclate: bool = False,
                 animer: bool = True, solides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Écrit le GLB. `eclate` pose chaque pièce à son écart de vue éclatée (fichier statique)."""
+    rendus: dict[str, list] = {}
+    if solides is None:
+        # composants achetés de catégorie connue : modèle détaillé multi-matières (dans l'enveloppe), usiné comme elle
+        from application.engineering_composants import parties_de_rendu
+        for p in pieces.values():
+            parties = parties_de_rendu(p) if not p.est_quincaillerie else None
+            if parties:
+                if p.usinages is not None:
+                    parties = [(s_ - p.usinages, m_) for s_, m_ in parties]
+                rendus[p.id] = [(s_, _aspect_livree(p, m_)) for s_, m_ in parties if not s_.is_empty()]
+                continue
+            # pièces fabriquées multi-teintes de la livrée (coque bicolore, engineering_style)
+            from application.engineering_style import parties_de_rendu_fabriquee
+            fab = parties_de_rendu_fabriquee(p) if p.origine == "fabrique" else None
+            if fab:
+                rendus[p.id] = fab
+            elif p.origine == "fabrique":
+                # arêtes cassées au rendu (cosmétique) : même matériau que la pièce
+                from application.engineering_style import arete_cassee
+                s_ = arete_cassee(p)
+                if s_ is not None:
+                    rendus[p.id] = [(s_, _aspect_de_piece(p))]
     solides = solides or {p.id: p.final for p in pieces.values()}
     tampon = _Tampon()
     materiaux: list[dict[str, Any]] = []
@@ -139,23 +222,64 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
         pivots[art["liaison"]] = len(noeuds) - 1
         noeuds[0]["children"].append(len(noeuds) - 1)
     index_noeud: dict[str, int] = {}
+    defaites: dict[str, dict[str, Any]] = {}
+    textures_utilisees: dict[str, list[int]] = {}
     for pid in gamme["ordre"] + [p for p in pieces if p not in gamme["ordre"]]:
         p = pieces[pid]
-        cle = f"{p.matiere}:{p.id if not p.est_quincaillerie else ''}"
-        if cle not in index_mat:
-            materiaux.append(_materiau(p))
-            index_mat[cle] = len(materiaux) - 1
-        m = _maillage_lisse(solides[pid])
         art = mobile_de.get(pid)
         origine = np.asarray(art["pivot"]) if art else np.zeros(3)
-        sommets = vers_gltf(m.vertices - origine).astype(np.float32)
-        normales = (C @ np.asarray(m.vertex_normals, dtype=float).T).T.astype(np.float32)
-        faces = np.asarray(m.faces, dtype=np.uint32).reshape(-1)
-        a_pos = tampon.ajouter(sommets, "VEC3", 5126, 34962, bornes=True)
-        a_nor = tampon.ajouter(normales, "VEC3", 5126, 34962)
-        a_ind = tampon.ajouter(faces, "SCALAR", 5125, 34963)
-        maillages.append({"name": pid, "primitives": [{"attributes": {"POSITION": a_pos, "NORMAL": a_nor}, "indices": a_ind,
-                                                        "material": index_mat[cle]}]})
+        # organe pivotant d'un loquet : son nœud a pour origine l'axe du loquet, pour que l'animation le défasse en
+        # le tournant autour de cet axe avant d'ouvrir (la géométrie au repos est inchangée)
+        defaite = getattr(p, "defaite", None) if (animer and articulations) else None
+        decalage_noeud = np.zeros(3)
+        if defaite:
+            decalage_noeud = vers_gltf(np.asarray(defaite["pivot"], dtype=float)) - vers_gltf(origine)
+            origine = np.asarray(defaite["pivot"], dtype=float)
+            defaites[pid] = {**defaite, "base": decalage_noeud}
+        if pid in rendus:
+            from application.engineering_composants import materiau_gltf
+            morceaux = []
+            for s_, cle_r in rendus[pid]:
+                if isinstance(cle_r, dict):
+                    cle = "aspect:" + json.dumps(cle_r, sort_keys=True, default=str)
+                    if cle not in index_mat:
+                        materiaux.append(_materiau_aspect(cle_r, f"{normes.MATIERES[p.matiere]['nom']} · {pid}"))
+                        index_mat[cle] = len(materiaux) - 1
+                    morceaux.append((s_, index_mat[cle]))
+                    continue
+                cle = f"rendu:{cle_r}"
+                if cle not in index_mat:
+                    materiaux.append(materiau_gltf(cle_r))
+                    index_mat[cle] = len(materiaux) - 1
+                morceaux.append((s_, index_mat[cle]))
+        else:
+            cle = f"{p.matiere}:{p.id if not p.est_quincaillerie else ''}"
+            if cle not in index_mat:
+                materiaux.append(_materiau(p))
+                index_mat[cle] = len(materiaux) - 1
+            morceaux = [(solides[pid], index_mat[cle])]
+        primitives = []
+        for s_, i_mat in morceaux:
+            m = _maillage_lisse(s_)
+            if len(m.faces) == 0:
+                continue
+            sommets = vers_gltf(m.vertices - origine).astype(np.float32)
+            normales_mm = np.asarray(m.vertex_normals, dtype=float)
+            normales = (C @ normales_mm.T).T.astype(np.float32)
+            faces = np.asarray(m.faces, dtype=np.uint32).reshape(-1)
+            a_pos = tampon.ajouter(sommets, "VEC3", 5126, 34962, bornes=True)
+            a_nor = tampon.ajouter(normales, "VEC3", 5126, 34962)
+            a_ind = tampon.ajouter(faces, "SCALAR", 5125, 34963)
+            attributs = {"POSITION": a_pos, "NORMAL": a_nor}
+            etat = (materiaux[i_mat].get("extras") or {}).get("texture")
+            if etat:
+                # état de surface texturé : coordonnées en mm réels (le motif garde sa taille sur toute pièce)
+                from application.engineering_textures import coordonnees
+                attributs["TEXCOORD_0"] = tampon.ajouter(coordonnees(np.asarray(m.vertices), normales_mm, etat),
+                                                         "VEC2", 5126, 34962)
+                textures_utilisees.setdefault(etat, []).append(i_mat)
+            primitives.append({"attributes": attributs, "indices": a_ind, "material": i_mat})
+        maillages.append({"name": pid, "primitives": primitives})
         noeud = {"name": pid, "mesh": len(maillages) - 1,
                  "extras": {"aurora_piece": {"id": pid, "nom": p.nom, "matiere": normes.MATIERES[p.matiere]["nom"],
                                              "procede": normes.PROCEDES[p.procede]["nom"], "origine": p.origine,
@@ -163,6 +287,8 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
                                              "corps": corps_de.get(pid), "liaison": p.liaison}}}
         if eclate:
             noeud["translation"] = [float(x) for x in vecteur_gltf(ecarts[pid]) * ECHELLE]
+        elif defaite:
+            noeud["translation"] = [float(x) for x in decalage_noeud]
         noeuds.append(noeud)
         index_noeud[pid] = len(noeuds) - 1
         parent = pivots[art["liaison"]] if art else 0
@@ -172,7 +298,9 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
                            "nodes": noeuds, "meshes": maillages, "materials": materiaux}
     chrono: dict[str, Any] = {}
     if animer and not eclate:
-        chrono = _animation(doc, tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots)
+        chrono = _animation(doc, tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots, defaites)
+    if textures_utilisees:
+        _poser_textures(doc, tampon, materiaux, textures_utilisees)
     doc["accessors"] = tampon.accesseurs
     doc["bufferViews"] = tampon.vues
     while len(tampon.donnees) % 4:
@@ -188,7 +316,12 @@ def ecrire_gltf(chemin: Path, pieces: dict[str, Piece], cinematique: dict[str, A
     return chrono
 
 
-def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots) -> dict[str, Any]:
+DUREE_LOQUET_S = 1.0       # défaire (ou refermer) les loquets avant (ou après) les ouvertures
+
+
+def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articulations, pivots,
+               defaites: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    defaites = defaites or {}
     canaux, echantillonneurs = [], []
     duree_etape = 0.55
     t = 0.6
@@ -199,20 +332,27 @@ def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articul
         t += duree_etape if etape["type"] != "fixation" else duree_etape * 0.6
     fin_montage = t + 0.3
     fin = fin_montage + 0.6
+    debut_defaire = fin
+    if defaites and articulations:
+        fin += DUREE_LOQUET_S + 0.3
     ouvertures = []
     for art in articulations:
         debut_o = fin
         ouvertures.append((art, debut_o))
         fin = debut_o + 1.6 + 1.0 + 1.6
+    debut_refermer = fin + 0.3
+    if defaites and articulations:
+        fin = debut_refermer + DUREE_LOQUET_S
     fin += 0.4
     pas = np.linspace(0.0, 1.0, 9)
     for pid, idx in index_noeud.items():
         e = vecteur_gltf(ecarts.get(pid, np.zeros(3))) * ECHELLE
         if not np.any(np.abs(e) > 1e-9):
             continue
+        base = np.asarray(defaites[pid]["base"], dtype=float) if pid in defaites else np.zeros(3)
         t0 = debuts.get(pid, 0.6)
         temps = [0.0] + [t0 + duree_etape * x for x in pas] + [fin]
-        valeurs = [e] + [e * (1.0 - _adoucir(np.array(x))) for x in pas] + [np.zeros(3)]
+        valeurs = [base + e] + [base + e * (1.0 - _adoucir(np.array(x))) for x in pas] + [base]
         a_t = tampon.ajouter(np.asarray(temps, dtype=np.float32), "SCALAR", 5126, bornes=True)
         a_v = tampon.ajouter(np.asarray(valeurs, dtype=np.float32), "VEC3", 5126)
         echantillonneurs.append({"input": a_t, "output": a_v, "interpolation": "LINEAR"})
@@ -238,10 +378,33 @@ def _animation(doc, tampon: _Tampon, pieces, gamme, ecarts, index_noeud, articul
         a_v = tampon.ajouter(np.asarray(quats, dtype=np.float32), "VEC4", 5126)
         echantillonneurs.append({"input": a_t, "output": a_v, "interpolation": "LINEAR"})
         canaux.append({"sampler": len(echantillonneurs) - 1, "target": {"node": pivots[art["liaison"]], "path": "rotation"}})
+    if articulations:
+        for pid, dft in defaites.items():
+            # le loquet se défait avant la première ouverture et se referme après la dernière fermeture
+            axe = vecteur_gltf(dft["axe"])
+            axe = axe / np.linalg.norm(axe)
+            ang = math.radians(float(dft["angle_deg"]))
+            temps, angles = [0.0, debut_defaire], [0.0, 0.0]
+            for x in pas[1:]:
+                temps.append(debut_defaire + DUREE_LOQUET_S * x)
+                angles.append(ang * float(_adoucir(np.array(x))))
+            temps.append(debut_refermer)
+            angles.append(ang)
+            for x in pas[1:]:
+                temps.append(debut_refermer + DUREE_LOQUET_S * x)
+                angles.append(ang * (1.0 - float(_adoucir(np.array(x)))))
+            temps.append(fin)
+            angles.append(0.0)
+            quats = [[*(axe * math.sin(a / 2.0)), math.cos(a / 2.0)] for a in angles]
+            a_t = tampon.ajouter(np.asarray(temps, dtype=np.float32), "SCALAR", 5126, bornes=True)
+            a_v = tampon.ajouter(np.asarray(quats, dtype=np.float32), "VEC4", 5126)
+            echantillonneurs.append({"input": a_t, "output": a_v, "interpolation": "LINEAR"})
+            canaux.append({"sampler": len(echantillonneurs) - 1, "target": {"node": index_noeud[pid], "path": "rotation"}})
     if canaux:
         doc["animations"] = [{"name": "montage_puis_mouvement", "channels": canaux, "samplers": echantillonneurs}]
     ouvert = {a["liaison"]: round(d + 2.1, 3) for a, d in ouvertures}
     return {"duree_s": round(fin, 3), "assemble_a_s": round(fin_montage + 0.3, 3), "ouvert_a_s": ouvert,
+            "loquets_defaits_a_s": round(debut_defaire + DUREE_LOQUET_S, 3) if defaites and articulations else None,
             "debut_par_piece_s": {k: round(v, 3) for k, v in debuts.items()}}
 
 
@@ -377,4 +540,47 @@ def rendre(dossier_apercus: Path, assemble: Path, eclate: Path, coupe: Path | No
         n = vecteur_gltf(normale_coupe if normale_coupe is not None else [1.0, 0.0, 0.0])
         regard = -n / np.linalg.norm(n) + np.array([0.0, -0.22, 0.0]) + (np.array([0.0, 0.0, -0.18]) if abs(n[2]) < 0.5 else 0)
         f("f3d_06_coupe.png", coupe, ",".join(f"{x:.3f}" for x in regard))
+    sorties.update(rendre_studio(dossier_apercus, assemble, eclate, chrono))
     return sorties
+
+
+def _blender() -> list[str] | None:
+    """Commande d'un Blender utilisable hors écran : AURORA_BLENDER (exécutable), sinon `blender` du PATH, sinon un
+    Python qui importe bpy (AURORA_BPY_PYTHON)."""
+    import os
+    script = Path(__file__).resolve().parent / "python-services" / "rendu_studio_blender.py"
+    exe = os.environ.get("AURORA_BLENDER") or shutil.which("blender")
+    if exe:
+        return [exe, "-b", "--factory-startup", "-P", str(script), "--"]
+    py = os.environ.get("AURORA_BPY_PYTHON")
+    if py and Path(py).is_file():
+        return [py, str(script)]
+    return None
+
+
+def rendre_studio(dossier_apercus: Path, assemble: Path, eclate: Path, chrono: dict[str, Any],
+                  resolution=(1440, 1080), echantillons: int = 64) -> dict[str, str]:
+    """Rendus photoréalistes (Blender Cycles, plateau de studio) en plus des planches f3d de contrôle : trois quarts
+    avant, trois quarts arrière, profil, éclaté. Absent si aucun Blender n'est disponible (les aperçus f3d restent)."""
+    import os
+    cmd = _blender()
+    if cmd is None:
+        return {}
+    t = chrono.get("assemble_a_s")
+    vues = [("studio_01_trois_quarts.png", assemble, [-1.0, 0.62, 1.25], t),
+            ("studio_02_arriere.png", assemble, [1.0, 0.55, -1.1], t),
+            ("studio_03_profil.png", assemble, [-1.0, 0.18, 0.0], t),
+            ("studio_04_eclate.png", eclate, [-1.0, 0.75, 1.2], None)]
+    requete = {"glb": str(assemble), "resolution": list(resolution), "echantillons": echantillons,
+               "gpu": os.environ.get("AURORA_BLENDER_GPU") == "1",
+               "vues": [{"sortie": str(dossier_apercus / nom), "glb": str(f), "direction": d, "temps_s": tt}
+                        for nom, f, d, tt in vues]}
+    chemin = dossier_apercus.parent / "travail" / "rendu_studio.json"
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    chemin.write_text(json.dumps(requete), encoding="utf-8")
+    try:
+        subprocess.run(cmd + [str(chemin)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=1800)
+    except subprocess.TimeoutExpired:
+        pass
+    return {nom: str(dossier_apercus / nom) for nom, *_ in vues if (dossier_apercus / nom).is_file()}

@@ -281,7 +281,9 @@ def test_collision_non_voulue_est_detectee():
     pieces = placer(g, dec)
     construire(pieces, [])
     res = controle_interferences(pieces, registre([]))
-    assert not res["ok"] and res["collisions"][0]["volume_mm3"] == pytest.approx(40 * 40 * 3, rel=1e-3)
+    # contour aux coins adoucis (r = 2 mm en FDM, engineering_assembly.RAYON_ARETE_PROCEDE) : aire 40² − (4 − π) r²
+    assert not res["ok"] and res["collisions"][0]["volume_mm3"] == pytest.approx((40 * 40 - (4 - math.pi) * 2.0 ** 2) * 3,
+                                                                                  rel=1e-3)
 
 
 def test_quincaillerie_hors_norme_refusee():
@@ -379,10 +381,18 @@ def test_un_composant_achete_n_est_jamais_usine(tmp_path):
           "pieces": [{"id": "plaque", "nom": "Plaque", "forme": "plaque", "dimensions_mm": [120, 80, 4], "origine": "fabrique"},
                      {"id": "batterie", "nom": "Batterie", "forme": "bloc", "dimensions_mm": [70, 35, 25], "origine": "achete",
                       "position": {"par_rapport_a": "plaque", "cote": "dessus"}}],
-          "liaisons": [{"entre": ["batterie", "plaque"], "type": "vis", "demontable": True}]}
-    rapport = concevoir(ex, tmp_path, rendre_f3d=False)
+          "liaisons": [{"entre": ["batterie", "plaque"], "type": "vis", "demontable": False}]}
+    rapport = concevoir(json.loads(json.dumps(ex)), tmp_path / "fixe", rendre_f3d=False)
     [erreur] = rapport["controles"]["liaisons_realisees"]["erreurs"]
     assert "acheté" in erreur["raison"]
+    batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
+    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * normes.MATIERES["composant"]["densite"] * 1e-3, abs=0.01)
+    # démontable : la vis refusée (on ne perce pas la batterie) se replie sur une sangle, batterie toujours intacte
+    ex["liaisons"][0]["demontable"] = True
+    rapport = concevoir(json.loads(json.dumps(ex)), tmp_path / "demontable", rendre_f3d=False)
+    [l] = rapport["liaisons"]
+    assert l["type"] == "sangle" and l["type_demande"] == "vis"
+    assert any("acheté" in x for x in l["calculs"]["replis"])
     batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
     assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * normes.MATIERES["composant"]["densite"] * 1e-3, abs=0.01)
 
@@ -513,6 +523,10 @@ def test_les_quantites_de_la_demande_sont_exigees_de_la_lecture():
     assert nombres_d_exemplaires("une table de 120 cm avec 4 pieds") == {4}
     assert nombres_d_exemplaires("un boîtier imprimé en 3D, couvercle de 2 mm") == set()
     assert nombres_d_exemplaires("une étagère avec trois tablettes") == {3}
+    # une échelle ou un rapport n'est pas une quantité, un nombre décimal non plus
+    assert nombres_d_exemplaires("une voiture radiocommandée au 1/10 avec quatre roues") == {4}
+    assert nombres_d_exemplaires("une maquette à l'échelle 1:24 avec 2 portes") == {2}
+    assert nombres_d_exemplaires("un réducteur de rapport 3/1 avec 2,5 de marge et 6 vis") == {6}
     un_bras = {"titre": "x", "pieces": [{"id": "plaque", "nom": "Plaque", "forme": "plaque", "dimensions_mm": [100, 100, 3]},
                                         {"id": "bras", "nom": "Bras", "forme": "barre", "dimensions_mm": [120, 18, 4], "quantite": 1,
                                          "position": {"par_rapport_a": "plaque", "cote": "dessus"}}],

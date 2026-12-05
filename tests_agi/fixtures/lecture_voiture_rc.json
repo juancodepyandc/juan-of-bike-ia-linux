@@ -1,0 +1,350 @@
+{
+ "titre": "Voiture radiocommandée 1/10",
+ "procede": "usinage",
+ "matiere": "aluminium",
+ "fonctions": [
+  "rouler",
+  "porter la propulsion et l'électronique"
+ ],
+ "hypotheses": [],
+ "pieces": [
+  {
+   "id": "chassis",
+   "nom": "Châssis plat",
+   "fonction": "porter",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    130,
+    300,
+    4
+   ],
+   "origine": "fabrique",
+   "matiere": "carbone",
+   "procede": "decoupe_plaque"
+  },
+  {
+   "id": "porte_moyeu_avg",
+   "nom": "Porte-moyeu avant gauche",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    20,
+    30,
+    30
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "min",
+     "y": "min"
+    }
+   }
+  },
+  {
+   "id": "porte_moyeu_avd",
+   "nom": "Porte-moyeu avant droit",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    20,
+    30,
+    30
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "max",
+     "y": "min"
+    }
+   }
+  },
+  {
+   "id": "porte_moyeu_arg",
+   "nom": "Porte-moyeu arrière gauche",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    20,
+    30,
+    30
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "min",
+     "y": "max"
+    }
+   }
+  },
+  {
+   "id": "porte_moyeu_ard",
+   "nom": "Porte-moyeu arrière droit",
+   "fonction": "porter la roue",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    20,
+    30,
+    30
+   ],
+   "origine": "fabrique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessous",
+    "alignement": {
+     "x": "max",
+     "y": "max"
+    }
+   }
+  },
+  {
+   "id": "roue_avg",
+   "nom": "Roue avant gauche",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    100,
+    42
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_avg",
+    "cote": "gauche"
+   }
+  },
+  {
+   "id": "roue_avd",
+   "nom": "Roue avant droite",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    100,
+    42
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_avd",
+    "cote": "droite"
+   }
+  },
+  {
+   "id": "roue_arg",
+   "nom": "Roue arrière gauche",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    100,
+    42
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_arg",
+    "cote": "gauche"
+   }
+  },
+  {
+   "id": "roue_ard",
+   "nom": "Roue arrière droite",
+   "fonction": "rouler",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "x",
+   "dimensions_mm": [
+    100,
+    42
+   ],
+   "origine": "achete",
+   "categorie": "roue",
+   "position": {
+    "par_rapport_a": "porte_moyeu_ard",
+    "cote": "droite"
+   }
+  },
+  {
+   "id": "moteur",
+   "nom": "Moteur brushless 540",
+   "fonction": "propulsion",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "z",
+   "dimensions_mm": [
+    36,
+    52
+   ],
+   "origine": "achete",
+   "categorie": "moteur_brushless",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessus",
+    "alignement": {
+     "y": "max"
+    }
+   },
+   "trous_existants": {
+    "vis": "M3",
+    "diametre_cercle_mm": 25,
+    "nombre": 2,
+    "profondeur_mm": 5
+   }
+  },
+  {
+   "id": "batterie",
+   "nom": "Batterie LiPo 2S",
+   "fonction": "énergie",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    47,
+    138,
+    25
+   ],
+   "origine": "achete",
+   "categorie": "batterie_lipo",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessus"
+   }
+  },
+  {
+   "id": "variateur",
+   "nom": "Variateur ESC",
+   "fonction": "commander le moteur",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    36,
+    32,
+    18
+   ],
+   "origine": "achete",
+   "categorie": "carte_electronique",
+   "position": {
+    "par_rapport_a": "chassis",
+    "cote": "dessus",
+    "alignement": {
+     "y": "min"
+    }
+   }
+  }
+ ],
+ "liaisons": [
+  {
+   "entre": [
+    "porte_moyeu_avg",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "porte_moyeu_avd",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "porte_moyeu_arg",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "porte_moyeu_ard",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "démontable"
+  },
+  {
+   "entre": [
+    "batterie",
+    "chassis"
+   ],
+   "type": "sangle",
+   "demontable": true,
+   "justification": "remplacement rapide"
+  },
+  {
+   "entre": [
+    "variateur",
+    "chassis"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif double face"
+  },
+  {
+   "entre": [
+    "roue_avg",
+    "porte_moyeu_avg"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "roue_avd",
+    "porte_moyeu_avd"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "roue_arg",
+    "porte_moyeu_arg"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "roue_ard",
+    "porte_moyeu_ard"
+   ],
+   "type": "pivot",
+   "demontable": true,
+   "justification": "la roue tourne sur un arbre du porte-moyeu"
+  },
+  {
+   "entre": [
+    "moteur",
+    "chassis"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "trous du fabricant"
+  }
+ ]
+}

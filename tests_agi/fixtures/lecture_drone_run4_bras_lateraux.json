@@ -1,0 +1,363 @@
+{
+ "source": "run réel n° 4 du drone, 05/12/2026, modèle local, tour 2 (identique au tour 3)",
+ "demande": "un châssis de drone quadrirotor avec quatre supports moteur, quatre moteurs brushless, leurs hélices et une batterie LiPo",
+ "ecart_recu": "helice et helice se pénètrent (647902 mm³) … volumes balayés … se recouvrent de 167 mm (axes à 100 mm)",
+ "lecture": {
+  "assemblage": true,
+  "pieces": [
+   {
+    "nom": "chassis_central",
+    "forme": "plaque",
+    "dimensions_mm": [
+     120,
+     120,
+     5
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": null,
+    "quantite": 1,
+    "trous_existants": {
+     "vis": "M3",
+     "nombre": 4,
+     "entraxe_mm": 80,
+     "profondeur_mm": 5,
+     "decalage_x_mm": 0,
+     "decalage_y_mm": 0
+    }
+   },
+   {
+    "nom": "bras_avant_gauche",
+    "forme": "barre",
+    "dimensions_mm": [
+     180,
+     20,
+     10
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "gauche",
+     "centre_sur": "chassis_central",
+     "alignement": {
+      "axe": "y",
+      "valeur": "min"
+     },
+     "decalage_mm": 0,
+     "radial": {
+      "rayon_extremite_mm": 180
+     }
+    },
+    "quantite": 1,
+    "trous_existants": {
+     "vis": "M3",
+     "nombre": 4,
+     "entraxe_mm": 80,
+     "profondeur_mm": 5,
+     "decalage_x_mm": 0,
+     "decalage_y_mm": 0
+    }
+   },
+   {
+    "nom": "bras_avant_droit",
+    "forme": "barre",
+    "dimensions_mm": [
+     180,
+     20,
+     10
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "droite",
+     "centre_sur": "chassis_central",
+     "alignement": {
+      "axe": "y",
+      "valeur": "min"
+     },
+     "decalage_mm": 0,
+     "radial": {
+      "rayon_extremite_mm": 180
+     }
+    },
+    "quantite": 1,
+    "trous_existants": {
+     "vis": "M3",
+     "nombre": 4,
+     "entraxe_mm": 80,
+     "profondeur_mm": 5,
+     "decalage_x_mm": 0,
+     "decalage_y_mm": 0
+    }
+   },
+   {
+    "nom": "bras_arriere_gauche",
+    "forme": "barre",
+    "dimensions_mm": [
+     180,
+     20,
+     10
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "gauche",
+     "centre_sur": "chassis_central",
+     "alignement": {
+      "axe": "y",
+      "valeur": "max"
+     },
+     "decalage_mm": 0,
+     "radial": {
+      "rayon_extremite_mm": 180
+     }
+    },
+    "quantite": 1,
+    "trous_existants": {
+     "vis": "M3",
+     "nombre": 4,
+     "entraxe_mm": 80,
+     "profondeur_mm": 5,
+     "decalage_x_mm": 0,
+     "decalage_y_mm": 0
+    }
+   },
+   {
+    "nom": "bras_arriere_droit",
+    "forme": "barre",
+    "dimensions_mm": [
+     180,
+     20,
+     10
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "droite",
+     "centre_sur": "chassis_central",
+     "alignement": {
+      "axe": "y",
+      "valeur": "max"
+     },
+     "decalage_mm": 0,
+     "radial": {
+      "rayon_extremite_mm": 180
+     }
+    },
+    "quantite": 1,
+    "trous_existants": {
+     "vis": "M3",
+     "nombre": 4,
+     "entraxe_mm": 80,
+     "profondeur_mm": 5,
+     "decalage_x_mm": 0,
+     "decalage_y_mm": 0
+    }
+   },
+   {
+    "nom": "support_moteur",
+    "forme": "bloc",
+    "dimensions_mm": [
+     30,
+     30,
+     12
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "dedans",
+     "centre_sur": "bras_avant_gauche",
+     "alignement": {
+      "axe": "x",
+      "valeur": "max"
+     },
+     "hauteur_mm": 0,
+     "decalage_mm": 0
+    },
+    "quantite": 4,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 4,
+     "angle_depart_deg": 45,
+     "centre_reference": "chassis_central"
+    },
+    "trous_existants": {
+     "vis": "M3",
+     "nombre": 4,
+     "entraxe_mm": 19,
+     "profondeur_mm": 12,
+     "decalage_x_mm": 0,
+     "decalage_y_mm": 0
+    }
+   },
+   {
+    "nom": "moteur_brushless",
+    "forme": "cylindre",
+    "dimensions_mm": [
+     35,
+     40
+    ],
+    "matiere": "aluminium",
+    "procede": "achat",
+    "origine": "achete",
+    "categorie": "moteur_brushless",
+    "position": {
+     "cote": "dessus",
+     "centre_sur": "support_moteur",
+     "alignement": {
+      "axe": "x",
+      "valeur": "max"
+     },
+     "decalage_mm": 0
+    },
+    "quantite": 4,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 4,
+     "angle_depart_deg": 45,
+     "centre_reference": "chassis_central"
+    }
+   },
+   {
+    "nom": "helice",
+    "forme": "cylindre",
+    "dimensions_mm": [
+     254,
+     25
+    ],
+    "matiere": "plastique_carbone",
+    "procede": "achat",
+    "origine": "achete",
+    "categorie": "helice",
+    "reference": "10x4.5",
+    "position": {
+     "cote": "dessus",
+     "centre_sur": "moteur_brushless",
+     "alignement": {
+      "axe": "z",
+      "valeur": "max"
+     },
+     "decalage_mm": 0
+    },
+    "quantite": 4,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 4,
+     "angle_depart_deg": 45,
+     "centre_reference": "chassis_central"
+    }
+   },
+   {
+    "nom": "batterie_lipo",
+    "forme": "bloc",
+    "dimensions_mm": [
+     100,
+     30,
+     20
+    ],
+    "matiere": "polymere",
+    "procede": "achat",
+    "origine": "achete",
+    "categorie": "batterie_lipo",
+    "position": {
+     "cote": "dessus",
+     "centre_sur": "chassis_central",
+     "alignement": {
+      "axe": "x",
+      "valeur": "max"
+     },
+     "decalage_mm": 0
+    },
+    "quantite": 1
+   }
+  ],
+  "liaisons": [
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "bras_avant_gauche",
+    "type": "vis",
+    "bord": "gauche",
+    "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+   },
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "bras_avant_droit",
+    "type": "vis",
+    "bord": "droite",
+    "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+   },
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "bras_arriere_gauche",
+    "type": "vis",
+    "bord": "gauche",
+    "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+   },
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "bras_arriere_droit",
+    "type": "vis",
+    "bord": "droite",
+    "justification": "Fixation rigide et démontable pour maintenance, aluminium sur aluminium."
+   },
+   {
+    "piece_1": "bras_avant_gauche",
+    "piece_2": "support_moteur",
+    "type": "vis",
+    "bord": "exterieur",
+    "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+   },
+   {
+    "piece_1": "bras_avant_droit",
+    "piece_2": "support_moteur",
+    "type": "vis",
+    "bord": "exterieur",
+    "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+   },
+   {
+    "piece_1": "bras_arriere_gauche",
+    "piece_2": "support_moteur",
+    "type": "vis",
+    "bord": "exterieur",
+    "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+   },
+   {
+    "piece_1": "bras_arriere_droit",
+    "piece_2": "support_moteur",
+    "type": "vis",
+    "bord": "exterieur",
+    "justification": "Fixation du support au bout du bras, transmission des efforts moteurs."
+   },
+   {
+    "piece_1": "support_moteur",
+    "piece_2": "moteur_brushless",
+    "type": "vis",
+    "bord": "dessus",
+    "justification": "Fixation du moteur au support, standard 4 trous M3."
+   },
+   {
+    "piece_1": "moteur_brushless",
+    "piece_2": "helice",
+    "type": "vis",
+    "bord": "dessus",
+    "justification": "Fixation de l'hélice sur l'axe du moteur, transmission du couple."
+   },
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "batterie_lipo",
+    "type": "sangle",
+    "bord": "dessus",
+    "justification": "Maintien démontable de la batterie sans usinage complexe, absorption des vibrations."
+   }
+  ],
+  "hypotheses": [
+   "Châssis en aluminium 7075 pour rigidité et légèreté.",
+   "Moteurs brushless de diamètre 35mm (standard 2806 ou similaire) adaptés aux hélices 10 pouces.",
+   "Hélices 10x4.5 : le '10' désigne le diamètre en pouces (10 * 25.4 = 254 mm), le '4.5' le pas.",
+   "Batterie LiPo standard 3S ou 4S de dimensions approximatives 100x30x20mm.",
+   "Assemblage par visserie M3 pour les structures et le moteur.",
+   "Fixation de la batterie par sangle auto-agrippante pour éviter l'usure des trous et faciliter le remplacement.",
+   "Longueur des bras ajustée à 180 mm (rayon) pour garantir un espacement suffisant entre hélices de 254 mm de diamètre."
+  ]
+ }
+}

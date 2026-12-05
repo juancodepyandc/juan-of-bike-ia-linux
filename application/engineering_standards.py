@@ -140,6 +140,17 @@ ISO4017 = {3.0: (5.5, 2.0), 4.0: (7.0, 2.8), 5.0: (8.0, 3.5), 6.0: (10.0, 4.0), 
 # ISO 4032 écrou hexagonal : s, m.
 ISO4032 = {2.0: (4.0, 1.6), 2.5: (5.0, 2.0), 3.0: (5.5, 2.4), 4.0: (7.0, 3.2), 5.0: (8.0, 4.7), 6.0: (10.0, 5.2),
            8.0: (13.0, 6.8), 10.0: (16.0, 8.4), 12.0: (18.0, 10.8)}
+# ISO 10511 écrou hexagonal bas autofreiné (bague polyamide) : s (sur plats), m (hauteur hors tout). Il tient seul
+# en bout d'arbre sous les vibrations d'une roue qui tourne, là où un écrou ISO 4032 se desserre.
+ISO10511 = {3.0: (5.5, 4.0), 4.0: (7.0, 5.0), 5.0: (8.0, 5.0), 6.0: (10.0, 6.0), 8.0: (13.0, 8.0), 10.0: (16.0, 10.0),
+            12.0: (18.0, 12.0)}
+# DIN 471 anneau élastique pour arbre : diamètre d'arbre -> (diamètre de fond de gorge d2, largeur de gorge m,
+# épaisseur de l'anneau s). La gorge laisse au moins 1,5 m de matière jusqu'au bout de l'arbre (règle DIN 471, n).
+DIN471 = {3.0: (2.8, 0.5, 0.4), 4.0: (3.8, 0.5, 0.4), 5.0: (4.8, 0.7, 0.6), 6.0: (5.7, 0.8, 0.7), 7.0: (6.7, 0.9, 0.8),
+          8.0: (7.6, 0.9, 0.8), 9.0: (8.6, 1.1, 1.0), 10.0: (9.6, 1.1, 1.0), 12.0: (11.5, 1.1, 1.0), 15.0: (14.3, 1.1, 1.0),
+          17.0: (16.2, 1.1, 1.0), 20.0: (19.0, 1.3, 1.2), 25.0: (23.9, 1.3, 1.2), 30.0: (28.6, 1.6, 1.5)}
+# Alésages normalisés des roulements à billes (ISO 15, séries 68, 60 et 62), en mm.
+ALESAGES_ROULEMENTS = (3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 15.0, 17.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0)
 # ISO 7089 rondelle plate : d1, d2, h.
 ISO7089 = {2.0: (2.2, 5.0, 0.3), 2.5: (2.7, 6.0, 0.5), 3.0: (3.2, 7.0, 0.5), 4.0: (4.3, 9.0, 0.8), 5.0: (5.3, 10.0, 1.0),
            6.0: (6.4, 12.0, 1.6), 8.0: (8.4, 16.0, 1.6), 10.0: (10.5, 20.0, 2.0), 12.0: (13.0, 24.0, 2.5)}
@@ -158,6 +169,12 @@ PLAGE_LONGUEURS = {
 DIN7997 = {2.5: 4.7, 3.0: 5.6, 3.5: 6.5, 4.0: 7.5, 4.5: 8.3, 5.0: 9.2, 6.0: 10.9}
 SERIE_VIS_BOIS = [10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80]
 NOYAU_VIS_BOIS = 0.70   # diamètre du noyau ≈ 0,7 d (profil DIN 7998)
+
+# Fermetures à loquet du commerce : longueur hors tout de l'élément mobile (patte, levier, crochet), en mm.
+# Moraillon (patte à fente qui coiffe un piton, cadenassable), grenouillère (levier à genouillère qui tire un
+# crampon), loquet à crochet (crochet pivotant qui coiffe un téton).
+LOQUETS = {"moraillon": (35, 45, 55, 65, 75, 90, 115), "grenouillere": (25, 35, 45, 60, 75, 95),
+           "crochet": (20, 30, 40, 50, 65, 80)}
 
 # ISO 2338 goupilles cylindriques (m6) : diamètre -> (longueur min, longueur max).
 ISO2338 = {1.0: (4, 10), 1.5: (4, 16), 2.0: (4, 20), 2.5: (6, 24), 3.0: (6, 30), 4.0: (8, 40), 5.0: (10, 50),
@@ -383,6 +400,13 @@ def designation_vis(norme: str, d: float, longueur: float, classe: str) -> str:
     return f"{norme} M{format_mm(d)}×{format_mm(longueur)} – {classe}"
 
 
+# Sangles auto-agrippantes (boucle crochets + velours) : largeurs commerciales courantes des catalogues de fournitures,
+# épaisseur de la bande refermée (crochets sur velours) ≈ 2 mm. Valeurs d'enveloppe à vérifier sur l'article choisi ;
+# aucune capacité de maintien n'est supposée.
+SANGLE_LARGEURS = (10, 12, 16, 20, 25, 30, 38, 50)
+SANGLE_EPAISSEUR = 2.0
+
+
 def verifier_quincaillerie(article: dict[str, Any]) -> list[str]:
     """Écarts d'un article de quincaillerie à sa norme : la liste vide signifie conforme."""
     ecarts: list[str] = []
@@ -402,6 +426,12 @@ def verifier_quincaillerie(article: dict[str, Any]) -> list[str]:
     elif norme == "ISO 4032":
         if d not in ISO4032:
             ecarts.append(f"écrou ISO 4032 inexistant en M{d:g}")
+    elif norme == "ISO 10511":
+        if d not in ISO10511:
+            ecarts.append(f"écrou autofreiné ISO 10511 inexistant en M{d:g}")
+    elif norme == "DIN 471":
+        if d not in DIN471:
+            ecarts.append(f"anneau élastique DIN 471 inexistant pour un arbre Ø{d:g}")
     elif norme == "ISO 7089":
         if d not in ISO7089:
             ecarts.append(f"rondelle ISO 7089 inexistante en M{d:g}")
@@ -410,6 +440,12 @@ def verifier_quincaillerie(article: dict[str, Any]) -> list[str]:
             ecarts.append(f"vis à bois DIN 7997 inexistante en {d:g} mm")
         if longueur not in SERIE_VIS_BOIS:
             ecarts.append(f"longueur {longueur} hors série usuelle")
+    elif norme == "loquet":
+        variante = article.get("variante")
+        if variante not in LOQUETS:
+            ecarts.append(f"fermeture à loquet « {variante} » inconnue")
+        elif int(d) not in LOQUETS[variante]:
+            ecarts.append(f"{variante} de {d:g} mm hors tailles courantes {LOQUETS[variante]}")
     elif norme == "ISO 2338":
         plage = ISO2338.get(d)
         if not plage:
@@ -425,6 +461,11 @@ def verifier_quincaillerie(article: dict[str, Any]) -> list[str]:
     elif norme == "insert à chaud":
         if d not in INSERTS_CHAUD:
             ecarts.append(f"insert M{d:g} inconnu")
+    elif norme == "sangle auto-agrippante":
+        if int(d) not in SANGLE_LARGEURS:
+            ecarts.append(f"sangle de {d:g} mm hors largeurs courantes {SANGLE_LARGEURS}")
+        if not longueur or longueur <= 0:
+            ecarts.append("longueur de sangle absente")
     elif norme == "entretoise F/F":
         if d not in ISO4032 or longueur not in (5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40):
             ecarts.append("entretoise hors série")

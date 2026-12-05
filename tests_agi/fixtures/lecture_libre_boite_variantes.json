@@ -1,0 +1,341 @@
+{
+ "demande": "une boîte en bois avec un couvercle à charnière et un loquet",
+ "origine": "variantes écrites dans le style libre observé chez le modèle local (clés piece_1/piece_2, types hors vocabulaire, position nulle, panneaux séparés, composants achetés)",
+ "lectures": {
+  "libre": {
+   "assemblage": true,
+   "titre": "Boîte en bois",
+   "pieces": [
+    {
+     "nom": "caisse",
+     "forme": "boite",
+     "dimensions_mm": [
+      250,
+      180,
+      120
+     ],
+     "paroi_mm": 10,
+     "ouverture": "dessus",
+     "matiere": "bois_de_chene",
+     "procede": "menuiserie",
+     "position": null,
+     "quantite": 1
+    },
+    {
+     "nom": "couvercle",
+     "forme": "plaque",
+     "dimensions_mm": [
+      250,
+      180,
+      10
+     ],
+     "matiere": "bois_de_chene",
+     "procede": "menuiserie",
+     "position": {
+      "cote": "dessus",
+      "centre_sur": "caisse"
+     },
+     "quantite": 1
+    }
+   ],
+   "liaisons": [
+    {
+     "piece_1": "caisse",
+     "piece_2": "couvercle",
+     "type": "charniere",
+     "bord": "arriere",
+     "justification": "ouverture"
+    },
+    {
+     "piece_1": "couvercle",
+     "piece_2": "caisse",
+     "type": "loquet",
+     "bord": "avant",
+     "justification": "fermeture"
+    }
+   ]
+  },
+  "achats": {
+   "assemblage": true,
+   "titre": "Boîte en bois",
+   "pieces": [
+    {
+     "nom": "caisse",
+     "forme": "bac",
+     "dimensions_mm": [
+      250,
+      180,
+      120
+     ],
+     "paroi_mm": 10,
+     "ouverture": "dessus",
+     "matiere": "pin",
+     "procede": "menuiserie",
+     "quantite": 1
+    },
+    {
+     "nom": "couvercle",
+     "forme": "plaque",
+     "dimensions_mm": [
+      250,
+      180,
+      10
+     ],
+     "matiere": "pin",
+     "procede": "menuiserie",
+     "position": {
+      "par_rapport_a": "caisse",
+      "cote": "dessus"
+     },
+     "quantite": 1
+    },
+    {
+     "nom": "charniere",
+     "forme": "plaque",
+     "dimensions_mm": [
+      40,
+      30,
+      2
+     ],
+     "matiere": "laiton",
+     "procede": "achat",
+     "origine": "achete",
+     "position": {
+      "par_rapport_a": "caisse",
+      "cote": "arriere"
+     },
+     "quantite": 2
+    },
+    {
+     "nom": "loquet",
+     "forme": "bloc",
+     "dimensions_mm": [
+      30,
+      15,
+      10
+     ],
+     "matiere": "laiton",
+     "procede": "achat",
+     "origine": "achete",
+     "position": {
+      "par_rapport_a": "caisse",
+      "cote": "avant"
+     },
+     "quantite": 1
+    }
+   ],
+   "liaisons": [
+    {
+     "entre": [
+      "caisse",
+      "couvercle"
+     ],
+     "type": "charniere",
+     "bord": "arriere"
+    },
+    {
+     "entre": [
+      "charniere",
+      "caisse"
+     ],
+     "type": "vis"
+    },
+    {
+     "entre": [
+      "charniere",
+      "couvercle"
+     ],
+     "type": "vis"
+    },
+    {
+     "entre": [
+      "loquet",
+      "caisse"
+     ],
+     "type": "vis"
+    },
+    {
+     "entre": [
+      "loquet",
+      "couvercle"
+     ],
+     "type": "clip"
+    }
+   ]
+  },
+  "panneaux": {
+   "assemblage": true,
+   "titre": "Boîte",
+   "pieces": [
+    {
+     "nom": "fond",
+     "forme": "plaque",
+     "dimensions_mm": [
+      250,
+      180,
+      10
+     ],
+     "matiere": "chene",
+     "procede": "menuiserie"
+    },
+    {
+     "nom": "paroi_avant",
+     "forme": "plaque",
+     "dimensions_mm": [
+      250,
+      10,
+      110
+     ],
+     "matiere": "chene",
+     "position": {
+      "par_rapport_a": "fond",
+      "cote": "dessus",
+      "alignement": {
+       "y": "min"
+      }
+     }
+    },
+    {
+     "nom": "paroi_arriere",
+     "forme": "plaque",
+     "dimensions_mm": [
+      250,
+      10,
+      110
+     ],
+     "matiere": "chene",
+     "position": {
+      "par_rapport_a": "fond",
+      "cote": "dessus",
+      "alignement": {
+       "y": "max"
+      }
+     }
+    },
+    {
+     "nom": "paroi_gauche",
+     "forme": "plaque",
+     "dimensions_mm": [
+      10,
+      160,
+      110
+     ],
+     "matiere": "chene",
+     "position": {
+      "par_rapport_a": "fond",
+      "cote": "dessus",
+      "alignement": {
+       "x": "min"
+      }
+     }
+    },
+    {
+     "nom": "paroi_droite",
+     "forme": "plaque",
+     "dimensions_mm": [
+      10,
+      160,
+      110
+     ],
+     "matiere": "chene",
+     "position": {
+      "par_rapport_a": "fond",
+      "cote": "dessus",
+      "alignement": {
+       "x": "max"
+      }
+     }
+    },
+    {
+     "nom": "couvercle",
+     "forme": "plaque",
+     "dimensions_mm": [
+      250,
+      180,
+      10
+     ],
+     "matiere": "chene",
+     "position": {
+      "par_rapport_a": "paroi_arriere",
+      "cote": "dessus",
+      "centre_sur": "fond"
+     }
+    }
+   ],
+   "liaisons": [
+    {
+     "entre": [
+      "fond",
+      "paroi_avant"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "fond",
+      "paroi_arriere"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "fond",
+      "paroi_gauche"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "fond",
+      "paroi_droite"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "paroi_avant",
+      "paroi_gauche"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "paroi_avant",
+      "paroi_droite"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "paroi_arriere",
+      "paroi_gauche"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "paroi_arriere",
+      "paroi_droite"
+     ],
+     "type": "colle"
+    },
+    {
+     "entre": [
+      "paroi_arriere",
+      "couvercle"
+     ],
+     "type": "charniere",
+     "bord": "arriere"
+    },
+    {
+     "entre": [
+      "paroi_avant",
+      "couvercle"
+     ],
+     "type": "loquet",
+     "bord": "avant"
+    }
+   ]
+  }
+ }
+}
