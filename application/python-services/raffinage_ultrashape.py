@@ -232,17 +232,23 @@ def regrouper_par_quadriques(v, f, sommets_vises: int, *, bloc: int = 4_000_000,
     return x[utilises], nf.reshape(-1, 3), float(pas)
 
 
+# MeshLab tient ~0,55 Ko par face en décimant (mesuré le 05/12/2026 : 5,7 M de faces → 3,3 Go) : au-delà, la
+# décimation ne tient plus sous le plafond de 10 Go et une première passe à mémoire linéaire s'impose.
+FACES_MAX_MESHLAB = 12_000_000
+
+
 def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, *, materiau=None,
-                      facteur_premiere_passe: int = 10) -> dict[str, Any]:
+                      faces_max_meshlab: int = FACES_MAX_MESHLAB) -> dict[str, Any]:
     """Le maillage raffiné décimé au nombre de faces du maillage qu'il remplace : un raffineur rend des millions de
     faces (13,7 M sur le fauteuil, 28 M avec Direct3D-V3, 05/12/2026) que la livraison ramène de toute façon au
     budget de l'export. La comparaison avant → après se fait donc à budget égal, par la même décimation quadrique que
     le nettoyage du pipeline (`mesh_sanitize._soft_clean` : normales et bords préservés), sans rien retirer d'autre.
 
-    Au-delà de `facteur_premiere_passe` fois le budget, une première passe à mémoire linéaire
-    (`regrouper_par_quadriques`) ramène d'abord à ce multiple : MeshLab comme fast_simplification tiennent des
-    structures de plusieurs dizaines d'octets par face, et 28 M de faces dépassaient le plafond de 10 Go (mesuré le
-    05/12/2026 : lecture 2,3 Go, fast_simplification au-delà de 10 Go). La passe finale, celle qui fixe la surface livrée, reste celle de MeshLab."""
+    Au-delà de `faces_max_meshlab`, et seulement là, une première passe à mémoire linéaire
+    (`regrouper_par_quadriques`) ramène d'abord sous ce nombre : MeshLab comme fast_simplification tiennent des
+    structures de plusieurs centaines d'octets par face, et 28 M de faces dépassaient le plafond de 10 Go (mesuré le
+    05/12/2026 : lecture 2,3 Go, fast_simplification au-delà de 10 Go). Le regroupement soude deux nappes qu'une
+    même cellule enjambe : il n'est pas employé quand la mémoire ne l'impose pas. La passe finale, celle qui fixe la surface livrée, reste celle de MeshLab."""
     import gc
 
     import numpy as np
@@ -255,8 +261,8 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
         _avec_materiau(trimesh.Trimesh(v, f, process=False), materiau).export(str(sortie))
         return {"ok": True, "faces_avant": avant, "faces_apres": avant, "decime": False}
     passes = []
-    if avant > facteur_premiere_passe * faces_cible:
-        intermediaire = facteur_premiere_passe * faces_cible
+    if avant > faces_max_meshlab:
+        intermediaire = max(int(faces_cible), int(faces_max_meshlab) // 2)
         v, f, pas = regrouper_par_quadriques(v, f, intermediaire // 2)
         passes.append({"methode": "regroupement par quadriques (Lindstrom 2000)", "faces": int(len(f)),
                        "pas_de_grille": pas})
@@ -265,12 +271,20 @@ def ramener_au_budget(source: str | Path, faces_cible: int, sortie: str | Path, 
     ms.add_mesh(pymeshlab.Mesh(vertex_matrix=np.asarray(v, dtype=np.float64), face_matrix=np.asarray(f, dtype=np.int32)))
     del v, f
     gc.collect()
+    # Topologie préservée, puis tout pincement restant (arête ou sommet partagé par deux nappes qui se touchent,
+    # entre deux mèches proches) séparé par dédoublement de sommets, sans retirer de face : une contraction
+    # d'arête peut coller deux nappes voisines, et le juge lit une arête à plus de deux faces comme une surface
+    # ouverte (buste de lion, 05/12/2026 : 5,7 M de faces fermées → 14 arêtes non variétés après la seule
+    # décimation, cavités et équilibre non mesurables ; 0 après ces deux étapes).
     ms.meshing_decimation_quadric_edge_collapse(targetfacenum=int(faces_cible), preservenormal=True,
                                                 planarquadric=True, preserveboundary=True, boundaryweight=2.0,
-                                                qualitythr=0.3)
+                                                qualitythr=0.3, preservetopology=True)
+    ms.meshing_repair_non_manifold_edges(method=1)
+    ms.meshing_repair_non_manifold_vertices()
     c = ms.current_mesh()
     r = trimesh.Trimesh(c.vertex_matrix(), c.face_matrix(), process=False)
-    passes.append({"methode": "pymeshlab quadric_edge_collapse", "faces": int(len(r.faces))})
+    passes.append({"methode": "pymeshlab quadric_edge_collapse (topologie préservée, pincements séparés)",
+                   "faces": int(len(r.faces))})
     _avec_materiau(r, materiau).export(str(sortie))
     return {"ok": True, "faces_avant": avant, "faces_apres": int(len(r.faces)), "decime": True, "passes": passes}
 

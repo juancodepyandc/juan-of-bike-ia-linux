@@ -387,7 +387,7 @@ def test_la_premiere_passe_legere_ne_deforme_pas(tmp_path):
     import raffinage_ultrashape as ru
 
     trimesh.creation.icosphere(6).export(str(tmp_path / "brut.glb"))       # 81 920 faces
-    r = ru.ramener_au_budget(tmp_path / "brut.glb", 2000, tmp_path / "b.glb", facteur_premiere_passe=4)
+    r = ru.ramener_au_budget(tmp_path / "brut.glb", 2000, tmp_path / "b.glb", faces_max_meshlab=20_000)
     assert [p["methode"].split()[0] for p in r["passes"]] == ["regroupement", "pymeshlab"]
     m = trimesh.load(str(tmp_path / "b.glb"), force="mesh", process=False)
     assert abs(len(m.faces) - 2000) <= 20
@@ -463,3 +463,21 @@ def test_la_lecture_monde_garde_l_echelle_posee_au_dessus_d_un_noeud_world(tmp_p
     g.save(str(tmp_path / "echelle.glb"))
     v, _ = glb_monde.lire_sommets_faces(tmp_path / "echelle.glb")
     assert np.allclose(v.min(axis=0), [-0.075, 0.0, -0.075]) and np.allclose(v.max(axis=0), [0.075, 0.15, 0.075])
+
+
+def test_la_decimation_garde_une_surface_fermee_sans_arete_non_variete(tmp_path):
+    """Deux sphères presque tangentes : la contraction d'arêtes ne doit pas les coller par une arête partagée."""
+    import trimesh
+
+    import raffinage_ultrashape as ru
+
+    a = trimesh.creation.icosphere(6)
+    b = trimesh.creation.icosphere(6)
+    b.apply_translation([2.0005, 0.0, 0.0])
+    trimesh.util.concatenate([a, b]).export(str(tmp_path / "deux.glb"))
+    ru.ramener_au_budget(tmp_path / "deux.glb", 1500, tmp_path / "d.glb")
+    import glb_monde
+    _, f = glb_monde.lire_sommets_faces(tmp_path / "d.glb")
+    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+    _, n = np.unique(e, axis=0, return_counts=True)
+    assert (n == 2).all()
