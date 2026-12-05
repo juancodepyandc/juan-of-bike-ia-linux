@@ -385,8 +385,10 @@ def raffiner(args: argparse.Namespace) -> dict:
 
     def exporter_avec_le_vae(*a, **k):
         # Le décodage alloue la grille 1025³ (1,9 Go) : le DiT, fini, quitte la carte avant (05/12/2026 : la diffusion
-        # complète passait, le décodage manquait de place avec les 5,7 Go du DiT encore présents).
-        dit.to("cpu")
+        # complète passait, le décodage manquait de place avec les 5,7 Go du DiT encore présents). Il ne resservira
+        # pas : ses poids sont abandonnés (device meta) plutôt que recopiés en mémoire vive, où ils dépassaient le
+        # plafond de 10 Go (5e essai du 05/12/2026, tué à la fin de la diffusion).
+        dit.to("meta")
         torch.cuda.empty_cache()
         vae.to("cuda")
         return d_export(*a, **k)
