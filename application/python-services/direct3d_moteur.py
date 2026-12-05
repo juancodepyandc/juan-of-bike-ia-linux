@@ -163,10 +163,20 @@ def raffiner(args: argparse.Namespace) -> dict:
     # (138 284 jetons sur le fauteuil) manquait de 0,8 Go avec le 512 encore présent (mesuré le 05/12/2026).
     d_etage = pipeline._generate_stage
 
+    # Un étage fini ne resservira pas (les étages vont croissant) : ses poids sont abandonnés (device meta) au lieu
+    # d'être recopiés en mémoire vive, et l'encodeur d'image l'est après son dernier usage. Le 05/12/2026, l'étage
+    # 1024 a été tué par le plafond de 10 Go de mémoire vive (8,6 Go résidents, plus les sauts de 3,4 Go).
+    dernier = max(pipeline._denoisers)
+
     def un_etage_a_la_fois(vertices, faces, pixels, stage, *reste):
         for autre, (_, debruiteur) in pipeline._denoisers.items():
-            if autre != stage:
+            if autre < stage:
+                debruiteur.to("meta")
+            elif autre != stage:
                 debruiteur.to("cpu")
+        if stage == dernier:
+            encodeur = pipeline._encoder
+            encodeur.cpu = lambda: encodeur.to("meta")
         torch.cuda.empty_cache()
         pipeline._denoisers[stage][1].to(pipeline.device)
         _etape("etage %d sur la carte" % stage)

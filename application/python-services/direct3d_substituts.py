@@ -132,40 +132,113 @@ def _coupe(v0, v1, v2, cx, cy, cz, h):
     return True
 
 
+@njit(cache=True)
+def _bornes(v0, v1, v2, dim, marge, bornes):
+    for d in range(3):
+        lo = min(v0[d], min(v1[d], v2[d]))
+        hi = max(v0[d], max(v1[d], v2[d]))
+        # Même conversion que le noyau : (x + 0,5) en double, × (dim − 1), arrondi par float.
+        a = int(math.floor(np.float32((np.float64(lo) + 0.5) * (dim - 1))))
+        b = int(math.floor(np.float32((np.float64(hi) + 0.5) * (dim - 1))))
+        bornes[d, 0] = max(0, max(0, a) - marge)
+        bornes[d, 1] = min(dim - 1, min(dim - 1, b) + marge)
+
+
+@njit(cache=True)
+def _coord(i, dim):
+    """Coin bas du voxel i (le centre est à + h), même arrondi que le noyau."""
+    return np.float32(np.float64(np.float32(i) / np.float32(dim - 1)) - 0.5)
+
+
 @njit(cache=True, parallel=True)
-def _voxeliser(sommets, faces, grille, dim, marge):
+def _voxeliser_boite(sommets, faces, grille, dim, marge):
+    """Balayage de toute la boîte de chaque triangle (forme d'origine du noyau) : référence des tests."""
     h = np.float32(0.5) / np.float32(dim - 1)
     for t in prange(faces.shape[0]):
         v0 = sommets[faces[t, 0]]
         v1 = sommets[faces[t, 1]]
         v2 = sommets[faces[t, 2]]
         bornes = np.empty((3, 2), np.int64)
-        for d in range(3):
-            lo = min(v0[d], min(v1[d], v2[d]))
-            hi = max(v0[d], max(v1[d], v2[d]))
-            # Même conversion que le noyau : (x + 0,5) en double, × (dim − 1), arrondi par float.
-            a = int(math.floor(np.float32((np.float64(lo) + 0.5) * (dim - 1))))
-            b = int(math.floor(np.float32((np.float64(hi) + 0.5) * (dim - 1))))
-            bornes[d, 0] = max(0, max(0, a) - marge)
-            bornes[d, 1] = min(dim - 1, min(dim - 1, b) + marge)
+        _bornes(v0, v1, v2, dim, marge, bornes)
         for i in range(bornes[0, 0], bornes[0, 1] + 1):
-            qx = np.float32(np.float64(np.float32(i) / np.float32(dim - 1)) - 0.5)
+            qx = _coord(i, dim)
             for j in range(bornes[1, 0], bornes[1, 1] + 1):
-                qy = np.float32(np.float64(np.float32(j) / np.float32(dim - 1)) - 0.5)
+                qy = _coord(j, dim)
                 for k in range(bornes[2, 0], bornes[2, 1] + 1):
-                    qz = np.float32(np.float64(np.float32(k) / np.float32(dim - 1)) - 0.5)
-                    if _coupe(v0, v1, v2, qx + h, qy + h, qz + h, h):
+                    if _coupe(v0, v1, v2, qx + h, qy + h, _coord(k, dim) + h, h):
                         grille[(i * dim + j) * dim + k] = True
 
 
-def voxeliser(sommets: np.ndarray, faces: np.ndarray, dim: int, marge: int = 1) -> np.ndarray:
+@njit(cache=True, parallel=True)
+def _voxeliser(sommets, faces, grille, dim, marge):
+    """Même grille que `_voxeliser_boite`, sans parcourir toute la boîte d'un grand triangle.
+
+    Un cube ne coupe le triangle que s'il coupe son plan (l'un des 13 axes séparateurs) : pour chaque colonne
+    prise le long de l'axe où la normale est la plus forte, seuls les cubes de la bande que le plan traverse sont
+    testés (élargie d'un voxel de chaque côté contre les arrondis), puis passés au test exact. Mesuré le 05/12/2026 :
+    les grands triangles d'un trou refermé à l'étage 512 faisaient parcourir à un seul fil des boîtes de l'ordre
+    de 1024³ voxels (plus de dix minutes sur un cœur avant l'étage 1024)."""
+    h = np.float32(0.5) / np.float32(dim - 1)
+    pas = np.float64(dim - 1)
+    for t in prange(faces.shape[0]):
+        v0 = sommets[faces[t, 0]]
+        v1 = sommets[faces[t, 1]]
+        v2 = sommets[faces[t, 2]]
+        bornes = np.empty((3, 2), np.int64)
+        _bornes(v0, v1, v2, dim, marge, bornes)
+        ex0 = np.float64(v1[0]) - v0[0]
+        ex1 = np.float64(v1[1]) - v0[1]
+        ex2 = np.float64(v1[2]) - v0[2]
+        fx0 = np.float64(v2[0]) - v0[0]
+        fx1 = np.float64(v2[1]) - v0[1]
+        fx2 = np.float64(v2[2]) - v0[2]
+        n = np.empty(3, np.float64)
+        n[0] = ex1 * fx2 - ex2 * fx1
+        n[1] = ex2 * fx0 - ex0 * fx2
+        n[2] = ex0 * fx1 - ex1 * fx0
+        c = 0
+        if abs(n[1]) > abs(n[c]):
+            c = 1
+        if abs(n[2]) > abs(n[c]):
+            c = 2
+        idx = np.empty(3, np.int64)
+        if n[c] == 0.0:                                   # triangle dégénéré : la boîte entière, comme le noyau
+            for i in range(bornes[0, 0], bornes[0, 1] + 1):
+                for j in range(bornes[1, 0], bornes[1, 1] + 1):
+                    for k in range(bornes[2, 0], bornes[2, 1] + 1):
+                        if _coupe(v0, v1, v2, _coord(i, dim) + h, _coord(j, dim) + h, _coord(k, dim) + h, h):
+                            grille[(i * dim + j) * dim + k] = True
+            continue
+        a = (c + 1) % 3
+        b = (c + 2) % 3
+        d0 = n[0] * v0[0] + n[1] * v0[1] + n[2] * v0[2]
+        demi = np.float64(h) * (abs(n[a]) + abs(n[b])) / abs(n[c]) + np.float64(h)
+        for ia in range(bornes[a, 0], bornes[a, 1] + 1):
+            xa = np.float64(_coord(ia, dim)) + h
+            for ib in range(bornes[b, 0], bornes[b, 1] + 1):
+                xb = np.float64(_coord(ib, dim)) + h
+                xc = (d0 - n[a] * xa - n[b] * xb) / n[c]          # le plan, au centre de la colonne
+                lo = int(math.floor((xc - demi + 0.5) * pas - 0.5)) - 1
+                hi = int(math.ceil((xc + demi + 0.5) * pas - 0.5)) + 1
+                lo = max(lo, bornes[c, 0])
+                hi = min(hi, bornes[c, 1])
+                for ic in range(lo, hi + 1):
+                    idx[a] = ia
+                    idx[b] = ib
+                    idx[c] = ic
+                    if _coupe(v0, v1, v2, _coord(idx[0], dim) + h, _coord(idx[1], dim) + h,
+                              _coord(idx[2], dim) + h, h):
+                        grille[(idx[0] * dim + idx[1]) * dim + idx[2]] = True
+
+
+def voxeliser(sommets: np.ndarray, faces: np.ndarray, dim: int, marge: int = 1, boite: bool = False) -> np.ndarray:
     """Grille (dim³,) des cubes coupés par la surface. `marge` = voxels ajoutés autour de la boîte de chaque
     triangle (1 suffit, le test étant exact ; le noyau d'origine prend threshold + 1)."""
     grille = np.zeros(dim ** 3, np.bool_)
     s = np.ascontiguousarray(sommets, dtype=np.float32)
     f = np.ascontiguousarray(faces, dtype=np.int64)
     if len(f):
-        _voxeliser(s, f, grille, int(dim), int(marge))
+        (_voxeliser_boite if boite else _voxeliser)(s, f, grille, int(dim), int(marge))
     return grille
 
 

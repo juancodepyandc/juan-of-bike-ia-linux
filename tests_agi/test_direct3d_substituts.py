@@ -64,6 +64,24 @@ def test_le_balayage_reduit_rend_la_grille_du_balayage_d_origine(graine):
     assert np.array_equal(ds.voxeliser(s, f, dim, marge=1), ds.voxeliser(s, f, dim, marge=9))
 
 
+def _grands_triangles(n, graine):
+    rng = np.random.default_rng(graine)
+    tri = rng.uniform(-0.48, 0.48, size=(n, 3, 3)).astype(np.float32)
+    tri[0, 2] = tri[0, 0] + (tri[0, 1] - tri[0, 0]) * 0.5                  # un triangle dégénéré (aire nulle)
+    return tri.reshape(-1, 3), np.arange(3 * n).reshape(-1, 3)
+
+
+@pytest.mark.parametrize("graine", [0, 1])
+def test_la_bande_du_plan_rend_la_grille_de_la_boite_entiere(graine):
+    """Grands triangles quelconques (ceux d'un trou refermé) : parcourir seulement la bande que le plan traverse
+    rend exactement la grille du parcours de toute la boîte."""
+    s, f = _grands_triangles(12, graine)
+    for dim in (33, 64):
+        assert np.array_equal(ds.voxeliser(s, f, dim), ds.voxeliser(s, f, dim, boite=True))
+    s, f = _soupe(300, graine)
+    assert np.array_equal(ds.voxeliser(s, f, 64), ds.voxeliser(s, f, 64, boite=True))
+
+
 def _distance_point_triangle(p, a, b, c):
     import trimesh
 
