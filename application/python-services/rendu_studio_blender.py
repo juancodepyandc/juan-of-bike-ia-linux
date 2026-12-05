@@ -9,7 +9,7 @@ Utilisation :
 
 Plateau photo : sol infini blanc cassé qui reçoit les ombres (courbe de raccord invisible), trois sources
 surfaciques (principale chaude, débouchage froid, contre-jour qui découpe la silhouette), ciel de studio en dégradé
-pour les reflets des métaux, cadrage automatique sur la boîte englobante, profondeur de champ légère, débruitage
+pour les reflets des métaux, cadrage serré sur les sommets réels, profondeur de champ légère, débruitage
 OpenImageDenoise, transformée de vue AgX. Aucun réglage propre à un objet : tout dépend de la taille de la scène.
 """
 from __future__ import annotations
@@ -38,6 +38,46 @@ def _bornes(objets) -> tuple[Vector, Vector]:
             lo = Vector((min(lo[i], w[i]) for i in range(3)))
             hi = Vector((max(hi[i], w[i]) for i in range(3)))
     return lo, hi
+
+
+def _points(objets, maxi: int = 60000) -> list[Vector]:
+    """Sommets (repère monde) de la scène, sous-échantillonnés : base du cadrage serré."""
+    pts: list[Vector] = []
+    total = sum(len(o.data.vertices) for o in objets if o.type == "MESH") or 1
+    pas = max(1, total // maxi)
+    for o in objets:
+        if o.type != "MESH":
+            continue
+        n = len(o.data.vertices)
+        co = [0.0] * (3 * n)
+        o.data.vertices.foreach_get("co", co)
+        mw = o.matrix_world
+        for i in range(0, n, pas):
+            pts.append(mw @ Vector(co[3 * i:3 * i + 3]))
+    return pts
+
+
+def _cadrer(pts: list[Vector], cible: Vector, d: Vector, tx: float, ty: float, marge: float = 0.08):
+    """Recul et cible pour que TOUS les points tiennent dans le champ (marge relative), objet centré à l'image.
+    Remplace la sphère englobante, trop lâche pour un objet plat (drone, voiture) vu de trois quarts."""
+    haut = Vector((0.0, 0.0, 1.0))
+    droite = (-d).cross(haut)
+    if droite.length < 1e-6:
+        droite = Vector((1.0, 0.0, 0.0))
+    droite.normalize()
+    dessus = droite.cross(-d).normalized()
+    tx, ty = tx * (1.0 - marge), ty * (1.0 - marge)
+    recul = 1.0
+    for _ in range(4):
+        rel = [(p - cible) for p in pts]
+        recul = max(max(r.dot(d) + abs(r.dot(droite)) / tx, r.dot(d) + abs(r.dot(dessus)) / ty) for r in rel)
+        ax = [r.dot(droite) / max(recul - r.dot(d), 1e-9) for r in rel]
+        ay = [r.dot(dessus) / max(recul - r.dot(d), 1e-9) for r in rel]
+        dx, dy = 0.5 * (max(ax) + min(ax)), 0.5 * (max(ay) + min(ay))
+        if abs(dx) < 0.002 and abs(dy) < 0.002:
+            break
+        cible = cible + droite * (dx * recul) + dessus * (dy * recul)
+    return recul, cible
 
 
 def _monde(scene) -> None:
@@ -131,16 +171,17 @@ def rendre(requete: dict) -> list[str]:
         cam = bpy.data.objects.new("camera", cam_d)
         scene.collection.objects.link(cam)
         res = requete.get("resolution", [1600, 1200])
-        # recul : la sphère englobante tient dans le plus petit des deux demi-champs (marge de 6 %)
-        demi_champ = min(math.atan(0.5 * 36.0 / 70.0), math.atan(0.5 * 36.0 * res[1] / res[0] / 70.0))
-        recul = 0.5 * taille / math.sin(demi_champ) * 0.94
-        cam.location = centre + d * recul
-        cam.rotation_euler = (centre - cam.location).to_track_quat("-Z", "Y").to_euler()
+        # cadrage serré sur les sommets réels (marge de 8 % du champ de chaque côté)
+        tx = 0.5 * 36.0 / 70.0
+        ty = tx * res[1] / res[0]
+        recul, vise = _cadrer(_points(objets), centre, d, tx, ty)
+        cam.location = vise + d * recul
+        cam.rotation_euler = (-d).to_track_quat("-Z", "Y").to_euler()
         cam_d.clip_start = recul * 0.01
         cam_d.clip_end = recul * 100.0
         cam_d.dof.use_dof = True
         cam_d.dof.focus_distance = recul
-        cam_d.dof.aperture_fstop = 11.0
+        cam_d.dof.aperture_fstop = 32.0          # produit net de bout en bout, à peine de flou au loin
         scene.camera = cam
         # moteur
         scene.render.engine = "CYCLES"
