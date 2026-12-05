@@ -124,6 +124,12 @@ _PIPE_CACHE = None
 
 def _sync_trellis_adapter(pipe, prompt_text: str | None = None, style_hint: str | None = None) -> None:
     try:
+        pipe._aurora_adapter_args = (prompt_text, style_hint)   # pour le ré-attacher à un flux rechargé
+    except Exception:  # noqa: BLE001
+        pass
+    if pipe.models.get("sparse_structure_flow_model") is None:
+        return                                                  # flux libéré : attaché à son rechargement
+    try:
         from pathlib import Path as _Path
         import sys as _sys
         root_str = str(_Path(__file__).resolve().parents[3])
@@ -154,6 +160,58 @@ def _sync_trellis_adapter(pipe, prompt_text: str | None = None, style_hint: str 
                 )
     except Exception as _exc:
         log.warning("[trellis2] sync adapter warning: %s", _exc)
+
+
+def _rss_mo() -> int:
+    """Mémoire résidente du processus, en Mio (-1 si illisible)."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as _f:
+            return int(next(l for l in _f if l.startswith("VmRSS:")).split()[1]) // 1024
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _liberer_les_flux(pipe) -> list:
+    """Rend au système les modèles de flux avant le décodage.
+
+    En mode low_vram, TRELLIS.2 garde tous ses modèles en mémoire vive, dont 5 flux de 1,3 milliard de paramètres en
+    bf16 (12,5 Go), alors que le décodage n'en utilise aucun. Le 05/12/2026 (personnage, 1536_cascade), la génération
+    a été tuée par le plafond du noyau à 22,4 Go résidents, au décodage, juste après l'échantillonnage. Les flux sont
+    rechargés par `_recharger_les_flux` avant le `run` suivant : mêmes poids, mêmes calculs, aucun effet sur le
+    résultat ; le seul coût est leur relecture."""
+    _models = getattr(pipe, "models", None)
+    liberes = []
+    if isinstance(_models, dict):
+        for _k in list(_models):
+            if "flow_model" in _k and _models[_k] is not None:
+                _models[_k] = None
+                liberes.append(_k)
+    if liberes:
+        pipe._aurora_flux_liberes = sorted(set(getattr(pipe, "_aurora_flux_liberes", [])) | set(liberes))
+        import gc as _gc
+
+        _gc.collect()
+    return liberes
+
+
+def _recharger_les_flux(pipe) -> list:
+    """Recharge les flux libérés (même chemin que `Pipeline.from_pretrained`) et ré-attache l'adaptateur renforcé."""
+    manquants = [k for k in getattr(pipe, "_aurora_flux_liberes", []) if pipe.models.get(k) is None]
+    if not manquants:
+        return []
+    from trellis2 import models as _tm
+
+    chemins = pipe._pretrained_args["models"]
+    for _k in manquants:
+        try:
+            pipe.models[_k] = _tm.from_pretrained(f"{MODEL_ID}/{chemins[_k]}")
+        except Exception:  # noqa: BLE001 - même repli que Pipeline.from_pretrained
+            pipe.models[_k] = _tm.from_pretrained(chemins[_k])
+        pipe.models[_k].eval()
+    log.info("[trellis2] flux recharges avant run : %s (memoire residente %d Mo)", manquants, _rss_mo())
+    if "sparse_structure_flow_model" in manquants:
+        _sync_trellis_adapter(pipe, *getattr(pipe, "_aurora_adapter_args", (None, None)))
+    return manquants
 
 
 def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
@@ -220,6 +278,10 @@ def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
 
         def _decode_latent_lowmem(self, shape_slat, tex_slat, resolution):
             _cuda_ok = _t.cuda.is_available()
+            _avant = _rss_mo()
+            _liberes = _liberer_les_flux(self)
+            log.info("[trellis2] decodage %s : flux liberes %s, memoire residente %d -> %d Mo",
+                     resolution, _liberes, _avant, _rss_mo())
             # 1) Décodage géométrique seul, puis déchargement immédiat vers CPU avant decode_tex_slat
             meshes, subs = self.decode_shape_slat(shape_slat, resolution)
             _offload_sparse_to_cpu(shape_slat)
@@ -287,6 +349,14 @@ def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
             return out
 
         pipe.decode_latent = _types.MethodType(_decode_latent_lowmem, pipe)
+
+        _run_origine = pipe.run
+
+        def _run_avec_flux(*args, **kwargs):
+            _recharger_les_flux(pipe)
+            return _run_origine(*args, **kwargs)
+
+        pipe.run = _run_avec_flux
         log.info("[trellis2] decode_latent low-mem patch actif (CPU offload + 1536_cascade)")
     except Exception as _e:  # noqa: BLE001
         log.warning("[trellis2] patch decode_latent ignore: %r", _e)
@@ -420,6 +490,21 @@ QUALITY = os.environ.get("AURORA_TRELLIS2_QUALITY", "1536_cascade")
 STEPS = int(os.environ.get("AURORA_TRELLIS2_STEPS", "20"))
 # Echelle de repli sur OOM (garde la meilleure resolution qui tient reellement en VRAM).
 _QUALITY_LADDER = ["1536_cascade", "1024_cascade", "1024", "512"]
+
+
+def _memoire_carte_mo() -> dict:
+    """Mémoire de la carte vue par ce processus (torch.cuda.mem_get_info) et pic depuis le dernier remise à zéro."""
+    try:
+        import torch
+        libre, totale = torch.cuda.mem_get_info()
+        try:
+            pic = torch.cuda.max_memory_allocated()
+        except Exception:  # noqa: BLE001
+            pic = None
+        return {"carte_libre_mo": int(libre // 2**20), "carte_totale_mo": int(totale // 2**20),
+                "pic_alloue_mo": None if pic is None else int(pic // 2**20)}
+    except Exception as exc:  # noqa: BLE001 — dite
+        return {"carte_illisible": repr(exc)[:120]}
 
 
 def _auto_alb_last_bytes(p: str) -> bool:
@@ -1922,6 +2007,9 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
             _ladder = [ptype]
         mesh = None
         used_q = ptype
+        # Chaque palier essayé est dit avec la mémoire de la carte au moment de l'essai : le banc du 28/11/2026 a
+        # livré en 1024_cascade sous --max-precision (1536_cascade demandé) sans que rien ne dise pourquoi.
+        essais_qualite: list[dict] = []
         _tex_cfg_default = "4.0" if apply_lumo_2d else ("3.5" if is_canon_hero_3d else "3.2")
         _ss_params = {
             "steps": STEPS,
@@ -2011,18 +2099,20 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                     except Exception as _hull_exc:
                         log.warning("[trellis2] verification silhouette frontale warning: %r", _hull_exc)
                 used_q = _q
+                essais_qualite.append({"qualite": _q, "ok": True, **_memoire_carte_mo()})
                 break
             except Exception as _oom:  # noqa: BLE001
                 import traceback
                 print(f"[TRELLIS_DEBUG_EXCEPTION] Quality {_q}:", file=sys.stderr)
                 traceback.print_exc()
                 _msg = str(_oom).lower()
+                essais_qualite.append({"qualite": _q, "ok": False, "motif": str(_oom)[:300], **_memoire_carte_mo()})
                 if "out of memory" in _msg or "outofmemory" in type(_oom).__name__.lower():
                     _unload_pipeline_models_to_cpu(pipe)
                     continue
                 raise
         if mesh is None:
-            return {"ok": False, "error": f"OOM a tous les paliers ({_ladder})"}
+            return {"ok": False, "error": f"OOM a tous les paliers ({_ladder})", "essais_qualite": essais_qualite}
         ptype = used_q
         mesh.simplify(16_777_216)  # limite nvdiffrast
 
@@ -2474,7 +2564,8 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
         if not faces or not verts:
             raise ValueError("Exported GLB contains no triangle geometry")
         return {"ok": True, "out_glb": out_glb, "faces": faces, "verts": verts,
-                "peak_vram_gb": round(peak, 2), "quality": used_q,
+                "peak_vram_gb": round(peak, 2), "quality": used_q, "quality_demandee": _ladder[0],
+                "essais_qualite": essais_qualite,
                 "texture_size": int(texture_size) * (2 if up16 else 1),
                 "auto_exposed": exposed,
                 # ce que le dépliage a mesuré et corrigé (rapport des axes de l'atlas, anisotropie)

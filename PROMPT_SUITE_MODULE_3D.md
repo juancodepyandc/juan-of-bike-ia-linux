@@ -48,6 +48,32 @@ Ce que cela t'impose :
   (un second agent prouve les défauts par des tests qui échouent) → réparer.
 - Commits locaux, un par étape cohérente, message en anglais, SANS ligne de co-auteur. Aucun push sur `main` sans
   l'accord de Juan. Ne jamais embarquer les fichiers d'un autre module (image, code, conversation).
+- **Un seul calcul lourd à la fois, et il a toute la machine** (gel du poste le 05/12/2026 ; `AGENTS.md` règle 12) :
+  toute commande lourde, sur la carte ou en mémoire vive, passe par
+  `scripts/verrou_lourd.sh --nom <x> -- <commande>` (verrou commun `application/output/3d/juge/vague_20261128/carte.verrou`,
+  journal `application/output/3d/juge/verrou_lourd/journal.log`). Par défaut le calcul reçoit toute la mémoire vive
+  disponible au lancement moins la garde, et exige toute la carte moins sa garde. Le plafond du noyau (`MemoryMax`,
+  échange coupé) n'est qu'un garde-fou contre le gel, jamais une limite de qualité : ne jamais abaisser un modèle, une
+  résolution ou un déchargement pour y tenir. Le déchargement des modèles du calcul qui tient le verrou est permis ;
+  pas de déchargement ni d'autre calcul lourd lancé hors du verrou pendant ce temps. Un calcul qui attend de la
+  mémoire relâche le verrou pendant son attente.
+  Poste : 30,5 Go de mémoire vive (MemTotal 31 999 888 kio), 64 Go d'échange, carte de 16 303 Mio. Gardes et origines :
+
+  | Garde | Valeur | Origine |
+  |---|---|---|
+  | mémoire vive laissée au système | 3 Gio | bureau, navigateur et sessions : 6,2 Gio utilisés au repos le 05/12 à 21 h 47 ; la garde est ce qu'on leur laisse EN PLUS de ce qu'ils tiennent déjà (le plafond part du disponible) |
+  | carte | 1 Gio | 745 Mio jamais libres au repos (16 303 au total, 15 558 libres, dont 285 Mio d'affichage ; nvidia-smi 05/12 21 h 50) |
+  | échange coupé pour le calcul | `MemorySwapMax=0` | gel du 05/12 : 14 Gio d'échange occupés dès 20 h 10 (journal d'Ollama, `free_swap` 50 Gio sur 64), pression mémoire continue de 20 h 53 au gel de 20 h 59, aucun processus tué : le poste échangeait au lieu de tuer |
+
+  Pics mesurés, utiles comme `--ram <minimum>` quand un calcul n'a pas besoin d'attendre toute la machine :
+
+  | Calcul | pic | Origine |
+  |---|---|---|
+  | rejeu processeur de la loi de visibilité (`paroi_exterieure.py aval`, `--carte 0`) | 1,79 Go | `/usr/bin/time`, 05/12 (1,42 Go sans remaillage) |
+  | instrument envers (`python -m juge_3d.envers`, `--carte 0`) | 4,15 Go | 3,46 à 4,15 Go sur 4 GLB du 27/11 (05/12) |
+  | dépliage xatlas (626 k faces, `--carte 0`) | 0,23 Go | 05/12 |
+  | génération TRELLIS.2, portes de raffinage, loi sur un GLB livré | non mesuré | appel par défaut (toute la machine) |
+
 - Usage strictement personnel : une licence qui exclut l'UE ou qui est « non commercial » n'écarte plus un modèle
   (décision de Juan du 28/11). Conditions qui restent : gratuit, poids téléchargeables, local, et adoption seulement
   si une mesure du juge s'améliore sur le banc. Annoncer nom, source et taille de tout téléchargement.
