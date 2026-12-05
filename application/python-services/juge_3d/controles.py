@@ -506,3 +506,309 @@ exiger(
                   "la mesure informe"),
     besoins=("verite",),
 )
+
+# ------------------------------------------------------------------------------------------------ instruments
+#
+# Instruments de construction de style, de scène et de physique secondaire : ils mesurent sans connaître la
+# demande. Ils s'inscrivent ici, à côté des contrôles qui les lisent, comme les seuils s'inscrivent au registre :
+# `mesures.INSTRUMENTS` ne les connaissait pas, et une exigence qui les lisait aurait été « non mesurée » sans
+# qu'aucun instrument ne soit lancé. Un instrument absent de cette version (module non livré) se dit comme tel.
+
+for _nom, _module in (("style", "juge_3d.style"), ("scene", "juge_3d.scene"), ("secondaire", "juge_3d.secondaire")):
+    mesures.INSTRUMENTS.setdefault(_nom, (_module, ()))
+
+
+# Une exigence dont aucun contrôle ne s'applique est « sans objet » : ce que la demande dit n'appelle rien à
+# vérifier. Pour certaines, c'est faux : la demande a dit quelque chose (un style) que le juge ne sait pas encore
+# mesurer. L'exigence est alors « non jugée », avec ce motif, et le verdict reste « incomplet » plutôt
+# qu'« accepté » faute d'avoir regardé.
+MOTIF_SI_RIEN_NE_S_APPLIQUE: dict[str, Any] = {}
+
+
+def _motif(rapports: Rapports, instrument: str, motif: str) -> str:
+    """Motif d'une mesure impossible : celui de l'instrument s'il en donne un, sinon le nôtre."""
+    rapport = (rapports.get("instruments") or rapports).get(instrument)
+    if isinstance(rapport, dict) and rapport.get("mesurable") is False and rapport.get("motif"):
+        return str(rapport["motif"])
+    return motif
+
+
+# ------------------------------------------------------------------------------------------------ style
+#
+# Instrument `style` : la construction réellement bâtie (facettes planes, blocs sur une grille), pondérée par
+# l'aire. Un style qui change la FORME se lit dans la géométrie : une texture peinte de facettes sur un maillage
+# lisse et dense n'est pas un modèle à facettes. Les contrôles ne s'appliquent qu'à la construction que la lecture
+# de la demande a dite (`construction_attendue`, contrat de lecture `style.construction`). Mesuré le 28/11/2026 sur
+# la livraison du créneau « style_facettes » du banc du matin (`juge_cablage/20261128/sondes/
+# style_facettes_t0_style.json`) : 135 000 triangles, 40 % de l'aire en grandes facettes, ombrage mixte (11 % de
+# l'aire discernable ombrée par face) — un maillage lisse décimé, pas des facettes.
+
+_CONSTRUCTIONS_MESUREES = ("facettes", "blocs")
+
+
+def _construction(nom: str):
+    return lambda rapports, contexte: contexte.get("construction_attendue") == nom
+
+
+def _ombrage_par_face(rapports: Rapports, contexte: Contexte) -> float | str | None:
+    """Part de l'aire discernable ombrée par face (1 si rien n'est discernable : l'œil n'y voit aucun lissage)."""
+    ombrage = mesures.lire(rapports, "style.ombrage")
+    if not isinstance(ombrage, dict):
+        return _motif(rapports, "style", "ombrage non mesuré")
+    de_face, discernable = ombrage.get("part_aire_de_face"), ombrage.get("part_aire_discernable")
+    if ombrage.get("normales") == "absentes":
+        return 1.0
+    if not isinstance(de_face, (int, float)) or not isinstance(discernable, (int, float)):
+        return None
+    return 1.0 if discernable <= 0 else float(de_face) / float(discernable)
+
+
+exiger(
+    "style_respecte",
+    Controle("style.facettes_grandes", "part de l'aire portée par des facettes planes pour de vrai",
+             "style.facettes.part_aire_grandes", "min", 0.5,
+             "définition : une construction à facettes porte la majorité de son aire sur des facettes planes de plus "
+             "de 5 % de la diagonale (au-delà, `juge_3d.style` montre qu'une calotte lisse ne peut plus passer pour "
+             "plane) ; mesuré le 28/11/2026 : 1,0 sur un cube et un icosaèdre (tests de l'instrument), 0 sur une "
+             "sphère fine, 0,40 sur la livraison « style_facettes » du banc du matin", "style",
+             applicable=_construction("facettes"), resserrable=False),
+    Controle("style.ombrage_par_face", "part de l'aire discernable ombrée par face (et non lissée)", _ombrage_par_face,
+             "min", 0.95,
+             "définition de `juge_3d.style` : un ombrage est « par face » sur 95 % de l'aire où l'ombrage lissé et "
+             "l'ombrage par face se distinguent ; des facettes ombrées lisses ne se voient pas ; mesuré le 28/11/2026 : "
+             "0,11 sur la livraison « style_facettes » du banc du matin", "style",
+             applicable=_construction("facettes"), resserrable=False),
+    Controle("style.blocs_alignes", "part de l'aire dont la normale est alignée sur un axe du fichier",
+             "style.blocs.part_aire_alignee_axes", "min", 0.95,
+             "définition : une construction en blocs n'a que des faces alignées sur les axes de sa grille, à la "
+             "tolérance angulaire de l'instrument ; même part que `juge_3d.style` emploie pour nommer un ombrage ; "
+             "mesuré : 1,0 sur un escalier de cubes, moins de 0,05 sur une sphère (tests de l'instrument)", "style",
+             applicable=_construction("blocs"), resserrable=False),
+    Controle("style.blocs_sur_grille", "part de l'aire attachée à des sommets posés sur une grille commune",
+             "style.blocs.grille.part_aire_sur_grille", "min", 0.95,
+             "définition : les blocs d'une construction voxel ont leurs coins sur un pas commun (à 5 % du pas)",
+             "style", applicable=_construction("blocs"), resserrable=False,
+             avis="aucune livraison en blocs n'a encore été mesurée et la grille se lit dans le repère du fichier "
+                  "(un ensemble tourné n'a plus de pas commun) : la mesure informe sans refuser"),
+)
+
+
+def _style_sans_construction(contexte: Contexte) -> str:
+    cible = contexte.get("style_cible")
+    construction = contexte.get("construction_attendue")
+    if construction and construction not in _CONSTRUCTIONS_MESUREES:
+        return "construction « %s » demandée : aucun contrôle de cette construction n'est écrit" % construction
+    return ("style demandé sans construction mesurable (cible de rendu : %s) : `juge_3d.style` mesure facettes et "
+            "blocs ; aucun contrôle n'est encore écrit pour un style qui ne change pas la forme" % (cible or "non dite"))
+
+
+MOTIF_SI_RIEN_NE_S_APPLIQUE["style_respecte"] = _style_sans_construction
+
+# ------------------------------------------------------------------------------------------------ scène
+#
+# Instrument `scene` : la livraison découpée en objets, chacun mesuré seul (appui, interpénétration, équilibre).
+# La demande d'une scène promet des éléments posés sur leur support, sans chevauchement (corpus du banc,
+# `scene_coherente`). Un objet que le budget de l'instrument n'a pas examiné n'a ni appui ni chevauchement mesurés :
+# le contrôle le dit au lieu de compter un « sans appui » vide comme une preuve.
+
+
+def _scene(rapports: Rapports) -> dict[str, Any] | None:
+    scene = mesures.lire(rapports, "scene")
+    return scene if isinstance(scene, dict) and scene.get("mesurable") is True else None
+
+
+def _non_examines(scene: dict[str, Any]) -> str | None:
+    non = (scene.get("appui") or {}).get("non_examines") or []
+    if non:
+        return "%d objet(s) hors du budget de l'instrument : ni appui ni chevauchement mesurés" % len(non)
+    return None
+
+
+def _sans_appui(rapports: Rapports, contexte: Contexte) -> float | str | None:
+    scene = _scene(rapports)
+    if scene is None:
+        return _motif(rapports, "scene", "scène non mesurée")
+    return _non_examines(scene) or float(len((scene.get("appui") or {}).get("sans_appui") or []))
+
+
+def _interpenetration(rapports: Rapports, contexte: Contexte) -> float | str | None:
+    """Plus grande part de la surface d'un objet prise dans le volume d'un autre (inclusions exceptées)."""
+    scene = _scene(rapports)
+    if scene is None:
+        return _motif(rapports, "scene", "scène non mesurée")
+    motif = _non_examines(scene)
+    if motif:
+        return motif
+    pire = 0.0
+    for paire in (scene.get("interpenetration") or {}).get("paires") or []:
+        if paire.get("relation") != "interpénétration":
+            continue
+        parts = [v for k, v in paire.items() if k.startswith("part_de_") and isinstance(v, (int, float))]
+        if parts:
+            pire = max(pire, float(max(parts)))
+    return pire
+
+
+def _sous_le_sol(rapports: Rapports, contexte: Contexte) -> float | str | None:
+    scene = _scene(rapports)
+    if scene is None:
+        return _motif(rapports, "scene", "scène non mesurée")
+    parts = [s.get("part_sous_le_sol") for s in (scene.get("interpenetration") or {}).get("sol") or []]
+    parts = [float(p) for p in parts if isinstance(p, (int, float))]
+    return max(parts) if parts else 0.0
+
+
+def _hors_equilibre(rapports: Rapports, contexte: Contexte) -> float | str | None:
+    scene = _scene(rapports)
+    if scene is None:
+        return _motif(rapports, "scene", "scène non mesurée")
+    return float(sum(1 for e in scene.get("equilibre") or [] if e.get("mesurable") and e.get("dedans") is False))
+
+
+def _objets_presents(rapports: Rapports, contexte: Contexte) -> float | str | None:
+    scene = _scene(rapports)
+    if scene is None:
+        return _motif(rapports, "scene", "scène non mesurée")
+    attendus = contexte.get("objets_attendus")
+    decoupe = scene.get("decoupe") or {}
+    if decoupe.get("nombre_d_objets_majore"):
+        return "nombre d'objets majoré (budget de l'instrument atteint) : la présence ne se compte pas"
+    objets = [o for o in scene.get("objets") or [] if not o.get("est_le_sol")]
+    return float(len(objets) + int((scene.get("objets_mineurs") or {}).get("nombre") or 0)) / float(attendus)
+
+
+exiger(
+    "scene_coherente",
+    Controle("scene.sans_appui", "objets examinés qui ne reposent sur rien", _sans_appui, "max", 0.0,
+             "définition : dans une scène, chaque élément est posé sur son support ou accroché par un contact "
+             "mesuré (lois « portée ensemble » et « accrochée » de `juge_3d.scene`) ; aucun objet sans contact",
+             "scene", resserrable=False),
+    Controle("scene.interpenetration", "plus grande part de la surface d'un objet prise dans la matière d'un autre",
+             _interpenetration, "max", 0.0,
+             "définition : deux éléments ne partagent aucune matière (chevauchement nul) ; un point posé SUR une "
+             "surface est tranché par la matière, à la tolérance de contact de l'instrument", "scene",
+             resserrable=False,
+             avis="part tirée sur des points répartis selon l'aire, jamais étalonnée sur des scènes acceptées : la "
+                  "mesure informe sans refuser tant qu'un étalonnage daté ne sépare pas le contact du chevauchement"),
+    Controle("scene.sous_le_sol", "plus grande part de la surface d'un objet sous le sol", _sous_le_sol, "max", 0.0,
+             "définition : rien de ce qui est posé ne traverse le sol", "scene", resserrable=False,
+             avis="part tirée sur des points, jamais étalonnée sur des scènes acceptées : la mesure informe"),
+    Controle("scene.hors_equilibre", "objets dont le centre de masse sort de l'appui", _hors_equilibre, "max", 0.0,
+             "définition : équilibre statique d'un objet homogène posé", "scene", resserrable=False,
+             avis="un objet peut être fixé au mur ou à son support sans que le fichier le dise : la mesure informe"),
+    Controle("scene.objets_presents", "objets de la scène rapportés au nombre d'éléments que la demande nomme",
+             _objets_presents, "min", 1.0,
+             "définition : tous les éléments demandés sont présents (au moins un objet par élément nommé)", "scene",
+             resserrable=False, applicable=lambda rapports, contexte: isinstance(contexte.get("objets_attendus"), int)
+             and contexte["objets_attendus"] > 0),
+)
+
+# ------------------------------------------------------------------------------------------------ physique secondaire
+#
+# Instrument `secondaire` : les parties LIBRES de la surface (pan mince tenu au corps par une petite zone : cape,
+# cheveux, queue, oreille) trouvées par la géométrie seule, puis mesurées en jouant le clip. Sans physique
+# secondaire, une partie suit son os rigidement : retard nul (définition de l'instrument). Le corpus du banc exige
+# que ces parties « réagissent au mouvement avec retard et amortissement ». Un fichier sans partie libre est
+# mesuré comme tel : l'exigence y est sans objet. Un fichier sans peau n'est pas mesurable : c'est un manque.
+
+
+def _parties_libres(rapports: Rapports) -> list[dict[str, Any]] | None:
+    rapport = mesures.lire(rapports, "secondaire")
+    if not isinstance(rapport, dict) or rapport.get("mesurable") is not True:
+        return None
+    return list(rapport.get("parties") or [])
+
+
+def _a_des_parties_libres(rapports: Rapports, contexte: Contexte) -> bool:
+    parties = _parties_libres(rapports)
+    return parties is None or bool(parties)       # non mesurable : le contrôle s'applique et dira pourquoi
+
+
+def _pire_des_parties(chemin: tuple[str, str], plus_grand: bool):
+    def lire(rapports: Rapports, contexte: Contexte) -> float | str | None:
+        parties = _parties_libres(rapports)
+        if parties is None:
+            return _motif(rapports, "secondaire", "physique secondaire non mesurée")
+        valeurs = []
+        for partie in parties:
+            for clip in partie.get("clips") or []:
+                section = clip.get(chemin[0])
+                if not isinstance(section, dict) or section.get("mesurable") is False:
+                    motif = (clip.get("dynamique") or {}).get("motif") or (section or {}).get("motif")
+                    return "partie %s : %s non mesuré (%s)" % (partie.get("rang"), chemin[0], motif or "absent")
+                v = section.get(chemin[1])
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    return "partie %s : %s.%s absent" % (partie.get("rang"), chemin[0], chemin[1])
+                valeurs.append(float(v))
+        if not valeurs:
+            return "aucun clip mesuré sur les parties libres"
+        return max(valeurs) if plus_grand else min(valeurs)
+    return lire
+
+
+_IMAGE_S = 1.0 / 30.0     # un instant de l'échantillonnage de `juge_3d.mouvement` et `juge_3d.secondaire` (30 /s)
+
+exiger(
+    "physique_secondaire",
+    Controle("secondaire.retard", "plus petit retard d'une partie libre sur le corps qui la porte (secondes)",
+             _pire_des_parties(("retard", "retard_s"), plus_grand=False), "min", _IMAGE_S,
+             "définition de `juge_3d.secondaire` : une partie sans physique secondaire suit son os, retard nul ; "
+             "un retard plus court qu'un instant de l'échantillonnage (1/30 s) n'est pas observable", "secondaire",
+             applicable=_a_des_parties_libres, resserrable=False),
+    Controle("secondaire.penetration", "plus grande part des points d'une partie libre entrés dans le corps",
+             _pire_des_parties(("penetration", "part_des_points"), plus_grand=True), "max", 0.0,
+             "définition : une partie libre ne traverse pas le corps (capsules inscrites, tolérance de contact de "
+             "l'instrument)", "secondaire", applicable=_a_des_parties_libres, resserrable=False,
+             avis="capsules inscrites jamais étalonnées sur des livraisons acceptées : la mesure informe"),
+    Controle("secondaire.membre_eloigne", "part de l'extrémité d'une partie libre suivie rigidement par un membre "
+             "éloigné de son attache", _pire_des_parties(("suivi_rigide", "part_rigide_membre_eloigne"), True),
+             "max", 0.0,
+             "définition : une partie libre n'est pas portée par un membre qui ne la tient pas (cape tirée par une "
+             "main)", "secondaire", applicable=_a_des_parties_libres, resserrable=False,
+             avis="le résidu rigide de l'instrument (un dixième du mouvement propre) est « à étalonner » : la "
+                  "mesure informe"),
+)
+
+# ------------------------------------------------------------------------------------------------ livré droit
+#
+# Instrument `fidelite` : la caméra de la référence est retrouvée sur la verticale du format (glTF : +Y). Un modèle
+# livré penché de t degrés se lit comme une élévation décalée de t ; couché, l'autre verticale est préférée
+# (`pose.verticales`). Avis seulement : une référence peut être vue d'en haut, et la caméra retrouvée n'a encore
+# été étalonnée sur aucune livraison acceptée.
+
+
+def _verticale_du_format(rapports: Rapports, contexte: Contexte) -> float | None:
+    v = mesures.lire(rapports, "fidelite.pose.verticales.autre_verticale_nettement_meilleure")
+    return None if not isinstance(v, bool) else (0.0 if v else 1.0)
+
+
+def _elevation(rapports: Rapports, contexte: Contexte) -> float | None:
+    e = mesures.lire(rapports, "fidelite.camera.elevation_deg")
+    return abs(float(e)) if isinstance(e, (int, float)) and not isinstance(e, bool) else None
+
+
+def _camera_retrouvee(rapports: Rapports, contexte: Contexte) -> bool:
+    """La caméra a été RETROUVÉE (et non imposée) : c'est elle qui dit l'orientation. Un instrument en panne
+    s'applique aussi, pour que la panne soit dite."""
+    rapport = (rapports.get("instruments") or rapports).get("fidelite")
+    if not isinstance(rapport, dict) or rapport.get("mesurable") is not True:
+        return True
+    return (rapport.get("pose") or {}).get("methode") == "retrouvee"
+
+
+_DROIT = ("une référence peut être vue d'en haut, et la caméra retrouvée n'est étalonnée sur aucune livraison "
+          "acceptée : la mesure informe sans refuser")
+
+exiger(
+    "fidelite_reference",
+    Controle("livre_droit.verticale", "la verticale du format (+Y) lit la référence mieux qu'une autre verticale",
+             _verticale_du_format, "min", 1.0,
+             "définition : un modèle livré debout se lit sur la verticale que le format définit (glTF 2.0 § 3.4) ; "
+             "une autre verticale nettement meilleure dit un modèle couché ou une forme fausse", "fidelite",
+             resserrable=False, avis=_DROIT, applicable=_camera_retrouvee),
+    Controle("livre_droit.elevation", "élévation de la caméra retrouvée au-dessus du plan horizontal du modèle "
+             "(degrés, en valeur absolue)", _elevation, "max", 45.0,
+             "définition : au-delà de 45°, la caméra regarde plus le dessus (ou le dessous) que la face ; une "
+             "référence de face lue ainsi dit un modèle penché d'autant", "fidelite", resserrable=False, avis=_DROIT,
+             applicable=_camera_retrouvee),
+)
