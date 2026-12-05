@@ -420,6 +420,10 @@ def nombres_d_exemplaires(demande: str) -> set[int]:
         if mot.isdigit():
             if suite and suite.split()[0] in UNITES:
                 continue
+            # rapport ou nombre décimal (échelle 1/10, 1:10, 2,5 ou 2.5) : un rapport n'est pas une quantité
+            avant, apres = t[max(0, m.start() - 2):m.start()], t[m.end():m.end() + 2]
+            if re.search(r"\d\s*[/:.,]$", avant) or re.match(r"^\s*[/:]\s*\d|^[.,]\d", apres):
+                continue
             n = int(mot)
         else:
             n = NOMBRES_ECRITS.get(mot, 0)
