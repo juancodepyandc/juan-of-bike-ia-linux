@@ -137,6 +137,33 @@ def faces_de(chemin: str | Path) -> int:
     return int(len(lire_sommets_faces(chemin)[1]))
 
 
+def recaler_sur(original: str | Path, candidat: str | Path) -> dict[str, Any]:
+    """Remet le candidat à la taille et à la place de l'original : homothétie uniforme qui égale la plus grande
+    dimension de leurs boîtes, puis translation qui confond leurs centres. Le raffinage régénère le détail de la
+    surface ; la taille et la place du sujet sont fixées en amont (cote de la demande, pose au sol) et le moteur ne
+    les rend qu'à sa grille près (buste de lion, Direct3D-V3, 05/12/2026 : hauteur 0,150 → 0,1494 m, refusé sur
+    l'échelle seule). La forme n'est pas touchée : seules la taille et la place le sont, et l'écart corrigé est
+    rendu."""
+    import numpy as np
+    import trimesh
+
+    from glb_monde import lire_sommets_faces
+
+    vo, _ = lire_sommets_faces(original)
+    vc, fc = lire_sommets_faces(candidat)
+    lo, ho, lc, hc = vo.min(0), vo.max(0), vc.min(0), vc.max(0)
+    axe = int(np.argmax(ho - lo))
+    facteur = float((ho - lo)[axe] / max((hc - lc)[axe], 1e-30))
+    v = (vc - (lc + hc) / 2) * facteur + (lo + ho) / 2
+    sortie = trimesh.Trimesh(v, fc, process=False)
+    scene = trimesh.load(str(candidat), process=False)
+    geometries = list(getattr(scene, "geometry", {}).values()) or [scene]
+    sortie.visual = geometries[0].visual if len(geometries) == 1 else sortie.visual
+    sortie.export(str(candidat))
+    return {"facteur": round(facteur, 6), "decalage_centre": [round(float(x), 6) for x in
+                                                              ((lo + ho) / 2 - (lc + hc) / 2 * facteur)]}
+
+
 def _gain(epreuve: dict[str, Any]) -> float:
     """Somme des progrès relatifs des mesures qui progressent : départage deux candidats adoptés."""
     total = 0.0
@@ -208,6 +235,11 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
             ligne["motif"] = "décimation au budget en échec : %s" % b.get("motif")
             continue
         candidat = ici / "budget.glb"
+        try:
+            ligne["recalage"] = recaler_sur(maillage, candidat)
+        except Exception as exc:  # noqa: BLE001
+            ligne["motif"] = "recalage sur l'original en échec : %r" % (exc,)
+            continue
         if texture:
             t = transferer(maillage, candidat, ici / "candidat.glb")
             ligne["transfert_texture"] = {k: v for k, v in t.items() if k != "motif"} | (

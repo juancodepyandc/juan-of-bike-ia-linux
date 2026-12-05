@@ -173,3 +173,20 @@ def test_le_transfert_lit_le_mode_alpha_et_la_resolution_de_la_source(tmp_path):
     assert tt._mode_alpha(m) == "OPAQUE"
     assert tt._resolution_de(m) == 8
     assert tt._resolution_de(_glb(tmp_path / "g.glb"), defaut=2048) == 2048
+
+
+def test_le_candidat_est_remis_a_la_taille_et_a_la_place_de_l_original(tmp_path):
+    from glb_monde import lire_sommets_faces
+
+    o = trimesh.creation.icosphere(2)
+    o.apply_scale([0.05, 0.075, 0.05])
+    o.apply_translation([0.0, 0.075, 0.0])
+    o.export(str(tmp_path / "o.glb"))
+    c = o.copy()
+    c.apply_scale(0.996)
+    c.apply_translation([0.001, -0.0004, 0.0])
+    c.export(str(tmp_path / "c.glb"))
+    r = rg.recaler_sur(tmp_path / "o.glb", tmp_path / "c.glb")
+    v, _ = lire_sommets_faces(tmp_path / "c.glb")
+    assert np.allclose(v, o.vertices, atol=1e-7)
+    assert abs(r["facteur"] - 1 / 0.996) < 1e-6
