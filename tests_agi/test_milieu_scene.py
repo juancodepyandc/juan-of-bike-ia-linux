@@ -386,3 +386,48 @@ class RendusF3D(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CadrageBalaye(unittest.TestCase):
+    """05/12/2026 : f3d cadrait chaque instant sur la boîte du fichier ; une main levée sortait de l'image."""
+
+    def test_camera_fixe_voit_tout_le_volume_balaye(self):
+        from test_echantillon_animation import _une_piste
+        with tempfile.TemporaryDirectory() as tmp:
+            _une_piste(tmp, "translation", [0.0, 1.0], [[0, 0, 0], [0, 3, 0]])      # monte de 3 m sur le clip
+            glb = Path(tmp) / "essai.glb"
+            options = ms.cadrage_balaye(glb, [0.0, 0.5, 1.0], direction=(0.0, 0.0, -1.0), resolution=(400, 600))
+        lire = {o.split("=", 1)[0]: np.array([float(x) for x in o.split("=", 1)[1].split(",")]) for o in options}
+        position, foyer = lire["--camera-position"], lire["--camera-focal-point"]
+        self.assertTrue(np.allclose(foyer, [0.5, 2.0, 0.0]))                      # centre de la boîte balayée
+        self.assertGreater(position[2], foyer[2])                                  # regard le long de −Z
+        # tous les sommets aux instants extrêmes dans le cône du plus étroit des deux demi-angles (horizontal ici)
+        demi_v = math.radians(ms.ANGLE_DE_VUE_DEG) / 2
+        demi = min(demi_v, math.atan(math.tan(demi_v) * 400 / 600))
+        axe = (foyer - position) / np.linalg.norm(foyer - position)
+        for y in (0.0, 3.0):
+            for p in ([1.0, y, 0.0], [0.0, y, 0.0], [0.0, y + 1.0, 0.0]):
+                v = np.array(p) - position
+                self.assertLess(math.acos(float(np.dot(v, axe) / np.linalg.norm(v))), demi)
+
+    def test_planche_passe_la_camera_a_chaque_instant_et_garde_le_cadrage_de_f3d_sans_fichier(self):
+        from PIL import Image
+        vus = []
+
+        def faux_f3d(commande, **_):
+            vus.append(commande)
+            sortie = next(a.split("=", 1)[1] for a in commande if a.startswith("--output="))
+            Image.fromarray(np.zeros((4, 4, 3), np.uint8)).save(sortie)
+            return type("Fini", (), {"returncode": 0, "stderr": ""})()
+
+        from test_echantillon_animation import _une_piste
+        with tempfile.TemporaryDirectory() as tmp:
+            _une_piste(tmp, "translation", [0.0, 1.0], [[0, 0, 0], [0, 3, 0]])
+            res = ms.planche_f3d(Path(tmp) / "essai.glb", tmp, [0, 1], executer=faux_f3d)
+            absent = ms.planche_f3d(Path(tmp) / "absent.glb", tmp, [0], prefixe="absent", executer=faux_f3d)
+        self.assertTrue(res["cadrage"]["fait"])
+        positions = {next(a for a in c if a.startswith("--camera-position=")) for c in vus[:2]}
+        self.assertEqual(len(positions), 1)                                         # la même caméra à chaque instant
+        self.assertFalse(absent["cadrage"]["fait"])
+        self.assertIn("motif", absent["cadrage"])
+        self.assertFalse(any(a.startswith("--camera-position=") for a in vus[2]))
