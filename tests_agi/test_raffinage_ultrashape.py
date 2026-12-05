@@ -213,3 +213,30 @@ def test_le_lot_du_guidage_passe_element_par_element_sans_changer_la_sortie():
     attendu = m(x, t, ctx, voxel_cond=vox, guidance_cond=None)
     um._un_element_a_la_fois(m, torch)
     assert torch.allclose(m(x, t, ctx, voxel_cond=vox, guidance_cond=None), attendu, atol=1e-6)
+
+
+def test_la_boucle_aux_sauts_sur_le_processeur_rend_la_sortie_du_dit_d_origine():
+    torch = pytest.importorskip("torch")
+    racine = Path.home() / ".local/share/auroraia/external/UltraShape-1.0"
+    if not (racine / "ultrashape").is_dir():
+        pytest.skip("code UltraShape absent")
+    sys.path.insert(0, str(racine))
+    import ultrashape_moteur as um
+
+    um._substituts()
+    from ultrashape.models.denoisers.dit_mask import RefineDiT
+    from ultrashape.utils import voxelize_from_point
+
+    torch.manual_seed(0)
+    n = 64
+    dit = RefineDiT(input_size=n, in_channels=4, hidden_size=64, context_dim=32, depth=5, num_heads=4,
+                    qk_norm=True, text_len=10, qkv_bias=False, num_moe_layers=2, num_experts=2, moe_top_k=1,
+                    voxel_query_res=16).eval()
+    _, voxels = voxelize_from_point(torch.rand(2, 2000, 3) * 2 - 1, n, resolution=16)
+    x, t, ctx = torch.randn(2, n, 4), torch.rand(2), {"main": torch.randn(2, 10, 32)}
+    with torch.no_grad():
+        attendu = dit(x, t, ctx, voxel_cond=voxels)
+        um._sauts_sur_le_processeur(dit, torch)
+        um._un_element_a_la_fois(dit, torch)
+        obtenu = dit(x, t, ctx, voxel_cond=voxels)
+    assert torch.allclose(obtenu, attendu, atol=1e-5)

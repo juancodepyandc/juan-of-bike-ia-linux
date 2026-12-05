@@ -173,3 +173,8 @@ def test_le_mlp_par_blocs_rend_la_sortie_d_un_seul_passage():
     attendu = m(x)
     dm.mlp_par_blocs(MLP, 128)
     assert torch.allclose(m(x), attendu, atol=1e-6) and m(x[:100]).shape == (100, 16)
+
+
+def test_l_attention_par_petits_paquets_rend_la_meme_sortie(monkeypatch):
+    monkeypatch.setattr(ds, "JETONS_PAR_PAQUET", 8)          # force plusieurs paquets par couple de longueurs
+    test_attention_varlen_empaquetee_egale_l_attention_par_sequence()

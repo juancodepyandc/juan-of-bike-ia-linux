@@ -33,6 +33,7 @@ from numba import njit, prange
 
 
 # --------------------------------------------------------------------------------------------- attention
+JETONS_PAR_PAQUET = 16384
 def _par_longueurs(q, k, v, cu_q, cu_k, echelle):
     import torch
     import torch.nn.functional as F
@@ -43,9 +44,15 @@ def _par_longueurs(q, k, v, cu_q, cu_k, echelle):
     groupes: dict[tuple[int, int], list[int]] = defaultdict(list)
     for i in range(len(cq) - 1):
         groupes[(cq[i + 1] - cq[i], ck[i + 1] - ck[i])].append(i)
+    paquets = []
     for (lq, lk), membres in groupes.items():
         if lq == 0:
             continue
+        # Paquets d'au plus JETONS_PAR_PAQUET jetons rassemblés : la copie de q, k, v de toutes les fenêtres d'un coup
+        # (138 284 jetons à l'étage 1024) dépassait la carte (05/12/2026).
+        par_paquet = max(1, JETONS_PAR_PAQUET // max(lq, lk))
+        paquets += [((lq, lk), membres[i:i + par_paquet]) for i in range(0, len(membres), par_paquet)]
+    for (lq, lk), membres in paquets:
         dq = torch.tensor([cq[i] for i in membres], device=q.device)
         dk = torch.tensor([ck[i] for i in membres], device=q.device)
         iq = (dq[:, None] + torch.arange(lq, device=q.device)[None]).reshape(-1)

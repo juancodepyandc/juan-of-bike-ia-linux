@@ -222,6 +222,42 @@ def _tranche(valeur, i: int, n: int):
     return valeur
 
 
+def _sauts_sur_le_processeur(dit, torch) -> None:
+    """Copie fidèle de `RefineDiT.forward` (dit_mask.py, l. 602-640) où les activations de saut de la première moitié
+    des blocs attendent sur le processeur (copie asynchrone en mémoire épinglée) au lieu de la carte : dix tenseurs de
+    32 769 × 2 048 en fp16, 1,3 Go, qui manquaient au RoPE des blocs suivants (05/12/2026). Mêmes valeurs, même
+    ordre des opérations ; seul le lieu de stockage change."""
+    from ultrashape.models.denoisers.dit_mask import precompute_freqs_cis_3d_interpolated
+
+    def forward(x, t, contexts, **kwargs):
+        cond = contexts['main']
+        t = dit.t_embedder(t, condition=kwargs.get('guidance_cond'))
+        x = dit.x_embedder(x)
+        c = t
+        head_dim = dit.blocks[0].attn1.head_dim
+        num_cond_tokens = c.shape[1] if c.dim() == 3 else 1
+        device = x.device
+        cond_cos = torch.ones(x.shape[0], num_cond_tokens, head_dim, device=device)
+        cond_sin = torch.zeros(x.shape[0], num_cond_tokens, head_dim, device=device)
+        voxel_cond = kwargs.get('voxel_cond')
+        rotary_cos_vox, rotary_sin_vox = precompute_freqs_cis_3d_interpolated(
+            head_dim, voxel_cond, current_res=dit.voxel_query_res)
+        rotary_cos = torch.cat([cond_cos, rotary_cos_vox], dim=1)
+        rotary_sin = torch.cat([cond_sin, rotary_sin_vox], dim=1)
+        x = torch.cat([c, x], dim=1)
+        sauts = []
+        for layer, block in enumerate(dit.blocks):
+            skip_value = None if layer <= dit.depth // 2 else sauts.pop().to(device, non_blocking=True)
+            x = block(x, c, cond, rotary_cos=rotary_cos, rotary_sin=rotary_sin, skip_value=skip_value)
+            if layer < dit.depth // 2:
+                tampon = torch.empty(x.shape, dtype=x.dtype, device="cpu", pin_memory=x.is_cuda)
+                tampon.copy_(x, non_blocking=True)
+                sauts.append(tampon)
+        return dit.final_layer(x)
+
+    dit.forward = forward
+
+
 def _un_element_a_la_fois(dit, torch) -> None:
     """Le guidage sans classifieur passe conditionné et non conditionné en un lot de deux (2 × 32 768 jetons et dix
     activations de saut de 268 Mo) : carte dépassée le 05/12/2026. Chaque élément du lot est indépendant (attention
@@ -327,6 +363,7 @@ def raffiner(args: argparse.Namespace) -> dict:
     for module in (vae, dit, conditioner):
         module.to(device="cuda", dtype=torch.float16)
     _etape("modules sur la carte")
+    _sauts_sur_le_processeur(dit, torch)
     _un_element_a_la_fois(dit, torch)
     # Le conditionneur (DINOv2) ne sert qu'une fois, avant la diffusion : il quitte la carte après son dernier usage
     # (`unconditional_embedding`, qui crée ses zéros sur le device de ses propres paramètres).
@@ -341,6 +378,16 @@ def raffiner(args: argparse.Namespace) -> dict:
     conditioner.unconditional_embedding = incond_puis_liberer
     pipeline = UltraShapePipeline(vae=vae, model=dit, scheduler=scheduler, conditioner=conditioner,
                                   image_processor=processeur)
+    # Le VAE ne sert qu'au décodage final (`_export`) : il attend sur le processeur pendant la diffusion.
+    vae.to("cpu")
+    torch.cuda.empty_cache()
+    d_export = pipeline._export
+
+    def exporter_avec_le_vae(*a, **k):
+        vae.to("cuda")
+        return d_export(*a, **k)
+
+    pipeline._export = exporter_avec_le_vae
     # `__call__` reprend un extracteur par son nom (`mc_algo`) ; le nôtre est installé par le point d'extension.
     pipeline.set_surface_extractor = lambda _algo: None
     _etape("pipeline pret")
