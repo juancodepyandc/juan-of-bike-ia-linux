@@ -129,6 +129,20 @@ def _sync_trellis_adapter(pipe, prompt_text: str | None = None, style_hint: str 
         pass
     if pipe.models.get("sparse_structure_flow_model") is None:
         return                                                  # flux libéré : attaché à son rechargement
+    _fm = pipe.models.get("sparse_structure_flow_model")
+    if getattr(_fm, "_aurora_a_la_demande", False):
+        try:
+            from auto_rl.runtime import validated_record
+            from auto_rl.versions import preference as _pref
+
+            if _pref("3d") != "base" and validated_record("3d"):
+                pipe.models["sparse_structure_flow_model"] = _fm.materialiser()   # l'adaptateur doit s'y attacher
+                log.info("[trellis2] flux de structure garde resident : adaptateur renforce valide")
+            else:
+                return                                          # aucun adaptateur à attacher au flux à la demande
+        except Exception as _exc:  # noqa: BLE001
+            log.warning("[trellis2] adaptateur : lecture impossible (%s) ; flux a la demande garde", _exc)
+            return
     try:
         from pathlib import Path as _Path
         import sys as _sys
@@ -184,6 +198,9 @@ def _liberer_les_flux(pipe) -> list:
     if isinstance(_models, dict):
         for _k in list(_models):
             if "flow_model" in _k and _models[_k] is not None:
+                if getattr(_models[_k], "_aurora_a_la_demande", False):
+                    _models[_k].cpu()           # déjà rendu après son étage ; rien d'autre à libérer
+                    continue
                 _models[_k] = None
                 liberes.append(_k)
     if liberes:
@@ -212,6 +229,117 @@ def _recharger_les_flux(pipe) -> list:
     if "sparse_structure_flow_model" in manquants:
         _sync_trellis_adapter(pipe, *getattr(pipe, "_aurora_adapter_args", (None, None)))
     return manquants
+
+
+class FluxALaDemande(torch.nn.Module):
+    """Modèle de flux TRELLIS.2 chargé juste avant son étage et rendu juste après.
+
+    En mode low_vram, le pipeline appelle `flux.to(carte)` avant chaque étage et `flux.cpu()` après. Ici `to(carte)`
+    reconstruit le modèle par le MÊME `trellis2.models.from_pretrained` que le chargement d'origine (même construction,
+    même conversion de dtype, mêmes poids) puis le pose sur la carte ; `cpu()` le rend au système au lieu de le garder en
+    mémoire vive. Le 06/12/2026, les 5 flux résidents (12,5 Go en bf16) faisaient dépasser 19 Go à la génération 1536
+    dès l'échantillonnage de la structure. Avant `to`, seuls les attributs de la configuration (`resolution`,
+    `in_channels`…) sont lisibles, ce que le pipeline lit avant de charger le modèle."""
+
+    _aurora_a_la_demande = True
+
+    def __init__(self, cle: str, chemin: str, repli: str, args: dict):
+        super().__init__()
+        self.__dict__.update(_reel=None, _cle=cle, _chemin=chemin, _repli=repli, _args=dict(args), _chargements=0)
+
+    def _charger(self):
+        from trellis2 import models as _tm
+
+        # La construction initialise des poids au hasard (écrasés ensuite par les vrais) et consomme donc le générateur
+        # aléatoire global : reconstruire après la graine décalerait les tirages du bruit. Les états (processeur et
+        # cartes) sont rendus tels quels après le chargement.
+        cartes = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+        with torch.random.fork_rng(devices=cartes):
+            try:
+                reel = _tm.from_pretrained(self._chemin)
+            except Exception:  # noqa: BLE001 - même repli que Pipeline.from_pretrained
+                reel = _tm.from_pretrained(self._repli)
+        reel.eval()
+        self.__dict__["_chargements"] += 1
+        return reel
+
+    def __getattr__(self, nom):
+        d = self.__dict__
+        if d.get("_reel") is not None:
+            return getattr(d["_reel"], nom)
+        if nom in d.get("_args", {}):
+            return d["_args"][nom]
+        return super().__getattr__(nom)
+
+    def to(self, *args, **kwargs):
+        appareil = args[0] if args else kwargs.get("device")
+        if appareil is not None and torch.device(appareil).type == "cpu":
+            return self.cpu()
+        if self._reel is None:
+            self.__dict__["_reel"] = self._charger()
+        self._reel.to(*args, **kwargs)
+        return self
+
+    def cpu(self):
+        if self.__dict__.get("_reel") is not None:
+            self.__dict__["_reel"] = None
+            import gc as _gc
+
+            _gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        return self
+
+    def eval(self):
+        if self._reel is not None:
+            self._reel.eval()
+        return self
+
+    def materialiser(self):
+        """Le modèle réel, gardé résident (pour un adaptateur renforcé qui doit s'y attacher)."""
+        if self._reel is None:
+            self.__dict__["_reel"] = self._charger()
+        return self._reel
+
+    def __call__(self, *args, **kwargs):
+        if self._reel is None:
+            raise RuntimeError("flux %s appelé avant d'être chargé (to(carte) attendu)" % self._cle)
+        return self._reel(*args, **kwargs)
+
+
+def _flux_a_la_demande(pipe) -> list:
+    """Remplace chaque flux résident par un `FluxALaDemande` (mode low_vram seulement ; un flux qui porte un
+    adaptateur renforcé actif reste résident)."""
+    if not getattr(pipe, "low_vram", False) or not isinstance(getattr(pipe, "models", None), dict):
+        return []
+    import json as _json
+
+    chemins = pipe._pretrained_args["models"]
+    convertis = []
+    for cle in list(pipe.models):
+        m = pipe.models[cle]
+        if "flow_model" not in cle or m is None or getattr(m, "_aurora_a_la_demande", False):
+            continue
+        adapt = getattr(m, "_aurora_validated_adapter", None)
+        if adapt is not None and getattr(adapt, "enabled", True):
+            continue
+        chemin, repli = f"{MODEL_ID}/{chemins[cle]}", chemins[cle]
+        try:
+            from huggingface_hub import hf_hub_download
+
+            parts = chemin.split("/")
+            cfg = hf_hub_download(f"{parts[0]}/{parts[1]}", "/".join(parts[2:]) + ".json")
+            args = _json.load(open(cfg, encoding="utf-8"))["args"]
+        except Exception:  # noqa: BLE001 - sans configuration lisible, le flux reste résident
+            continue
+        pipe.models[cle] = FluxALaDemande(cle, chemin, repli, args)
+        convertis.append(cle)
+    if convertis:
+        import gc as _gc
+
+        _gc.collect()
+    log.info("[trellis2] flux a la demande : %s (memoire residente %d Mo)", convertis, _rss_mo())
+    return convertis
 
 
 def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
@@ -349,6 +477,8 @@ def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
             return out
 
         pipe.decode_latent = _types.MethodType(_decode_latent_lowmem, pipe)
+        if os.environ.get("AURORA_TRELLIS2_FLUX_A_LA_DEMANDE", "1") != "0":
+            _flux_a_la_demande(pipe)
 
         _run_origine = pipe.run
 
