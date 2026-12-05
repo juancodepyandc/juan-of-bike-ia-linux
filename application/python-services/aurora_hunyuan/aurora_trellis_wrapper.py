@@ -422,6 +422,21 @@ STEPS = int(os.environ.get("AURORA_TRELLIS2_STEPS", "20"))
 _QUALITY_LADDER = ["1536_cascade", "1024_cascade", "1024", "512"]
 
 
+def _memoire_carte_mo() -> dict:
+    """Mémoire de la carte vue par ce processus (torch.cuda.mem_get_info) et pic depuis le dernier remise à zéro."""
+    try:
+        import torch
+        libre, totale = torch.cuda.mem_get_info()
+        try:
+            pic = torch.cuda.max_memory_allocated()
+        except Exception:  # noqa: BLE001
+            pic = None
+        return {"carte_libre_mo": int(libre // 2**20), "carte_totale_mo": int(totale // 2**20),
+                "pic_alloue_mo": None if pic is None else int(pic // 2**20)}
+    except Exception as exc:  # noqa: BLE001 — dite
+        return {"carte_illisible": repr(exc)[:120]}
+
+
 def _auto_alb_last_bytes(p: str) -> bool:
     """(helper) le GLB contient-il une baseColorTexture ou un albedo ?"""
     try:
@@ -1922,6 +1937,9 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
             _ladder = [ptype]
         mesh = None
         used_q = ptype
+        # Chaque palier essayé est dit avec la mémoire de la carte au moment de l'essai : le banc du 28/11/2026 a
+        # livré en 1024_cascade sous --max-precision (1536_cascade demandé) sans que rien ne dise pourquoi.
+        essais_qualite: list[dict] = []
         _tex_cfg_default = "4.0" if apply_lumo_2d else ("3.5" if is_canon_hero_3d else "3.2")
         _ss_params = {
             "steps": STEPS,
@@ -2011,18 +2029,20 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
                     except Exception as _hull_exc:
                         log.warning("[trellis2] verification silhouette frontale warning: %r", _hull_exc)
                 used_q = _q
+                essais_qualite.append({"qualite": _q, "ok": True, **_memoire_carte_mo()})
                 break
             except Exception as _oom:  # noqa: BLE001
                 import traceback
                 print(f"[TRELLIS_DEBUG_EXCEPTION] Quality {_q}:", file=sys.stderr)
                 traceback.print_exc()
                 _msg = str(_oom).lower()
+                essais_qualite.append({"qualite": _q, "ok": False, "motif": str(_oom)[:300], **_memoire_carte_mo()})
                 if "out of memory" in _msg or "outofmemory" in type(_oom).__name__.lower():
                     _unload_pipeline_models_to_cpu(pipe)
                     continue
                 raise
         if mesh is None:
-            return {"ok": False, "error": f"OOM a tous les paliers ({_ladder})"}
+            return {"ok": False, "error": f"OOM a tous les paliers ({_ladder})", "essais_qualite": essais_qualite}
         ptype = used_q
         mesh.simplify(16_777_216)  # limite nvdiffrast
 
@@ -2474,7 +2494,8 @@ def generate_glb(image_path: Path | str, out_glb: Path | str,
         if not faces or not verts:
             raise ValueError("Exported GLB contains no triangle geometry")
         return {"ok": True, "out_glb": out_glb, "faces": faces, "verts": verts,
-                "peak_vram_gb": round(peak, 2), "quality": used_q,
+                "peak_vram_gb": round(peak, 2), "quality": used_q, "quality_demandee": _ladder[0],
+                "essais_qualite": essais_qualite,
                 "texture_size": int(texture_size) * (2 if up16 else 1),
                 "auto_exposed": exposed,
                 # ce que le dépliage a mesuré et corrigé (rapport des axes de l'atlas, anisotropie)

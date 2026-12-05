@@ -1215,10 +1215,13 @@ def _free_gpu_before_shape(audit: list | None = None) -> None:
     # la cause reelle des paints FLUX expires. "ok" vaut desormais la mesure.
     _enough = 0 <= _used <= _vram_floor
     _elapsed = int(time.time() - _t0)
+    # Qui tient encore la carte : le banc du 28/11/2026 est parti en 1024_cascade avec 5,4 Go pris par on ne sait
+    # quel processus. Nommé ici (pid, nom, Mo ; « ce_processus » quand c'est la génération elle-même), jamais coupé.
+    _detenteurs = [] if _enough else _detenteurs_de_la_carte()
     if audit is not None:
         audit.append({"stage": "vram_evict_before_paint", "ok": _enough,
                       "freed": freed, "vram_used_mb": _used,
-                      "vram_floor_mb": _vram_floor, "attente_s": _elapsed})
+                      "vram_floor_mb": _vram_floor, "attente_s": _elapsed, "detenteurs": _detenteurs})
     if _enough:
         print(f"PROGRESS:vram:VRAM liberee avant paint "
               f"(evince: {', '.join(freed) or 'rien'}; {_used} Mo en {_elapsed}s)",
@@ -1226,7 +1229,27 @@ def _free_gpu_before_shape(audit: list | None = None) -> None:
     else:
         print(f"PROGRESS:vram:ATTENTION VRAM non liberee avant paint "
               f"({_used if _used >= 0 else 'inconnue'} Mo > {_vram_floor} Mo "
-              f"apres {_elapsed}s) — le paint peut echouer", flush=True)
+              f"apres {_elapsed}s) — le paint peut echouer"
+              + (" ; tenue par " + ", ".join("%s (pid %s, %s Mo)" % (d["nom"], d["pid"], d["mo"])
+                                             for d in _detenteurs) if _detenteurs else ""), flush=True)
+
+
+def _detenteurs_de_la_carte() -> list[dict]:
+    """Processus qui tiennent de la mémoire sur la carte (nvidia-smi), le plus gros d'abord. Lecture seule."""
+    try:
+        _q = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+                             "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5)
+    except Exception:  # noqa: BLE001
+        return []
+    lignes = []
+    for ligne in (_q.stdout or "").splitlines():
+        champs = [c.strip() for c in ligne.split(",")]
+        if len(champs) != 3 or not champs[0].isdigit():
+            continue
+        pid, nom, mo = int(champs[0]), champs[1], champs[2]
+        lignes.append({"pid": pid, "nom": "ce_processus" if pid == os.getpid() else Path(nom).name,
+                       "chemin": nom, "mo": int(mo) if mo.isdigit() else None})
+    return sorted(lignes, key=lambda d: -(d["mo"] or 0))
 
 
 def _ollama_reachable(timeout_s: float = 3.0) -> bool:
@@ -7719,11 +7742,18 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
                     audit.append({"stage": "trellis2", "ok": True, "mesh_path": str(mesh_path),
                                   "faces": _tr.get("faces"), "verts": _tr.get("verts"),
                                   "peak_vram_gb": _tr.get("peak_vram_gb"), "quality": _tr.get("quality"),
+                                  "quality_demandee": _tr.get("quality_demandee"),
+                                  "essais_qualite": _tr.get("essais_qualite"),
                                   # dépliage : rapport des axes de l'atlas mesuré, et ce qui a été corrigé
                                   "atlas": _tr.get("atlas"),
                                   # tri de visibilité : bilan de la paroi extérieure rendu par l'export
                                   "paroi": _tr.get("paroi")})
                     print(f"PROGRESS:shape:geometrie native posee — {_tr.get('faces') or '?'} faces ({_tr.get('quality')})", flush=True)
+                    for _ess in (_tr.get("essais_qualite") or []):
+                        if not _ess.get("ok"):
+                            print("PROGRESS:shape:palier %s abandonné (%s ; %s Mo libres sur %s) — palier suivant"
+                                  % (_ess.get("qualite"), (_ess.get("motif") or "?")[:120],
+                                     _ess.get("carte_libre_mo", "?"), _ess.get("carte_totale_mo", "?")), flush=True)
                     _atlas_tr = _tr.get("atlas") if isinstance(_tr.get("atlas"), dict) else None
                     if _atlas_tr and _atlas_tr.get("rapport_des_axes"):
                         print("PROGRESS:shape:atlas de texture — rapport des axes %.3f, étirement médian %.3f → %.3f%s"
