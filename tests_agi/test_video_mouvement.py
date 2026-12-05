@@ -104,3 +104,15 @@ def test_echec_d_extraction_rendu_sans_exception(tmp_path):
 def test_camera_inconnue_refusee(tmp_path):
     with pytest.raises(ValueError):
         vm.extraire_gvhmr(tmp_path / "v.mp4", tmp_path, camera="drone")
+
+
+def test_video_de_controle_demandee_a_l_extracteur(tmp_path):
+    video = _video(tmp_path / "v.mp4", duree=1.0, cadence=25)
+    vus = {}
+
+    def faux(v, dossier, **options):
+        vus.update(options)
+        return {"ok": False, "motif": "arrêt du test"}
+
+    vm.extraire(video, tmp_path / "s", controle=True, extracteur=faux)
+    assert vus.get("controle") is True

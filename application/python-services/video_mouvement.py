@@ -26,7 +26,7 @@ Chaîne, et pourquoi chaque étape :
 
 Usage :
     python video_mouvement.py VIDEO --dossier D [--appareil cpu|cuda] [--debut S] [--duree S]
-                              [--camera statique|simplevo|dpvo] [--phrase TEXTE] [--temoin TEXTE ...]
+                              [--camera statique|simplevo|dpvo] [--phrase TEXTE] [--temoin TEXTE ...] [--controle]
 """
 from __future__ import annotations
 
@@ -156,6 +156,16 @@ articulations = sortie.joints[:, :22].numpy()
 import numpy as np
 np.savez(spec["sortie"], articulations=articulations, cadence=float(spec["cadence"]),
          **{"smplx_" + k: v.numpy() for k, v in g.items()})
+if spec.get("controle"):
+    # vidéo de contrôle : le corps reconstruit (maillage SMPL, d'où le besoin du modèle SMPL) posé sur la vidéo
+    # d'origine, par le rendu de la démo (render_incam) ; sur processeur, son moteur de rendu est créé sur le processeur
+    if processeur:
+        _Rendu = demo.Renderer
+        demo.Renderer = lambda *a, **k: _Rendu(*a, **{**k, "device": "cpu"})
+    t2 = time.time()
+    demo.render_incam(cfg)
+    temps["controle_s"] = round(time.time() - t2, 1)
+    temps["controle_video"] = str(cfg.paths.incam_video)
 pic = 0.0
 if not processeur and torch.cuda.is_available():
     pic = torch.cuda.max_memory_allocated() / 1024 ** 3
@@ -165,7 +175,7 @@ print("GVHMR_OK " + json.dumps({"images": int(articulations.shape[0]), "temps": 
 
 
 def extraire_gvhmr(video: str | Path, dossier: str | Path, *, appareil: str = "cpu", camera: str = "statique",
-                   cadence: float = CADENCE_GVHMR) -> dict[str, Any]:
+                   cadence: float = CADENCE_GVHMR, controle: bool = False) -> dict[str, Any]:
     """Lance GVHMR (prédiction seule) dans son venv. Rend {ok, articulations (T,22,3), cadence, smplx, journal}."""
     dossier = Path(dossier)
     dossier.mkdir(parents=True, exist_ok=True)
@@ -174,14 +184,20 @@ def extraire_gvhmr(video: str | Path, dossier: str | Path, *, appareil: str = "c
     manquants = [str(p) for p in (GVHMR_PYTHON, GVHMR / "tools" / "demo" / "demo.py",
                                   GVHMR / "inputs" / "checkpoints" / "gvhmr" / "gvhmr_siga24_release.ckpt",
                                   GVHMR / "inputs" / "checkpoints" / "body_models" / "smplx") if not p.exists()]
+    if controle and not (GVHMR / "inputs" / "checkpoints" / "body_models" / "smpl" / "SMPL_NEUTRAL.pkl").exists():
+        manquants.append("body_models/smpl/SMPL_NEUTRAL.pkl (modèle SMPL, pour la vidéo de contrôle seulement)")
     if manquants:
         return {"ok": False, "motif": "GVHMR incomplet (manquent : %s)" % ", ".join(manquants)}
     spec = {"video": str(Path(video).resolve()), "nom": Path(video).stem, "racine": str((dossier / "gvhmr").resolve()),
             "camera": camera, "appareil": appareil, "cadence": cadence,
-            "sortie": str((dossier / "gvhmr_monde.npz").resolve())}
+            "sortie": str((dossier / "gvhmr_monde.npz").resolve()), "controle": bool(controle)}
     chemin_spec = dossier / "gvhmr_spec.json"
     chemin_spec.write_text(json.dumps(spec, ensure_ascii=False, indent=1), encoding="utf-8")
-    env = {**os.environ, "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS", "8"), "PYTHONNOUSERSITE": "1"}
+    # TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD : depuis torch 2.6, torch.load refuse par défaut les objets picklés ; les poids
+    # de GVHMR (yolov8x.pt d'ultralytics 8.2, ses propres .pt de prétraitement) en sont : fichiers locaux, vérifiés à la
+    # taille près contre leur miroir au téléchargement.
+    env = {**os.environ, "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS", "8"), "PYTHONNOUSERSITE": "1",
+           "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1"}
     if appareil == "cpu":
         env["CUDA_VISIBLE_DEVICES"] = ""
     import resource
@@ -292,7 +308,7 @@ def ecrire_bvh_momask(positions: np.ndarray, bvh: str | Path, *, cadence: float 
 # --------------------------------------------------------------------------------------------------------------------
 def extraire(video: str | Path, dossier: str | Path, *, appareil: str = "cpu", camera: str = "statique",
              debut_s: float | None = None, duree_s: float | None = None, phrase: str | None = None,
-             temoins: list[str] | None = None,
+             temoins: list[str] | None = None, controle: bool = False,
              extracteur: Callable[..., dict[str, Any]] | None = None,
              convertisseur: Callable[..., dict[str, Any]] | None = None,
              evaluateur: Any | None = None) -> dict[str, Any]:
@@ -309,7 +325,8 @@ def extraire(video: str | Path, dossier: str | Path, *, appareil: str = "cpu", c
     rapport["temps_s"]["preparation"] = round(time.time() - t0, 1)
 
     t1 = time.time()
-    ext = (extracteur or extraire_gvhmr)(prep["video"], dossier, appareil=appareil, camera=camera)
+    options = {"controle": True} if controle else {}
+    ext = (extracteur or extraire_gvhmr)(prep["video"], dossier, appareil=appareil, camera=camera, **options)
     rapport["temps_s"]["extraction"] = round(time.time() - t1, 1)
     rapport["extraction"] = {k: v for k, v in ext.items() if k != "articulations"}
     if not ext.get("ok"):
@@ -372,9 +389,11 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--duree", type=float, default=None, help="durée de la coupe (s)")
     a.add_argument("--phrase", default=None, help="phrase que le mouvement doit porter (anglais, évaluateur HumanML3D)")
     a.add_argument("--temoin", action="append", default=[], help="phrase témoin (répétable)")
+    a.add_argument("--controle", action="store_true",
+                   help="rendre aussi la vidéo de contrôle (corps reconstruit sur la vidéo ; demande le modèle SMPL)")
     x = a.parse_args(arguments)
     r = extraire(x.video, x.dossier, appareil=x.appareil, camera=x.camera, debut_s=x.debut, duree_s=x.duree,
-                 phrase=x.phrase, temoins=x.temoin)
+                 phrase=x.phrase, temoins=x.temoin, controle=x.controle)
     resume = {k: r.get(k) for k in ("ok", "motif", "temps_s", "convention", "bvh_final", "juge_final")}
     if r.get("appuis"):
         resume["appuis_avant"] = r["appuis"].get("avant")
