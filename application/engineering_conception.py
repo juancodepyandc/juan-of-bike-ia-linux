@@ -22,6 +22,7 @@ Rien n'est propre à un sujet : les mêmes lois servent pour un drone, un robot,
 from __future__ import annotations
 
 import json
+import os
 import math
 import re
 import unicodedata
@@ -60,9 +61,10 @@ def _schema_fonction(t: str) -> dict[str, Any]:
     premier niveau) ne peut pas s'y glisser."""
     return {"type": "object", "properties": {
         "id": {"type": "string"}, "type": {"type": "string", "enum": [t]}, "description": {"type": "string"},
+        "citation": {"type": "string"},
         "parametres": {"type": "object", "properties": {k: {"type": v} for k, v in PARAMETRES_FONCTION[t].items()},
                        "additionalProperties": False}},
-        "required": ["id", "type", "description", "parametres"], "additionalProperties": False}
+        "required": ["id", "type", "description", "citation", "parametres"], "additionalProperties": False}
 
 
 # champs de premier niveau : tous requis, à null quand la demande ne les fixe pas et qu'aucune hypothèse n'est utile —
@@ -117,6 +119,9 @@ CONSIGNE = (
     "- autonomie_min en minutes ; charge_utile_kg = ce que l'objet transporte en plus de lui-même. Ces champs de premier "
     "niveau (charge_utile_kg, masse_max_kg, dimensions_max_mm, autonomie_min, alimentation, environnement, commande) "
     "sont TOUJOURS écrits : la valeur de la demande, sinon ton hypothèse, sinon null.\n"
+    "- citation de chaque fonction = les mots EXACTS de la demande qui l'exigent. Une fonction que tu ajoutes de toi-même "
+    "(utile mais non demandée : stabilisateur, éclairage d'appoint…) a une citation vide : elle sera gardée seulement si "
+    "le projet reste conforme avec elle, sinon proposée en option.\n"
     "- Une fonction ne porte que SES paramètres (liste ci-dessus) ; n'écris pas un paramètre à 0 pour le remplir : "
     "omets-le. N'invente aucune limite que la demande n'impose pas (diamètre d'hélice maximal, masse maximale, "
     "dimensions) : le dimensionnement choisit lui-même.\n"
@@ -1597,6 +1602,40 @@ def reboucler_masse(cdc: dict[str, Any], dossier: dict[str, Any], masses_assembl
 
 # --------------------------------------------------------------------------- lecture par le modèle local
 
+def fonctions_non_demandees(demande: str, cdc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fonctions dont la citation n'est pas un passage de la demande (vide ou inventée) : ajouts de l'ingénieur."""
+    t = " ".join(_sans_accents(demande).split())
+    out = []
+    for f in cdc.get("fonctions") or []:
+        c = " ".join(_sans_accents(f.get("citation") or "").strip(" «»\"'.").split())
+        if "citation" in f and (len(c) < 3 or c not in t):
+            out.append(f)
+    return out
+
+
+def sans_ajouts_qui_empechent(demande: str, cdc: dict[str, Any], d: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Un ajout non demandé ne doit pas faire échouer ce qui est demandé : si le projet n'est pas conforme et qu'il le
+    devient sans ses fonctions non demandées, elles sont retirées et rendues en options chiffrées."""
+    ajouts = fonctions_non_demandees(demande, cdc)
+    if d.get("conforme") or not ajouts:
+        return cdc, d
+    ids = {f.get("id") for f in ajouts}
+    cdc2 = json.loads(json.dumps(cdc))
+    cdc2["fonctions"] = [f for f in cdc2.get("fonctions") or [] if f.get("id") not in ids]
+    if not cdc2["fonctions"]:
+        return cdc, d
+    d2 = concevoir_projet(cdc2)
+    if not d2.get("conforme"):
+        return cdc, d
+    pourquoi = " ; ".join(d.get("ecarts") or [v["critere"] for v in d.get("verifications") or [] if not v.get("ok")])[:400]
+    d2["options_non_retenues"] = [{"fonction": f.get("id"), "type": f.get("type"), "description": f.get("description"),
+                                   "raison": f"non demandée ; avec elle le projet n'est pas conforme : {pourquoi}"}
+                                  for f in ajouts]
+    cdc2.setdefault("hypotheses", []).append("fonctions non demandées retirées (le projet n'était pas conforme avec "
+                                             "elles) : " + ", ".join(sorted(str(i) for i in ids)))
+    return cdc2, d2
+
+
 def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str, str]]], str] | None = None,
                             modele: str | None = None, reparations: int = 3,
                             journal: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -1618,8 +1657,12 @@ def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str
             return {"ok": False, "raison": choix["raison"]}
         nom = choix["modele"]
 
+        # le délai n'est qu'un garde-fou contre un appel mort : un modèle en partie sur le processeur a dépassé 20 min
+        # sur un seul tour (banc du 06/12) ; il ne doit jamais couper une lecture qui avance
+        delai = float(os.environ.get("AURORA_CONCEPTION_DELAI_S", "5400"))
+
         def interroger(messages):  # noqa: E306
-            return req._interroger(nom, messages, format_impose=SCHEMA_JSON)
+            return req._interroger(nom, messages, timeout_s=delai, format_impose=SCHEMA_JSON)
     messages = [{"role": "system", "content": CONSIGNE}, {"role": "user", "content": demande}]
     derniere = None
     for tour in range(reparations + 1):
@@ -1642,6 +1685,7 @@ def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str
                 ecarts = verifier_cahier_fidele(demande, cdc)
                 if not ecarts:
                     d = concevoir_projet(cdc)
+                    cdc, d = sans_ajouts_qui_empechent(demande, cdc, d)
                     # infaisable au catalogue : le modèle peut avoir mal lu (unité, ordre de grandeur) ; l'écart chiffré
                     # lui revient une fois, puis le verdict est rendu tel quel (une demande impossible reste impossible)
                     if not d["faisable"] and tour < reparations and not any(j.get("infaisable_signale") for j in journal):
