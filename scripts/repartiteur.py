@@ -574,7 +574,13 @@ def ronde():
                 if gpu:
                     places["kaggle-quota-s"] -= float(meta["job"].get("duree_max_min") or 120) * 60
             else:
-                places[f"{cible}-{'gpu' if gpu else 'cpu'}"] -= 1
+                # Sur Colab, la place processeur compte les sessions du compte (toutes) : chaque lancement la consomme,
+                # et une carte ne peut plus partir quand le compte n'a plus de session (06/12/2026 : deux processeurs
+                # et une T4 lancés dans la même ronde pour une limite de deux sessions).
+                if gpu:
+                    places[f"{cible}-gpu"] -= 1
+                places[f"{cible}-cpu"] -= 1
+                places[f"{cible}-gpu"] = min(places[f"{cible}-gpu"], places[f"{cible}-cpu"])
         # Une place qu'aucune demande en file ne peut prendre (cibles, taille de carte) reste vide sinon : un banc de
         # la réserve la remplit même si la file n'est pas vide (06/12/2026 : Colab T4 vide pendant que trois demandes
         # attendaient Kaggle ou la G4). puiser_reserve ne retient qu'un banc qu'une place restante accepte.
