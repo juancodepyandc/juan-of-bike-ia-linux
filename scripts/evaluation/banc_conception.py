@@ -111,6 +111,7 @@ def main() -> int:
             cdc = cas["cahier"]
             dossier = ec.concevoir_projet(cdc)
             tours = 0
+            lecture = None
         else:
             lec = ec.lire_cahier_des_charges(cas["demande"], modele=args.modele, journal=journal)
             cdc = lec.get("cahier") if lec.get("ok") else None
@@ -118,6 +119,7 @@ def main() -> int:
             if cdc and dossier is None and lec.get("projet") is not False:
                 dossier = ec.concevoir_projet(cdc)
             tours = lec.get("tours")
+            lecture = {"ok": lec.get("ok"), "raison": lec.get("raison"), "modele": lec.get("modele")}
         r = evaluer(cas, cdc, dossier)
         d = sortie / args.mode / cas["id"]
         d.mkdir(parents=True, exist_ok=True)
@@ -125,7 +127,7 @@ def main() -> int:
             ec.ecrire_dossier(dossier, d)
         (d / "journal.json").write_text(json.dumps({"cahier": cdc, "journal": journal}, ensure_ascii=False, indent=2, default=str),
                                         encoding="utf-8")
-        lignes.append({"id": cas["id"], "mode": args.mode, "criteres": r, "tours_cahier": tours, "duree_s": round(time.time() - t0, 1),
+        lignes.append({"id": cas["id"], "mode": args.mode, "criteres": r, "tours_cahier": tours, "lecture": lecture, "duree_s": round(time.time() - t0, 1),
                        "resume": (dossier or {}).get("resume"), "ecarts": (dossier or {}).get("ecarts")})
         print(json.dumps(lignes[-1], ensure_ascii=False, default=str), flush=True)
     synthese = {}
