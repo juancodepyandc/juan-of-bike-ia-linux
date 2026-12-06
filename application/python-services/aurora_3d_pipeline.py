@@ -10072,6 +10072,23 @@ def render_pretty(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def imprimable_demande(option: str | None, usage: str | None, environnement: str | None) -> str | None:
+    """Réglage AURORA_IMPRIMABLE à poser, ou None pour laisser l'environnement tel quel.
+
+    L'option explicite (--imprimable on|off) l'emporte toujours, puis un réglage d'environnement déjà posé.
+    Sinon, l'usage lu dans la demande décide : un prototype imprimable (`--purpose printable_prototype`, rendu par
+    l'intention de l'interface ou du pont) demande le solide fermé à côté du GLB d'affichage. L'usage est une
+    catégorie de la demande, jamais un nom de sujet.
+    """
+    if option in ("on", "off"):
+        return "1" if option == "on" else "0"
+    if environnement in ("0", "1"):
+        return None
+    if (usage or "").strip() == "printable_prototype":
+        return "1"
+    return None
+
+
 def main() -> int:
     try:  # un seul Blender pour toutes les etapes (bureau compris), exporte aux sous-processus
         from blender_locator import ensure_env as _ensure_blender
@@ -10148,7 +10165,7 @@ def main() -> int:
     parser.add_argument("--imprimable", choices=["on", "off"], default=None, dest="imprimable",
                         help="Export imprimable : on écrit, à côté du GLB d'affichage, un solide fermé coloré "
                              "(<modèle>.imprimable.stl/.glb) s'il est accepté par juge_3d.impression "
-                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off ou absent : rien.")
+                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off : rien ; absent : oui si --purpose printable_prototype.")
     parser.add_argument("--suite-imprimable", default=None, dest="suite_imprimable", metavar="JOURNAL",
                         help="Tâche de suite (lancée par le pipeline lui-même) : exporte le solide imprimable décrit "
                              "par le journal « en_cours » et y écrit l'état final.")
@@ -10164,8 +10181,9 @@ def main() -> int:
         os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"
     if args.raffinage_moteurs:
         os.environ["AURORA_RAFFINAGE_MOTEURS"] = args.raffinage_moteurs
-    if args.imprimable:
-        os.environ["AURORA_IMPRIMABLE"] = "1" if args.imprimable == "on" else "0"
+    reglage = imprimable_demande(args.imprimable, args.purpose, os.environ.get("AURORA_IMPRIMABLE"))
+    if reglage is not None:
+        os.environ["AURORA_IMPRIMABLE"] = reglage
     if args.check_runtime:
         sys.stdout.write(json.dumps(check_neural_runtime(args.engine), ensure_ascii=True) + "\n")
         # This inspector executed successfully even when the engines are down.
