@@ -29,6 +29,14 @@ VEILLE_ACTIONNEUR_W = 2.0              # même hypothèse que le dimensionnement
 PAS_SIMULATION_S = 0.001
 DUREE_DOUBLE_APPUI = 0.2               # part du pas en double appui (marche humaine : ≈ 20 % du pas)
 NOMBRE_DE_PAS = 10
+# déroulé du pied (marche humaine, Perry & Burnfield, « Gait Analysis » : attaque par le talon pied relevé, centre de
+# pression qui avance du talon aux têtes métatarsiennes pendant l'appui, décollage sur la pointe talon levé). Les angles
+# sont ceux d'un robot à pied rigide, plus prudents que l'humain (≈ 20° à l'attaque, ≈ 20 à 30° au décollage).
+DEROULE_PIED = True
+TANGAGE_ATTAQUE_DEG = 8.0             # pointe relevée à la pose du talon
+TANGAGE_DECOLLAGE_DEG = 15.0          # talon levé au décollage, le pied pivote sur sa pointe
+CENTRE_PRESSION_DEBUT = 0.30          # fraction de la semelle depuis le talon, début et fin du simple appui
+CENTRE_PRESSION_FIN = 0.65
 PASSES_FILTRE_DYNAMIQUE = 3
 # stabilisateur d'assiette : la hanche de la jambe d'appui ramène le bassin à plat (moitié de l'inclinaison mesurée,
 # amortie sur 0,1 s) ; celle de la jambe libre compense l'inclinaison pour garder le pied parallèle au sol.
@@ -251,6 +259,33 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
     # avant son premier pas, chaque pied reste à 0
     pieds["g"][:, 0], pieds["d"][:, 0] = xg, xd
     pieds["g"][:, 2], pieds["d"][:, 2] = zg, zd
+    appuis = {c: np.ones(N, dtype=bool) for c in ("g", "d")}
+    tangage = {c: np.zeros(N) for c in ("g", "d")}
+    for (t0, cote, xa, xb) in pas:
+        i0, i1 = int((t0 + t_ds) / dt), int((t0 + T_pas) / dt)
+        appuis[cote][i0:i1] = False
+    if DEROULE_PIED:
+        th_off, th_on = math.radians(TANGAGE_DECOLLAGE_DEG), math.radians(TANGAGE_ATTAQUE_DEG)
+        for k, (t0, cote, xa, xb) in enumerate(pas):
+            if abs(xb - xa) < 1e-6 or k == len(pas) - 1:
+                continue                                  # pas sur place, dernier pas qui ramène le pied : à plat
+            ia, i0, i1 = int(t0 / dt), int((t0 + t_ds) / dt), int((t0 + T_pas) / dt)
+            i2 = min(N, i1 + int(t_ds / dt))
+            th = tangage[cote]
+            # fin d'appui (double appui) : le talon se lève, le pied pivote sur sa pointe
+            th[ia:i0] = th_off * (1 - np.cos(np.pi * (ts[ia:i0] - t0) / max(t_ds, 1e-9))) / 2
+            # balancement : de pointe basse à pointe relevée
+            ph = np.clip((ts[i0:i1] - (t0 + t_ds)) / t_ss, 0, 1)
+            th[i0:i1] = th_off + (-th_on - th_off) * (1 - np.cos(np.pi * ph)) / 2
+            # attaque du talon puis mise à plat pendant le double appui suivant
+            th[i1:i2] = -th_on * (1 + np.cos(np.pi * (ts[i1:i2] - (t0 + T_pas)) / max(t_ds, 1e-9))) / 2
+        arriere, avant = 0.25 * pied_l, 0.75 * pied_l   # talon et pointe de la semelle depuis la cheville
+        for c in ("g", "d"):
+            th = tangage[c]
+            dx = np.where(th > 0, avant * (1 - np.cos(th)), -arriere * (1 - np.cos(th)))
+            dz = np.where(th > 0, avant * np.sin(th), -arriere * np.sin(th))
+            pieds[c][:, 0] += dx
+            pieds[c][:, 2] += dz
     # ZMP : entre les pieds au repos, sur le pied d'appui en simple appui, glissant en double appui
     zmp[:, 0] = (xg + xd) / 2 + centre_pied
     zmp[:, 1] = 0.0
@@ -258,12 +293,19 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
         appui = "d" if cote == "g" else "g"
         ya = -w if appui == "d" else w
         i_a, i0, i1 = int(t0 / dt), int((t0 + t_ds) / dt), int((t0 + T_pas) / dt)
-        x_appui = (xd if appui == "d" else xg)[i0] + centre_pied
+        x_appui = (xd if appui == "d" else xg)[i0] + (
+            pied_l * (CENTRE_PRESSION_DEBUT - 0.25) if DEROULE_PIED and abs(xb - xa) > 1e-6 else centre_pied)
         prec = zmp[i_a - 1].copy() if i_a > 0 else np.array([centre_pied, 0.0])
         ph = (ts[i_a:i0] - t0) / max(t_ds, 1e-9)
         zmp[i_a:i0, 0] = prec[0] + (x_appui - prec[0]) * ph
         zmp[i_a:i0, 1] = prec[1] + (ya - prec[1]) * ph
-        zmp[i0:i1, 0] = x_appui
+        if DEROULE_PIED and abs(xb - xa) > 1e-6:
+            # le centre de pression avance du talon vers les têtes métatarsiennes pendant le simple appui
+            base = (xd if appui == "d" else xg)[i0] - 0.25 * pied_l
+            ph = np.clip((ts[i0:i1] - (t0 + t_ds)) / t_ss, 0, 1)
+            zmp[i0:i1, 0] = base + pied_l * (CENTRE_PRESSION_DEBUT + (CENTRE_PRESSION_FIN - CENTRE_PRESSION_DEBUT) * ph)
+        else:
+            zmp[i0:i1, 0] = x_appui
         zmp[i0:i1, 1] = ya
     # retour au milieu des pieds à la fin
     i_f = int((pas[-1][0] + T_pas) / dt)
@@ -276,6 +318,7 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
         zmp[i_f:] = a + (fin - a) * r
     cdm = np.stack([previsee_zmp(zmp[:, 0], zc, dt), previsee_zmp(zmp[:, 1], zc, dt)], axis=1)
     return {"t": ts, "pieds": pieds, "zmp": zmp, "cdm": cdm, "pas": pas, "longueur_pas_m": s, "lever_m": lever,
+            "tangage_pieds": tangage, "appuis": appuis,
             "distance_prevue_m": float(cur["g"] + cur["d"]) / 2}
 
 
@@ -294,7 +337,8 @@ class CinematiqueInverse:
                                                                         "genou", "cheville_tangage", "cheville_roulis")]
                      for c in ("g", "d")}
 
-    def resoudre(self, bassin: np.ndarray, cibles: dict[str, np.ndarray], q0: np.ndarray, iterations: int = 6) -> np.ndarray:
+    def resoudre(self, bassin: np.ndarray, cibles: dict[str, np.ndarray], q0: np.ndarray, iterations: int = 6,
+                 tangages: dict[str, float] | None = None) -> np.ndarray:
         mj, m, d = self.mj, self.m, self.d
         d.qpos[:] = q0
         d.qpos[0:3] = bassin
@@ -309,8 +353,11 @@ class CinematiqueInverse:
                 sid = self.sites[c]
                 e_p = cibles[c] - d.site_xpos[sid]
                 R = d.site_xmat[sid].reshape(3, 3)
-                # pied à plat, sans lacet : erreur d'orientation = ½ Σ eᵢ × rᵢ
-                e_r = 0.5 * (np.cross(R[:, 0], [1, 0, 0]) + np.cross(R[:, 1], [0, 1, 0]) + np.cross(R[:, 2], [0, 0, 1]))
+                # pied sans lacet ni roulis, au tangage voulu (déroulé) : erreur d'orientation = ½ Σ rᵢ × cᵢ
+                th = (tangages or {}).get(c, 0.0)
+                ct, st = math.cos(th), math.sin(th)
+                Rc = np.array([[ct, 0, st], [0, 1, 0], [-st, 0, ct]])
+                e_r = 0.5 * (np.cross(R[:, 0], Rc[:, 0]) + np.cross(R[:, 1], Rc[:, 1]) + np.cross(R[:, 2], Rc[:, 2]))
                 mj.mj_jacSite(m, d, jp, jr, sid)
                 cols = self.dofs[c]
                 J = np.vstack([jp[:, cols], jr[:, cols]])
@@ -414,7 +461,8 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
             cdm = cible_cdm[k]
             bassin = np.array([cdm[0] + e[0], cdm[1] + e[1], z_bassin[k]])
             cib = {c: plan["pieds"][c][k] + np.array([0, 0, hc]) for c in ("g", "d")}
-            qk = ik.resoudre(bassin, cib, qk, iterations=3)
+            qk = ik.resoudre(bassin, cib, qk, iterations=3,
+                             tangages={c: plan["tangage_pieds"][c][k] for c in ("g", "d")})
             # recalage continu bassin − centre de masse (constante de temps 0,1 s : pas de saut de consigne)
             e += (dt / 0.1) * (cdm - ik.d.subtree_com[1][:2])
             Q[k], B[k] = qk[qadr], bassin
@@ -459,7 +507,7 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
     Qd = _derivee(Q, dt)
     # simulation
     jambes = {c: (noms.index(f"hanche_roulis_{c}"), noms.index(f"hanche_tangage_{c}")) for c in ("g", "d")}
-    appui = {c: plan["pieds"][c][:, 2] <= 1e-6 for c in ("g", "d")}
+    appui = plan["appuis"]
     data.qpos[:] = q
     data.qpos[qadr] = Q[0]
     mujoco.mj_forward(model, data)
