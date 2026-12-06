@@ -9055,10 +9055,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             import texture_reference_hd as _thd
             print("PROGRESS:texture:haute_definition - projection de la reference, juge avant/apres", flush=True)
             _thd_sortie = Path(str(final_delivery_mesh)).with_name(Path(str(final_delivery_mesh)).stem + "_texture_hd.glb")
-            # Super-résolution SeedVR2 de la référence, si ses poids sont sur le poste : candidate seulement, le juge
-            # (contre la référence d'origine) choisit entre elle et la référence telle quelle.
+            # Super-résolution SeedVR2 de la référence : DÉSACTIVÉE par défaut (AURORA_TEXTURE_SR=1 pour l'essayer).
+            # Banc multivue du 06/12/2026 (scripts/evaluation/banc_super_resolution_vues.py, personnage du banc,
+            # chaque vue jugée contre son image d'origine) : agrandie partout, la face monte (0,628 -> 0,633) mais le
+            # profil 90 s'effondre (0,178 -> 0,087, ΔE +0,74) et l'accord global baisse (0,251 -> 0,229) ; face seule
+            # agrandie, accord global 0,251 -> 0,253 mais le profil 270 recule au-delà du bruit (-0,0017). Le juge à
+            # une vue de l'étape ne voyait que la face : il adoptait un gain payé ailleurs.
             _thd_sr, _thd_sr_info = None, {"ok": False, "motif": "AURORA_TEXTURE_SR=0"}
-            if os.environ.get("AURORA_TEXTURE_SR", "1") == "1":
+            if os.environ.get("AURORA_TEXTURE_SR", "0") == "1":
                 import super_resolution_vues as _srv
                 _thd_sr_info = _srv.agrandir(front_ref, front_ref.with_name(front_ref.stem + "_seedvr2.png"))
                 print("PROGRESS:texture:super_resolution - %s" % _thd_sr_info.get("motif"), flush=True)

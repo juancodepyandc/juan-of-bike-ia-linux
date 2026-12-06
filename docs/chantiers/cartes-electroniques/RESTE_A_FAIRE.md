@@ -25,21 +25,26 @@ Règles : tout en local et gratuit (KiCad, Freerouting). Aucune cote en dur : ch
 | Chaîne (`engineering_pcb.py` + `engineering_pcb_kicad.py`) | implantation, classes, placement par recuit, Freerouting, coulées de masse, DRC, fabrication, rendus |
 | Serre automatique du banc | conforme au 2e passage : 2 couches, 91 × 70 mm, 100 % routée, 0 erreur DRC, ΔT ≤ 10 K, chute 0,5 % |
 | Tests | `tests_agi/test_engineering_pcb.py` : 6 tests, environ 15 s (la chaîne complète est sautée sans KiCad) |
+| Lot 2 (06/12 soir) | composants discrets (champ `empreinte`, brochage par boîtier `BROCHAGES_BOITIERS`, R et C déduits), plan interne automatique (4 couches, couches internes « plans »), surfaces de cuivre pour les autres réseaux trop larges, chute de tension par réseau résistif (`chute_reseau`), placement incrémental et légalisation |
+| Humanoïde du banc | conforme au juge (4 couches, 100 % routé, 0 erreur DRC), mais un connecteur moteur (M3) était posé hors du contour : critère ajouté au juge, carte agrandie automatiquement ; rejeu conforme en 4 essais : 275 × 212 mm, 4 couches, DRC 0, chute 0,71 % (+3V3_1) ; à partager par membre (priorité 3) |
+| Correctifs fin de lot 2 | juge « empreintes hors du contour » ; placement illégal (chevauchement ou débord d'une empreinte mobile) → pas de routage, carte agrandie ×1,2 ; pistes rétrécies par Freerouting remises à la largeur de leur classe avant le DRC (`pistes_retablies` dans `mesures.json`) |
 
 ## Reste à faire, par priorité
 
-1. **Composants discrets de la netlist** (arrivés avec la PR 77 du fil conception) : lire `empreinte` en priorité.
-   - Brochage physique par boîtier : la netlist numérote les broches logiques (G, D, S ; K, A). Il faut une table nom → pastilles par famille de boîtier (TDSON-8 : S = 1-3, G = 4, D = 5-8 et pastille exposée ; D_SMB : 1 = K, 2 = A ; SOT-23 MOSFET : 1 = G, 2 = S, 3 = D ; TO-252 : 1 = G, 2 = D, 3 = S), à sourcer sur les fiches.
-   - Sans empreinte : R par la puissance dissipée (P = I² R), C par la tension (marge de 2 × en céramique), électrolytiques par le produit C × V (diamètre à sourcer sur une série réelle), LM7480-Q1 (boîtier à vérifier sur la fiche TI).
+1. **Fin des composants discrets** (le gros est fait au lot 2) :
+   - LM7480-Q1 : le fil conception donne ses 12 broches aux numéros de la fiche (PR 88) et vise `Package_SON:WSON-12-1EP_3x3mm_P0.5mm`, absente de KiCad 7. Il faut la générer depuis le dessin TI (boîtier DRR) dans une bibliothèque `Aurora_Generees`. Vérifier aussi sur la fiche le 100 nF de CAP et si VSNS et SW peuvent rester en l'air. Aujourd'hui, un circuit intégré sans empreinte est noté en écart et n'est pas posé.
+   - Diamètres des électrolytiques : table `DIAMETRES_ELECTROLYTIQUES` en ordre de grandeur, à remplacer par la référence exacte.
    - Découplage : placer chaque C `decouple` à moins de `distance_max_decouplage_esl` de la broche servie (terme de coût dans `placer`), et le juger.
 2. **Connecteurs de charge et d'accès, discrets dans le carénage** (Juan, 06/12) :
    - charge de la batterie (et équilibrage), port USB de programmation, interrupteur, arrêt d'urgence, voyants ;
    - leur bord et leur position sur la carte doivent venir de la maquette 3D : la mise en volume (fil conception) donne l'emplacement de la carte dans le corps et une « fenêtre d'accès » dans la coque (là où un trou se cache : dessous, dos, sous un capot) ;
    - `placer` doit alors fixer ces connecteurs face à cette fenêtre au lieu d'un bord au hasard, et le juge vérifie que chaque connecteur d'accès est à moins de quelques millimètres de son ouverture ;
-   - contrat à convenir avec le fil conception : `acces: [{ref, fonction, cote: "gauche|haut|droite|bas", position_mm}]` dans netlist.json ou dans le dossier.
-3. **Humanoïde (bus 42 V, 12 A continus, crêtes de 180 A)** : passer en 4 couches avec un plan de puissance interne (déjà codé : In2 = réseau le plus chargé), vérifier le courant du plan (section = largeur × épaisseur), les vias en nombre (`vias_par_transition`) et les connecteurs XT30 / XT60 par branche. Un réseau au-delà des connecteurs de carte part en faisceau (écart noté).
-4. **Chute de tension exacte** : aujourd'hui borne haute (toute la longueur routée × tout le courant). Résoudre le réseau résistif (nœuds = extrémités de pistes et pastilles, source au power_out, puits aux charges) avec un laplacien.
-5. **Étranglement par Freerouting** : il rétrécit une piste à l'approche des pastilles. Le juge le compte (sauf pour la masse, coulée sur les deux faces). Remède : réélargir après import et garder seulement ce que le DRC accepte.
+   - contrat conclu : la mise en volume écrit `acces` dans le dossier (PR 87 du fil conception) : fonction, réf., ouverture_mm, centre_mm et normale en 3D, axes_u_v, `sous` (capot_service ou null). À faire ici : projeter chaque ouverture dans le repère de la carte (pose de la carte dans la maquette), puis fixer le connecteur au bord le plus proche, face à l'ouverture.
+3. **Humanoïde (bus 42 V, 12 A continus, crêtes de 180 A)** : 4 couches faites (In1 = masse, In2 = VBUS, surfaces de cuivre pour VBAT, VBAT_PROT et Q_MID).
+   - À juger : le courant du plan (section = largeur × épaisseur) et les vias en nombre (`vias_par_transition`).
+   - Carte de 251 × 193 mm : la partager en cartes par membre (partition de la netlist par proximité des actionneurs dans la maquette), plutôt qu'une seule grande carte.
+4. **Chute de tension** : faite par réseau résistif (`chute_reseau`). Les plans et les surfaces de cuivre n'y sont pas encore (on prend leur résistance comme nulle) : les mailler.
+5. **Étranglement par Freerouting** : il rétrécit parfois une piste pour passer entre deux obstacles (serre : VBAT 0,227 mm au lieu de 0,303 sur 6 mm). Fait : la largeur de classe est rétablie à l'import ; si elle n'a plus la place, le DRC échoue et la carte grandit. Mieux : trouver le réglage Freerouting qui interdit ce rétrécissement.
 6. **Brochage physique des modules** (Pico W, Teensy 4.1, Pololu, TB6612…) : aujourd'hui une empreinte générée à deux rangées au pas de 2,54 mm d'après `enveloppe_mm`, marquée « à relire ». Le fil conception ajoutera le brochage réel au catalogue ; KiCad a déjà `Module:…` pour certains (Arduino Nano, Pololu Breakout-16…).
 7. **Taille de carte** : la densité de départ (0,45) laisse de la place. Ajouter une boucle de réduction (on réduit tant que le juge reste conforme) et la contrainte de cotes du cahier (`dimensions_max_mm`).
 8. **Paires différentielles** (CAN, USB) : Freerouting ne route pas en paire couplée. Mesurer l'écart réel entre les deux pistes et la différence de longueur, ou router les paires à part.
@@ -76,6 +81,7 @@ Sur le PC de Juan :
 `engineering_pcb.juger` :
 - DRC KiCad : 0 erreur ;
 - 0 connexion manquante ;
+- aucune empreinte hors du contour (le DRC ne le voit pas si les pastilles sont loin du bord) ;
 - échauffement de la piste la plus sollicitée ≤ `echauffement_K` (10 K), sur la largeur réellement posée ;
 - chute de tension par réseau ≤ `chute_max_pct` (1 %) ;
 - aucune piste de puissance (plus de 0,1 A) sous sa largeur de classe ;
@@ -89,4 +95,6 @@ Les exigences par défaut sont dans `EXIGENCES_DEFAUT` et sont écrites comme hy
 - KiCad 7 : les formes d'une empreinte sont des `FP_SHAPE` (un `PCB_SHAPE` ajouté à une empreinte n'est pas géré), et les pastilles veulent `SetPos0`.
 - `BOARD.Save` réécrit un `.kicad_pro` vide. Il faut écrire le projet (classes de réseaux) après, et le relire dans un processus neuf : `engineering_pcb_kicad.py --suite`. Sans cela, l'export Specctra n'a qu'une classe et toutes les pistes sortent à 0,2 mm.
 - `pcbnew.ImportSpecctraSES` ne marche pas hors de l'éditeur : la session `.ses` est relue par `lire_ses` (y inversé, résolution lue dans le fichier).
+- Freerouting route aussi sur les couches internes si elles sont « signal » : les déclarer `LT_POWER` (fait).
+- Freerouting peut passer plusieurs minutes en optimisation après un routage complet (humanoïde : 2 min de routage, 3 min en tout) ; son journal est écrit au fil de l'eau dans `freerouting.log`.
 - Raccords thermiques « starved » sur les connecteurs au bord. Le nombre minimal de rayons est calculé pour le courant (`.kicad_dru`), pas laissé à la valeur par défaut de 2.

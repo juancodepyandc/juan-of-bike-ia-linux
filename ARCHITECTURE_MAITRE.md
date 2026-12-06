@@ -2002,7 +2002,7 @@ Branche `claude/project-thread-59cigl`, fusionnée dans `main`. Implémenté et 
 
 **Recette finale (06/12).** `depuis_demande` se termine par `engineering_recette.recette` : une seule demande doit livrer l'objet demandé, à l'échelle demandée, vérifié. Échelle : chaque grandeur chiffrée de la demande est dans le cahier, l'encombrement mesuré sur le glTF livré tient dans `dimensions_max_mm` (1 %), la hauteur d'un robot à pattes est celle demandée. Fonctionnement : toutes les vérifications du dossier, tous les contrôles de la maquette, dynamique, aucun écart ouvert. Complétude : nomenclature réelle, gamme, protections, netlist, maquette. Verdict « prêt » ou « à reprendre » avec la liste des bloquants ; ce que la chaîne ne fait pas encore est écrit « non couvert ». Écrit en `recette.json` et `recette.md` dans le dossier ; `res["ok"]` en dépend.
 
-**Organes d'usage (06/12).** `organes_usage` ajoute au dossier ce qu'un objet fini offre sans démontage, chacun dimensionné : port de charge (0,5 C en courant constant puis tension de fin de charge, connecteur choisi sur ce courant), prise d'équilibrage d'une LiPo, trappe d'accès batterie (faces de la batterie + 5 mm par côté), pont diviseur de mesure de la batterie (≤ 3,0 V sur l'entrée analogique, E24), port de programmation, commande marche/arrêt, arrêt d'urgence, aération (ΔT = P/(h·S), ouïes au-delà de 15 K). Chaque organe porte sa règle de placement discret ; la recette exige leur présence. Leur découpe dans le carénage 3D reste à faire (contrat `acces` avec le chantier des cartes).
+**Organes d'usage (06/12).** `organes_usage` ajoute au dossier ce qu'un objet fini offre sans démontage, chacun dimensionné : port de charge (0,5 C en courant constant puis tension de fin de charge, connecteur choisi sur ce courant), prise d'équilibrage d'une LiPo, trappe d'accès batterie (faces de la batterie + 5 mm par côté), pont diviseur de mesure de la batterie (≤ 3,0 V sur l'entrée analogique, E24), port de programmation, commande marche/arrêt, arrêt d'urgence, aération (ΔT = P/(h·S), ouïes au-delà de 15 K). Chaque organe porte sa règle de placement discret ; la recette exige leur présence. Dans la mise en volume, `_percer_acces` les découpe dans la coque, dans la partie plane de la face choisie (hors congés, sans chevauchement) : trappe batterie face à la batterie (ouverture = ses deux cotes dans le plan + 5 mm par côté, faces essayées par ordre de préférence ; le corps d'un quadrupède est élargi pour que la batterie sorte par dessous), ports de charge, d'équilibrage, de programmation et interrupteur regroupés sous un capot de service, arrêt d'urgence (trou Ø22, tête rouge sur collerette jaune, IEC 60204-1) seul visible ; humanoïde : tout dans le dos. `verifier` contrôle chaque ouverture ; la liste `acces` (fonction, réf., ouverture, centre et normale en 3D, capot) va dans le dossier pour le chantier des cartes.
 
 ### 1.57 Module 3D : validation physique des assemblages (éléments finis, vol, imprimabilité, roulage) — 6 décembre 2026
 
@@ -2188,6 +2188,13 @@ pression avance du talon (30 % de la semelle) vers les métatarses (65 %) pendan
 La cinématique inverse suit ce tangage ; l'appui est lu sur `appuis` (hors balancement). Humanoïde du banc à 1 m/s :
 coût de transport 0,85 → 0,76, autonomie 80 → 88 min, écart de ZMP corps entier 45 → 30 mm. `DEROULE_PIED = False`
 rend le pied plat.
+Escalier (6 décembre, soir) : `avec_escalier` ajoute au modèle un escalier droit (17 × 29 cm, loi de Blondel), la première
+contremarche placée pour que le talon se pose 2 cm après chaque contremarche ; `hauteur_sol` donne la hauteur sous le
+pied. En montée, le pied se lève au-dessus du nez de marche (4 cm de garde) avant d'avancer, la hauteur du bassin est
+bornée par la portée de chaque jambe depuis la hauteur de son pied, le ZMP corps entier est calculé sur le plan de la
+marche d'appui. `monter_escalier` (appelée par `valider_bipede`, exigée si le cahier parle d'escalier) : humanoïde du
+banc, 6 marches montées sans chute avec ses actionneurs, genou 141 N·m de crête utile pour 151, cheville saturée 9 %
+du temps (120 N·m).
 
 ### 2.1 Architecture actuelle des parcours persistants
 

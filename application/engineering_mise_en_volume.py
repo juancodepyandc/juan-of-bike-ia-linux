@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from typing import Any
 import numpy as np
 
 # Main : longueur 0,108 H (Winter), largeur 0,051 H (ANSUR II) ; mêmes valeurs que le dimensionnement de la pince
+from application import engineering_catalogue as cat
 from application.engineering_dimensionnement import LARGEUR_MAIN, LONGUEUR_MAIN, bras_levier_main_humaine
 
 # Masses volumiques (g/mm³) des matières fabriquées
@@ -41,7 +43,9 @@ MASSE_VOLUMIQUE = {"aluminium 6061-T6": 2.70e-3, "PETG": 1.27e-3, "caoutchouc": 
 # Teintes (sRGB 0-1) : structure anodisée sombre, carters clairs, actionneurs noirs à flasque usinée
 TEINTES = {"structure": (0.20, 0.21, 0.24), "carter": (0.90, 0.91, 0.92), "actionneur": (0.09, 0.09, 0.10),
            "sortie": (0.72, 0.73, 0.76), "semelle": (0.08, 0.08, 0.08), "visiere": (0.06, 0.07, 0.09),
-           "accent": (0.85, 0.36, 0.10)}
+           "accent": (0.85, 0.36, 0.10),
+           # arrêt d'urgence : rouge sur fond jaune (IEC 60204-1 § 10.7.3), seule pièce volontairement voyante
+           "signal_rouge": (0.80, 0.06, 0.05), "signal_jaune": (0.98, 0.80, 0.05)}
 
 # Tables anthropométriques (Winter, Biomechanics and Motor Control of Human Movement) : hauteurs des repères en
 # fraction de la stature. Le dimensionnement des jambes en tire déjà la hanche (0,530) et la malléole (0,039).
@@ -169,6 +173,7 @@ class Maquette:
     hypotheses: list[str] = field(default_factory=list)
     appuis: list[Any] = field(default_factory=list)     # polygones des semelles (x, y) au sol
     hauteur_attendue_mm: float | None = None
+    acces: list[dict[str, Any]] = field(default_factory=list)   # organes d'usage percés dans la coque
 
     def ajouter(self, *pieces: Piece) -> None:
         self.pieces.extend(pieces)
@@ -752,6 +757,157 @@ def ranger_en_etageres(articles: list[tuple[str, list[float]]], largeur: float, 
 
 # --------------------------------------------------------------------------- humanoïde et robots à pattes
 
+# --------------------------------------------------------------------------- organes d'usage dans la coque
+
+MARGE_ACCES_MM = 4.0       # bord d'ouverture ↔ congé ou autre ouverture
+JEU_TRAPPE_MM = 5.0        # batterie ↔ bord de la trappe, par côté (doigts et sangle)
+
+
+def _face_organe(o: dict[str, Any]) -> tuple[list[float], str] | None:
+    """Ouverture (l, h) et forme (« rect » ou « rond ») d'un organe d'usage, tirées du catalogue."""
+    ref = o.get("ref") or ""
+    if o["organe"] == "trappe d'accès batterie":
+        return [float(x) for x in o["ouverture_mm"]], "rect"
+    if o["organe"] == "port de charge":
+        c = next((c for c in cat.CONNECTEURS if c["ref"] == ref), None)
+        return ([f + 3.0 for f in c["face_mm"]], "rect") if c and c.get("face_mm") else None
+    if o["organe"] == "prise d'équilibrage":
+        n = int(re.search(r"(\d+) broches", ref).group(1)) if re.search(r"(\d+) broches", ref) else 2
+        return [n * cat.PAS_JST_XH_MM + 2.4 + 3.0, 5.8 + 3.0], "rect"
+    if o["organe"] == "port de programmation":
+        return list(cat.FACE_USB_MM), "rect"
+    if o["organe"] == "commande marche/arrêt":
+        return [cat.TROU_INTERRUPTEUR_MM] * 2, "rond"
+    if o["organe"] == "arrêt d'urgence":
+        return [cat.TROU_ARRET_URGENCE_MM] * 2, "rond"
+    return None
+
+
+def _percer_acces(mq: "Maquette", d: dict[str, Any], coque, corps: str, centre: np.ndarray, dims: tuple[float, float, float],
+                  rayon: float, e_c: float, faces: dict[str, Any], cible_batterie: tuple[np.ndarray, np.ndarray] | None):
+    """Découpe dans la coque les organes d'usage du dossier, discrets : trappe batterie face à la batterie, ports de
+    charge, d'équilibrage et de programmation et commande regroupés sous un capot de service, arrêt d'urgence seul
+    visible. `faces` : {"trappe", "service", "arret"} → normale sortante (axe du repère). Chaque ouverture tient dans la
+    partie plane de sa face (hors congés), sans en chevaucher une autre ; sinon le contrôle d'accès échoue."""
+    organes = d.get("organes_usage") or []
+    if not organes:
+        return coque
+    occupe: dict[tuple, list[tuple[float, float, float, float]]] = {}
+
+    def repere(n):
+        n = np.asarray(n, float)
+        v = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.5 else np.array([1.0, 0.0, 0.0])
+        u = np.cross(v, n)
+        demi = lambda a: float(abs(np.dot(a, [dims[0], dims[1], dims[2]])) / 2)
+        return u, v, demi(u) - rayon - MARGE_ACCES_MM, demi(v) - rayon - MARGE_ACCES_MM, demi(n)
+
+    def placer(n, l, h, prefere: np.ndarray | None, vers_haut: float, essai: bool = False):
+        u, v, du, dv, dn = repere(n)
+        cle = tuple(np.round(n, 3))
+        libres = occupe.setdefault(cle, [])
+        if l > 2 * du or h > 2 * dv:
+            return None
+        cu0 = float(np.dot(prefere - centre, u)) if prefere is not None else 0.0
+        cv0 = float(np.dot(prefere - centre, v)) if prefere is not None else vers_haut * (dv - h / 2)
+        pas = 2.0
+        essais = sorted(((cu, cv) for cu in np.arange(-du + l / 2, du - l / 2 + 1e-6, pas)
+                         for cv in np.arange(-dv + h / 2, dv - h / 2 + 1e-6, pas)),
+                        key=lambda q: (q[0] - cu0) ** 2 + (q[1] - cv0) ** 2)
+        for cu, cv in essais:
+            if all(abs(cu - a) >= (l + al) / 2 + MARGE_ACCES_MM or abs(cv - b) >= (h + ah) / 2 + MARGE_ACCES_MM
+                   for a, b, al, ah in libres):
+                if not essai:
+                    libres.append((cu, cv, l, h))
+                return centre + n * dn + u * cu + v * cv, u, v
+        return None
+
+    def ouvrir(nom, fonction, ref, n, l, h, forme, prefere=None, vers_haut=-1.0, capot=None):
+        nonlocal coque
+        pose = placer(n, l, h, prefere, vers_haut)
+        entree = {"fonction": fonction, "ref": ref, "ouverture_mm": [round(l, 1), round(h, 1)], "normale": [float(x) for x in n],
+                  "corps": corps, "sous": capot, "ok": pose is not None}
+        if pose is None:
+            mq.acces.append(entree)
+            return None
+        c, u, v = pose
+        if forme == "rond":
+            coque = coque - cylindre(l, 3 * e_c, c, n)
+        else:
+            coque = coque - pave((3 * e_c, l, h), c, x_dir=n, z_dir=v)
+        entree["centre_mm"] = [round(float(x), 2) for x in c]
+        entree["axes_u_v"] = [[float(x) for x in u], [float(x) for x in v]]
+        mq.acces.append(entree)
+        return c, u, v
+
+    par = {o["organe"]: o for o in organes}
+    # trappe batterie : face à la batterie ; couvercle dans l'ouverture, au jeu près
+    if "trappe d'accès batterie" in par and "trappe" in faces:
+        # la batterie sort perpendiculairement à la face : l'ouverture vaut ses deux cotes dans le plan de la face (+ jeu) ;
+        # faces essayées dans l'ordre de préférence, la première où l'ouverture tient l'emporte
+        r = None
+        for n in faces["trappe"]:
+            if cible_batterie is not None:
+                cb, db = cible_batterie
+                u_, v_, *_ = repere(n)
+                l, h = (float(abs(np.dot(u_, db))) + 2 * JEU_TRAPPE_MM, float(abs(np.dot(v_, db))) + 2 * JEU_TRAPPE_MM)
+            else:
+                cb = None
+                (l, h), _ = _face_organe(par["trappe d'accès batterie"])
+            if placer(n, l, h, cb, -1.0, essai=True) is not None:
+                r = ouvrir("trappe_batterie", "trappe_batterie", "", n, l, h, "rect", prefere=cb)
+                break
+        if r is None:
+            mq.acces.append({"fonction": "trappe_batterie", "ref": "", "ouverture_mm": _face_organe(par["trappe d'accès batterie"])[0],
+                             "corps": corps, "sous": None, "ok": False})
+        if r:
+            l, h = mq.acces[-1]["ouverture_mm"]
+            c, u, v = r
+            mq.ajouter(Piece("trappe_batterie", pave((e_c, l - 2 * JEU_MM, h - 2 * JEU_MM), c - n * e_c / 2,
+                                                     x_dir=n, z_dir=v, rayon=0.4 * e_c), corps, "PETG", "carter"))
+    # panneau de service : les ports regroupés sous un même capot
+    service = [o for o in organes if o["organe"] in ("port de charge", "prise d'équilibrage", "port de programmation",
+                                                      "commande marche/arrêt")]
+    if service and "service" in faces:
+        n = faces["service"]
+        tailles = [(o, *_face_organe(o)) for o in service if _face_organe(o)]
+        l_p = sum(t[1][0] for t in tailles) + MARGE_ACCES_MM * (len(tailles) + 1)
+        h_p = max(t[1][1] for t in tailles) + 2 * MARGE_ACCES_MM
+        r = ouvrir("capot_service", "capot_service", "", n, l_p, h_p, "rect", vers_haut=-1.0)
+        if r:
+            c, u, v = r
+            mq.ajouter(Piece("capot_service", pave((e_c, l_p - 2 * JEU_MM, h_p - 2 * JEU_MM), c - n * e_c / 2, x_dir=n, z_dir=v,
+                                                   rayon=0.4 * e_c), corps, "PETG", "carter"))
+            x = -l_p / 2 + MARGE_ACCES_MM
+            fonctions = {"port de charge": "charge", "prise d'équilibrage": "charge", "port de programmation": "programmation",
+                         "commande marche/arrêt": "interrupteur"}
+            for o, (lo, ho), forme in tailles:
+                mq.acces.append({"fonction": fonctions[o["organe"]], "organe": o["organe"], "ref": o.get("ref"),
+                                 "ouverture_mm": [round(lo, 1), round(ho, 1)], "forme": forme, "normale": [float(q) for q in n],
+                                 "centre_mm": [round(float(q), 2) for q in c + u * (x + lo / 2)], "corps": corps,
+                                 "sous": "capot_service", "ok": True})
+                x += lo + MARGE_ACCES_MM
+    # arrêt d'urgence : seule pièce visible, tête rouge sur collerette jaune (IEC 60204-1 § 10.7)
+    if "arrêt d'urgence" in par and "arret" in faces:
+        cote = cat.TETE_ARRET_URGENCE_MM[0] + 2 * MARGE_ACCES_MM
+        # première face (ordre de préférence) où la tête tient dans la partie plane
+        n = next((f for f in faces["arret"] if placer(f, cote, cote, None, 1.0, essai=True) is not None), faces["arret"][0])
+        r = ouvrir("arret_urgence", "arret_urgence", par["arrêt d'urgence"]["ref"], n, cote, cote, "rect", vers_haut=1.0)
+        if r:
+            c, u, v = r
+            mq.acces[-1]["ouverture_mm"] = [cat.TROU_ARRET_URGENCE_MM] * 2
+            # le perçage réel est le trou Ø22 : on referme le carré réservé et on ne perce que le trou
+            coque = coque.fuse(pave((e_c, cat.TETE_ARRET_URGENCE_MM[0] + 2 * MARGE_ACCES_MM,
+                                     cat.TETE_ARRET_URGENCE_MM[0] + 2 * MARGE_ACCES_MM), c - n * e_c / 2, x_dir=n, z_dir=v))
+            coque = coque - cylindre(cat.TROU_ARRET_URGENCE_MM, 3 * e_c, c, n)
+            D, saillie = cat.TETE_ARRET_URGENCE_MM
+            mq.ajouter(Piece("arret_urgence_collerette", cylindre(D + 8.0, 2.0, c + n * 1.0, n), corps, "PETG",
+                             "signal_jaune", "achete", par["arrêt d'urgence"]["ref"], masse_g=5.0))
+            mq.ajouter(Piece("arret_urgence", cylindre(D, saillie - 2.0, c + n * (2.0 + (saillie - 2.0) / 2), n), corps, "PETG",
+                             "signal_rouge", "achete", par["arrêt d'urgence"]["ref"], masse_g=40.0))
+    return coque
+
+
+
 def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
     pattes = _sous_systeme(d, "locomotion_pattes")
     if pattes is None or not pattes.get("geometrie"):
@@ -893,6 +1049,12 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
             mq.ajouter(Piece(_nom_sur(nom), pave((dims[2], dims[1], dims[0]), cen), "tronc", "PETG", "visiere", "achete",
                              c.get("ref", ""), masse_g=float(c.get("masse_g") or 0.0)))
             coque = coque - pave((3 * e_c, 0.6 * dims[1], 0.6 * dims[0]), cen + avant * (dims[2] / 2 + e_c))
+        # organes d'usage : trappe batterie, capot de service et arrêt d'urgence dans le dos (hors du regard, hors des
+        # bras qui travaillent devant), le haut du dos pour l'arrêt d'urgence, le bas pour les ports
+        batt = next(((cl, dims) for nom, cl, dims in poses if (dict(loges)[nom].get("categorie") or "").startswith("batterie")), None)
+        cible = (np.array([batt[0][0], batt[0][1], z0 + batt[0][2]]), np.array(batt[1], float)) if batt else None
+        coque = _percer_acces(mq, d, coque, "tronc", c_tronc, (prof_ext, larg_ext, h_tronc), r_t, e_c,
+                              {"trappe": [-avant], "service": -avant, "arret": [-avant]}, cible)
         # épaulières : montant posé sur le haut du tronc (dans son emprise), coiffe sur le carter de l'axe 1 ; elles
         # portent le bras et font partie de la coque
         if bras:
@@ -951,6 +1113,11 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
     art = [(nm, [float(x) for x in c["enveloppe_mm"]]) for nm, c in loges]
     acts_r = _env_cyl(acts["hanche_roulis"]) if "hanche_roulis" in acts else (0.0, 0.0)
     larg_int = max(sorted(a[1], reverse=True)[1] for a in art) + 2 * JEU_MM
+    # trappe batterie dessous : la partie plane du dessous (hors congés) doit laisser sortir la batterie à plat
+    batts = [a[1] for (nm, c), a in zip(loges, art) if (c.get("categorie") or "").startswith("batterie")]
+    if batts and any(o["organe"] == "trappe d'accès batterie" for o in d.get("organes_usage") or []):
+        b2 = max(sorted(b, reverse=True)[1] for b in batts)
+        larg_int = max(larg_int, b2 + 2 * (JEU_TRAPPE_MM + R_COQUE_CORPS + MARGE_ACCES_MM - EPAISSEUR_CARTER_MM))
     long_int = max((paires - 1) * pas_long, max(sorted(a[1], reverse=True)[0] for a in art) + 2 * JEU_MM)
     # retrait des coins arrondis de la coque (rayon au plus R_COQUE_CORPS) : un pavé rangé reste dans le congé
     ret = (R_COQUE_CORPS - EPAISSEUR_CARTER_MM) * (1 - 1 / math.sqrt(3)) + JEU_MM / 2
@@ -981,6 +1148,14 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
     coque = ext - intr
     for pc in [p for p in mq.pieces if p.corps == "corps"]:
         coque = coque - pc.forme
+    # organes d'usage : trappe batterie dessous (entre les pattes), ports et arrêt d'urgence à l'arrière (dessus s'il n'y
+    # tient pas : la tête ajoute alors sa saillie à la hauteur)
+    z0_ = z_h - h_corps / 2 + e_c + ret
+    batt = next(((cl, dims) for nom, cl, dims in poses if (dict(loges)[nom].get("categorie") or "").startswith("batterie")), None)
+    cible = (np.array([batt[0][0], batt[0][1], z0_ + batt[0][2]]), np.array(batt[1], float)) if batt else None
+    coque = _percer_acces(mq, d, coque, "corps", c_corps, (long_ext, 2 * demi_l, h_corps), min(0.15 * h_corps, R_COQUE_CORPS),
+                          e_c, {"trappe": [np.array([0.0, 0.0, -1.0]), -avant, np.array([0.0, 1.0, 0.0])], "service": -avant,
+                               "arret": [-avant, np.array([0.0, 0.0, 1.0])]}, cible)
     mq.ajouter(Piece("carter_corps", coque, "corps", "PETG", "carter"))
     z0 = z_h - h_corps / 2 + e_c + ret
     for nom, cl, dims in poses:
@@ -1083,6 +1258,10 @@ def verifier(mq: Maquette, pas_deg: float = 5.0) -> dict[str, Any]:
         ecart = (zmax - zmin) - mq.hauteur_attendue_mm
         ctrl("hauteur totale = hauteur du cahier (écart ≤ 2 %, mm)", abs(ecart) <= 0.02 * mq.hauteur_attendue_mm,
              round(zmax - zmin, 1), mq.hauteur_attendue_mm)
+    for a in mq.acces:
+        if a.get("sous") is None:
+            ctrl(f"organe d'usage « {a['fonction']} » percé dans la coque (partie plane, sans chevauchement)", a["ok"],
+                 a.get("ouverture_mm"), None, a.get("ref") or "")
     out["masse_fabriquee_g"] = round(sum(m for p, m in masses if p.origine == "fabrique"), 1)
     out["ok"] = all(c["ok"] for c in out["controles"])
     return out
@@ -1292,6 +1471,8 @@ def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = Tru
                                     "reference": p.reference, "masse_g": round(p.masse(), 1)} for p in mq.pieces]}
     if rendre_f3d:
         rapport["rendus"] = rendre(Path(exp["fichiers"]["glb_presentation"]), dossier)
+    d["acces"] = mq.acces
+    rapport["acces"] = mq.acces
     rapport["conception"] = d
     from application import engineering_conception as ec
     rapport["fichiers"]["dossier_reboucle"] = ec.ecrire_dossier(d, dossier / "dossier_reboucle")

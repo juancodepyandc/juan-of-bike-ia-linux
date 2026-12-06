@@ -862,6 +862,22 @@ def aerations(coque, sens: int, couverts: list[str], pieces: dict[str, Piece], n
     return fentes, bilan
 
 
+def joint_de_carene(coque, sens: int) -> dict[str, Any]:
+    """Cordon d'étanchéité du plan de joint carène / pont : mousse EPDM adhésive à cellules fermées, posée sur la
+    lèvre et comprimée d'environ 30 % par les vis. Longueur : périmètre de la lèvre (tranche juste sous le plan)."""
+    b = boite_englobante(coque)
+    longueur = 0.0
+    # la lèvre est sous le sommet des bossages (jour d'assise) : la plus grande tranche des 6 premiers millimètres
+    for dz in np.arange(0.3, 6.0, 0.5):
+        z = float(b[1][2]) - dz if sens < 0 else float(b[0][2]) + dz
+        for c in coque.slice(z).to_polygons():
+            c = np.asarray(c, dtype=float)
+            if len(c) > 2:
+                longueur = max(longueur, float(np.sum(np.linalg.norm(np.roll(c, -1, axis=0) - c, axis=1))))
+    return {"designation": "cordon EPDM adhésif à cellules fermées 3 × 2 mm", "longueur_mm": round(longueur, 0),
+            "compression": 0.3}
+
+
 # Liaisons qu'on défait sans casser (une coque ou une trappe qu'on dépose pour atteindre ce qu'elle couvre)
 LIAISONS_DEMONTABLES = {"vis", "boulon_ecrou", "clip", "aimant", "sangle", "loquet", "charniere", "fournisseur",
                         "ecrou_arbre"}
@@ -891,6 +907,9 @@ def controle_acces(pieces: dict[str, Piece], resultats) -> dict[str, Any]:
         sous = [c for c in coques if q.id in (c.parametres.get("couverts") or [])]
         if q.categorie in A_ATTEINDRE:
             fermees = [c.id for c in sous if not demontable(c.id)]
+            # une carène qu'on dépose doit refermer étanche : cordon au plan de joint
+            sans_joint = [c.id for c in sous if c.parametres.get("forme") == "carene" and not c.parametres.get("joint")]
+            fermees += sans_joint
             ok = not fermees and demontable(q.id)
             acces = "à l'air libre" if not sous else "dépose de " + ", ".join(c.id for c in sous)
             points.append({"piece": q.id, "service": "remplacer et charger", "acces": acces, "ok": ok})
@@ -1564,6 +1583,14 @@ def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, fa
                                     f"{par['paroi']:g} mm), {len(par['bossages'])} bossages Ø{par['d_bossage']:.1f}, "
                                     f"{par['voutes']} voûte(s) de passage"})
         posees.append((pid, decisions[-1]))
+        if par.get("forme") == "carene":
+            coq.parametres["joint"] = joint_de_carene(coque, sens)
+            j = coq.parametres["joint"]
+            decisions.append({"sujet": "carénage", "decision": f"joint d'étanchéité au plan de joint de {pid} : {j['designation']}, "
+                                                              f"{j['longueur_mm'] / 10:.0f} cm",
+                              "raison": "la carène se dépose pour atteindre la batterie et l'électronique (vis au-dessus de "
+                                        "la flottaison, dans des puits fermés) ; le plan de joint avec le pont reçoit un cordon "
+                                        "adhésif compressé par les vis, sinon les embruns et l'eau embarquée entrent"})
         if par.get("forme") in ("carene", "fuseau"):
             _pont_au_plan_de_carene(R, par, sens, decisions, pieces)
     return liaisons
