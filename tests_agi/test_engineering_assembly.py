@@ -557,3 +557,15 @@ def test_deux_composants_achetes_s_assemblent_selon_leur_fabricant(tmp_path):
     assert rapport["verdict"] == "conforme", {k: v["ok"] for k, v in rapport["controles"].items()}
     [f] = _liaisons(rapport, "fournisseur")
     assert f["entre"] == ["moteur", "helice"] and "notice" in f["etapes"][0]
+
+
+def test_assemblage_livre_aussi_en_step_3mf_obj_usdz_relus_sans_ecart(drone):
+    pytest.importorskip("OCP")
+    pytest.importorskip("pxr")
+    rapport, _ = drone
+    f = rapport["formats"]
+    assert f["ok"], f
+    assert set(f["fichiers"]) == {"step", "3mf", "obj", "usdz"}
+    n = len(rapport["pieces"])
+    assert all(c["pieces_relues"] == n for c in f["controle"].values())
+    assert 0 < f["step_faces_planes"] <= f["step_faces"]
