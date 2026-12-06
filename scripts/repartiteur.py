@@ -70,10 +70,10 @@ FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
 KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "3"))
 # Kaggle refuse un troisième noyau GPU : « Maximum batch GPU session count of 2 reached » (06/12/2026).
 KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "2"))
-# Colab : le compte gratuit ne prête qu'une carte à la fois ; le second compte (1 480 unités) a tenu une A100 et une
-# L4 en même temps qu'une G4 occupée (06/12/2026) : kaggle_lourd y essaie G4, puis A100, puis L4.
+# Colab : une carte à la fois par compte. Le second compte (1 480 unités) refuse A100 et L4 tant qu'il tient une G4
+# (mesuré le 06/12/2026 à 2 h 33, après trois rondes de refus) ; kaggle_lourd y essaie G4, puis A100, puis L4.
 COLAB_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_GPU_MAX", "1"))
-COLAB_G4_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_G4_GPU_MAX", "3"))
+COLAB_G4_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_G4_GPU_MAX", "1"))
 KAGGLE_FILE_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_KAGGLE_FILE_MAX_MIN", "15"))
 FENETRE_KAGGLE_H = 13          # une session Kaggle dure 12 h au plus : au-delà de 13 h, un noyau ne peut plus tourner
 PYTHON_KAGGLE = os.environ.get("AURORA_REPARTITEUR_PYTHON", "/usr/bin/python3")   # le client kaggle vit là
