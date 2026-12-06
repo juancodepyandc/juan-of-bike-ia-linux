@@ -191,7 +191,7 @@ def test_bateau_carene_en_v_et_pont_au_plan():
     """Un engin nautique : coque de dessous en carène (fond en V, étrave effilée), pont détouré à son plan."""
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante
-    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
+    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(bateau), "une vedette radiocommandée de 40 cm avec moteur et batterie")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     # 40 cm : plus long que le plateau d'une imprimante courante, le pont et la carène s'impriment en tronçons
@@ -219,7 +219,7 @@ def test_avion_surfaces_portantes_profilees():
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante
     import trimesh
-    avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text())
+    avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(avion), "un avion radiocommandé d'un mètre d'envergure avec moteur et batterie")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     assert set(calc["galbe"]) == {"aile", "stabilisateur", "derive"}
