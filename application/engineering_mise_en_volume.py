@@ -47,6 +47,7 @@ WINTER = {"malleole": 0.039, "hanche": 0.530, "epaule": 0.818, "menton": 0.870, 
 RAPPORT_TETE = 0.65
 # Profondeur de poitrine ≈ 0,14 × stature (ANSUR II : 24 à 25 cm pour 1,75 m)
 PROFONDEUR_POITRINE = 0.14
+R_COQUE_CORPS = 25.0   # rayon des congés de la coque d'un corps de quadrupède
 
 JEU_MM = 4.0           # jeu de montage entre deux pièces de corps différents
 EPAISSEUR_CARTER_MM = 3.0
@@ -657,25 +658,33 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         e_c = EPAISSEUR_CARTER_MM
         largeur_int = 2 * demi_tronc - 2 * e_c - 2 * JEU_MM
         art = [(n, [float(x) for x in c["enveloppe_mm"]]) for n, c in a_loger]
+        # coins arrondis de la coque : un pavé rangé doit rester à l'intérieur du congé (retrait r (1 − 1/√3) par face)
         # profondeur : ce que demandent les articles, et au moins la profondeur de poitrine humaine (0,14 H, ANSUR II)
         prof_int = max(Dp + 2 * JEU_MM, max(sorted(a[1], reverse=True)[1] for a in art) + 2 * JEU_MM,
                        PROFONDEUR_POITRINE * H - 2 * EPAISSEUR_CARTER_MM)
+        r_t = min(0.18 * (prof_int + 2 * e_c), 30.0)
+        retrait = (r_t - e_c) * (1 - 1 / math.sqrt(3)) + JEU_MM / 2
         for _ in range(12):
             try:
-                poses, h_occ = ranger_en_etageres(art, largeur_int, prof_int)
+                poses, h_occ = ranger_en_etageres(art, largeur_int - 2 * retrait, prof_int - 2 * retrait)
                 break
             except ValueError:
                 prof_int *= 1.15
-        z_haut_tronc = z_epaule + D2 / 2 + 2 * JEU_MM + 6.0 + L1 + 6.0
+                r_t = min(0.18 * (prof_int + 2 * e_c), 30.0)
+                retrait = (r_t - e_c) * (1 - 1 / math.sqrt(3)) + JEU_MM / 2
+        # le tronc couvre l'axe de tangage d'épaule ; l'axe 1 au-dessus est coiffé par une épaulière
+        z_haut_tronc = z_epaule + D2 / 2 + JEU_MM + e_c
+        z_menton_ = WINTER["menton"] * H
+        if z_haut_tronc > z_menton_:
+            raise ValueError(f"épaules ({z_haut_tronc:.0f} mm) au-dessus du menton ({z_menton_:.0f} mm) : actionneurs d'épaule trop gros pour la stature")
         z_bas_tronc = z_bassin + 6.0
-        h_int = z_haut_tronc - z_bas_tronc - 2 * e_c
+        h_int = z_haut_tronc - z_bas_tronc - 2 * e_c - 2 * retrait
         if h_occ > h_int:
             raise ValueError(f"électronique ({h_occ:.0f} mm de haut) plus haute que le tronc ({h_int:.0f} mm)")
         prof_ext = prof_int + 2 * e_c
         larg_ext = 2 * demi_tronc
         h_tronc = z_haut_tronc - z_bas_tronc
         c_tronc = np.array([0.0, 0.0, z_bas_tronc + h_tronc / 2])
-        r_t = min(0.18 * prof_ext, 30.0)
         ext = pave((prof_ext, larg_ext, h_tronc), c_tronc, rayon=r_t)
         intr = pave((prof_ext - 2 * e_c, larg_ext - 2 * e_c, h_tronc - 2 * e_c), c_tronc, rayon=r_t - e_c)
         coque = ext - intr
@@ -683,10 +692,10 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         bassin = pave((max(prof_ext, Dp + 20), 2 * larg_hanches + 20, 6.0), np.array([0, 0, z_bassin + 3.0]), rayon=2.0)
         mq.ajouter(Piece("plaque_bassin", bassin, "tronc", "aluminium 6061-T6", "structure"))
         # électronique rangée dans le tronc, batterie la plus basse (centre de gravité bas)
-        z0 = z_bas_tronc + e_c + JEU_MM
+        z0 = z_bas_tronc + e_c + retrait
         etg_z = sorted({round(float(p[1][2] - p[2][2] / 2), 3) for p in poses})
         for z_et in etg_z[1:]:
-            mq.ajouter(Piece(f"etagere_{z_et:.0f}", pave((prof_int - 2, largeur_int, 2.0), np.array([0, 0, z0 + z_et - JEU_MM / 2]),
+            mq.ajouter(Piece(f"etagere_{z_et:.0f}", pave((prof_int - 2 * retrait, largeur_int - 2 * retrait, 2.0), np.array([0, 0, z0 + z_et - JEU_MM / 2]),
                                                          rayon=0.8), "tronc", "aluminium 6061-T6", "structure"))
         for nom, cl, dims in poses:
             c = dict(loges)[nom]
@@ -698,19 +707,26 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         for i, (nom, c) in enumerate(facade):
             dims = sorted([float(x) for x in c["enveloppe_mm"]], reverse=True)
             y_c = (i - (len(facade) - 1) / 2) * (largeur_int / max(len(facade), 1))
-            cen = np.array([prof_ext / 2 - e_c - dims[2] / 2 - 0.5, y_c, z_bas_tronc + e_c + JEU_MM + dims[0] / 2])
+            # sur la partie plane de la face avant (hors congés de la coque)
+            cen = np.array([prof_ext / 2 - e_c - dims[2] / 2 - 0.5, y_c, z_bas_tronc + r_t + JEU_MM + dims[0] / 2])
             mq.ajouter(Piece(_nom_sur(nom), pave((dims[2], dims[1], dims[0]), cen), "tronc", "PETG", "visiere", "achete",
                              c.get("ref", ""), masse_g=float(c.get("masse_g") or 0.0)))
             coque = coque - pave((3 * e_c, 0.6 * dims[1], 0.6 * dims[0]), cen + avant * (dims[2] / 2 + e_c))
-        mq.ajouter(Piece("carter_tronc", coque, "tronc", "PETG", "carter"))
-        # supports d'épaule : du flanc du tronc au carter de l'axe 1
+        # épaulières : montant posé sur le haut du tronc (dans son emprise), coiffe sur le carter de l'axe 1 ; elles
+        # portent le bras et font partie de la coque
         if bras:
             for S, s in epaules:
                 c1 = S + z_ * (D2 / 2 + 2 * JEU_MM + 6.0 + L1 / 2)
-                p_haut = c1 + z_ * (L1 / 2 + 3.0)
-                sup = pave((0.62 * D1, abs(p_haut[1]) - demi_tronc + 6.0, 6.0),
-                           np.array([0, s * (demi_tronc + abs(p_haut[1])) / 2 - s * 3.0, p_haut[2]]), rayon=1.0)
-                mq.ajouter(Piece(f"support_epaule_{'G' if s > 0 else 'D'}", sup, "tronc", "aluminium 6061-T6", "structure"))
+                z1 = c1[2] + L1 / 2
+                h_c = 0.35 * D1
+                y_in = demi_tronc - 0.12 * larg_ext
+                y_out = abs(S[1]) + D1 / 2 + e_c
+                coiffe = pave((D1 + 2 * e_c, y_out - y_in, h_c), np.array([0, s * (y_in + y_out) / 2, z1 + h_c / 2]),
+                              rayon=0.3 * h_c)
+                mont = pave((D1 + 2 * e_c, demi_tronc - y_in, z1 + h_c - z_haut_tronc + e_c),
+                            np.array([0, s * (y_in + demi_tronc) / 2, (z_haut_tronc - e_c + z1 + h_c) / 2]), rayon=0.3 * h_c)
+                coque = coque.fuse(coiffe.fuse(mont)).clean()
+        mq.ajouter(Piece("carter_tronc", coque, "tronc", "PETG", "carter"))
         # cou et tête : menton à 0,870 H, sommet à H ; caméra à hauteur d'œil, haut-parleur à la bouche
         z_menton = WINTER["menton"] * H
         h_tete = H - z_menton
@@ -749,14 +765,16 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
     acts_r = _env_cyl(acts["hanche_roulis"]) if "hanche_roulis" in acts else (0.0, 0.0)
     larg_int = max(sorted(a[1], reverse=True)[1] for a in art) + 2 * JEU_MM
     long_int = max((paires - 1) * pas_long, max(sorted(a[1], reverse=True)[0] for a in art) + 2 * JEU_MM)
+    # retrait des coins arrondis de la coque (rayon au plus R_COQUE_CORPS) : un pavé rangé reste dans le congé
+    ret = (R_COQUE_CORPS - EPAISSEUR_CARTER_MM) * (1 - 1 / math.sqrt(3)) + JEU_MM / 2
     for _ in range(20):
         try:
-            poses, h_occ = ranger_en_etageres(art, larg_int, long_int)
+            poses, h_occ = ranger_en_etageres(art, larg_int - 2 * ret, long_int - 2 * ret)
             break
         except ValueError:
             larg_int *= 1.1
     e_c = EPAISSEUR_CARTER_MM
-    h_corps = max(h_occ + 2 * e_c + 2 * JEU_MM, acts_r[0] + 2 * JEU_MM + 2 * e_c)
+    h_corps = max(h_occ + 2 * e_c + 2 * ret, acts_r[0] + 2 * JEU_MM + 2 * e_c)
     demi_l = larg_int / 2 + e_c
     xs = [(-(paires - 1) / 2 + i) * pas_long for i in range(paires)]
     hanches = []
@@ -770,13 +788,14 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
     _poser_jambes(mq, pattes, "corps", hanches, avant)
     c_corps = np.array([0.0, 0.0, z_h])
     long_ext = long_int + 2 * e_c + acts_r[0]
-    ext = pave((long_ext, 2 * demi_l, h_corps), c_corps, rayon=min(0.15 * h_corps, 25.0))
-    intr = pave((long_ext - 2 * e_c, 2 * demi_l - 2 * e_c, h_corps - 2 * e_c), c_corps, rayon=max(0.5, min(0.15 * h_corps, 25.0) - e_c))
+    ext = pave((long_ext, 2 * demi_l, h_corps), c_corps, rayon=min(0.15 * h_corps, R_COQUE_CORPS))
+    intr = pave((long_ext - 2 * e_c, 2 * demi_l - 2 * e_c, h_corps - 2 * e_c), c_corps,
+                rayon=max(0.5, min(0.15 * h_corps, R_COQUE_CORPS) - e_c))
     coque = ext - intr
     for pc in [p for p in mq.pieces if p.corps == "corps"]:
         coque = coque - pc.forme
     mq.ajouter(Piece("carter_corps", coque, "corps", "PETG", "carter"))
-    z0 = z_h - h_corps / 2 + e_c + JEU_MM
+    z0 = z_h - h_corps / 2 + e_c + ret
     for nom, cl, dims in poses:
         c = dict(loges)[nom]
         cen = np.array([cl[0], cl[1], z0 + cl[2]])
@@ -815,7 +834,18 @@ def verifier(mq: Maquette, pas_deg: float = 5.0) -> dict[str, Any]:
             v = volume_commun(a.forme, b.forme)
             if v > 1.0:
                 conflits.append({"a": a.nom, "b": b.nom, "volume_mm3": round(v, 1)})
-    ctrl("aucune interpénétration entre corps distincts au repos", not conflits, len(conflits), 0,
+    # une coque (carter) contient : rien ne la traverse, pas même une pièce du même corps
+    for i in range(len(P)):
+        for j in range(len(P)):
+            a, b = P[i], P[j]
+            if i == j or a.corps != b.corps or a.teinte != "carter" or b.teinte == "carter":
+                continue
+            if not _boites_se_touchent(a.forme, b.forme):
+                continue
+            v = volume_commun(a.forme, b.forme)
+            if v > 1.0:
+                conflits.append({"a": a.nom, "b": b.nom, "volume_mm3": round(v, 1)})
+    ctrl("aucune interpénétration entre corps distincts au repos, rien ne traverse une coque", not conflits, len(conflits), 0,
          "; ".join(f"{c['a']} × {c['b']} ({c['volume_mm3']} mm³)" for c in conflits[:8]))
     out["interferences"] = conflits
     # 2. débattements : chaque liaison balayée sur sa plage ; le sous-arbre mobile ne touche que son parent direct
