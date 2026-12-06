@@ -39,8 +39,12 @@ def _imprimee(p: Piece) -> bool:
     return p.origine == "fabrique" and bool(normes.PROCEDES.get(p.procede, {}).get("imprime"))
 
 
-def _epaisseurs(p: Piece, mesh, n: int = 600) -> np.ndarray:
-    """Épaisseur locale mesurée par rayons : depuis des points de la surface, vers l'intérieur, distance à la sortie."""
+def _epaisseurs(p: Piece, mesh, n: int = 4000) -> np.ndarray:
+    """Épaisseur locale mesurée par rayons : depuis des points de la surface, vers l'intérieur, distance à la sortie.
+
+    4000 points : la part de paroi mince est jugée contre 1 % ; avec 600 points son écart-type (≈ 0,4 point)
+    faisait basculer le verdict selon le tirage (base du serre-pièce : 0,5 à 1,2 % pour une vraie part ≈ 0,7 %).
+    Le lancer de rayons coûte ≈ 0,1 s par pièce à ce nombre."""
     solide = p.final
     if solide is None or len(mesh.faces) == 0:
         return np.array([])
