@@ -267,6 +267,31 @@ def actionneur(nom: str, c: dict[str, Any], centre, axe, sortie: int, corps: str
 
 # --------------------------------------------------------------------------- jambes
 
+def _carenage_segment(nom: str, p0, p1, retrait0: float, retrait1: float, lat, dedans: float, dehors: float,
+                      larg: float, corps: str) -> "Piece | None":
+    """Carénage d'un segment : manchon PETG à section arrondie, ouvert aux deux bouts, le long de p0 → p1 retiré de
+    `retrait0` et `retrait1` aux bouts (tambours des actionneurs + jeu), de `dedans` à `dehors` le long de `lat`
+    (mesurés depuis la ligne p0 p1) et de largeur `larg` dans le troisième sens. Ce qu'il habille (flasque, tube) le
+    traverse par ses ouvertures sans le toucher."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    lat = np.asarray(lat, float) / np.linalg.norm(lat)
+    axe = p1 - p0
+    L = float(np.linalg.norm(axe))
+    u = axe / L
+    a, b = retrait0, L - retrait1
+    e_c = EPAISSEUR_CARTER_MM
+    if b - a < max(4 * e_c, 0.8 * larg):            # plus court que large : une bague, pas un carénage
+        return None
+    epais = dehors - dedans
+    c = p0 + u * (a + b) / 2.0 + lat * (dedans + dehors) / 2.0
+    r = 0.45 * min(larg, epais)
+    ext = pave((b - a, larg, epais), c, x_dir=u, z_dir=lat, rayon=r)
+    # cavité plus longue que le manchon : ses bouts arrondis tombent dehors, le manchon reste ouvert
+    intr = pave((b - a + 2 * r + 10.0, larg - 2 * e_c, epais - 2 * e_c), c, x_dir=u, z_dir=lat, rayon=max(0.0, r - e_c))
+    return Piece(nom, ext - intr, corps, "PETG", "carter")
+
+
+
 # Acier S355 des biellettes : module d'Young 200 GPa, limite élastique 355 MPa
 E_ACIER_MPA, RE_ACIER_MPA = 200e3, 355.0
 PAROI_BIELLETTE = 0.15          # paroi du tube de biellette, en fraction du diamètre
@@ -431,6 +456,14 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
         mq.ajouter(Piece(f"flasque_cuisse_{cote}", flasque(pl_h, pl_k, 0.62 * min(Dp, Dk), e, lat), cuisse, alu, "structure"))
         mq.ajouter(Piece(f"tube_cuisse_{cote}", tube(D_t, p_t, pl_h + lat * (e / 2.0 + D_t / 2.0), pl_k + lat * (e / 2.0 + D_t / 2.0)),
                          cuisse, alu, "structure"))
+        # carénage de cuisse entre les tambours de hanche et de genou : en travers, de la moitié intérieure des
+        # actionneurs jusqu'au-delà du tube ; aussi large que le plus petit tambour
+        ec = EPAISSEUR_CARTER_MM
+        car = _carenage_segment(f"carenage_cuisse_{cote}", Hp, K, Dp / 2.0 + JEU_MM, Dk / 2.0 + JEU_MM, lat,
+                                -min(Lp, Lk) / 2.0 + JEU_MM, max(Lp, Lk) / 2.0 + e + D_t + JEU_MM + ec, 
+                                max(min(Dp, Dk), 0.62 * min(Dp, Dk) + 2 * (JEU_MM + ec), D_t + 2 * (JEU_MM + ec)), cuisse)
+        if car is not None:
+            mq.ajouter(car)
         tib = f"tibia_{cote}"
         pcs = actionneur(f"genou_{cote}", acts["genou"], K, lat, -1, cuisse)
         pcs[1].corps = tib
@@ -548,6 +581,15 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
                 lev = lev.fuse(pave((2.0 * d_rod, abs(yl - A[1]) + e / 2.0, e),
                                     np.array([bas_b[0], (yl + A[1]) / 2.0, z_sem + e]), rayon=0.8))
                 mq.ajouter(Piece(f"levier_{nom_a}_{cote}", lev.clean(), pied, alu, "structure"))
+            # carénage du tibia : sous les moteurs de cheville, jusqu'au-dessus de la chape ; il habille la flasque et
+            # le tube (côté intérieur), les biellettes restent dehors, côté extérieur des moteurs
+            ec = EPAISSEUR_CARTER_MM
+            ligne = E - pk_in
+            car = _carenage_segment(f"carenage_tibia_{cote}", pk_in, E, pos, c + JEU_MM, lat,
+                                    -(e / 2.0 + D_tb + JEU_MM + ec), e / 2.0 + JEU_MM + ec,
+                                    max(0.8 * Dk, 0.62 * Dk * 0.8 + 2 * (JEU_MM + ec), D_tb + 2 * (JEU_MM + ec)), tib)
+            if car is not None and float(np.linalg.norm(ligne)) > pos + c:
+                mq.ajouter(car)
             # polygone d'appui : le contour oblong du patin (demi-cercles échantillonnés tous les 15°)
             ang_t = np.radians(np.arange(90, 271, 15))
             ang_p = np.radians(np.arange(-90, 91, 15))
@@ -642,6 +684,14 @@ def _poser_bras(mq: Maquette, bras: dict[str, Any], mains: dict[str, Any] | None
             prof = pave((L, c_prof, c_prof), (p0 + p1) / 2, x_dir=u, z_dir=avant)
             prof = prof - pave((L + 2, c_prof - 2 * c_prof / 15, c_prof - 2 * c_prof / 15), (p0 + p1) / 2, x_dir=u, z_dir=avant)
             mq.ajouter(Piece(f"segment_bras{j + 1}_{cote}", fl.fuse(prof).clean(), enf, alu, "structure"))
+            # carénage du segment entre les deux tambours, du côté de la flasque et du profilé
+            Dn = _env_cyl(nxt)[0] if nxt is not None else D
+            ec = EPAISSEUR_CARTER_MM
+            car = _carenage_segment(f"carenage_bras{j + 1}_{cote}", P, Q, D / 2.0 + JEU_MM, Dn / 2.0 + JEU_MM, lat * sortie,
+                                    -min(La, Ln) / 2.0 + JEU_MM, max(La, Ln) / 2.0 + e + c_prof + JEU_MM + ec,
+                                    max(min(D, Dn), c_prof + 2 * (JEU_MM + ec)), enf)
+            if car is not None:
+                mq.ajouter(car)
             corps_prec = enf
             cote_carter = sortie
             P = Q
@@ -1293,7 +1343,12 @@ def verifier(mq: Maquette, pas_deg: float = 5.0) -> dict[str, Any]:
         while c_ is not None and c_ not in porteurs:
             porteurs.add(c_)
             c_ = parents.get(c_)
-        fixes = [p for p in P if p.corps in porteurs and p.corps != li.parent and p.corps not in passifs]
+        # le corps parent est confronté aussi (carénages, flasques), sauf l'actionneur de la liaison elle-même, dont
+        # la sortie tourne contre le carter
+        cote_li = li.enfant.rsplit("_", 1)[-1]
+        propre = f"{li.nom}_{cote_li}_"
+        fixes = [p for p in P if p.corps in porteurs and p.corps not in passifs
+                 and (p.corps != li.parent or not p.nom.startswith(propre))]
         from build123d import Axis
         ax = Axis(tuple(map(float, li.point)), tuple(map(float, li.axe)))
         pire = None

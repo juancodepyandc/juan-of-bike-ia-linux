@@ -64,6 +64,10 @@ def test_maquette_humanoide_verifiee(humanoide):
     assert all(li.plage_deg for li in motorisees), [li.nom for li in motorisees if not li.plage_deg]
     for nom in ("hanche_lacet", "hanche_roulis", "cheville_tangage", "cheville_roulis", "bras_axe1", "bras_axe5"):
         assert f"débattement {nom}" in noms
+    # carénages de cuisse et de tibia : coques PETG portées par le segment
+    pieces = {p.nom: p for p in mq.pieces}
+    for nom in ("carenage_cuisse_G", "carenage_cuisse_D", "carenage_tibia_G", "carenage_tibia_D"):
+        assert nom in pieces and pieces[nom].teinte == "carter" and pieces[nom].matiere == "PETG"
 
 
 def test_rangement_refuse_ce_qui_ne_tient_pas():
