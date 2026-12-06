@@ -371,7 +371,12 @@ def libres(o):
         places["kaggle-gpu"] = max(0, KAGGLE_GPU_MAX - gpu)
         # File GPU Kaggle bloquée (06/12/2026 : deux noyaux T4 « queued » près de 2 h la nuit) : tant qu'un noyau GPU
         # attend depuis plus de KAGGLE_FILE_MAX_MIN, aucun job à carte n'y est envoyé ; Colab prend le relais.
-        if any(s["gpu"] and s["statut"] == "queued" and s.get("attente_min", 0) > KAGGLE_FILE_MAX_MIN for s in k["sessions"]):
+        # Un noyau orphelin (son job a été remplacé ou abandonné, et personne ne le suit) ne mesure plus la file : resté
+        # « queued » 2 h 30 le 06/12/2026, il bloquait toute carte Kaggle. Seuls les noyaux d'un job suivi comptent ;
+        # si la file est vraiment pleine, le prochain envoi attendra à son tour et rebloquera après KAGGLE_FILE_MAX_MIN.
+        suivis = {"aurora-lourd-" + str((e.get("job") or {}).get("nom", "")) for e in o["en_cours"]}
+        if any(s["gpu"] and s["statut"] == "queued" and s.get("attente_min", 0) > KAGGLE_FILE_MAX_MIN
+               and s["reference"].split("/")[-1] in suivis for s in k["sessions"]):
             places["kaggle-gpu"] = 0
             places["kaggle-gpu-bloque"] = True
         places["kaggle-cpu"] = max(0, KAGGLE_CPU_MAX - cpu)
