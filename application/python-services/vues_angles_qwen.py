@@ -194,6 +194,13 @@ BORNE_AB = 80.0
 # dos pour références) : vues fidèles 0,161 (270° tournée du même côté, identité intacte) et 0,185 (90°) ; vue qui a
 # changé de sujet 0,341 (270° partie du dos). Seuil au milieu de l'écart, 0,26. PROVISOIRE : un seul sujet ; à
 # réétalonner sur le banc `vues-qwen-banc` (8 sujets).
+# Mesure du 06/12/2026 (scripts/evaluation/etalonnage_identite_vues.py, 34 livrables du banc 3D, 14 cas, rendus
+# face/dos/côtés détourés) : côté contre face+dos du MÊME sujet, médiane 0,320 (p05 0,192, p95 0,604, n = 68) ;
+# contre un AUTRE sujet, médiane 0,913 (p05 0,675, min 0,443, n = 2 132). Le seuil d'erreur équilibrée minimale
+# est 0,526 (3 % d'erreur), mais la vue générée qui avait changé de sujet (0,341) tombe DANS la distribution des
+# vues fidèles : cette mesure de couleur sépare un autre sujet, pas une identité dérivée du même sujet, et 0,26
+# refuserait la majorité des vues fidèles des autres sujets. Valeur laissée telle quelle jusqu'au banc de vues
+# réellement générées ; aucun seuil unique tiré de ces rendus ne classe les trois points générés.
 SEUIL_IDENTITE = 0.26
 
 
