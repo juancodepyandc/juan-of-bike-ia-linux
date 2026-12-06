@@ -682,10 +682,20 @@ def _poser_main(mq: Maquette, pince: dict[str, Any], mains: dict[str, Any] | Non
     # moyeu et joue usinés (ils transmettent le couple) ; doigts imprimés, comme les coques (la masse au bout du bras
     # se paie dans tous les actionneurs en amont, jusqu'aux genoux)
     mq.ajouter(Piece(f"moyeu_doigts_{cote}", moyeu.fuse(joue).clean(), main, alu, "structure"))
+    pulpe = pave((0.6 * L_doigt, e_p, 0.9 * (t_hi - t_lo)), P + u * r + lat * (t_lo + t_hi) / 2.0 + avant * (e_f / 2.0 + e_p / 2.0),
+                 x_dir=u, z_dir=lat, rayon=1.0)
+    # quatre doigts : la palette est fendue depuis le bout sur les trois quarts de sa longueur (phalanges solidaires,
+    # même serrage) ; la pulpe suit les fentes
+    n_d = 4
+    fente = 0.08 * (t_hi - t_lo)
+    pas_d = (t_hi - t_lo) / n_d
+    for i in range(1, n_d):
+        t_f = t_lo + i * pas_d
+        cen_f = P + u * (r_doigt + L_doigt - 0.75 * L_doigt / 2.0 + 1.0) + lat * t_f
+        coupe = pave((0.75 * L_doigt + 2.0, e_f + 2 * e_p + 4.0, fente), cen_f, x_dir=u, z_dir=lat)
+        palette, pulpe = palette - coupe, pulpe - coupe
     mq.ajouter(Piece(f"doigts_{cote}", palette, main, "PETG", "structure"))
-    mq.ajouter(Piece(f"pulpe_doigts_{cote}", pave((0.6 * L_doigt, e_p, 0.9 * (t_hi - t_lo)),
-                                                  P + u * r + lat * (t_lo + t_hi) / 2.0 + avant * (e_f / 2.0 + e_p / 2.0),
-                                                  x_dir=u, z_dir=lat, rayon=1.0), main, "caoutchouc", "semelle"))
+    mq.ajouter(Piece(f"pulpe_doigts_{cote}", pulpe, main, "caoutchouc", "semelle"))
     # fermeture : le bout des doigts avance jusqu'à un jeu du pouce
     rho = math.hypot(r_doigt + L_doigt, e_f / 2.0 + e_p)
     theta = math.degrees(math.asin(min(1.0, max(0.0, ouv - JEU_MM) / rho)))
@@ -892,8 +902,9 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
                 h_c = 0.35 * D1
                 y_in = demi_tronc - 0.12 * larg_ext
                 y_out = abs(S[1]) + D1 / 2 + e_c
+                # coiffe bombée : congés au plus grand rayon que permet son épaisseur
                 coiffe = pave((D1 + 2 * e_c, y_out - y_in, h_c), np.array([0, s * (y_in + y_out) / 2, z1 + h_c / 2]),
-                              rayon=0.3 * h_c)
+                              rayon=0.45 * h_c)
                 mont = pave((D1 + 2 * e_c, demi_tronc - y_in, z1 + h_c - z_haut_tronc + e_c),
                             np.array([0, s * (y_in + demi_tronc) / 2, (z_haut_tronc - e_c + z1 + h_c) / 2]), rayon=0.3 * h_c)
                 coque = coque.fuse(coiffe.fuse(mont)).clean()
