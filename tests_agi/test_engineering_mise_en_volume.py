@@ -89,3 +89,18 @@ def test_rebouclage_masse_maquette_converge_et_reste_conforme():
         dernier = hist[-1]
         # point fixe : la structure du dossier est celle de la maquette (à 1 % de la masse totale)
         assert abs(dernier["masse_structure_maquette_g"] - dernier["masse_structure_dossier_g"]) <= 0.01 * d2["masse_totale_g"]
+
+
+def test_bassin_et_cou_carenes(humanoide):
+    _, mq = humanoide
+    noms = {p.nom: p for p in mq.pieces}
+    H = mq.hauteur_attendue_mm
+    # roulis de hanche coiffés par une coque qui tourne avec le lacet ; ceinture fixe au moins aussi large qu'un bassin
+    for cote in "GD":
+        assert noms[f"carter_roulis_{cote}"].corps == f"hanche_lacet_{cote}"
+    bb = noms["carter_bassin"].forme.bounding_box()
+    assert bb.max.Y - bb.min.Y >= mv.WINTER["largeur_hanches"] * H - 0.5
+    # gaine du cou au diamètre d'un cou humain, pas plus large que la tête
+    bc, bt = noms["carter_cou"].forme.bounding_box(), noms["carter_tete"].forme.bounding_box()
+    assert bc.max.Y - bc.min.Y <= bt.max.Y - bt.min.Y
+    assert bc.max.Y - bc.min.Y >= min(mv.DIAMETRE_COU * H, 0.8 * (bt.max.Y - bt.min.Y)) - 0.5

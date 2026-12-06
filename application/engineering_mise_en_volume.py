@@ -42,11 +42,14 @@ TEINTES = {"structure": (0.20, 0.21, 0.24), "carter": (0.90, 0.91, 0.92), "actio
 
 # Tables anthropométriques (Winter, Biomechanics and Motor Control of Human Movement) : hauteurs des repères en
 # fraction de la stature. Le dimensionnement des jambes en tire déjà la hanche (0,530) et la malléole (0,039).
-WINTER = {"malleole": 0.039, "hanche": 0.530, "epaule": 0.818, "menton": 0.870, "oeil": 0.936, "largeur_epaules": 0.259}
+WINTER = {"malleole": 0.039, "hanche": 0.530, "epaule": 0.818, "menton": 0.870, "oeil": 0.936, "largeur_epaules": 0.259,
+          "largeur_hanches": 0.191}
 # Tête : largeur ≈ 0,65 × hauteur menton-vertex (anthropométrie adulte : 15 cm pour 23 cm)
 RAPPORT_TETE = 0.65
 # Profondeur de poitrine ≈ 0,14 × stature (ANSUR II : 24 à 25 cm pour 1,75 m)
 PROFONDEUR_POITRINE = 0.14
+# Diamètre du cou ≈ 0,07 × stature (ANSUR II : tour de cou de 39 cm pour 1,76 m, soit 12,4 cm de diamètre)
+DIAMETRE_COU = 0.07
 R_COQUE_CORPS = 25.0   # rayon des congés de la coque d'un corps de quadrupède
 
 JEU_MM = 4.0           # jeu de montage entre deux pièces de corps différents
@@ -228,6 +231,36 @@ def actionneur(nom: str, c: dict[str, Any], centre, axe, sortie: int, corps: str
 
 # --------------------------------------------------------------------------- jambes
 
+def _carter_roulis(nom: str, c_r, d_r, Dr: float, Lr: float, contenu: list[Piece], corps: str) -> Piece:
+    """Coque du roulis de hanche, portée par le lacet : elle coiffe le carter du roulis et l'équerre qui le tient (dos,
+    flancs, dessus et dessous), à un jeu partout, et reste ouverte vers la hanche, où sortent l'arbre et l'équerre. Ses
+    bornes sont celles des pièces contenues (boîtes englobantes), plus le jeu et le retrait de ses congés intérieurs.
+    Elle tourne avec le lacet ; le tangage de la cuisse, devant elle, ne la croise pas."""
+    e_c = EPAISSEUR_CARTER_MM
+    c_r, d_r = np.asarray(c_r, float), np.asarray(d_r, float)
+    i_ax = int(np.argmax(np.abs(d_r)))                   # repère du robot : d_r est un axe de coordonnées
+    sg = float(np.sign(d_r[i_ax]))
+    bbs = [p.forme.bounding_box() for p in contenu]
+    lo = np.min([[b.min.X, b.min.Y, b.min.Z] for b in bbs], axis=0)
+    hi = np.max([[b.max.X, b.max.Y, b.max.Z] for b in bbs], axis=0)
+    e_s = 0.14 * Lr
+    avant_stator = float(c_r[i_ax] - sg * (Lr / 2.0 - e_s))   # face du stator côté hanche : la coque s'ouvre là
+    fond = hi[i_ax] if sg > 0 else lo[i_ax]
+    r_i = 0.12 * min(Dr, float(np.min(np.delete(hi - lo, i_ax))))
+    marge = JEU_MM + r_i * (1 - 1 / math.sqrt(3))
+    lo_i, hi_i = lo - marge, hi + marge
+    lo_i[i_ax], hi_i[i_ax] = sorted([avant_stator, fond + sg * marge])
+    # le creux déborde de 2 mm par la face ouverte ; l'extérieur s'arrête à la face du stator
+    lo_o, hi_o = lo_i - e_c, hi_i + e_c
+    if sg > 0:
+        lo_o[i_ax], lo_i[i_ax] = avant_stator, avant_stator - 2.0
+    else:
+        hi_o[i_ax], hi_i[i_ax] = avant_stator, avant_stator + 2.0
+    ext = pave(hi_o - lo_o, (hi_o + lo_o) / 2.0, rayon=r_i + e_c)
+    intr = pave(hi_i - lo_i, (hi_i + lo_i) / 2.0, rayon=r_i)
+    return Piece(nom, ext - intr, corps, "PETG", "carter")
+
+
 def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: list[tuple[np.ndarray, int]],
                   avant: np.ndarray) -> dict[str, Any]:
     """Construit chaque patte depuis son point de hanche (axe de tangage) ; rend les sommets fixés au corps.
@@ -291,6 +324,9 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
             pcs = actionneur(f"hanche_roulis_{cote}", acts["hanche_roulis"], c_r, -d_r, 1, parent_r)
             pcs[1].corps = rl
             mq.ajouter(*pcs)
+            if lacet:
+                eq = next(p for p in mq.pieces if p.nom == f"equerre_lacet_{cote}")
+                mq.ajouter(_carter_roulis(f"carter_roulis_{cote}", c_r, d_r, Dr, Lr, [pcs[0], eq], lc))
             mq.liaisons.append(Liaison("hanche_roulis", parent_r, rl, c_r, avant))
             if not lacet:
                 sommets.append((c_r, avant, Dr, Lr))
@@ -691,6 +727,21 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         # plaque de bassin (6 mm) : reçoit les étages de hanche ; le tronc pose dessus
         bassin = pave((max(prof_ext, Dp + 20), 2 * larg_hanches + 20, 6.0), np.array([0, 0, z_bassin + 3.0]), rayon=2.0)
         mq.ajouter(Piece("plaque_bassin", bassin, "tronc", "aluminium 6061-T6", "structure"))
+        # ceinture de bassin : coque fixe autour des lacets de hanche, de la plaque jusqu'au-dessus des coques de roulis
+        # (qui tournent avec le lacet) ; largeur au moins celle d'un bassin humain (0,191 H), profondeur du tronc
+        lacets = [p for p in mq.pieces if p.nom.startswith("hanche_lacet_") and p.nom.endswith("_carter")]
+        coques_r = [p for p in mq.pieces if p.nom.startswith("carter_roulis_")]
+        if lacets:
+            z_bas_b = max(min(p.forme.bounding_box().min.Z for p in lacets),
+                          max((p.forme.bounding_box().max.Z for p in coques_r), default=-1e9) + JEU_MM)
+            if z_bassin - z_bas_b > 2 * e_c:
+                larg_b = max(2 * (larg_hanches + JEU_MM + e_c), WINTER["largeur_hanches"] * H)
+                cen_b = np.array([0.0, 0.0, (z_bas_b + z_bassin) / 2.0])
+                r_b = min(r_t, 0.45 * (z_bassin - z_bas_b))
+                ceinture = (pave((prof_ext, larg_b, z_bassin - z_bas_b), cen_b, rayon=r_b)
+                            - pave((prof_ext - 2 * e_c, larg_b - 2 * e_c, z_bassin - z_bas_b + 2.0), cen_b,
+                                   rayon=max(0.5, r_b - e_c)))
+                mq.ajouter(Piece("carter_bassin", ceinture, "tronc", "PETG", "carter"))
         # électronique rangée dans le tronc, batterie la plus basse (centre de gravité bas)
         z0 = z_bas_tronc + e_c + retrait
         etg_z = sorted({round(float(p[1][2] - p[2][2] / 2), 3) for p in poses})
@@ -733,6 +784,11 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         l_tete = RAPPORT_TETE * h_tete
         cou = tube(0.3 * l_tete, 3.0, np.array([0, 0, z_haut_tronc]), np.array([0, 0, z_menton]))
         mq.ajouter(Piece("cou", cou, "tronc", "aluminium 6061-T6", "structure"))
+        # gaine du cou au diamètre d'un cou humain (borné par la tête qu'il porte), autour du tube porteur
+        d_cou = min(DIAMETRE_COU * H, 0.8 * l_tete, 0.8 * prof_ext)
+        if d_cou > 0.3 * l_tete + 2 * (JEU_MM + e_c):
+            mq.ajouter(Piece("carter_cou", tube(d_cou, e_c, np.array([0, 0, z_haut_tronc]), np.array([0, 0, z_menton])),
+                             "tronc", "PETG", "carter"))
         c_tete = np.array([0.0, 0.0, z_menton + h_tete / 2])
         tete_ext = pave((0.85 * h_tete, l_tete, h_tete), c_tete, rayon=0.3 * l_tete)
         tete_int = pave((0.85 * h_tete - 2 * e_c, l_tete - 2 * e_c, h_tete - 2 * e_c), c_tete, rayon=0.3 * l_tete - e_c)
