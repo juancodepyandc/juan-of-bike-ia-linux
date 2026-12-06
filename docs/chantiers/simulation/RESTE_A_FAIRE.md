@@ -31,6 +31,7 @@ Le pipeline lance cette validation par `valider_physique`, dans `engineering_ass
 - Thermique des actionneurs et bilan d'énergie. Les pertes cuivre sont calculées par (τ/Km)², avec les Km publiés dans `engineering_catalogue.RESISTANCE_KM` ; les pertes de réducteur sont comptées à part.
 - `reboucler()` : la conception est redimensionnée à partir des mesures de la marche simulée.
 - Déroulé du pied (talon → pointe, `DEROULE_PIED`) : coût de transport 0,76, autonomie 88 min. Dossier : `/mnt/project-files/simulation-humanoide/dossier_humanoide_deroule/`.
+- Escalier 17 × 29 cm (`monter_escalier`) : 6 marches montées sans chute ; la cheville sature 9 % du temps (à surveiller : un actionneur de cheville plus fort, ou la descente d'escalier, restent à faire). Film : `/mnt/project-files/simulation-humanoide/escalier/escalier.mp4`.
 - Film de la marche par un rendu logiciel. Le rendu MuJoCo est impossible dans le cloud (ni OSMesa ni EGL).
 
 ### Documentation
@@ -39,18 +40,14 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
 
 ## Reste à faire, par priorité
 
-1. **Escalier.**
-   - Ajouter des marches au sol du modèle MuJoCo, avec une hauteur paramétrable (par exemple 17 cm, la hauteur normale d'une marche).
-   - Planifier la montée du pied (hauteur de levée supérieure à la marche) et la hauteur du bassin par pas.
-   - Mesures : couples de crête du genou et de la hanche à la montée, comparés à l'actionneur choisi.
-2. **Bras et manipulation.**
+1. **Bras et manipulation.** (Ensuite : descente d'escalier, avec contrôle de l'impact à la pose du pied.)
    - Ajouter à `modele_bipede` les bras (épaule à 3 axes, coude), à partir des sous-systèmes de bras du dossier.
    - Saisir et porter une charge (« porte 5 kg avec ses deux bras »).
    - Mesures : couples d'épaule et de coude, ZMP avec la charge, autonomie.
-3. **Seuil poussée/poids selon l'usage.**
+2. **Seuil poussée/poids selon l'usage.**
    - Aujourd'hui il vaut 2. Le rendre dépendant de l'usage : course ou voltige plus de 3, photo ou charge lourde environ 1,7.
    - Chaque valeur doit être sourcée par une recherche web avant d'être codée.
-4. **Point de charge et accès à la batterie** (demande de Juan du 6 décembre) : tout objet actif à batterie (robot, drone,
+3. **Point de charge et accès à la batterie** (demande de Juan du 6 décembre) : tout objet actif à batterie (robot, drone,
    voiture RC, enceinte) doit avoir un connecteur de charge placé, nécessaire mais discret. Il doit être accessible
    quand l'objet est posé ou au repos (dos ou dessous d'un humanoïde, sous le châssis d'un drone), loin des pièces
    mobiles et des hélices, et protégé des projections. Il faut aussi une trappe ou un accès pour changer la batterie.
@@ -59,8 +56,9 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
    - Vérifier dans la validation physique que le connecteur reste accessible (gamme de montage et volumes balayés),
      qu'il ne traverse aucune coque, et que la durée de charge est cohérente (C/1 à C/2 pour le Li-ion).
    - Le carénage (fil « Rendre les objets réalistes ») doit le noyer dans une découpe affleurante.
-5. **Fixation murale.**
+4. **Fixation murale.**
    - Ajouter un catalogue de chevilles (béton, brique, plaque de plâtre) avec leurs charges admissibles publiées, et les comparer à `arrachement_requis_cheville_n`.
+5. **Semi-rigide sans PARDISO** : préconditionneur adapté aux ressorts d'interface (voir les pièges).
 6. **Autres lois physiques à intégrer**, partout où un objet en relève :
    - fatigue des pièces vibrées (drone, moteur : courbe S-N, Goodman) ;
    - flambement des barres comprimées (Euler) ;
@@ -91,6 +89,13 @@ PYTHONPATH=application/python-services:application:. python -m pytest -q -p no:c
 
 - **Mémoire du cloud** : la machine a 15 Go. Un calcul fin non borné l'a déjà tuée, d'où la borne de 1,25 × 120 k mailles.
 - **Durée des calculs dans le cloud** : le conteneur redémarre entre deux tours. Aucun calcul en arrière-plan ne survit ; lance les calculs au premier plan, 10 minutes au plus par commande.
+- **Sans PARDISO (macOS, CI)** : les ressorts d'interface des liaisons semi-rigides rendent le système trop mal
+  conditionné pour le gradient conjugué + multigrille (plafond de 800 itérations dès la première résolution, test du
+  drone au-delà de 45 min). Garder la hiérarchie entre itérations de contact (`resoudre(..., cache=)`) ne suffit pas.
+  Au-delà de 40 000 ddl, sans pypardiso, les liaisons restent donc collées, et le rapport le dit (`liaisons_vissees`).
+  Le test du drone en PLA passe alors en 7 min environ. Pour retrouver le semi-rigide partout : installer pypardiso, ou
+  écrire un préconditionneur qui traite les ressorts d'interface à part (multigrille par bloc, ou complément de Schur
+  sur les nœuds dédoublés). C'est la piste 5 ci-dessous.
 - **CI GitHub « runtime »** : elle est rouge à la collecte (cv2, numba, shapely absents), sans lien avec ce chantier. flask est absent dans le cloud, donc `test_engineering_api` et `test_route_du_pont…` ne tournent pas.
 - **Contact des liaisons** : une liaison par vis dans une lecture est regroupée par paire de pièces (`_dedoubler_liaisons_vissees`). `_vis_de` exclut les inserts, écrous et rondelles.
 - **Stabilisateur d'assiette du bipède** : un gain supérieur à 0,5 fait tomber le robot. Le bassin ne doit être bas qu'en double appui.

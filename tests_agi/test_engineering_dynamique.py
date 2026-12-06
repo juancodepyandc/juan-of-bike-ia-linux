@@ -165,3 +165,13 @@ def test_deroule_du_pied_baisse_le_cout_de_transport(dossier, monkeypatch):
                                              dossier["masse_totale_g"], 1.7), 0.8, 0.5, 0.8, 0.005, 4)
     th = sim["tangage_pieds"]["g"]
     assert th.max() > 0.2 and th.min() < -0.1          # pointe basse au décollage, pointe relevée à l'attaque
+
+
+def test_escalier_monte_marche_apres_marche(dossier, jambes):
+    # escalier normal 17 × 29 cm (Blondel) : le robot monte six marches sans tomber, pied levé au-dessus du nez de
+    # marche, bassin qui monte avec le pied d'appui ; les couples de crête sont rendus face à ceux des actionneurs
+    m = _modele(dossier, jambes)
+    e = dy.monter_escalier(m)
+    assert e["ok"] and not e["chute"] and e["marches_montees"] >= 5
+    assert e["couples"]["genou"]["crete_utile_Nm"] > 50          # monter coûte au genou bien plus que marcher à plat
+    assert float(dy.hauteur_sol(dy.avec_escalier(m), 10.0)) > 1.0

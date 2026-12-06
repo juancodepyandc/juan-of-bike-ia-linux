@@ -138,3 +138,22 @@ def test_pulpe_reste_sur_le_doigt_meme_avec_un_levier_court():
         for autre in (f"pince_{cote}_carter", f"carter_main_{cote}"):
             assert mv.volume_commun(pulpe, noms[autre].forme) <= 1.0
     assert any("au lieu de 20 mm" in h for h in mq.hypotheses)
+
+
+def test_organes_d_usage_perces_discrets(humanoide):
+    """Trappe batterie face à la batterie, ports sous un capot de service, arrêt d'urgence seul visible ; positions
+    exportées pour la carte (contrat `acces`)."""
+    d, mq = humanoide
+    acc = {a["fonction"]: a for a in mq.acces}
+    assert {"trappe_batterie", "capot_service", "arret_urgence", "charge", "programmation", "interrupteur"} <= set(acc)
+    assert all(a["ok"] and a.get("centre_mm") for a in mq.acces)
+    # discrets : ports sous le capot, ouvertures dans le dos (normale opposée à l'avant)
+    assert all(a["sous"] == "capot_service" for a in mq.acces if a["fonction"] in ("charge", "programmation", "interrupteur"))
+    assert acc["trappe_batterie"]["normale"][0] < -0.9 and acc["capot_service"]["normale"][0] < -0.9
+    # la batterie sort par sa trappe : ouverture ≥ ses deux cotes dans le plan du dos
+    batt = next(p for p in mq.pieces if (p.categorie or "").startswith("batterie"))
+    bb = batt.forme.bounding_box()
+    l, h = sorted(acc["trappe_batterie"]["ouverture_mm"], reverse=True)
+    assert l >= max(bb.size.Y, bb.size.Z) and h >= min(bb.size.Y, bb.size.Z)
+    noms = {p.nom for p in mq.pieces}
+    assert {"trappe_batterie", "capot_service", "arret_urgence"} <= noms
