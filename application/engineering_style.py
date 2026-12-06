@@ -2232,6 +2232,7 @@ def _fixation_trappe(liaison: dict[str, Any], coque: Piece, trappe: Piece, piece
     calculs = []
     panneau_l = trappe.solide.transform(matrice_vers_3x4(np.linalg.inv(M)))
     pb = boite_englobante(panneau_l)
+    enveloppe_l = coque.solide.hull().transform(matrice_vers_3x4(np.linalg.inv(M)))
 
     def dessous(x: float, y: float) -> float | None:
         """Peau intérieure de la trappe (son dessous) à l'aplomb de (x, y), repère local."""
@@ -2288,8 +2289,14 @@ def _fixation_trappe(liaison: dict[str, Any], coque: Piece, trappe: Piece, piece
                         pts3.append(tuple(p))
                 bec = m3.Manifold.hull_points(pts3)
                 gache = boite_axe(jeu, jeu + 2 * L, e - 0.2, D_c, b + 4.0)
+                # la gâche monte jusqu'à la paroi, hors de l'ouverture, sans sortir de l'enveloppe de la coque :
+                # sur une coque galbée la feuillure peut passer plus haut que le dessous de la trappe au crochet
+                colonne = boite_axe(L + jeu, jeu + 2 * L, -(e + 2.0 * L + 5.0), D_c, b + 4.0) ^ enveloppe_l
+                gache = gache + colonne
                 crochet_w = (poutre + bec).transform(monde)
                 gache_w = gache.transform(monde)
+                if len((coque.solide + gache_w).decompose()) > len(coque.solide.decompose()):
+                    continue
                 if any(volume(crochet_w ^ q.solide) > 0.01 or volume(gache_w ^ q.solide) > 0.01 for q in autres):
                     continue
                 retenu = (l, h, y, lip, crochet_w, bec.transform(monde), gache_w)

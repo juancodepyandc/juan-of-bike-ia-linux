@@ -146,3 +146,8 @@ PY
 - Toute tâche lourde passe par `scripts/verrou_lourd.sh`, une seule à la fois (le PC a déjà gelé faute de RAM, 30,5 Go).
 - Ne jamais supprimer les modèles Ollama ni SDXL. Le disque est presque plein : éviter les gros téléchargements.
 - Donner à Juan le chemin absolu de chaque fichier produit.
+
+- 06/12 nuit : gâches de trappe reliées à la paroi. Sur une coque galbée (drone de course), la gâche posée sous le
+  dessous de la trappe ne touchait pas la feuillure : coque_dessous en 3 morceaux, contrôle solides_fermes rouge.
+  La gâche monte désormais en colonne hors de l'ouverture jusqu'à la paroi (bornée par l'enveloppe convexe de la
+  coque), et une position de crochet qui laisserait une gâche détachée est refusée.
