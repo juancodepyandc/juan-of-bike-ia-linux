@@ -1,10 +1,27 @@
 {
   "nom": "rendus-4k-assemblages",
   "entree": "main.py",
-  "arguments": ["--ref", "main", "--resolution", "3840", "2880", "--echantillons", "512"],
-  "pip": ["manifold3d", "shapely", "trimesh", "numpy", "scipy", "rtree", "pillow"],
+  "arguments": [
+    "--ref",
+    "main",
+    "--resolution",
+    "3840",
+    "2880",
+    "--echantillons",
+    "512"
+  ],
+  "pip": [
+    "manifold3d",
+    "shapely",
+    "trimesh",
+    "numpy",
+    "scipy",
+    "rtree",
+    "pillow"
+  ],
   "accelerateur": "t4x2",
   "internet": true,
-  "duree_max_min": 180,
-  "carte_mo": 8000
+  "duree_max_min": 330,
+  "carte_mo": 8000,
+  "gros": true
 }

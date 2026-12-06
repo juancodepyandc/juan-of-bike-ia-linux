@@ -4967,6 +4967,43 @@ def _vues_des_images_fournies(images: list[str], classement: dict | None) -> dic
     return vues
 
 
+def _exporter_l_imprimable(result: dict, images: list) -> dict:
+    """Écrit `<modèle>.imprimable.stl/.glb` à côté du fichier statique livré (`export_imprimable`) et ajoute l'étape
+    `imprimable` à l'audit. Rend le résumé (`export_imprimable.resume`). Une livraison refusée n'est pas exportée."""
+    import export_imprimable
+
+    audit = result.setdefault("audit_trail", [])
+    livraison = result.get("livraison") if isinstance(result.get("livraison"), dict) else {}
+    affichage = livraison.get("modele_couleurs") or (result.get("final_mesh") if not result.get("rigged_mesh") else None)
+    if not result.get("ok"):
+        rapport = {"present": False, "motif": "livraison refusée : rien à exporter"}
+    elif not affichage or not Path(str(affichage)).is_file():
+        rapport = {"present": False, "motif": "aucun fichier statique livré à solidifier"}
+    else:
+        affichage = Path(str(affichage))
+        racine = affichage.parent.parent
+        reference = None
+        try:
+            import juge_livraison
+            candidates = [livraison.get("reference_face"), racine / "reference" / "face.png",
+                          result.get("front_reference")] + list(images)
+            brute = next((str(c) for c in candidates if c and Path(str(c)).is_file()), None)
+            reference, _motif = juge_livraison.reference_detouree(brute, racine / "reference" / "face_detouree.png")
+        except Exception:  # noqa: BLE001 — sans référence, la fidélité est dite non mesurée
+            reference = None
+        rapport = export_imprimable.exporter(affichage, reference=reference,
+                                             journal=racine / "journal" / "imprimable.json",
+                                             dire=lambda m: print("PROGRESS:imprimable:%s" % m, flush=True))
+        if rapport.get("present"):
+            livraison["imprimable_stl"], livraison["imprimable_glb"] = rapport["stl"], rapport["glb"]
+    resume = export_imprimable.resume(rapport)
+    audit.append({"stage": "imprimable", "ok": bool(resume["present"]), **resume,
+                  "journal": rapport.get("journal")})
+    print("PROGRESS:imprimable:%s" % ("présent — %s" % resume["stl"] if resume["present"]
+                                      else "absent — %s" % resume["motif"]), flush=True)
+    return resume
+
+
 def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
     """Pipeline 3D complet. Le résultat garde la demande de l'utilisateur comme `prompt` ;
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
@@ -5102,6 +5139,11 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
         result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False, "error": erreur})
         if result.get("is_scene") and os.environ.get("AURORA_JUGE_MESURE", "decide") == "decide":
             result.update(ok=False, error=erreur, regenerable=False)
+    # EXPORT IMPRIMABLE SUR DEMANDE (06/12/2026). Un solide fermé écrit À CÔTÉ du fichier d'affichage livré, jamais à
+    # sa place (empreinte vérifiée avant et après) ; présent seulement si l'instrument l'accepte, sinon absent avec
+    # son motif. Coût mesuré (~650 s, ~15 Go sur 1,5 M faces) : seulement si `--imprimable on` l'a demandé.
+    if isinstance(result, dict) and os.environ.get("AURORA_IMPRIMABLE") == "1":
+        result["imprimable"] = _exporter_l_imprimable(result, options.get("images") or [])
     if isinstance(result, dict):
         _ajouter_au_journal_d_audit(result, _n_audit_coeur, _dossier_de_travail_du_run(
             options.get("output_dir", DEFAULT_OUTPUT_DIR), _strip_internal_ui_diagnostics(prompt), run_id), run_id)
@@ -8998,6 +9040,39 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             "audit_trail": audit,
         }
 
+    # TEXTURE HAUTE DEFINITION DEPUIS LA REFERENCE (texture_reference_hd) : la vue de face est projetee sur la
+    # couleur de base en boucle fermee, et le resultat n'est adopte que si le juge de fidelite monte sans qu'aucune
+    # vue ne baisse (06/12/2026, personnage du banc : structure 0,636 -> 0,648). AURORA_TEXTURE_HD=0 pour debrayer.
+    if (os.environ.get("AURORA_TEXTURE_HD", "1") == "1" and front_ref.is_file()
+            and str(final_delivery_mesh).lower().endswith(".glb") and Path(str(final_delivery_mesh)).is_file()):
+        try:
+            import texture_reference_hd as _thd
+            print("PROGRESS:texture:haute_definition - projection de la reference, juge avant/apres", flush=True)
+            _thd_sortie = Path(str(final_delivery_mesh)).with_name(Path(str(final_delivery_mesh)).stem + "_texture_hd.glb")
+            # Super-résolution SeedVR2 de la référence, si ses poids sont sur le poste : candidate seulement, le juge
+            # (contre la référence d'origine) choisit entre elle et la référence telle quelle.
+            _thd_sr, _thd_sr_info = None, {"ok": False, "motif": "AURORA_TEXTURE_SR=0"}
+            if os.environ.get("AURORA_TEXTURE_SR", "1") == "1":
+                import super_resolution_vues as _srv
+                _thd_sr_info = _srv.agrandir(front_ref, front_ref.with_name(front_ref.stem + "_seedvr2.png"))
+                print("PROGRESS:texture:super_resolution - %s" % _thd_sr_info.get("motif"), flush=True)
+                if _thd_sr_info.get("ok"):
+                    _thd_sr = _thd_sr_info["sortie"]
+            _thd_r = _thd.affiner_meilleur(final_delivery_mesh, front_ref, _thd_sortie, super_resolue=_thd_sr)
+            audit.append({"stage": "texture_haute_definition", "ok": True, "adopte": _thd_r.get("adopte"),
+                          "source": _thd_r.get("source"), "accords": _thd_r.get("accords"),
+                          "super_resolution": {k: _thd_sr_info.get(k) for k in ("ok", "motif", "s", "taille")},
+                          "motif": _thd_r.get("motif"),
+                          "accord_avant": (_thd_r.get("controle") or {}).get("accord_avant"),
+                          "tours": (_thd_r.get("controle") or {}).get("tours")})
+            if _thd_r.get("adopte"):
+                final_delivery_mesh = _thd_r["glb"]
+            print("PROGRESS:texture:haute_definition - %s" % ("adoptee" if _thd_r.get("adopte") else
+                                                            "refusee par le juge, texture d'origine conservee"),
+                  flush=True)
+        except Exception as _thd_exc:  # noqa: BLE001 - l'etape est rapportee ; la livraison garde l'original
+            audit.append({"stage": "texture_haute_definition", "ok": False, "error": repr(_thd_exc)})
+
     # LIVRAISON ORGANISEE. Sans elle, tout finissait melange dans models/
     # (GLB + photos + prompt en double) et references/ ne contenait que des
     # vues abandonnees. Chaque chose a UN dossier lisible; versions couleurs
@@ -10060,6 +10135,10 @@ def main() -> int:
     parser.add_argument("--raffinage-moteurs", default=None, dest="raffinage_moteurs",
                         help="Moteurs candidats de la porte de forme, séparés par des virgules "
                              "(AURORA_RAFFINAGE_MOTEURS, ex. direct3d_v3,ultrashape).")
+    parser.add_argument("--imprimable", choices=["on", "off"], default=None, dest="imprimable",
+                        help="Export imprimable : on écrit, à côté du GLB d'affichage, un solide fermé coloré "
+                             "(<modèle>.imprimable.stl/.glb) s'il est accepté par juge_3d.impression "
+                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off ou absent : rien.")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
     # Mêmes réglages que les interrupteurs d'environnement de raffinage_geometrie : l'option explicite l'emporte.
@@ -10067,6 +10146,8 @@ def main() -> int:
         os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"
     if args.raffinage_moteurs:
         os.environ["AURORA_RAFFINAGE_MOTEURS"] = args.raffinage_moteurs
+    if args.imprimable:
+        os.environ["AURORA_IMPRIMABLE"] = "1" if args.imprimable == "on" else "0"
     if args.check_runtime:
         sys.stdout.write(json.dumps(check_neural_runtime(args.engine), ensure_ascii=True) + "\n")
         # This inspector executed successfully even when the engines are down.

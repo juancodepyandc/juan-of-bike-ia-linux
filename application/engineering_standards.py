@@ -48,6 +48,13 @@ MATIERES: dict[str, dict[str, Any]] = {
                 "cisaillement": 60.0, "clip": None, "soudage": None, "couleur": (38, 38, 42), "rugosite": 0.32, "metal": 0.0},
     "aluminium": {"nom": "aluminium 6061-T6", "famille": "metal", "densite": 2.70, "module": 69000, "resistance": 275,
                   "cisaillement": 190.0, "clip": None, "soudage": "aluminium", "couleur": (208, 211, 216), "rugosite": 0.36, "metal": 1.0},
+    # nuances à haute résistance : non soudables à l'arc (fissuration à chaud), donc sans famille de soudage
+    "aluminium_7075": {"nom": "aluminium 7075-T6", "famille": "metal", "densite": 2.81, "module": 71700, "resistance": 503,
+                       "cisaillement": 331.0, "clip": None, "soudage": None, "couleur": (200, 203, 208), "rugosite": 0.34,
+                       "metal": 1.0},
+    "aluminium_2024": {"nom": "aluminium 2024-T3", "famille": "metal", "densite": 2.78, "module": 73100, "resistance": 345,
+                       "cisaillement": 283.0, "clip": None, "soudage": None, "couleur": (204, 206, 210), "rugosite": 0.34,
+                       "metal": 1.0},
     "acier": {"nom": "acier S235", "famille": "metal", "densite": 7.85, "module": 210000, "resistance": 235,
               "cisaillement": 170.0, "clip": None, "soudage": "acier", "couleur": (150, 154, 160), "rugosite": 0.42, "metal": 1.0},
     "inox": {"nom": "inox A2 (304)", "famille": "metal", "densite": 8.00, "module": 193000, "resistance": 210,
@@ -239,6 +246,8 @@ MOTS_MATIERE = {"pin": "pin", "sapin": "pin", "epicea": "pin", "resineux": "pin"
                 "lexan": "polycarbonate", "carbone": "carbone", "aluminium": "aluminium", "alu": "aluminium",
                 "inox": "inox", "inoxydable": "inox", "acier": "acier", "laiton": "laiton", "pcb": "electronique",
                 "fr4": "electronique", "electronique": "electronique"}
+NUANCES = {"7075": "aluminium_7075", "zicral": "aluminium_7075", "2024": "aluminium_2024", "duralumin": "aluminium_2024",
+           "6061": "aluminium"}
 MOTS_PROCEDE = {"fdm": "impression_fdm", "fff": "impression_fdm", "impression": "impression_fdm", "imprime": "impression_fdm",
                 "sla": "impression_resine", "dlp": "impression_resine", "sls": "impression_sls", "mjf": "impression_sls",
                 "cnc": "usinage", "usinage": "usinage", "fraisage": "usinage", "tournage": "usinage",
@@ -260,6 +269,9 @@ def resoudre_matiere(texte) -> str | None:
     if texte in MATIERES:
         return texte
     mots = _mots(texte)
+    for m in mots:                       # une nuance précise l'emporte sur le nom générique (« aluminium 7075-T6 »)
+        if m in NUANCES:
+            return NUANCES[m]
     if "resine" in mots and ("impression" in mots or "sla" in mots):
         return "resine"
     for m in mots:

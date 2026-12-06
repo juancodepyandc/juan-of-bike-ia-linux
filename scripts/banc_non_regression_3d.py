@@ -4,16 +4,23 @@
 Pourquoi (06/12/2026) : une régression du module 3D (génération, empreinte, mesures du juge) ne se voyait qu'à la
 prochaine livraison jugée, parfois des jours plus tard. Ce déclencheur, léger et sans verrou de carte, regarde toutes les
 30 min si origin/main a changé ; si oui, il construit le paquet du banc (git archive de la tête + entrées fixes) et le
-dépose au répartiteur (scripts/repartiteur.py) sous un nom fixe, à priorité 0 : une version plus récente remplace celle
-qui attend encore, et un paquet déjà calculé avec succès est refusé par le répartiteur (empreinte identique), donc le
-banc ne tourne que pour une tête nouvelle. À chaque résultat rapatrié, les mesures sont comparées à celles du passage
+dépose au répartiteur (scripts/repartiteur.py) sous un nom fixe. Un paquet déjà calculé avec succès est refusé par le
+répartiteur (empreinte identique), donc le banc ne tourne que pour une tête nouvelle.
+
+Règle de file (06/12/2026, après une matinée où aucun passage n'a tourné) : redéposer sous le même nom remplaçait le
+passage qui attendait encore une place, et main bougeait plus vite que les places ne se libéraient ; quatre passages
+de suite (045602, 065824, 072138, 083555) ont été remplacés sans jamais tourner. Désormais un passage en file ou en
+cours n'est jamais remplacé : la tête plus récente est notée comme seule tête en attente (la dernière écrase la
+précédente) et part quand le passage courant a quitté la file. Le banc est déposé à la priorité PRIORITE, au-dessus
+du défaut du répartiteur (50), pour passer au moins une fois par jour. À chaque résultat rapatrié, les mesures sont comparées à celles du passage
 précédent et toute régression est écrite au journal.
 
 Le dépôt est privé et aucune machine distante n'a de jeton : le code voyage dans le paquet, jamais par un clone distant.
 
 Commandes :
     banc_non_regression_3d.py construire [--tete SHA]     construit le dossier de job (sans le déposer)
-    banc_non_regression_3d.py deposer [--tete SHA]        construit et dépose au répartiteur
+    banc_non_regression_3d.py deposer [--tete SHA]        dépose, ou met la tête en attente si un passage est actif
+    banc_non_regression_3d.py relancer                    dépose la tête en attente si plus aucun passage n'est actif
     banc_non_regression_3d.py comparer                    compare les résultats rapatriés pas encore comparés
     banc_non_regression_3d.py surveiller [--pas 1800]     les deux, en boucle (service léger)
 
@@ -39,6 +46,8 @@ NOM = "banc-non-regression-3d"
 SORTIES = Path("/home/juan/AuroraIA/application/output")
 JOBS = SORTIES / "calcul_distant" / "jobs"
 FAITS = SORTIES / "calcul_distant" / "repartiteur" / "faits"
+FILE_REPARTITEUR = SORTIES / "calcul_distant" / "repartiteur" / "file"
+EN_COURS_REPARTITEUR = SORTIES / "calcul_distant" / "repartiteur" / "en_cours"
 ETAT = SORTIES / "3d" / "juge" / "non_regression"
 REPARTITEUR = Path("/home/juan/AuroraIA/scripts/repartiteur.py")
 TRELLIS_RACINE = Path.home() / ".local/share/auroraia/external/TRELLIS.2"
@@ -47,6 +56,9 @@ PIPELINE_POSTE = (Path.home() / ".cache/huggingface/hub/models--microsoft--TRELL
                   "af44b45f2e35a493886929c6d786e563ec68364d/pipeline.json")
 REFERENCE = SORTIES / "3d/banc/20261128_nuit/personnage_invente_rig_t0/reference/face_detouree.png"
 CIBLES = "kaggle,colab,colab-g4"
+# Origine : le répartiteur trie la file par priorité décroissante et dépose à 50 par défaut ; 90 place le banc devant
+# tout travail ordinaire sans le rendre préemptif (un job déjà lancé n'est jamais arrêté pour lui).
+PRIORITE = 90
 
 
 def maintenant() -> str:
@@ -113,15 +125,51 @@ def construire(tete: str | None = None) -> Path:
     return dossier
 
 
-def deposer(tete: str | None = None) -> dict:
-    tete = tete or tete_distante()
+def passages_actifs() -> list[str]:
+    """Ids des passages du banc encore en file ou en cours au répartiteur (ils ne doivent jamais être remplacés)."""
+    actifs = []
+    for etage in (FILE_REPARTITEUR, EN_COURS_REPARTITEUR):
+        if etage.is_dir():
+            actifs += [d.name for d in etage.glob(f"*-{NOM}") if d.is_dir()]
+    return sorted(actifs)
+
+
+def _deposer_au_repartiteur(tete: str) -> dict:
     dossier = construire(tete)
     r = subprocess.run([sys.executable, str(REPARTITEUR), "deposer", str(dossier), "--fil", "module 3D (non-régression)",
-                        "--cibles", CIBLES, "--priorite", "0"], capture_output=True, text=True, timeout=600)
+                        "--cibles", CIBLES, "--priorite", str(PRIORITE)], capture_output=True, text=True, timeout=600)
     lignes = [l for l in r.stdout.splitlines() if l.startswith("{")]
-    reponse = json.loads(lignes[-1]) if lignes else {"ok": False, "erreur": (r.stderr or r.stdout)[-400:]}
-    journal(f"DEPOT tete={tete[:10]} -> {json.dumps(reponse, ensure_ascii=False)[:300]}")
+    return json.loads(lignes[-1]) if lignes else {"ok": False, "erreur": (r.stderr or r.stdout)[-400:]}
+
+
+def deposer(tete: str | None = None) -> dict:
+    """Dépose la tête ; si un passage est déjà en file ou en cours, la note comme seule tête en attente."""
+    tete = tete or tete_distante()
+    actifs = passages_actifs()
+    if actifs:
+        etat = lire_etat()
+        etat["tete_en_attente"] = tete
+        ecrire_etat(etat)
+        reponse = {"ok": True, "en_attente": True, "tete": tete, "derriere": actifs}
+        journal(f"ATTENTE tete={tete[:10]} derriere {','.join(actifs)} (un passage actif n'est jamais remplacé)")
+        return reponse
+    reponse = _deposer_au_repartiteur(tete)
+    if reponse.get("ok") or reponse.get("doublon"):
+        etat = lire_etat()
+        etat["derniere_tete_deposee"] = tete
+        if etat.get("tete_en_attente") == tete:
+            etat.pop("tete_en_attente")
+        ecrire_etat(etat)
+    journal(f"DEPOT tete={tete[:10]} priorite={PRIORITE} -> {json.dumps(reponse, ensure_ascii=False)[:300]}")
     return reponse
+
+
+def relancer() -> dict | None:
+    """Dépose la tête en attente quand plus aucun passage n'est actif ; sinon ne fait rien."""
+    tete = lire_etat().get("tete_en_attente")
+    if not tete or passages_actifs():
+        return None
+    return deposer(tete)
 
 
 def resultats_rapatries() -> list[dict]:
@@ -191,14 +239,11 @@ def surveiller(pas: float) -> None:
     while True:
         try:
             comparer()
+            relancer()
             tete = tete_distante()
             etat = lire_etat()
-            if tete != etat.get("derniere_tete_deposee"):
-                r = deposer(tete)
-                if r.get("ok") or r.get("doublon"):
-                    etat = lire_etat()
-                    etat["derniere_tete_deposee"] = tete
-                    ecrire_etat(etat)
+            if tete not in (etat.get("derniere_tete_deposee"), etat.get("tete_en_attente")):
+                deposer(tete)
         except Exception as exc:  # noqa: BLE001 — un tour raté est écrit, le suivant réessaie
             journal(f"ERREUR {type(exc).__name__}: {exc}")
         time.sleep(pas)
@@ -211,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         s = sous.add_parser(nom)
         s.add_argument("--tete")
     sous.add_parser("comparer")
+    sous.add_parser("relancer")
     s = sous.add_parser("surveiller")
     s.add_argument("--pas", type=float, default=1800.0)
     a = p.parse_args(argv)
@@ -218,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
         print(construire(a.tete))
     elif a.commande == "deposer":
         print(json.dumps(deposer(a.tete), ensure_ascii=False))
+    elif a.commande == "relancer":
+        print(json.dumps(relancer(), ensure_ascii=False))
     elif a.commande == "comparer":
         print(json.dumps(comparer(), ensure_ascii=False, indent=1))
     else:

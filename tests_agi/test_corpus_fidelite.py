@@ -30,6 +30,8 @@ from application.engineering_composants import jeu_rotor  # noqa: E402
 
 CORPUS = json.loads(corpus_script.CORPUS.read_text())
 REFERENCE = json.loads(corpus_script.REFERENCE.read_text())
+REFERENCE_PHYSIQUE = (json.loads(corpus_script.REFERENCE_PHYSIQUE.read_text())
+                      if corpus_script.REFERENCE_PHYSIQUE.exists() else {})
 
 
 def _lecture(id_lecture: str) -> dict:
@@ -47,11 +49,22 @@ def test_corpus_varie_et_reference_complete():
 def test_aucun_sujet_ne_baisse():
     """Le cliquet : chaque lecture conforme dans la référence l'est encore."""
     resultats = corpus_script.rejouer(CORPUS)
-    b = corpus_script.bilan(resultats, REFERENCE)
+    b = corpus_script.bilan(resultats, REFERENCE, REFERENCE_PHYSIQUE)
     assert not b["regressions"], {k: resultats[k]["ecart"] for k in b["regressions"]}
     reelles = [k for k, r in resultats.items() if r["nature"] == "reelle"]
-    conformes_reference = sum(REFERENCE.get(k) is True for k in reelles)
-    assert sum(resultats[k]["conforme"] for k in reelles) >= conformes_reference
+    assert sum(resultats[k]["conforme_geometrie"] for k in reelles) >= sum(REFERENCE.get(k) is True for k in reelles)
+    assert sum(resultats[k]["conforme"] for k in reelles) >= sum(REFERENCE_PHYSIQUE.get(k) is True for k in reelles)
+
+
+def test_bilan_distingue_defaut_physique_et_regression():
+    """Réponse connue : refusée par la seule physique = défaut vu (pas une régression), sauf si la référence physique
+    la donnait conforme ; refusée en géométrie alors que la référence la donnait conforme = régression."""
+    r = {"a": {"sujet": "s", "nature": "reelle", "conforme": False, "conforme_geometrie": True, "refus_physique": True},
+         "b": {"sujet": "s", "nature": "reelle", "conforme": False, "conforme_geometrie": False, "refus_physique": False}}
+    assert corpus_script.bilan(r, {"a": True})["regressions"] == []
+    assert corpus_script.bilan(r, {"a": True}, {"a": True})["regressions"] == ["a"]
+    assert corpus_script.bilan(r, {"b": True})["regressions"] == ["b"]
+    assert corpus_script.bilan(r, {})["refus_physiques"] == ["a"]
 
 
 def test_designation_fait_foi_sans_taille_dans_la_demande():

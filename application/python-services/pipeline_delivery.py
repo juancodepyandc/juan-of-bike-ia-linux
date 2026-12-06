@@ -108,10 +108,19 @@ def raffinage_forme(result):
     return None
 
 
+def imprimable(result):
+    """Le résumé de l'export imprimable (`export_imprimable.resume`) tel que le pipeline l'a écrit, ou None quand il
+    n'a pas été demandé."""
+    valeur = result.get("imprimable") if isinstance(result, dict) else None
+    return valeur if isinstance(valeur, dict) else None
+
+
 def verdict_de_livraison(result):
-    """{"juge", "raffinage_forme"} d'un résultat du pipeline : le juge inchangé, la porte de forme résumée."""
+    """{"juge", "raffinage_forme", "imprimable"} d'un résultat du pipeline : le juge inchangé, la porte de forme
+    résumée, l'export imprimable tel qu'écrit (None s'il n'a pas été demandé)."""
     juge = result.get("juge") if isinstance(result, dict) else None
-    return {"juge": juge if isinstance(juge, dict) else None, "raffinage_forme": raffinage_forme(result)}
+    return {"juge": juge if isinstance(juge, dict) else None, "raffinage_forme": raffinage_forme(result),
+            "imprimable": imprimable(result)}
 
 
 def lignes_du_verdict(result):
@@ -144,4 +153,12 @@ def lignes_du_verdict(result):
             lignes.append("raffinage de forme : adopté (%s)" % (forme.get("moteur") or "moteur non dit"))
         else:
             lignes.append("raffinage de forme : non adopté — %s" % (forme.get("motif") or "motif non dit"))
+    imp = v["imprimable"]
+    if imp:
+        if imp.get("present"):
+            lignes.append("solide imprimable : %s (et %s)" % (imp.get("stl"), imp.get("glb")))
+            for cle, ecart in sorted((imp.get("ecarts_de_fidelite") or {}).items()):
+                lignes.append("  fidélité %s : %+g par rapport à l'affichage" % (cle, ecart))
+        else:
+            lignes.append("solide imprimable : absent — %s" % (imp.get("motif") or "motif non dit"))
     return lignes

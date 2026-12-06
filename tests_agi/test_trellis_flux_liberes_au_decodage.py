@@ -88,3 +88,86 @@ def test_les_flux_sont_recharges_avant_le_run_suivant_avec_l_adaptateur(monkeypa
 def test_contre_sans_liberation_rien_n_est_recharge():
     p = _pipeline()
     assert w._recharger_les_flux(p) == []
+
+
+def _faux_trellis(monkeypatch, appels):
+    import torch
+
+    class _Reel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            torch.rand(1000)                             # une construction consomme le générateur aléatoire
+            self.lin = torch.nn.Linear(4, 4)
+            self.dtype = "bf16"
+
+        def forward(self, x):
+            return x * 2
+
+    faux = types.ModuleType("trellis2.models")
+    faux.from_pretrained = lambda chemin: appels.append(chemin) or _Reel()
+    monkeypatch.setitem(sys.modules, "trellis2", types.ModuleType("trellis2"))
+    monkeypatch.setitem(sys.modules, "trellis2.models", faux)
+    sys.modules["trellis2"].models = faux
+
+
+def test_le_flux_a_la_demande_se_charge_a_son_etage_et_se_rend_apres(monkeypatch):
+    import torch
+
+    appels = []
+    _faux_trellis(monkeypatch, appels)
+    f = w.FluxALaDemande("shape_slat_flow_model_512", "depot/ckpts/sh512", "ckpts/sh512",
+                         {"resolution": 32, "in_channels": 32})
+    assert f.resolution == 32 and f.in_channels == 32 and appels == []      # lisible sans rien charger
+    assert isinstance(f, torch.nn.Module)                # le pipeline teste isinstance(flux, nn.Module)
+    etat = torch.random.get_rng_state()
+    f.to(torch.device("cpu"))                            # « cpu » rend, ne charge pas
+    assert appels == []
+    f.to("meta")                                         # un appareil autre que le processeur charge
+    assert appels == ["depot/ckpts/sh512"] and f.dtype == "bf16"
+    assert torch.equal(torch.random.get_rng_state(), etat)  # la construction n'a pas décalé le bruit
+    f.cpu()
+    assert f.__dict__["_reel"] is None
+    with __import__("pytest").raises(RuntimeError):
+        f(torch.ones(2))
+
+
+def test_le_pipeline_low_vram_recoit_des_flux_a_la_demande_sauf_avec_adaptateur(monkeypatch, tmp_path):
+    import json
+
+    p = _pipeline()
+    p.low_vram = True
+    p.models["sparse_structure_flow_model"]._aurora_validated_adapter = types.SimpleNamespace(enabled=True)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"args": {"resolution": 64, "in_channels": 32}}))
+    hub = types.ModuleType("huggingface_hub")
+    hub.hf_hub_download = lambda depot, nom: str(cfg)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    convertis = w._flux_a_la_demande(p)
+    assert sorted(convertis) == ["shape_slat_flow_model_512", "tex_slat_flow_model_1024"]
+    assert not getattr(p.models["sparse_structure_flow_model"], "_aurora_a_la_demande", False)
+    assert p.models["tex_slat_flow_model_1024"].in_channels == 32
+    # la libération au décodage ne remplace pas un flux à la demande par None
+    assert "tex_slat_flow_model_1024" not in w._liberer_les_flux(p)
+    assert p.models["tex_slat_flow_model_1024"] is not None
+
+
+def test_contre_hors_low_vram_les_flux_restent_residents():
+    p = _pipeline()
+    p.low_vram = False
+    assert w._flux_a_la_demande(p) == []
+
+
+def test_un_modele_en_dossier_local_lit_sa_configuration_sur_disque(monkeypatch, tmp_path):
+    import json
+
+    for nom in ("ss_flow", "sh512", "tx1024"):
+        (tmp_path / "ckpts").mkdir(exist_ok=True)
+        (tmp_path / "ckpts" / f"{nom}.json").write_text(json.dumps({"args": {"resolution": 16, "in_channels": 8}}))
+    monkeypatch.setattr(w, "MODEL_ID", str(tmp_path))
+    hub = types.ModuleType("huggingface_hub")
+    hub.hf_hub_download = lambda *a, **k: (_ for _ in ()).throw(AssertionError("aucun accès au hub"))
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    p = _pipeline()
+    p.low_vram = True
+    assert len(w._flux_a_la_demande(p)) == 3
+    assert p.models["sparse_structure_flow_model"].resolution == 16
