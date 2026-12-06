@@ -771,9 +771,13 @@ def mesurer_partie(peau: dict[str, Any], p: dict[str, Any], animation: dict[str,
     poids_pts = peau["aire"][pts[extremite]]
     total = float(poids_pts[mesurables].sum()) or 1.0
     u, c = np.unique(meilleurs_os[rigide_pt], return_counts=True)
-    # Diagnostic (06/12/2026) : le même suivi, rapporté au mouvement du point RELATIF au repère de son attache (et
-    # non à son déplacement absolu). Sur un clip qui voyage (marche), le déplacement absolu est dominé par le trajet
-    # commun du corps : n'importe quel os l'explique à 10 % près. Mesuré ici, non encore lu par le jugement.
+    # Le suivi d'un membre éloigné se rapporte au mouvement du point RELATIF au repère de son attache, et non à son
+    # déplacement absolu. Sur un clip qui voyage (marche), le déplacement absolu est dominé par le trajet commun du
+    # corps : n'importe quel os l'explique à 10 % près. Mesuré le 06/12/2026 : cape de la marche (demande 3),
+    # mouvement propre absolu médian 3,2 contre 0,05 à 0,13 relatif ; part « suit un bras » 0,08 → 0,75 à 0,87
+    # en absolu, 0 en relatif. Sur le pan cousu aux deux bras du banc (vrai défaut), la part relative vaut 0,54
+    # sur place comme en marchant, l'absolue passe de 0,54 à 0,80 dès que le corps avance. C'est la part relative
+    # qui juge ; l'absolue reste rapportée (`part_rigide_membre_eloigne_absolu`).
     propre_relatif = np.sqrt(np.mean(np.sum((xe - rigide[:, extremite]) ** 2, axis=-1), axis=0))
     mesurables_rel = propre_relatif > MOUVEMENT_PROPRE_MIN * diag
     rel_res = np.where(mesurables_rel, meilleurs_res / np.maximum(propre_relatif, 1e-30), np.inf)
@@ -789,10 +793,13 @@ def mesurer_partie(peau: dict[str, Any], p: dict[str, Any], animation: dict[str,
         "mouvement_propre_relatif_median": _r(float(np.median(propre_relatif))) if len(propre_relatif) else None}
     u_e, c_e = np.unique(meilleurs_os[eloigne_pt], return_counts=True)
     sortie["suivi_rigide"] = {
-        "os_eloignes": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u_e, c_e), key=lambda z: -z[1])[:6]},
+        "os_eloignes": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u_r, c_r), key=lambda z: -z[1])[:6]},
+        "os_eloignes_absolu": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u_e, c_e),
+                                                                             key=lambda z: -z[1])[:6]},
         "porteur_de_l_attache": peau["noms"][porteur] if porteur >= 0 else None,
         "part_rigide": _r(float(poids_pts[rigide_pt].sum()) / total),
-        "part_rigide_membre_eloigne": _r(float(poids_pts[eloigne_pt].sum()) / total),
+        "part_rigide_membre_eloigne": _r(float(poids_pts[eloigne_rel].sum()) / total_rel),
+        "part_rigide_membre_eloigne_absolu": _r(float(poids_pts[eloigne_pt].sum()) / total),
         "os_suivis_rigidement": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u, c), key=lambda z: -z[1])[:6]},
         "part_mesurable": _r(float(mesurables.mean())),
         "residu_relatif_median": _r(float(np.median(relatif_res[mesurables]))) if mesurables.any() else None}
@@ -869,7 +876,7 @@ def _constats(mesure: dict[str, Any], description: dict[str, Any]) -> list[str]:
     sr = mesure.get("suivi_rigide") or {}
     if sr.get("part_rigide_membre_eloigne") is not None and sr["part_rigide_membre_eloigne"] > 0.0:
         dits.append("%.0f %% de l'extrémité suit rigidement un membre éloigné (%s)"
-                    % (100 * sr["part_rigide_membre_eloigne"], ", ".join(sr["os_suivis_rigidement"])))
+                    % (100 * sr["part_rigide_membre_eloigne"], ", ".join(sr["os_eloignes"])))
     rt = mesure.get("retard") or {}
     if rt.get("retard_s") is not None:
         if rt["retard_s"] == 0 and (rt.get("correlation_sans_retard") or 0) > 0.95:
@@ -954,8 +961,9 @@ def _definitions() -> dict[str, str]:
                     "l'extrémité et celle qu'elle aurait si ses chaînes de physique secondaire étaient soudées à "
                     "l'os du corps qui les porte (sans physique secondaire : retard nul, corrélation 1)",
         "part_rigide_membre_eloigne": "aire de l'extrémité qu'un os du corps hors de la lignée du porteur de "
-                                      "l'attache explique à moins de %.0f %% de son propre mouvement"
-                                      % (100 * RESIDU_RIGIDE),
+                                      "l'attache explique à moins de %.0f %% de son propre mouvement, mouvement "
+                                      "pris relativement au repère de l'attache (le trajet commun du corps ne "
+                                      "compte pas)" % (100 * RESIDU_RIGIDE),
         "penetration": "points entrés de plus que la tolérance de contact (%.1f %% de la diagonale) dans une "
                        "capsule inscrite du corps (rayon : %g e centile), absents au premier instant"
                        % (100 * CONTACT_RELATIF, CENTILE_INSCRIT),

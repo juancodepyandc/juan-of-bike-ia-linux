@@ -122,7 +122,7 @@ PAS = 0.05
 
 
 def cape_sur_deux_bras(chemin: Path, battement: float = 0.6, periode: float = 1.0, duree: float = 2.0,
-                       avec_cape: bool = True, poids_sains: bool = False) -> Path:
+                       avec_cape: bool = True, poids_sains: bool = False, voyage: float = 0.0) -> Path:
     """Buste, deux bras et (si `avec_cape`) un pan cousu aux deux bras par son bord haut, derrière le buste.
 
     Poids du pan : mélange des deux bras selon x (le défaut) ; `poids_sains` : le pan porté par la poitrine.
@@ -189,6 +189,10 @@ def cape_sur_deux_bras(chemin: Path, battement: float = 0.6, periode: float = 1.
     q_g = np.stack([0 * theta, 0 * theta, np.sin(theta / 2), np.cos(theta / 2)], axis=1)
     q_d = np.stack([0 * theta, 0 * theta, -np.sin(theta / 2), np.cos(theta / 2)], axis=1)
     canaux = [(BRAS_G, "rotation", instants, q_g), (BRAS_D, "rotation", instants, q_d)] if battement else None
+    if voyage:
+        # Le corps entier avance (marche) : la racine se translate de `voyage` m/s le long de z.
+        trajet = np.stack([0 * instants, 0.9 + 0 * instants, voyage * instants], axis=1)
+        canaux = (canaux or []) + [(0, "translation", instants, trajet)]
     return ecrire_glb(chemin, np.concatenate(sommets), np.concatenate(faces), np.concatenate(joints),
                       np.concatenate(poids), ARTICULATIONS, canaux)
 
@@ -299,3 +303,17 @@ def test_tenue_contre_la_gravite_distingue_drap_tenu_vol_et_appui():
     assert r_vol["part_des_points"] == 0.0 and r_vol["part_au_dessus_sans_appui"] > 0
     pose = tenue_contre_gravite(tenu, xa, tenu.copy() - [0, 0.005, 0], h, 0.001, 0.02)   # posé sur le corps
     assert pose["part_des_points"] == 0.0
+
+
+def test_le_suivi_d_un_membre_eloigne_ignore_le_trajet_du_corps(tmp_path):
+    """Marche (06/12/2026) : le déplacement commun du corps ne doit ni créer ni masquer le suivi d'un bras."""
+    def part(**kw):
+        clip = secondaire.mesurer(cape_sur_deux_bras(tmp_path / ("%d.glb" % len(list(tmp_path.iterdir()))),
+                                                     **kw))["parties"][0]["clips"][0]
+        return clip["suivi_rigide"]
+    cousue, cousue_marche = part(), part(voyage=1.4)
+    assert cousue["part_rigide_membre_eloigne"] > 0.3
+    assert cousue_marche["part_rigide_membre_eloigne"] == cousue["part_rigide_membre_eloigne"]
+    # La mesure absolue, elle, gonfle dès que le corps avance : c'était le faux positif de la marche.
+    assert cousue_marche["part_rigide_membre_eloigne_absolu"] > cousue["part_rigide_membre_eloigne_absolu"]
+    assert part(poids_sains=True, voyage=1.4)["part_rigide_membre_eloigne"] == 0.0
