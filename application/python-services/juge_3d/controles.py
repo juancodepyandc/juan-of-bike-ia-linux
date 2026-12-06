@@ -192,6 +192,19 @@ _BIAIS_SILHOUETTE = ("caméra de mesure orthographique : biais connu face à une
                      "(rejeu du 21/11/2026) ; ce contrôle informe sans refuser tant que la mesure en perspective "
                      "n'est pas étalonnée")
 
+# Relief (étalonnage du 06/12/2026, `output/3d/juge/relief/20261205/etalonnage.json`, 18 fichiers, 13 mesurables).
+# Le niveau absolu dépend du sujet et ne sépare pas les bons des défectueux : la surface granuleuse d'UltraShape
+# (défaut connu, refusé le 05/12/2026) mesure 19,1°, alors qu'une livraison acceptée (photo_buste_voisins, 21/11)
+# mesure 37,6°. Le seuil absolu est donc posé au niveau du pire fichier accepté et ne fait qu'informer. Ce qui
+# décide, c'est la comparaison au même sujet : dans l'épreuve d'un raffinage (`raffinage_ultrashape.comparer`), une
+# mesure de fidélité qui recule interdit l'adoption. Lion original 9,9° → UltraShape 19,1°, Direct3D-V3 18,6° :
+# les deux candidats reculent et sont refusés.
+_RELIEF_ORIGINE = ("étalonnage du 06/12/2026 : 0,99 à 43,6° selon le sujet ; pire livraison acceptée 37,6° "
+                   "(photo_buste_voisins) ; lion 9,9° (original) contre 19,1° (UltraShape, défaut connu) et "
+                   "18,6° (Direct3D-V3)")
+_RELIEF_AVIS = ("le niveau absolu du relief dépend du sujet (un défaut connu à 19,1° sous une livraison acceptée à "
+                "37,6°) : informe sans refuser ; décide en comparaison au même sujet (recul interdit au raffinage)")
+
 exiger(
     "fidelite_reference",
     Controle("fidelite.recouvrement", "recouvrement des silhouettes du modèle et de la référence",
@@ -212,6 +225,11 @@ exiger(
              "fidelite.structure.correlation_gradients", "min", 0.10,
              ETALON + " : 0,23 à 0,48 sur les livraisons fidèles (0,23 pour un objet uni), 0,04 sur un portrait "
              "refusé, moins de 0,05 pour une référence sans rapport", "fidelite"),
+    Controle("fidelite.relief", "écart angulaire RMS entre le relief du modèle et celui de la référence, sur les "
+             "zones où la référence montre du relief",
+             "fidelite.relief.angle_rms_deg", "max", 38.0, _RELIEF_ORIGINE, "fidelite",
+             applicable=lambda rapports, contexte: mesures.lire(rapports, "fidelite.relief.mesurable") is True,
+             avis=_RELIEF_AVIS, resserrable=False),
     besoins=("reference",),
 )
 

@@ -1190,6 +1190,376 @@
        "Fixation de la batterie par sangle auto-agrippante pour éviter l'usure des trous et faciliter le remplacement."
       ]
      }
+    },
+    {
+     "id": "run5_tour1",
+     "nature": "reelle",
+     "origine": "run réel n° 5 du 05/12/2026 (cadre plaque), modèle local, tour 1 ; refusé : supports et châssis ne se touchent pas",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "chassis",
+        "forme": "plaque",
+        "dimensions_mm": [
+         250,
+         250,
+         3
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": null,
+        "quantite": 1,
+        "notes": "Plaque centrale percée aux quatre coins pour les supports moteurs et au centre pour la fixation de la batterie. Épaisseur réduite pour le poids."
+       },
+       {
+        "nom": "support_moteur",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         30,
+         25
+        ],
+        "matiere": "aluminium_6061",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dessus",
+         "sur": "chassis",
+         "decalage_mm": [
+          100,
+          100
+         ]
+        },
+        "quantite": 4,
+        "motif_repetition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45
+        },
+        "notes": "Bloc avec alésage central pour le moteur et trous de fixation au châssis. Répété aux quatre coins."
+       },
+       {
+        "nom": "moteur_brushless",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         28,
+         30
+        ],
+        "matiere": "acier_et_cuivre",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "moteur_brushless",
+        "position": {
+         "cote": "dessus",
+         "sur": "support_moteur"
+        },
+        "quantite": 4,
+        "motif_repetition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45
+        },
+        "trous_existants": {
+         "vis": "M3",
+         "diametre_cercle_mm": 20,
+         "nombre": 4,
+         "profondeur_mm": 6
+        }
+       },
+       {
+        "nom": "helice",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         150,
+         30
+        ],
+        "matiere": "plastique_polypropylene",
+        "procede": "injection",
+        "origine": "achete",
+        "categorie": "helice",
+        "reference": "6x4.5",
+        "position": {
+         "cote": "dessus",
+         "sur": "moteur_brushless"
+        },
+        "quantite": 4,
+        "motif_repetition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45
+        }
+       },
+       {
+        "nom": "batterie_lipo",
+        "forme": "bloc",
+        "dimensions_mm": [
+         120,
+         60,
+         30
+        ],
+        "matiere": "polymer_et_metal",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "batterie_lipo",
+        "position": {
+         "cote": "dessus",
+         "sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Batterie LiPo standard pour quadrirotor. Fixée par sangle ou velcro."
+       }
+      ],
+      "liaisons": [
+       {
+        "entre": [
+         "support_moteur",
+         "chassis"
+        ],
+        "type": "vis",
+        "bord": "coin",
+        "notes": "Fixation des supports moteurs au châssis par vis M3 traversant le support et le châssis."
+       },
+       {
+        "entre": [
+         "moteur_brushless",
+         "support_moteur"
+        ],
+        "type": "vis",
+        "bord": "dessus",
+        "notes": "Fixation du moteur au support par vis M3 dans les trous existants du moteur."
+       },
+       {
+        "entre": [
+         "helice",
+         "moteur_brushless"
+        ],
+        "type": "emmanchement",
+        "bord": "axe_z",
+        "notes": "L'hélice est emmanchée sur l'arbre du moteur, maintenue par un écrou autofreiné (considéré comme liaison)."
+       },
+       {
+        "entre": [
+         "batterie_lipo",
+         "chassis"
+        ],
+        "type": "sangle",
+        "bord": "centre",
+        "notes": "La batterie est plaquée sur le châssis par une sangle auto-agrippante, permettant un remplacement rapide sans outillage."
+       }
+      ],
+      "hypotheses": [
+       "Châssis en aluminium 7075 usiné CNC pour rigidité et légèreté.",
+       "Supports moteurs en aluminium 6061 usiné CNC, hauteur de 25mm pour dégager les hélices du sol.",
+       "Moteurs brushless de diamètre 28mm (type 2204 ou similaire), hauteur 30mm.",
+       "Hélices de 6 pouces (150mm) avec pas de 4.5, adaptées aux moteurs choisis.",
+       "Batterie LiPo de dimensions typiques pour un quadrirotor de cette taille (120x60x30mm), fixée par sangle pour démontage rapide.",
+       "Les quatre supports moteurs sont disposés en carré de 200mm de diagonale (decalage 100mm depuis le centre)."
+      ]
+     }
+    },
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : conforme en 4 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "chassis_principal",
+        "forme": "plaque",
+        "dimensions_mm": [
+         220,
+         220,
+         4
+        ],
+        "matiere": "polycarbonate",
+        "procede": "decoupe_laser",
+        "position": null,
+        "quantite": 1,
+        "notes": "Plaque centrale percée pour les passages de câbles et les fixations des bras. Épaisseur 4mm pour la rigidité."
+       },
+       {
+        "nom": "bras_moteur",
+        "forme": "barre",
+        "dimensions_mm": [
+         120,
+         20,
+         20
+        ],
+        "matiere": "aluminium_6061",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dedans",
+         "reference": "chassis_principal",
+         "radial": {
+          "rayon_extremite_mm": 110,
+          "angle_depart_deg": 45
+         }
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        },
+        "notes": "Bras rayonnants en aluminium. Extrémité percée pour le support moteur, base percée pour fixation au châssis."
+       },
+       {
+        "nom": "support_moteur",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         30,
+         15
+        ],
+        "matiere": "aluminium_6061",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dessus",
+         "reference": "bras_moteur",
+         "alignement": {
+          "axe": "z",
+          "type": "centre"
+         }
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        },
+        "notes": "Support en forme de U ou bloc percé pour recevoir le moteur. Hauteur 15mm pour dégager l'hélice."
+       },
+       {
+        "nom": "moteur_brushless",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         22,
+         25
+        ],
+        "matiere": "acier_et_cuivre",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "moteur_brushless",
+        "position": {
+         "cote": "dedans",
+         "reference": "support_moteur",
+         "hauteur_mm": 0
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        },
+        "trous_existants": {
+         "vis": "M3",
+         "diametre_cercle_mm": 19,
+         "nombre": 4,
+         "profondeur_mm": 3
+        },
+        "notes": "Moteur brushless 2205 ou similaire. Axe Z vers le haut."
+       },
+       {
+        "nom": "helice",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         100,
+         15
+        ],
+        "matiere": "plastique_polypropylene",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "helice",
+        "reference": "10x4.5",
+        "position": {
+         "cote": "dessus",
+         "reference": "moteur_brushless",
+         "hauteur_mm": 25
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "pas_angle_deg": 90
+        },
+        "notes": "Hélice 10 pouces. Posée sur l'axe du moteur."
+       },
+       {
+        "nom": "batterie_lipo",
+        "forme": "bac",
+        "dimensions_mm": [
+         100,
+         50,
+         25
+        ],
+        "matiere": "polyester",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "batterie_lipo",
+        "position": {
+         "cote": "dessus",
+         "reference": "chassis_principal",
+         "alignement": {
+          "axe": "x",
+          "type": "centre"
+         }
+        },
+        "quantite": 1,
+        "notes": "Batterie LiPo 4S 2200mAh. Placée au centre du châssis pour l'équilibre."
+       }
+      ],
+      "liaisons": [
+       {
+        "piece_1": "chassis_principal",
+        "piece_2": "bras_moteur",
+        "type": "vis",
+        "bord": "interieur",
+        "notes": "Fixation des bras au châssis par vis M3 traversant la plaque et le bras."
+       },
+       {
+        "piece_1": "bras_moteur",
+        "piece_2": "support_moteur",
+        "type": "vis",
+        "bord": "exterieur",
+        "notes": "Fixation du support moteur à l'extrémité du bras par vis M3."
+       },
+       {
+        "piece_1": "support_moteur",
+        "piece_2": "moteur_brushless",
+        "type": "vis",
+        "bord": "exterieur",
+        "notes": "Fixation du moteur dans le support par 4 vis M3 (trous existants du moteur)."
+       },
+       {
+        "piece_1": "moteur_brushless",
+        "piece_2": "helice",
+        "type": "emmanchement",
+        "bord": "haut",
+        "notes": "L'hélice est emmanchée sur l'axe du moteur, maintenue par un écrou (liaison implicite de l'axe)."
+       },
+       {
+        "piece_1": "chassis_principal",
+        "piece_2": "batterie_lipo",
+        "type": "sangle",
+        "bord": "dessus",
+        "notes": "La batterie est maintenue par une sangle auto-agrippante qui plaque la batterie sur le châssis. Le châssis doit avoir des fentes ou dépasser légèrement pour permettre le passage de la sangle."
+       }
+      ],
+      "hypotheses": [
+       "Châssis en polycarbonate de 4mm d'épaisseur pour la légèreté et la rigidité.",
+       "Bras en aluminium 6061 usiné pour la résistance aux vibrations.",
+       "Moteurs brushless de type 2205 (22mm de diamètre, 25mm de hauteur) adaptés aux hélices de 10 pouces.",
+       "Hélices 10x4.5 (10 pouces de diamètre, 4.5 pouces de pas) pour un bon compromis puissance/bruit.",
+       "Batterie LiPo 4S 2200mAh de dimensions 100x50x25mm, placée au centre pour l'équilibre.",
+       "Fixation de la batterie par sangle pour éviter les vibrations et permettre un remplacement rapide.",
+       "Les bras sont disposés en X (45, 135, 225, 315 degrés) pour une configuration quadrirotor standard."
+      ]
+     }
     }
    ]
   },
@@ -1544,6 +1914,102 @@
         "type": "loquet",
         "bord": "avant"
        }
+      ]
+     }
+    },
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : lecture refusée en 4 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "coffre",
+        "forme": "bac",
+        "dimensions_mm": [
+         200,
+         150,
+         120
+        ],
+        "paroi_mm": 12,
+        "ouverture": "dessus",
+        "matiere": "chene",
+        "procede": "menuiserie",
+        "assemblage_angles": "queue_aronde",
+        "position": null,
+        "quantite": 1
+       },
+       {
+        "nom": "couvercle",
+        "forme": "plaque",
+        "dimensions_mm": [
+         200,
+         150,
+         12
+        ],
+        "matiere": "chene",
+        "procede": "menuiserie",
+        "position": {
+         "cote": "dessus",
+         "alignement": {
+          "x": "max",
+          "y": "max",
+          "z": "max"
+         }
+        },
+        "quantite": 1
+       },
+       {
+        "nom": "langouette_loquet",
+        "forme": "plaque",
+        "dimensions_mm": [
+         40,
+         10,
+         25
+        ],
+        "matiere": "chene",
+        "procede": "menuiserie",
+        "position": {
+         "cote": "avant",
+         "decalage_mm": 10,
+         "alignement": {
+          "x": "max",
+          "y": "min",
+          "z": "max"
+         }
+        },
+        "quantite": 1
+       }
+      ],
+      "liaisons": [
+       {
+        "piece_1": "coffre",
+        "piece_2": "couvercle",
+        "type": "charniere",
+        "bord": "arriere",
+        "justification": "Permet l'ouverture et la fermeture du couvercle autour d'un axe fixe à l'arrière de la boîte."
+       },
+       {
+        "piece_1": "couvercle",
+        "piece_2": "langouette_loquet",
+        "type": "colle",
+        "justification": "Fixation définitive de la pièce de fermeture sur le couvercle pour garantir la rigidité du mécanisme."
+       },
+       {
+        "piece_1": "coffre",
+        "piece_2": "langouette_loquet",
+        "type": "loquet",
+        "bord": "avant",
+        "justification": "Fermeture visible et démontable sans outil, permettant de verrouiller le couvercle sur le coffre."
+       }
+      ],
+      "hypotheses": [
+       "Dimensions de la boîte estimées à 200x150x120 mm pour un usage standard.",
+       "Matière choisie : chêne massif pour sa robustesse et son aspect esthétique.",
+       "Épaisseur des parois fixée à 12 mm pour un bon compromis entre solidité et poids.",
+       "Le loquet est une simple languette en bois qui vient se caler sur le rebord avant du coffre (type grenouillère simplifiée ou simple calage).",
+       "Les charnières sont des quincailleries standard non décrites comme pièces, mais intégrées dans la liaison."
       ]
      }
     }
@@ -1907,33 +2373,979 @@
        }
       ]
      }
+    },
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : lecture refusée en 4 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "chassis",
+        "forme": "plaque",
+        "dimensions_mm": [
+         350,
+         200,
+         8
+        ],
+        "matiere": "aluminium_6061",
+        "procede": "usinage_cnc",
+        "position": null,
+        "quantite": 1,
+        "notes": "Structure principale. Perçage central pour le moteur, trous de fixation des roues et du support de batterie."
+       },
+       {
+        "nom": "roue_gauche_avant",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         60,
+         25
+        ],
+        "matiere": "caoutchouc",
+        "procede": "moulage",
+        "position": {
+         "cote": "gauche",
+         "decalage_mm": 100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Roue avant gauche. Axe selon X."
+       },
+       {
+        "nom": "roue_droite_avant",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         60,
+         25
+        ],
+        "matiere": "caoutchouc",
+        "procede": "moulage",
+        "position": {
+         "cote": "droite",
+         "decalage_mm": 100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Roue avant droite. Axe selon X."
+       },
+       {
+        "nom": "roue_gauche_arriere",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         60,
+         25
+        ],
+        "matiere": "caoutchouc",
+        "procede": "moulage",
+        "position": {
+         "cote": "gauche",
+         "decalage_mm": -100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Roue arrière gauche. Axe selon X."
+       },
+       {
+        "nom": "roue_droite_arriere",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         60,
+         25
+        ],
+        "matiere": "caoutchouc",
+        "procede": "moulage",
+        "position": {
+         "cote": "droite",
+         "decalage_mm": -100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Roue arrière droite. Axe selon X."
+       },
+       {
+        "nom": "porte_moyeux_gauche_avant",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         20,
+         20
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "gauche",
+         "decalage_mm": 100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Support de roue avant gauche. Alésage central pour l'axe de roue."
+       },
+       {
+        "nom": "porte_moyeux_droite_avant",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         20,
+         20
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "droite",
+         "decalage_mm": 100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Support de roue avant droite. Alésage central pour l'axe de roue."
+       },
+       {
+        "nom": "porte_moyeux_gauche_arriere",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         20,
+         20
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "gauche",
+         "decalage_mm": -100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Support de roue arrière gauche. Alésage central pour l'axe de roue."
+       },
+       {
+        "nom": "porte_moyeux_droite_arriere",
+        "forme": "bloc",
+        "dimensions_mm": [
+         30,
+         20,
+         20
+        ],
+        "matiere": "aluminium_7075",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "droite",
+         "decalage_mm": -100,
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Support de roue arrière droite. Alésage central pour l'axe de roue."
+       },
+       {
+        "nom": "support_batterie",
+        "forme": "bac",
+        "dimensions_mm": [
+         100,
+         60,
+         30
+        ],
+        "paroi_mm": 3,
+        "ouverture": "dessus",
+        "matiere": "polycarbonate",
+        "procede": "injection",
+        "position": {
+         "cote": "dessus",
+         "centre_sur": "chassis"
+        },
+        "quantite": 1,
+        "notes": "Boîtier pour la batterie. Ouvert en haut pour l'insertion."
+       },
+       {
+        "nom": "batterie",
+        "forme": "bac",
+        "dimensions_mm": [
+         90,
+         50,
+         25
+        ],
+        "paroi_mm": 1,
+        "ouverture": "aucune",
+        "matiere": "polymer",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "batterie_lipo",
+        "position": {
+         "cote": "dedans",
+         "hauteur_mm": 0,
+         "centre_sur": "support_batterie"
+        },
+        "quantite": 1,
+        "notes": "Batterie LiPo 3S 1500mAh. Dimensions usuelles pour une voiture 1/10."
+       }
+      ],
+      "liaisons": [
+       {
+        "piece_1": "porte_moyeux_gauche_avant",
+        "piece_2": "chassis",
+        "type": "vis",
+        "bord": "gauche",
+        "justification": "Fixation rigide du porte-moyeux au châssis pour supporter les efforts de la roue."
+       },
+       {
+        "piece_1": "porte_moyeux_droite_avant",
+        "piece_2": "chassis",
+        "type": "vis",
+        "bord": "droite",
+        "justification": "Fixation rigide du porte-moyeux au châssis."
+       },
+       {
+        "piece_1": "porte_moyeux_gauche_arriere",
+        "piece_2": "chassis",
+        "type": "vis",
+        "bord": "gauche",
+        "justification": "Fixation rigide du porte-moyeux au châssis."
+       },
+       {
+        "piece_1": "porte_moyeux_droite_arriere",
+        "piece_2": "chassis",
+        "type": "vis",
+        "bord": "droite",
+        "justification": "Fixation rigide du porte-moyeux au châssis."
+       },
+       {
+        "piece_1": "roue_gauche_avant",
+        "piece_2": "porte_moyeux_gauche_avant",
+        "type": "pivot",
+        "justification": "La roue doit tourner librement sur son axe. Le moteur crée l'arbre emmanché dans le porte-moyeux et l'arrêt en bout."
+       },
+       {
+        "piece_1": "roue_droite_avant",
+        "piece_2": "porte_moyeux_droite_avant",
+        "type": "pivot",
+        "justification": "La roue doit tourner librement sur son axe."
+       },
+       {
+        "piece_1": "roue_gauche_arriere",
+        "piece_2": "porte_moyeux_gauche_arriere",
+        "type": "pivot",
+        "justification": "La roue doit tourner librement sur son axe."
+       },
+       {
+        "piece_1": "roue_droite_arriere",
+        "piece_2": "porte_moyeux_droite_arriere",
+        "type": "pivot",
+        "justification": "La roue doit tourner librement sur son axe."
+       },
+       {
+        "piece_1": "support_batterie",
+        "piece_2": "chassis",
+        "type": "vis",
+        "bord": "dessus",
+        "justification": "Fixation du support de batterie au châssis pour éviter les vibrations et maintenir la batterie en place."
+       },
+       {
+        "piece_1": "batterie",
+        "piece_2": "support_batterie",
+        "type": "sangle",
+        "justification": "Maintien démontable de la batterie dans le support sans usinage complexe, permettant un remplacement rapide."
+       }
+      ],
+      "hypotheses": [
+       "Dimensions du châssis estimées à 350x200mm pour une voiture 1/10 standard.",
+       "Diamètre des roues estimé à 60mm, largeur 25mm.",
+       "Matière du châssis et des porte-moyeux : aluminium pour la rigidité et la légèreté.",
+       "Matière des roues : caoutchouc pour l'adhérence.",
+       "Support de batterie en polycarbonate pour la légèreté et la résistance aux chocs.",
+       "Batterie LiPo 3S 1500mAh, dimensions usuelles pour cette échelle.",
+       "Position des roues : avant à +100mm, arrière à -100mm par rapport au centre du châssis.",
+       "Assemblage des roues par pivot avec arbre créé par le moteur, sans vis ni colle pour permettre la rotation libre."
+      ]
+     }
     }
    ]
   },
   {
    "id": "table",
    "demande": "une table en bois de 120 × 70 cm avec quatre pieds vissés sous le plateau et une ceinture",
-   "lectures": []
+   "lectures": [
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : lecture refusée en 4 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "plateau",
+        "forme": "plaque",
+        "dimensions_mm": [
+         1200,
+         700,
+         25
+        ],
+        "matiere": "chêne massif",
+        "procede": "usinage_cnc",
+        "position": null,
+        "quantite": 1,
+        "hypotheses": "Épaisseur de 25 mm pour la rigidité et l'esthétique. Finition vernie."
+       },
+       {
+        "nom": "pied",
+        "forme": "barre",
+        "dimensions_mm": [
+         60,
+         60,
+         700
+        ],
+        "matiere": "chêne massif",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dessous",
+         "reference": "plateau",
+         "decalage_mm": {
+          "x": 50,
+          "y": 50
+         }
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "rayon_mm": 500
+        },
+        "hypotheses": "Section carrée de 60x60 mm. Hauteur de 700 mm (hauteur de table standard). Positionnés à 50 mm des bords du plateau."
+       },
+       {
+        "nom": "ceinture",
+        "forme": "barre",
+        "dimensions_mm": [
+         1080,
+         40,
+         40
+        ],
+        "matiere": "chêne massif",
+        "procede": "usinage_cnc",
+        "position": {
+         "cote": "dedans",
+         "reference": "pied",
+         "hauteur_mm": 100,
+         "alignement": {
+          "axe": "z",
+          "valeur": "min"
+         }
+        },
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "rayon_mm": 500
+        },
+        "hypotheses": "Section carrée de 40x40 mm. Longueur de 1080 mm (1200 - 2*60) pour s'insérer entre les pieds. Placée à 100 mm du sol pour la rigidité. Les 4 ceintures forment un cadre rectangulaire reliant les pieds."
+       }
+      ],
+      "liaisons": [
+       {
+        "pieces": [
+         "plateau",
+         "pied"
+        ],
+        "type": "vis",
+        "bord": "dessous",
+        "justification": "Fixation démontable et robuste pour supporter le poids de la table. Vis M8 ou M10 traversant le plateau et le pied.",
+        "effort_N": 5000
+       },
+       {
+        "pieces": [
+         "pied",
+         "ceinture"
+        ],
+        "type": "vis",
+        "bord": "interieur",
+        "justification": "Assemblage rigide du cadre de rigidité. Vis M6 ou M8 traversant la ceinture et le pied.",
+        "effort_N": 2000
+       }
+      ],
+      "hypotheses": [
+       "Hauteur de table standard de 700 mm.",
+       "Pieds carrés de 60x60 mm pour un bon compromis esthétique/rigidité.",
+       "Ceinture carrée de 40x40 mm pour s'insérer entre les pieds sans jeu excessif.",
+       "Position des pieds à 50 mm des bords du plateau pour maximiser la stabilité.",
+       "Assemblage par vis pour permettre le démontage et le transport."
+      ]
+     }
+    }
+   ]
   },
   {
    "id": "etagere",
    "demande": "une étagère murale en contreplaqué avec trois tablettes entre deux montants",
-   "lectures": []
+   "lectures": [
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : lecture refusée en 4 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "montant_gauche",
+        "forme": "plaque",
+        "dimensions_mm": [
+         15,
+         250,
+         600
+        ],
+        "matiere": "contreplaqué",
+        "procede": "decoupe",
+        "position": null,
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "montant_droit",
+          "type": "vis",
+          "bord": "arriere",
+          "justification": "Fixation des deux montants entre eux pour rigidifier l'ensemble et maintenir l'écartement des tablettes. Vis M4 traversant les deux montants."
+         },
+         {
+          "avec": "tablette_basse",
+          "type": "vis",
+          "bord": "gauche",
+          "justification": "Fixation de la tablette au montant. Vis M4 traversant la tablette et le montant."
+         },
+         {
+          "avec": "tablette_moyenne",
+          "type": "vis",
+          "bord": "gauche",
+          "justification": "Fixation de la tablette au montant. Vis M4 traversant la tablette et le montant."
+         },
+         {
+          "avec": "tablette_haute",
+          "type": "vis",
+          "bord": "gauche",
+          "justification": "Fixation de la tablette au montant. Vis M4 traversant la tablette et le montant."
+         }
+        ]
+       },
+       {
+        "nom": "montant_droit",
+        "forme": "plaque",
+        "dimensions_mm": [
+         15,
+         250,
+         600
+        ],
+        "matiere": "contreplaqué",
+        "procede": "decoupe",
+        "position": {
+         "cote": "droite",
+         "par_rapport_a": "montant_gauche",
+         "decalage_mm": 400
+        },
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "montant_gauche",
+          "type": "vis",
+          "bord": "arriere",
+          "justification": "Fixation des deux montants entre eux. Vis M4."
+         },
+         {
+          "avec": "tablette_basse",
+          "type": "vis",
+          "bord": "droite",
+          "justification": "Fixation de la tablette au montant. Vis M4."
+         },
+         {
+          "avec": "tablette_moyenne",
+          "type": "vis",
+          "bord": "droite",
+          "justification": "Fixation de la tablette au montant. Vis M4."
+         },
+         {
+          "avec": "tablette_haute",
+          "type": "vis",
+          "bord": "droite",
+          "justification": "Fixation de la tablette au montant. Vis M4."
+         }
+        ]
+       },
+       {
+        "nom": "tablette_basse",
+        "forme": "plaque",
+        "dimensions_mm": [
+         400,
+         250,
+         15
+        ],
+        "matiere": "contreplaqué",
+        "procede": "decoupe",
+        "position": {
+         "cote": "dedans",
+         "par_rapport_a": "montant_gauche",
+         "hauteur_mm": 0,
+         "alignement": {
+          "axe": "x",
+          "valeur": "min"
+         }
+        },
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "montant_gauche",
+          "type": "vis",
+          "bord": "gauche",
+          "justification": "Fixation au montant gauche."
+         },
+         {
+          "avec": "montant_droit",
+          "type": "vis",
+          "bord": "droite",
+          "justification": "Fixation au montant droit."
+         }
+        ]
+       },
+       {
+        "nom": "tablette_moyenne",
+        "forme": "plaque",
+        "dimensions_mm": [
+         400,
+         250,
+         15
+        ],
+        "matiere": "contreplaqué",
+        "procede": "decoupe",
+        "position": {
+         "cote": "dedans",
+         "par_rapport_a": "montant_gauche",
+         "hauteur_mm": 200,
+         "alignement": {
+          "axe": "x",
+          "valeur": "min"
+         }
+        },
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "montant_gauche",
+          "type": "vis",
+          "bord": "gauche",
+          "justification": "Fixation au montant gauche."
+         },
+         {
+          "avec": "montant_droit",
+          "type": "vis",
+          "bord": "droite",
+          "justification": "Fixation au montant droit."
+         }
+        ]
+       },
+       {
+        "nom": "tablette_haute",
+        "forme": "plaque",
+        "dimensions_mm": [
+         400,
+         250,
+         15
+        ],
+        "matiere": "contreplaqué",
+        "procede": "decoupe",
+        "position": {
+         "cote": "dedans",
+         "par_rapport_a": "montant_gauche",
+         "hauteur_mm": 400,
+         "alignement": {
+          "axe": "x",
+          "valeur": "min"
+         }
+        },
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "montant_gauche",
+          "type": "vis",
+          "bord": "gauche",
+          "justification": "Fixation au montant gauche."
+         },
+         {
+          "avec": "montant_droit",
+          "type": "vis",
+          "bord": "droite",
+          "justification": "Fixation au montant droit."
+         }
+        ]
+       }
+      ],
+      "hypotheses": [
+       "Hauteur totale de l'étagère : 600 mm.",
+       "Largeur entre montants : 400 mm (largeur des tablettes).",
+       "Profondeur des tablettes et des montants : 250 mm.",
+       "Épaisseur du contreplaqué : 15 mm.",
+       "Espacement vertical entre tablettes : 200 mm.",
+       "Les montants sont fixés entre eux par des vis pour assurer la rigidité de l'ensemble.",
+       "Les tablettes sont fixées aux montants par des vis, permettant un assemblage démontable et une fixation solide pour supporter des charges."
+      ]
+     }
+    }
+   ]
   },
   {
    "id": "support_mural",
    "demande": "un support mural en acier pour une enceinte de 4 kg, fixé au mur par deux vis",
-   "lectures": []
+   "lectures": [
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : conforme en 2 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "Plaque de fixation murale",
+        "forme": "plaque",
+        "dimensions_mm": [
+         120,
+         4,
+         120
+        ],
+        "matiere": "acier S235",
+        "procede": "découpe laser et pliage",
+        "position": null,
+        "trous_existants": {
+         "vis": "M6",
+         "entraxe_mm": 80,
+         "nombre": 2,
+         "profondeur_mm": 4,
+         "decalage_mm": 0
+        },
+        "hypotheses": "Plaque carrée de 120x120 mm pour répartir l'effort des 4 kg. Épaisseur de 4 mm pour la rigidité. Deux trous de fixation M6 espacés de 80 mm (entraxe standard)."
+       },
+       {
+        "nom": "Support de l'enceinte",
+        "forme": "plaque",
+        "dimensions_mm": [
+         100,
+         4,
+         100
+        ],
+        "matiere": "acier S235",
+        "procede": "découpe laser et pliage",
+        "position": {
+         "cote": "devant",
+         "reference": "Plaque de fixation murale",
+         "decalage_mm": 5,
+         "alignement": {
+          "axe": "z",
+          "type": "centre"
+         }
+        },
+        "trous_existants": {
+         "vis": "M6",
+         "entraxe_mm": 80,
+         "nombre": 2,
+         "profondeur_mm": 4,
+         "decalage_mm": 0
+        },
+        "hypotheses": "Plaque de 100x100 mm pour accueillir l'enceinte. Écartement de 5 mm entre les deux plaques pour permettre le passage des vis et éviter le contact direct. Trous alignés avec ceux de la plaque murale."
+       }
+      ],
+      "liaisons": [
+       {
+        "pieces": [
+         "Plaque de fixation murale",
+         "Support de l'enceinte"
+        ],
+        "type": "boulon_ecrou",
+        "bord": "face avant",
+        "justification": "Assemblage démontable et robuste pour supporter 4 kg. Les boulons traversent les deux plaques d'acier. Le moteur dimensionnera les boulons M6 et les écrous selon les normes pour cette charge.",
+        "effort_N": 40
+       }
+      ],
+      "hypotheses": [
+       "L'enceinte est supposée se fixer directement sur la face avant du support par ses propres moyens (vis, aimants ou fentes), non décrits dans la demande.",
+       "Les deux vis de fixation au mur sont des vis à bois ou chevilles M6, fournies séparément ou incluses dans le kit de fixation, mais ne sont pas des pièces de l'objet lui-même selon les règles (quincaillerie de fixation au mur).",
+       "L'espacement entre les plaques est de 5 mm pour permettre le passage des têtes de boulons et des écrous."
+      ]
+     }
+    }
+   ]
   },
   {
    "id": "pince_charniere",
    "demande": "une pince à charnière en aluminium : deux mâchoires articulées sur un axe, avec un ressort de rappel",
-   "lectures": []
+   "lectures": [
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : lecture refusée en 4 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "mâchoire_gauche",
+        "forme": "plaque",
+        "dimensions_mm": [
+         120,
+         20,
+         40
+        ],
+        "matiere": "aluminium_6061",
+        "procede": "usinage",
+        "position": null,
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "mâchoire_droite",
+          "type": "pivot",
+          "bord": "arriere",
+          "justification": "Articulation des deux mâchoires autour d'un axe commun pour permettre l'ouverture et la fermeture de la pince.",
+          "effort_N": 50
+         },
+         {
+          "avec": "ressort_rappel",
+          "type": "emmanchement",
+          "bord": "arriere",
+          "justification": "Le ressort est fixé entre les deux mâchoires pour assurer le rappel automatique vers la position ouverte.",
+          "effort_N": 10
+         }
+        ]
+       },
+       {
+        "nom": "mâchoire_droite",
+        "forme": "plaque",
+        "dimensions_mm": [
+         120,
+         20,
+         40
+        ],
+        "matiere": "aluminium_6061",
+        "procede": "usinage",
+        "position": {
+         "cote": "droite",
+         "decalage_mm": 2,
+         "alignement": {
+          "axe": "z",
+          "valeur": "min"
+         }
+        },
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "mâchoire_gauche",
+          "type": "pivot",
+          "bord": "arriere",
+          "justification": "Articulation des deux mâchoires autour d'un axe commun pour permettre l'ouverture et la fermeture de la pince.",
+          "effort_N": 50
+         },
+         {
+          "avec": "ressort_rappel",
+          "type": "emmanchement",
+          "bord": "arriere",
+          "justification": "Le ressort est fixé entre les deux mâchoires pour assurer le rappel automatique vers la position ouverte.",
+          "effort_N": 10
+         }
+        ]
+       },
+       {
+        "nom": "ressort_rappel",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         10,
+         30
+        ],
+        "matiere": "acier_inox",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "autre",
+        "position": {
+         "cote": "dedans",
+         "centre_sur": "mâchoire_gauche",
+         "hauteur_mm": 10
+        },
+        "quantite": 1,
+        "motif": null,
+        "liaisons": [
+         {
+          "avec": "mâchoire_gauche",
+          "type": "emmanchement",
+          "bord": "arriere",
+          "justification": "Le ressort est fixé entre les deux mâchoires pour assurer le rappel automatique vers la position ouverte.",
+          "effort_N": 10
+         },
+         {
+          "avec": "mâchoire_droite",
+          "type": "emmanchement",
+          "bord": "arriere",
+          "justification": "Le ressort est fixé entre les deux mâchoires pour assurer le rappel automatique vers la position ouverte.",
+          "effort_N": 10
+         }
+        ]
+       }
+      ],
+      "hypotheses": [
+       "Dimensions estimées pour une pince de taille moyenne (120mm de longueur).",
+       "Matière aluminium 6061 usiné pour la légèreté et la résistance.",
+       "Ressort en acier inoxydable pour la durabilité et la résistance à la corrosion.",
+       "Le ressort est un ressort de torsion ou de compression adapté à la géométrie des mâchoires."
+      ]
+     }
+    }
+   ]
   },
   {
    "id": "boitier_electronique",
    "demande": "un boîtier électronique en ABS imprimé avec un couvercle vissé par quatre vis et une carte de 80 × 50 mm sur entretoises",
-   "lectures": []
+   "lectures": [
+    {
+     "id": "colab_0612_tour1",
+     "nature": "reelle",
+     "origine": "modèle orcarouter/Qwen3.8-27B-Uncensored:latest, Colab A100 40 Go, 06/12/2026, commit 8117dac, premier tour (run complet : lecture refusée en 4 tours)",
+     "lecture": {
+      "assemblage": true,
+      "pieces": [
+       {
+        "nom": "boitier_base",
+        "forme": "bac",
+        "dimensions_mm": [
+         100,
+         70,
+         40
+        ],
+        "paroi_mm": 3,
+        "ouverture": "dessus",
+        "matiere": "ABS",
+        "procede": "impression_3d",
+        "position": null,
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": [
+          80,
+          50
+         ],
+         "nombre": 4,
+         "profondeur_mm": 6
+        },
+        "notes": "Bac ouvert en dessus. Le fond est percé de 4 trous M3 pour les entretoises, positionnés aux coins de la carte (80x50mm). Des trous de passage pour les vis de couvercle sont prévus dans les parois latérales."
+       },
+       {
+        "nom": "couvercle",
+        "forme": "plaque",
+        "dimensions_mm": [
+         100,
+         70,
+         3
+        ],
+        "matiere": "ABS",
+        "procede": "impression_3d",
+        "position": {
+         "cote": "dessus",
+         "sur": "boitier_base",
+         "alignement": {
+          "x": "min",
+          "y": "min"
+         }
+        },
+        "trous_existants": {
+         "vis": "M3",
+         "entraxe_mm": [
+          80,
+          50
+         ],
+         "nombre": 4,
+         "profondeur_mm": 3
+        },
+        "notes": "Plaque pleine qui vient se poser sur l'ouverture du bac. Les trous sont alignés avec ceux des parois du boîtier."
+       },
+       {
+        "nom": "carte_electronique",
+        "forme": "plaque",
+        "dimensions_mm": [
+         80,
+         50,
+         1.6
+        ],
+        "matiere": "FR4",
+        "procede": "achat",
+        "origine": "achete",
+        "categorie": "carte_electronique",
+        "position": {
+         "cote": "dedans",
+         "sur": "boitier_base",
+         "hauteur_mm": 10,
+         "centre_sur": "boitier_base"
+        },
+        "notes": "Carte de 80x50mm. Elle est maintenue par les entretoises qui traversent le fond du boîtier."
+       },
+       {
+        "nom": "entretoise_1",
+        "forme": "cylindre",
+        "dimensions_mm": [
+         3,
+         15
+        ],
+        "matiere": "ABS",
+        "procede": "impression_3d",
+        "quantite": 4,
+        "motif_repition": {
+         "type": "polaire",
+         "nombre": 4,
+         "angle_depart_deg": 45,
+         "rayon_mm": 35.35
+        },
+        "position": {
+         "cote": "traverse",
+         "sur": "boitier_base",
+         "axe": "z",
+         "sortie": "dessus",
+         "depassement_mm": 10,
+         "decalage_mm": [
+          40,
+          25
+         ]
+        },
+        "notes": "4 entretoises cylindriques de diamètre 3mm (filetage M3) et hauteur 15mm. Elles traversent le fond du boîtier (épaisseur 3mm) et dépassent de 10mm pour maintenir la carte. La position est calculée pour correspondre aux coins de la carte 80x50mm (entraxe 40x25mm depuis le centre)."
+       }
+      ],
+      "liaisons": [
+       {
+        "entre": [
+         "boitier_base",
+         "couvercle"
+        ],
+        "type": "vis",
+        "bord": "perimetre",
+        "notes": "4 vis M3 traversent les parois du boîtier et le couvercle pour le fixer. Le couvercle est démontable."
+       },
+       {
+        "entre": [
+         "boitier_base",
+         "entretoise_1"
+        ],
+        "type": "emmanchement",
+        "notes": "Les entretoises sont emmanchées dans les trous taraudés du fond du boîtier (ou simplement insérées si le jeu est serré, mais l'emmanchement est plus sûr pour la tenue). Ici, on suppose un filetage M3 dans le fond et les entretoises sont vissées, ou simplement emmanchées si le fond est percé au diamètre 3.05mm. Pour une impression 3D, un emmanchement serré est courant."
+       },
+       {
+        "entre": [
+         "entretoise_1",
+         "carte_electronique"
+        ],
+        "type": "emmanchement",
+        "notes": "La carte électronique est emmanchée sur les entretoises. Les trous de la carte (3.2mm) glissent sur les entretoises (3mm) pour la maintenir en hauteur."
+       }
+      ],
+      "hypotheses": [
+       "Dimensions du boîtier : 100x70x40mm pour contenir la carte 80x50mm avec un espace de 10mm de chaque côté et une hauteur suffisante pour les composants.",
+       "Épaisseur des parois : 3mm, standard pour l'impression 3D en ABS.",
+       "Entretoises : 4 entretoises M3 de 15mm de hauteur, positionnées aux coins de la carte.",
+       "Carte : 80x50mm, épaisseur 1.6mm (standard PCB).",
+       "Vis : 4 vis M3 pour fixer le couvercle.",
+       "Matière : ABS pour le boîtier et les entretoises, FR4 pour la carte."
+      ]
+     }
+    }
+   ]
   }
  ]
 }

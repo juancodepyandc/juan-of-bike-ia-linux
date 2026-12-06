@@ -386,7 +386,9 @@ def test_un_composant_achete_n_est_jamais_usine(tmp_path):
     [erreur] = rapport["controles"]["liaisons_realisees"]["erreurs"]
     assert "acheté" in erreur["raison"]
     batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
-    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * normes.MATIERES["composant"]["densite"] * 1e-3, abs=0.01)
+    # volume d'enveloppe intact (rien n'est usiné) × masse volumique apparente des batteries du catalogue (≈ 1,8 g/cm³)
+    from application.engineering_catalogue import densite_enveloppe
+    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * densite_enveloppe("batterie_lipo") * 1e-3, abs=0.01)
     # démontable : la vis refusée (on ne perce pas la batterie) se replie sur une sangle, batterie toujours intacte
     ex["liaisons"][0]["demontable"] = True
     rapport = concevoir(json.loads(json.dumps(ex)), tmp_path / "demontable", rendre_f3d=False)
@@ -394,7 +396,9 @@ def test_un_composant_achete_n_est_jamais_usine(tmp_path):
     assert l["type"] == "sangle" and l["type_demande"] == "vis"
     assert any("acheté" in x for x in l["calculs"]["replis"])
     batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
-    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * normes.MATIERES["composant"]["densite"] * 1e-3, abs=0.01)
+    # volume d'enveloppe intact (rien n'est usiné) × masse volumique apparente des batteries du catalogue (≈ 1,8 g/cm³)
+    from application.engineering_catalogue import densite_enveloppe
+    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * densite_enveloppe("batterie_lipo") * 1e-3, abs=0.01)
 
 
 def test_un_bac_sans_epaisseur_de_paroi_recoit_un_panneau_standard_consigne():
@@ -553,3 +557,15 @@ def test_deux_composants_achetes_s_assemblent_selon_leur_fabricant(tmp_path):
     assert rapport["verdict"] == "conforme", {k: v["ok"] for k, v in rapport["controles"].items()}
     [f] = _liaisons(rapport, "fournisseur")
     assert f["entre"] == ["moteur", "helice"] and "notice" in f["etapes"][0]
+
+
+def test_assemblage_livre_aussi_en_step_3mf_obj_usdz_relus_sans_ecart(drone):
+    pytest.importorskip("OCP")
+    pytest.importorskip("pxr")
+    rapport, _ = drone
+    f = rapport["formats"]
+    assert f["ok"], f
+    assert set(f["fichiers"]) == {"step", "3mf", "obj", "usdz"}
+    n = len(rapport["pieces"])
+    assert all(c["pieces_relues"] == n for c in f["controle"].values())
+    assert 0 < f["step_faces_planes"] <= f["step_faces"]

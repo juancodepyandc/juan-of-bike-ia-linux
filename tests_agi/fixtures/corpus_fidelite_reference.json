@@ -1,10 +1,19 @@
 {
  "boite_charniere/achats": false,
+ "boite_charniere/colab_0612_tour1": true,
  "boite_charniere/libre": true,
  "boite_charniere/panneaux": true,
+ "boitier_electronique/colab_0612_tour1": false,
+ "drone_quadrirotor/colab_0612_tour1": true,
  "drone_quadrirotor/run1_tour1": true,
  "drone_quadrirotor/run2_tour1": true,
  "drone_quadrirotor/run3_tour1": true,
  "drone_quadrirotor/run4_tour1": true,
+ "drone_quadrirotor/run5_tour1": true,
+ "etagere/colab_0612_tour1": true,
+ "pince_charniere/colab_0612_tour1": false,
+ "support_mural/colab_0612_tour1": false,
+ "table/colab_0612_tour1": false,
+ "voiture_rc_10/colab_0612_tour1": false,
  "voiture_rc_10/ecrite_1": true
 }

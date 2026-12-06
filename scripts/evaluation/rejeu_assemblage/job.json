@@ -1,0 +1,1 @@
+{"nom": "rejeu-assemblages", "entree": "main.py", "arguments": [], "pip": ["flask", "manifold3d", "numpy", "pytest", "scipy", "shapely", "trimesh"], "hf": [], "accelerateur": "aucun", "internet": true, "duree_max_min": 90}
