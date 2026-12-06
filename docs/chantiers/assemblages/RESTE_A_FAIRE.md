@@ -5,7 +5,7 @@ Le mettre à jour à chaque lot (un lot = une passe mesurée, une loi fusionnée
 La source documentaire reste [ARCHITECTURE_MAITRE.md](../../../ARCHITECTURE_MAITRE.md) (§ 1.41, puis § 1.51 à 1.58).
 Ce fichier dit seulement où on en est et quoi faire ensuite.
 
-Dernière mise à jour : 06/12/2026, 22 h (lot du soir : motifs dans un bac, pose par gravité).
+Dernière mise à jour : 06/12/2026, 22 h 15 (main `efc8040`, passes A/B déposées).
 
 ## 1. Où on en est
 
@@ -72,17 +72,27 @@ rayonnant se lit comme une distance au centre de rayonnement. Elle n'est pas enc
   `assemblages-integration` (branche de la PR #48), `assemblages-run` (ancien run),
   `assemblages-run-sorties` (rendus f3d et GLB des runs du drone, de la boîte et de la voiture).
 
-### Passes en file au répartiteur (déposées le 06/12 à 15 h 15, pas encore parties)
+### Passes en file au répartiteur
 
-Cibles `kaggle,colab-g4` depuis 20 h 20 (la G4 est la plus disponible). Elles attendaient la fin des sessions GPU de
-Kaggle. Chaque passe dure environ 1 h, sur 2 sujets × 3 tirages :
+**A/B à machine égale** (déposées le 06/12 à 22 h 13, cibles `colab-g4,kaggle`). Chaque job compare, dans la même
+session et sur la même machine, `8e7c294` (main sans la consigne de la PR #48) et `efc8040` (main avec la consigne et
+les lois du soir), 3 tirages entrelacés par commit :
 
-| Id | Commit | Sujets |
-|---|---|---|
-| `20261206-151611-asm-main-ae13e3b-g2` / `-g3` / `-g4` | main `ae13e3b` | par paires de sujets |
-| `20261206-151555-asm-consigne-63b2bfb-g1` / `-g2` / `-g3` | consigne PR #48 | par paires de sujets |
-| `20261206-151610-corpus-assemblages-main-ae13e3b`, `20261206-151539-corpus-assemblages-consigne-63b2bfb` | idem | passes entières (8 sujets) |
-| `20261206-160246-asm-main-b390a50-g2` | main `b390a50` (loi du bras) | drone, boîte |
+| Id | Sujets |
+|---|---|
+| `20261206-221340-asm-ab-8e7c294-efc8040-g1` | voiture, pince |
+| `20261206-221340-asm-ab-8e7c294-efc8040-g2` | support mural, boîtier |
+| `20261206-221340-asm-ab-8e7c294-efc8040-g3` | drone, boîte |
+| `20261206-221340-asm-ab-8e7c294-efc8040-g4` | table, étagère |
+
+Lire `sorties/comparaison.json` : `par_sujet` de chaque commit (tirages, premier tour, final). Le détail est dans
+`sorties/<commit>/t<k>/resultats.json` et `lectures/`. Règle : si un sujet baisse au premier tour avec `efc8040`,
+revenir en arrière sur la partie fautive de la consigne.
+
+Les 8 anciennes passes (ae13e3b, 63b2bfb, b390a50, sans garantie de machine égale) ont été retirées sans tourner.
+Elles sont rangées dans `application/output/calcul_distant/repartiteur/retires/`, avec une ligne RETIRE au journal.
+Seule `20261206-151539-corpus-assemblages-consigne-63b2bfb` reste en cours sur Kaggle : un noyau Kaggle en file ne
+s'annule pas. Son résultat vaudra pour la consigne seule, sans comparaison.
 
 **Demi-passe locale** (déposée le 06/12 à 20 h 20) : commit `8e7c294`, PC (RTX 5070 Ti 16 Go, modèle complété par le
 processeur), sujets voiture, pince, support et boîtier × 3 tirages. Ticket sous `verrou_lourd.sh` (attente jusqu'à
@@ -197,6 +207,9 @@ python3 scripts/repartiteur.py etat
 - Un sujet × 3 tirages prend environ 18 min ; 8 sujets × 3 tirages font environ 2 h 20. Il faut donc découper par
   paires de sujets pour tenir en 1 h. Identifiants des sujets : champ `id` de `tests_agi/fixtures/corpus_fidelite.json`.
 - Le répartiteur refuse un doublon (même empreinte de code) et répond le dossier du résultat existant.
+
+Comparaison A/B sur la même machine : `"arguments": ["--commits", "<A>,<B>", "--tirages", "3", "--sujets", "<2 sujets>"]`.
+Deux commits × 2 sujets × 3 tirages prennent environ 70 min sur 2×T4, moins sur G4 ; `duree_max_min` 110.
 
 Sur le poste, le même job tourne en local (Ollama du poste, code de l'arbre au commit voulu), détaché de la session :
 
