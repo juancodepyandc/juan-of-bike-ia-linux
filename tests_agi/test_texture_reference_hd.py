@@ -184,3 +184,27 @@ def test_etage_de_recalage_garde_seulement_s_il_ameliore():
     retenu = max(c["cadre"], c["affine"] if rc["ecc_garde"] else c["cadre"])
     assert rc["ecc_garde"] == (c["affine"] > c["cadre"])
     assert rc["correlation_retenue"] >= retenu - 1e-9
+
+
+def test_controle_retire_la_vue_qui_fait_baisser_son_accord(tmp_path):
+    """Boucle fermée : une vue dont l'accord de structure baisse après projection est retirée, la projection refaite."""
+    vrai = _motif()
+    entree = _scene(tmp_path / "e.glb", _flou(vrai, 3.0), _motif(7))
+    bonne, mauvaise = _rgba(vrai), _rgba(vrai.copy())
+    mauvaise[0, 0, 0] ^= 1  # même contenu, image distincte pour l'instrument simulé
+    appels = []
+
+    def mesurer(glb, image):
+        appels.append(Path(glb).name)
+        if Path(glb) == entree:
+            return {"structure": {"correlation_gradients": 0.5}}
+        bonne_image = np.array_equal(image, bonne)
+        return {"structure": {"correlation_gradients": 0.6 if bonne_image else 0.4}}
+
+    vues = [hd.Vue(bonne, dict(CAMERA_FACE), "bonne"), hd.Vue(mauvaise, dict(CAMERA_FACE), "mauvaise")]
+    rapport = hd.projeter_controle(entree, vues, tmp_path / "s.glb", mesurer=mesurer)
+    c = rapport["controle"]
+    assert c["tours"][0]["baisses"] == ["mauvaise"]
+    assert c["vues_gardees"] == ["bonne"] and c["tours"][-1]["baisses"] == []
+    assert rapport.get("ecrit") and (tmp_path / "s.glb").exists()
+    assert [v["nom"] for v in rapport["vues"]] == ["bonne"]

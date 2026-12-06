@@ -817,6 +817,49 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
     return rapport
 
 
+def projeter_controle(entree: str | Path, vues: list[Vue], sortie: str | Path,
+                      mesurer: Any = None) -> dict[str, Any]:
+    """Projette, puis juge chaque vue sur le résultat : une vue dont l'accord de structure avec le modèle BAISSE
+    après la projection (juge de fidélité, sous sa propre caméra) est retirée et la projection refaite sans elle,
+    jusqu'à ce qu'aucune vue gardée ne baisse. Le 06/12/2026, une vue de côté générée passait le seuil du hasard
+    (0,105 contre 0,063) mais faisait baisser son propre accord de 0,178 à 0,114 : son contenu ne recouvre pas
+    assez la surface pour que ses octaves fines tombent au bon endroit.
+
+    `mesurer(glb, image_rgba) -> dict` est l'instrument (défaut : `juge_3d.fidelite.mesurer`, caméra libre)."""
+    if mesurer is None:
+        from juge_3d import fidelite
+
+        def mesurer(glb, image):  # noqa: E306
+            return fidelite.mesurer(glb, image, camera_libre=True)
+
+    def accord(m: dict[str, Any]) -> float | None:
+        return (m.get("structure") or {}).get("correlation_gradients")
+
+    images = {v.nom: _lire_rgba(v.image) for v in vues}
+    avant = {nom: accord(mesurer(entree, img)) for nom, img in images.items()}
+    gardees = list(vues)
+    tours: list[dict[str, Any]] = []
+    while gardees:
+        cameras = {v.nom: (dict(v.camera) if v.camera else None) for v in gardees}
+        rapport = projeter(entree, gardees, sortie)
+        for v in gardees:  # projeter() remplace la caméra cherchée par la caméra retenue : on repart de la donnée
+            v.camera = cameras[v.nom]
+        if not rapport.get("ecrit"):
+            tours.append({"vues": [v.nom for v in gardees], "ecrit": False})
+            break
+        apres = {v.nom: accord(mesurer(sortie, images[v.nom])) for v in gardees}
+        baisses = [v.nom for v in gardees if avant[v.nom] is not None and apres[v.nom] is not None
+                   and apres[v.nom] < avant[v.nom]]
+        tours.append({"vues": [v.nom for v in gardees], "accord_apres": apres, "baisses": baisses})
+        if not baisses:
+            break
+        gardees = [v for v in gardees if v.nom not in baisses]
+    if tours and not tours[-1].get("ecrit", True) or not gardees:
+        Path(sortie).unlink(missing_ok=True)
+    rapport["controle"] = {"accord_avant": avant, "tours": tours, "vues_gardees": [v.nom for v in gardees]}
+    return rapport
+
+
 def main(arguments: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(prog="python -m texture_reference_hd", description=__doc__.split("\n")[0])
     a.add_argument("entree")
@@ -825,6 +868,8 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--vue", action="append", default=[], metavar="IMAGE:X,Y,Z[:VERTICALE]",
                    help="vue supplémentaire et la direction de sa caméra depuis le centre de l'objet")
     a.add_argument("--rapport", default=None)
+    a.add_argument("--controle", action="store_true",
+                   help="juge chaque vue après projection et retire celles qui font baisser leur accord de structure")
     a.add_argument("--sans-recherche", action="store_true",
                    help="caméras des vues supplémentaires prises telles quelles (sinon cherchées par le juge autour)")
     a.add_argument("--camera", default=None, help="caméra de la référence (JSON du rapport précédent) : évite de la "
@@ -841,7 +886,7 @@ def main(arguments: list[str] | None = None) -> int:
         vues.append(Vue(_lire_rgba(morceaux[0]), {"depuis": depuis, "verticale": vert, "roulis_deg": 0.0,
                                                   "distance_relative": None, "chercher": not o.sans_recherche},
                         Path(morceaux[0]).stem))
-    rapport = projeter(o.entree, vues, o.sortie)
+    rapport = projeter_controle(o.entree, vues, o.sortie) if o.controle else projeter(o.entree, vues, o.sortie)
     texte = json.dumps(rapport, ensure_ascii=False, indent=1, default=float)
     if o.rapport:
         Path(o.rapport).write_text(texte)
