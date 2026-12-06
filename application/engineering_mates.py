@@ -252,6 +252,20 @@ def _tete_fraisee(dk: float, d: float, k: float, sommet, axe):
 
 # --------------------------------------------------------------------------- vis
 
+def _ombres_cote_tete(a: Piece, b: Piece, n: np.ndarray, pieces: dict[str, Piece]) -> list:
+    """Pièces en appui sur la face de A opposée à B (celle où les têtes s'engagent), A étant fabriquée."""
+    if a.origine == "achete":
+        return []
+    ombres = []
+    for q in pieces.values():
+        if q.id in (a.id, b.id) or q.est_quincaillerie:
+            continue
+        itf_q = interface_principale(a, q)
+        if itf_q is not None and itf_q.ecart <= 1e-3 and float(itf_q.normale @ (-np.asarray(n, dtype=float))) > 0.9:
+            ombres.append(q.solide)
+    return ombres
+
+
 def liaison_vis(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
     """A (côté tête) vissé dans B (qui reçoit le filet). La normale de l'interface va de A vers B."""
     r = Resultat(liaison["id"], "vis", [a.id, b.id])
@@ -292,12 +306,75 @@ def liaison_vis(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pie
         cible = min(12.0, max(2.5, 0.4 * t_ref))
     candidats = [d for d in serie if d >= cible - 1e-9] + sorted([d for d in serie if d < cible - 1e-9], reverse=True)
     raisons = []
-    for d in candidats:
-        choix = _essayer_vis(liaison, a, b, itf, d, mode, F, existants)
+    # La tête s'engage et se serre par la face de A opposée à B : une pièce posée en appui sur cette face (le moteur
+    # sur son support) recouvre les têtes placées sous son empreinte — ni la vis ni l'outil n'y passent une fois elle
+    # en place, et un sous-ensemble prémonté ne change rien quand elle est fixée à A. Les têtes vont hors de son
+    # empreinte quand la face le permet ; sinon la pose d'origine reste (et le contrôle de montage le dit).
+    # Run réel du 06/12 (drone) : vis support–bras au centre du support, sous le moteur.
+    ombres = _ombres_cote_tete(a, b, n, pieces) if not existants else []
+    essais_liaison = ([{**liaison, "_exclusions": list(liaison.get("_exclusions") or []) + ombres}] if ombres else []) + \
+        ([] if ombres and liaison.get("_tetes_degagees") else [liaison])
+    choix = {}
+    for l_essai in essais_liaison:
+        raisons = []
+        for d in candidats:
+            choix = _essayer_vis(l_essai, a, b, itf, d, mode, F, existants)
+            if choix.get("ok"):
+                break
+            raisons.append((d, f"M{d:g} : {choix['raison']}" if mode != "bois" else f"Ø{d:g} : {choix['raison']}"))
         if choix.get("ok"):
+            if l_essai is not liaison:
+                r.decisions.append({"sujet": liaison["id"], "decision": "têtes hors de l'empreinte des pièces posées "
+                                    f"sur {a.nom}", "raison": "la vis et l'outil doivent atteindre la tête une fois "
+                                    "ces pièces en place"})
             break
-        raisons.append((d, f"M{d:g} : {choix['raison']}" if mode != "bois" else f"Ø{d:g} : {choix['raison']}"))
-    else:
+    bossages = []
+    if not choix.get("ok") and not existants and a.origine == "fabrique" and b.origine == "fabrique" \
+            and getattr(itf.polygone, "geom_type", "") == "Polygon" and len(itf.polygone.interiors) > 0:
+        # Interface en cadre (rebord d'un bac sous son couvercle) trop mince pour une vis : bossages fondus dans les
+        # angles intérieurs de B, de la face d'appui jusqu'au fond, comme sur tout boîtier imprimé ou moulé. Chaque
+        # bossage est tangent aux deux parois de son angle ; un bossage qui toucherait une autre pièce est refusé.
+        # Run réel du 06/12 (boîtier ABS imprimé) : parois de 3 mm, « aucune vis ne convient ».
+        rect = itf.polygone.minimum_rotated_rectangle
+        coins = [np.asarray(c, dtype=float) for c in list(rect.exterior.coords)[:4]]
+        milieu = np.mean(coins, axis=0)
+        bas, haut = _etendue_selon(b.solide, n)
+        plan_b = float(itf.origine @ n) + itf.ecart
+        autres = [q for q in pieces.values() if q.id not in (a.id, b.id) and not q.est_quincaillerie
+                  and q.solide is not None]
+        solide_b = b.solide
+        for d in sorted(candidats):
+            Rb = d + 2.5                       # paroi d'au moins 1,6 mm autour d'un insert ou d'un filet formé
+            essai = []
+            for k_c, c in enumerate(coins):
+                e1 = coins[(k_c + 1) % 4] - c
+                e2 = coins[(k_c - 1) % 4] - c
+                u_c = c + Rb * e1 / np.linalg.norm(e1) + Rb * e2 / np.linalg.norm(e2)
+                if np.linalg.norm(u_c - milieu) >= np.linalg.norm(c - milieu):
+                    break
+                P0 = itf.monde(float(u_c[0]), float(u_c[1]), itf.ecart)
+                essai.append(cyl_entre(P0, P0 + n * max(1.0, haut - plan_b - 1e-3), Rb))
+            if len(essai) != 4 or any(volume(bo ^ q.solide) > 0.01 for bo in essai for q in autres):
+                continue
+            b.solide = union([solide_b] + essai)
+            try:
+                itf_b = interface_principale(a, b)
+                if itf_b is None:
+                    continue
+                l_b = {**liaison, "nombre": int(liaison.get("nombre") or 4)}
+                choix = _essayer_vis(l_b, a, b, itf_b, d, mode, F, existants)
+            finally:
+                b.solide = solide_b
+            if choix.get("ok"):
+                itf, bossages = itf_b, essai
+                for bo in essai:
+                    r.ajouter(b.id, bo)
+                r.decisions.append({"sujet": liaison["id"], "decision": f"4 bossages d'angle Ø{2 * Rb:g} mm dans {b.nom}",
+                                    "raison": f"le rebord de {b.nom} est trop mince pour une vis M{d:g} : la vis prend "
+                                              "dans un bossage fondu aux deux parois de chaque angle"})
+                break
+            raisons.append((d, f"M{d:g} avec bossages d'angle : {choix['raison']}"))
+    if not choix.get("ok"):
         # les plus petits diamètres essayés : c'est leur refus qui dit ce qui manque (les grands échouent a fortiori)
         plus_petits = [x for _, x in sorted(raisons)[:3]]
         raise ErreurConception(f"{liaison['id']} : aucune vis ne convient ({' ; '.join(plus_petits)})")
@@ -2238,6 +2315,24 @@ def _generer_type(liaison: dict[str, Any], pieces: dict[str, Piece]) -> Resultat
     if len(membres) != 2:
         raise ErreurConception(f"{liaison['id']} : deux pièces attendues")
     a, b = _roles(type_, membres[0], membres[1], pieces)
+    itf_ab = interface_principale(a, b)
+    if type_ == "vis" and not liaison.get("_tetes_degagees") and a.origine == "fabrique" and b.origine == "fabrique" \
+            and itf_ab is not None and itf_ab.ecart <= 1e-3 and _ombres_cote_tete(a, b, itf_ab.normale, pieces):
+        # têtes recouvertes du côté choisi (pièce posée sur la face de A) : la vis retournée, tête du côté de B et
+        # filet dans A, avant de garder des têtes inaccessibles. Run réel du 06/12 (drone) : support 30 × 30 sous un
+        # moteur Ø22 et ses 4 vis, la vis support–bras vient par-dessous le bras.
+        for x, y in ((a, b), (b, a)):
+            itf_xy = interface_principale(x, y)
+            if itf_xy is None or itf_xy.ecart > 1e-3:
+                continue
+            try:
+                r = _sans_usiner_les_achats(liaison_vis({**liaison, "_tetes_degagees": True}, x, y, itf_xy, pieces), pieces)
+            except ErreurConception:
+                continue
+            if (x, y) != (a, b):
+                r.decisions.append({"sujet": liaison["id"], "decision": f"vis retournée : tête du côté de {x.nom}",
+                                    "raison": f"la face de {y.nom} côté tête est recouverte par une pièce posée dessus"})
+            return r
     itf = interface_principale(a, b)
     if itf is None:
         raise ErreurConception(f"{liaison['id']} : {a.nom} et {b.nom} ne se touchent ni ne se font face")

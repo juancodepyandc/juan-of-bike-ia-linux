@@ -49,7 +49,9 @@ def test_aucun_sujet_ne_baisse():
     resultats = corpus_script.rejouer(CORPUS)
     b = corpus_script.bilan(resultats, REFERENCE)
     assert not b["regressions"], {k: resultats[k]["ecart"] for k in b["regressions"]}
-    assert b["taux_premier_passage_reel"] == 1.0
+    reelles = [k for k, r in resultats.items() if r["nature"] == "reelle"]
+    taux_reference = sum(REFERENCE.get(k) is True for k in reelles) / len(reelles)
+    assert b["taux_premier_passage_reel"] >= taux_reference - 1e-9
 
 
 def test_designation_fait_foi_sans_taille_dans_la_demande():

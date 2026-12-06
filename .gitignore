@@ -261,3 +261,4 @@ scripts/audit/computer-use-mcp-2026-11-06/
 !/interface/extension/extension_chrome/
 /mcp/*/*
 !/mcp/*/server.py
+scripts/evaluation/rejeu_assemblage/entrees/

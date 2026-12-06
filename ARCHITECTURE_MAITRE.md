@@ -1712,6 +1712,59 @@ touchaient pas.
   tourner si la VRAM totale est sous 24 Go : le 27B en Q4 (17 Go) ne tient pas sur un seul T4, et un modèle réduit
   fausserait la mesure. Colab (un T4, environ 12 Go de RAM) ne sert donc pas à la lecture.
 
+**Premier corpus sur le vrai modèle et lois tirées (6 décembre, nuit).** Le 27B réel a lu les 8 sujets du corpus sur un
+A100 40 Go de Colab (24 min, main 8117dac). Conformes au premier tour : 0 sur 8 ; conformes en fin de boucle : 2 sur 8
+(drone en 4 tours, support mural en 2). Trois sujets ont renvoyé la même lecture quatre fois parce que l'écart était un
+constat sans chiffre. Les 8 premières lectures sont entrées au corpus (`colab_0612_tour1`). Les lois générales qui en
+viennent :
+- **Liaisons écrites dans les pièces** (`_liaisons_declarees`). Le modèle écrit souvent `{"avec": b, "type": …}` dans
+  chaque pièce, et des deux côtés ; le moteur ne lisait que la liste à part. Elles sont maintenant lues, et une
+  déclaration faite des deux côtés ne compte qu'une fois.
+- **Position sans référence** : une position sans `par_rapport_a` prend la pièce à laquelle sa liaison la relie, parmi
+  les pièces décrites avant elle.
+- **Décalage écrit en nombre ou en objet** : ces formes étaient ignorées en silence. Un nombre seul est un écart le long
+  de la normale du côté écrit. Un objet `{"x", "y", "z"}` est lu comme une liste. Des nombres de signes opposés sur la
+  même face de la même référence sont une disposition le long de cette face (roues avant et arrière).
+- **Entre deux flancs** : une pièce « dedans » une plaque, liée à une autre pièce posée sur un flanc de la même plaque,
+  est posée entre les deux, à la hauteur écrite (tablettes entre deux montants).
+- **Liaison portée par un tiers** (`liaisons_portees_par_un_tiers`) : une liaison entre deux pièces qui ne se touchent
+  pas est retirée, avec la décision écrite, si une troisième pièce les touche toutes les deux et est liée à chacune.
+- **Chaîne de liaison** : une pièce posée sur la face d'une référence à laquelle rien ne la lie, mais liée à une
+  voisine posée sur la même face, se pose contre cette voisine. Une pièce de révolution qui tourne contre un flanc (pivot)
+  prend l'axe de la normale de ce flanc.
+- **Tiges traversantes** : un motif polaire de tiges traversantes est réparti autour de l'axe. Le dépassement se compte
+  depuis la face de matière que la tige traverse (le fond d'un bac), plus depuis la boîte englobante. Des exemplaires
+  sans disposition écrite, avec un décalage plan, sont posés aux images symétriques de ce décalage.
+- **Cylindre trapu** (h ≤ 1,5 D : moteur, roulement, plot) « dedans » une pièce pleine : il repose dessus, comme un pavé.
+- **Fixations comptées** (`fixations_comptees`) : « fixé par deux vis » se porte sur la seule liaison de ce type qui
+  n'a pas de nombre, ou sur des trous de fixation déclarés ; il n'est plus exigé comme pièce en deux exemplaires.
+- **Objets portés** (`engineering_objets_portes.py`) : quand la demande nomme un objet porté ou accueilli (support,
+  socle, étui, berceau, porte-…, présentoir…, suivi de « pour » ou « de » et de l'objet), la lecture doit le déclarer,
+  comme pièce ou dans `charges`. Il doit être réellement porté : l'appui est mesuré sur la matière, par une tranche de
+  1 mm sous son empreinte, ou il doit être tenu par une liaison, sans rien traverser. Sinon l'écart renvoie une enveloppe
+  chiffrée estimée de sa masse (densité d'hypothèse 500 kg/m³, écrite comme telle). Le support mural, « conforme » avec
+  deux plaques et rien pour porter l'enceinte, est maintenant refusé. La consigne de lecture le demande.
+- **Rejeu à distance** (`scripts/evaluation/rejeu_assemblage/`, job de `kaggle_lourd.py`) : il rejoue le corpus et les
+  tests d'assemblage sur le processeur de Colab ou de Kaggle, à partir de l'arbre de travail archivé
+  (`preparer.sh`), pendant que le poste fait tourner un calcul lourd.
+- **Pièce qui suit ce qui la fixe** : parmi les pièces liées, une position sans référence prend d'abord celle qui la
+  fixe par une liaison rigide (vis, colle, soudure…), avant celle qu'elle verrouille ou autour de laquelle elle tourne
+  (`LIAISONS_NON_RIGIDES` : mouvements, charnière, aimant, clip, loquet). Un décalage en nombre seul sur la face d'une
+  pièce à laquelle elle est fixée n'est pas un écart qui la décolle : c'est un retrait depuis le bord sur lequel elle
+  est alignée. L'exception : un tiers fixé aux deux, dont il porte la liaison (deux montants vissés aux tablettes restent
+  écartés).
+- **Loquet reciblé** : un loquet déclaré entre A et une pièce seulement fixée à B, B étant articulé sur A, verrouille
+  B sur A, à cheval sur leur joint. Boîte réelle : conforme au premier tour.
+- **Têtes de vis dégagées** (`liaison_vis`, `_generer_type`) : une tête ne se pose pas sous l'empreinte d'une pièce en
+  appui sur la face de A côté tête (le moteur sur son support). Ni la vis ni l'outil n'y passent une fois cette pièce
+  en place, et un sous-ensemble prémonté n'y change rien quand elle est fixée à A. S'il n'y a pas de place sur cette
+  face, la vis est retournée : tête du côté de B, filet dans A. Drone réel : conforme au premier tour.
+- Encore refusés après ces lois, sur les premières lectures réelles : table (motif polaire de pieds et de ceintures
+  de 1 080 mm sur un plateau rectangulaire, lecture contradictoire), boîtier (vis du couvercle dans des parois de 3 mm,
+  sans bossage d'angle ; entretoises posées chant contre chant sous la carte), voiture (sangle sans face libre dans un
+  bac de 100 × 60 pour une batterie de 90 × 50), pince (mâchoires bout à bout, ressort de Ø10 dans un jour de 2 mm),
+  support mural (enceinte non déclarée : le refus est voulu, la consigne le demande).
+
 ### 1.54 Mouvement : appuis plantés, juge de phrase, vidéo → mouvement, rotations de HY-Motion et contact redéfini — 5 décembre 2026
 
 **Statut.** Implémenté, testé (131 tests des suites mouvement, juge et transfert) et mesuré sur fichiers réels, sur processeur ; branche `claude/project-thread-spw7nx` (worktree `mouvement-20261205`). Rien de cela n'est activé par défaut dans la génération web/native/CLI : ce sont des modules du pipeline (`application/python-services/`) appelés par `mouvement_source.py` et utilisables en ligne de commande. Les mesures détaillées sont en JSON sous `application/output/3d/juge/mouvement/20261205/`.

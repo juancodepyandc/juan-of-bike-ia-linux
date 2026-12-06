@@ -27,7 +27,8 @@ if str(RACINE) not in sys.path:
 
 from application import engineering_standards as normes  # noqa: E402
 from application.engineering_assembly import (ErreurConception, Piece, boite_englobante, decomposer_contenants,  # noqa: E402
-                                              developper_motifs, interface_principale, normaliser, placer, volume,
+                                              developper_motifs, interface_principale, liaisons_portees_par_un_tiers,
+                                              normaliser, placer, volume,
                                               _slug)
 from application.engineering_assembly_checks import (balayage_charnieres, construire, controle_interferences,  # noqa: E402
                                                       controle_volumes_balayes,
@@ -208,10 +209,13 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     que si la conception qu'elle produit passe les mêmes contrôles que le verdict final.
     """
     decisions: list[dict[str, Any]] = []
+    if demande and not exigences.get("_demande"):
+        exigences = dict(exigences, _demande=demande)       # la normalisation lit aussi la demande (fixations comptées)
     graphe = fermetures_sans_outil(normaliser(exigences), decisions)
     graphe = developper_motifs(graphe, decisions)
     graphe = decomposer_contenants(graphe, decisions)
     pieces = placer(graphe, decisions)
+    liaisons_portees_par_un_tiers(graphe, pieces, decisions)
     resultats, erreurs = generer_liaisons(graphe, pieces, decisions)
     # la demande voyage avec la lecture (`_demande`, posée par le vérificateur et par `concevoir`) : même style partout
     demande = demande or str(exigences.get("_demande") or "")
@@ -456,22 +460,36 @@ def quantites_lues(exigences: dict[str, Any]) -> set[int]:
             if isinstance(v, int) and not isinstance(v, bool) and v >= 2:
                 q.add(v)
                 quantite = max(quantite, v)
+        trous = p.get("trous_existants") if isinstance(p.get("trous_existants"), dict) else {}
+        if isinstance(trous.get("nombre"), int) and not isinstance(trous.get("nombre"), bool) and trous["nombre"] >= 2:
+            q.add(trous["nombre"])                         # « fixé au mur par deux vis » : deux trous de fixation
         dims = p.get("dimensions_mm")
         if isinstance(dims, list) and dims:
             signature = json.dumps([p.get("forme"), [round(float(x), 1) for x in dims if isinstance(x, (int, float))],
                                     p.get("categorie"), p.get("origine")], ensure_ascii=False)
             identiques[signature] = identiques.get(signature, 0) + quantite
     q.update(n for n in identiques.values() if n >= 2)
+    from application.engineering_assembly import _liaisons_declarees
+    for l in _liaisons_declarees(exigences):
+        n = l.get("nombre") if isinstance(l, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool) and n >= 2:
+            q.add(n)                                       # « fixé par deux vis » : la liaison porte le nombre
     return q
 
 
 def verifier_fidele(demande: str):
     """Vérificateur de lecture : constructible ET fidèle aux quantités écrites dans la demande."""
     def verifier(exigences: dict[str, Any]) -> str | None:
-        manquants = sorted(nombres_d_exemplaires(demande) - quantites_lues(exigences))
+        from application.engineering_assembly import fixations_comptees
+        manquants = sorted(nombres_d_exemplaires(demande) - quantites_lues(exigences)
+                           - set(fixations_comptees(demande, exigences).values()))
         if manquants:
             return (f"la demande mentionne {', '.join(map(str, manquants))} exemplaire(s) identique(s) mais aucune pièce n'a "
                     "cette quantité : donne quantite (et un motif) à la pièce concernée")
+        from application.engineering_objets_portes import ecarts_de_lecture
+        portes = ecarts_de_lecture(demande, exigences)
+        if portes:
+            return " ; ".join(portes)
         return verifier_constructible(dict(exigences, _demande=demande) if demande else exigences)
 
     def remede(exigences: dict[str, Any]) -> str | None:
@@ -512,6 +530,7 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
         decisions: list[dict[str, Any]] = []
         g = decomposer_contenants(developper_motifs(normaliser(exigences), decisions), decisions)
         pieces = placer(g, decisions)
+        liaisons_portees_par_un_tiers(g, pieces, decisions)
     except ErreurConception as exc:
         return str(exc)
     lies = {e for l in g["liaisons"] for e in l["entre"]}
@@ -538,6 +557,10 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
         except ErreurConception as exc:
             return str(exc)
         ecarts.extend(ecarts_de_conception(calcul))
+        if exigences.get("_demande"):
+            from application.engineering_objets_portes import ecarts_de_conception as ecarts_objets
+            ecarts.extend(ecarts_objets(str(exigences["_demande"]), dict(exigences, _liaisons_normalisees=calcul["graphe"]["liaisons"]),
+                                        calcul["pieces"]))
         _DERNIER_CALCUL.clear()
         _DERNIERS_REMEDES.clear()
         if ecarts:
