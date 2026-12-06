@@ -125,7 +125,7 @@ def test_la_loi_ne_laisse_aucune_copie_ni_face_d_aire_nulle_et_garde_la_calotte_
     assert not r["gardees"][origine:].any()
     assert pe._copies_et_aires_nulles(s, r["faces"]) == {"faces_confondues": 0, "groupes_confondus": 0,
                                                          "groupes_confondus_d_enroulements_contraires": 0,
-                                                         "faces_d_aire_nulle": 0}
+                                                         "faces_d_aire_nulle": 0, "faces_etroites": 0}
 
 
 def test_une_calotte_copiee_vue_est_redressee_par_ses_pixels_meme_sans_la_regle_0():
@@ -344,3 +344,259 @@ def test_contre_preuve_soudee_exactement_la_loi_laisse_les_copies_presque_confon
     doubles = len(juge) - len(dernier)
     renaissent = int(pe._voisines_par_arete(juge[np.sort(len(juge) - 1 - dernier)])["meme_sens"].sum())
     assert doubles > 0 and renaissent > 0
+
+
+# ------------------------------------------- règle 0 sans rien ouvrir (réparation après contre-preuve, 28/11/2026)
+
+def _feuille(cote: float, n: int, decalage=(0.0, 0.0, 0.0)):
+    xs = np.linspace(-cote, cote, n + 1)
+    x, y = np.meshgrid(xs, xs, indexing="ij")
+    s = np.stack([x, y, 0 * x], -1).reshape(-1, 3) + np.asarray(decalage)
+    f = []
+    for i in range(n):
+        for j in range(n):
+            a = i * (n + 1) + j
+            f += [[a, a + n + 1, a + 1], [a + 1, a + n + 1, a + n + 2]]
+    return s, np.asarray(f, np.int64)
+
+
+def _sphere_et_feuille_double(decalage):
+    """Une sphère fermée et une feuille d'épaisseur nulle faite de deux nappes dos à dos (mêmes triangles,
+    enroulements contraires, sommets dédoublés) : comme chaîne de faces orientées, la feuille double est nulle et son
+    bord n'est libre que si l'on n'en garde qu'une copie."""
+    sp, fp = _sphere(1.0)
+    sf, ff = _feuille(0.4, 6, decalage)
+    s, f, _ = _copier_a_l_envers(np.concatenate([sp, sf]), np.concatenate([fp, ff + len(sp)]),
+                                 np.r_[np.zeros(len(fp), bool), np.ones(len(ff), bool)])
+    return s, f, len(fp), len(ff)
+
+
+def _juge(sommets, faces):
+    return pe._topologie_du_juge(np.asarray(sommets, np.float64), np.asarray(faces, np.int64))
+
+
+def test_une_feuille_double_que_rien_ne_montre_part_entiere_et_la_surface_reste_fermee():
+    s, f, n_sphere, n_feuille = _sphere_et_feuille_double((0.0, 0.0, 0.0))          # dans la sphère : cachée
+    assert _juge(s, f)["aretes_libres"] == 0 and _juge(s, f)["faces_en_double"] == n_feuille
+    r = _orienter(s, f)
+    rap = r["rapport"]["faces_confondues"]
+    assert rap["groupes_confondus_caches"] == n_feuille
+    assert rap["groupes_confondus_retires_entierement"] == n_feuille
+    sortie = np.asarray(r["faces"])
+    j = _juge(s, sortie)
+    assert len(sortie) == n_sphere and (j["aretes_libres"], j["faces_en_double"]) == (0, 0)
+    assert j["paires_voisines_incoherentes"] == 0 and _sortantes(s, sortie).all()
+    # contre-preuve : la loi d'avant (une copie par groupe, toujours) ouvrait le pourtour de la feuille
+    sf, ff = _feuille(0.4, 6)
+    pourtour = _juge(sf, ff)["aretes_libres"]
+    assert pourtour == 24
+    soudees = pe._souder_par_position(s, f)
+    t = s[f]
+    aire = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    red = pe._reduire_les_faces_confondues(soudees, aire, np.zeros(len(f), int), np.zeros(len(f), int))
+    une_par_groupe = red["gardees"].copy()
+    conf = pe._faces_confondues(soudees, aire)
+    tete = np.zeros(len(f), bool)
+    _, premiere = np.unique(conf["groupe"][conf["taille"] > 1], return_index=True)
+    tete[np.flatnonzero(conf["taille"] > 1)[premiere]] = True
+    une_par_groupe |= tete
+    assert _juge(s, f[une_par_groupe])["aretes_libres"] == pourtour
+
+
+def test_une_feuille_double_vue_garde_une_face_par_triangle_et_reste_visible():
+    s, f, n_sphere, n_feuille = _sphere_et_feuille_double((3.0, 0.0, 0.0))          # dehors : vue des deux côtés
+    r = _orienter(s, f)
+    rap = r["rapport"]["faces_confondues"]
+    assert rap["groupes_confondus_retires_entierement"] == 0 and rap["faces_confondues_retirees"] == n_feuille
+    sortie = np.asarray(r["faces"])
+    j = _juge(np.asarray(r["sommets"]), sortie)
+    # La feuille vue garde ses deux côtés, écartés en lentille fermée (règle 8, `_epaissir_les_feuilles`) : son
+    # pourtour, libre quand elle n'en gardait qu'un (24 arêtes), est refermé, sans face en double.
+    assert len(sortie) >= n_sphere + 2 * n_feuille and j["faces_en_double"] == 0
+    assert j["aretes_libres"] == 0 and j["aretes_multiples"] == 0
+    sans = _orienter(s, f, epaissir_les_feuilles=False)
+    assert _juge(s, np.asarray(sans["faces"]))["aretes_libres"] == 24
+
+
+def test_un_sommet_scinde_referme_par_des_faces_etroites_reste_ferme_et_coherent_meme_livre_a_l_envers():
+    s, f = _sphere(1.0)
+    diagonale = float(np.linalg.norm(np.ptp(s, axis=0)))
+    # Comme `_ecarter_un_sommet` de la contre-preuve : un demi-éventail passe sur un sommet neuf à 5e-6 × la
+    # diagonale, deux faces étroites d'aire > 0 referment la coupure.
+    a = 3
+    autour = [tuple(np.roll(x, -int(np.flatnonzero(x == a)[0]))) for x in f if a in x]
+    suivant = {p: q for _, p, q in autour}
+    anneau = [autour[0][1]]
+    while suivant[anneau[-1]] != anneau[0]:
+        anneau.append(suivant[anneau[-1]])
+    droite, neuf, g = set(anneau[:2]), len(s), []
+    for x in f:
+        if a in x:
+            rr = tuple(np.roll(x, -int(np.flatnonzero(x == a)[0])))
+            g.append([neuf, rr[1], rr[2]] if rr[1] in droite else list(rr))
+        else:
+            g.append(list(x))
+    g += [[anneau[0], neuf, a], [neuf, anneau[2], a]]
+    s2, f2 = np.concatenate([s, [s[a] + 5e-6 * diagonale * np.array([1.0, 0.0, 0.0])]]), np.asarray(g)
+    for faces in (f2, f2[:, ::-1]):
+        r = _orienter(s2, faces)
+        sortie = np.asarray(r["faces"])
+        exactes = pe._souder_par_position(s2, sortie, tolerance_relative=0.0)
+        assert len(sortie) == len(f2) and _juge(s2, sortie)["aretes_libres"] == 0
+        assert int(pe._voisines_par_arete(exactes)["meme_sens"].sum()) == 0
+        assert r["rapport"]["faces_confondues"]["faces_degenerees_gardees_pour_ne_rien_ouvrir"] == 2
+        assert r["rapport"]["faces_hors_nappes"]["paires_incoherentes_sur_les_positions_exactes"] == 0
+
+
+def test_sur_le_rejeu_remaille_reel_sans_aucun_pixel_la_regle_0_garde_la_surface_fermee_sans_double():
+    ply = (RACINE / "application" / "output" / "3d" / "juge" / "paroi" / "20261128" / "rejeu"
+           / "avant_regle0_avec_remaillage.ply")
+    if not ply.exists():
+        pytest.skip("preuve absente")
+    m = trimesh.load(ply, process=False)
+    s, f = np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
+    t = s[f]
+    aire = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    avant = _juge(s, f)
+    assert avant["aretes_libres"] == 0 and avant["faces_en_double"] > 0
+    red = pe._reduire_les_faces_confondues(pe._souder_par_position(s, f), aire, np.zeros(len(f), int),
+                                          np.zeros(len(f), int),
+                                          exactes=pe._souder_par_position(s, f, tolerance_relative=0.0))
+    apres = _juge(s, f[red["gardees"] | red["hors_nappes"]])
+    assert (apres["aretes_libres"], apres["faces_en_double"], apres["part_aire_non_orientable"]) == (0, 0, 0.0)
+    assert apres["aretes_multiples"] < avant["aretes_multiples"]
+
+
+def test_la_soudure_garde_des_grappes_de_diametre_borne_et_ne_depend_ni_de_l_ordre_ni_du_repere():
+    rng = np.random.default_rng(5)
+    s, f = _sphere(1.0)
+    diagonale = float(np.linalg.norm(np.ptp(s, axis=0)))
+    tolerance = pe.TOLERANCE_DE_SOUDURE * diagonale
+    # un nuage serré autour de chaque sommet (dédoublements) : à moins d'une demi-tolérance les uns des autres, loin
+    # du seuil (l'invariance vaut à la précision du calcul près, pas pour des distances égales à la tolérance)
+    nuage = s[rng.integers(0, len(s), 4000)] + rng.uniform(-0.15, 0.15, (4000, 3)) * tolerance
+    tout = np.concatenate([s, nuage])
+    faces = np.concatenate([f, np.stack([len(s) + np.arange(0, 3999, 3)[:1333], len(s) + np.arange(1, 4000, 3)[:1333],
+                                         len(s) + np.arange(2, 4000, 3)[:1333]], 1)])
+    soudees = pe._souder_par_position(tout, faces)
+    ident = np.full(len(tout), -1)
+    ident[faces.reshape(-1)] = soudees.reshape(-1)
+    for g in np.unique(ident[ident >= 0]):
+        membres = tout[ident == g]
+        assert float(np.linalg.norm(np.ptp(membres, axis=0))) <= 2.0 * tolerance * (1 + 1e-9)
+    perm = rng.permutation(len(tout))
+    inverse = np.empty_like(perm)
+    inverse[perm] = np.arange(len(tout))
+    deplace = tout[perm] * 7.0 + 3.0
+    soudees_p = pe._souder_par_position(deplace, inverse[faces])
+    # mêmes classes de sommets (par position d'origine), quels que soient l'ordre, l'échelle et la translation
+    def classes(points, sf, ff):
+        ident = {}
+        for k, v in zip(ff.reshape(-1).tolist(), sf.reshape(-1).tolist()):
+            ident[k] = v
+        groupes = {}
+        for k, v in ident.items():
+            groupes.setdefault(v, set()).add(tuple(np.round(points[k], 12)))
+        return sorted(sorted(x) for x in groupes.values())
+    assert classes(tout, soudees, faces) == classes((deplace - 3.0) / 7.0, soudees_p, inverse[faces])
+
+
+# ------------------------------------------------------------------- vue tramée du rejeu processeur (occultation)
+
+def test_le_dessin_trame_du_juge_occulte_comme_le_dessin_de_reference_et_la_loi_y_redresse_une_calotte():
+    """Le dessinateur processeur vectorisé (tramage du juge) cache ce qui est derrière : deux sphères concentriques,
+    la petite n'y gagne aucun pixel, comme avec le dessinateur numpy de référence ; et la loi rejouée avec lui
+    redresse une calotte copiée livrée à l'envers comme avec la référence (le rejeu processeur `vue="tramage"`
+    mesure donc bien la loi avec occultation)."""
+    s1, f1 = _sphere(1.0)
+    s2, f2 = _sphere(0.5)
+    s = np.concatenate([s1, s2])
+    f = np.concatenate([f1, f2 + len(s1)])
+    for dessin in (pe.dessiner_pixels_par_le_tramage_du_juge, pe.dessiner_pixels_en_numpy):
+        vues = pe.cotes_vus(s, f, directions=VUES, resolution=COTE, dessiner_pixels=dessin)
+        assert int(vues["endroit"][len(f1):].sum() + vues["envers"][len(f1):].sum()) == 0
+        # au bord de la silhouette, une face rasante d'envers peut gagner un pixel (égalité de profondeur) : 11 sur
+        # 106 929 mesurés pour le tramage du juge ; au-delà d'un millième, l'occultation serait fausse
+        endroit, envers = int(vues["endroit"][:len(f1)].sum()), int(vues["envers"][:len(f1)].sum())
+        assert endroit > 0 and envers <= 1e-3 * endroit
+    sc, fc, origine, _ = _sphere_avec_calotte_copiee()
+    fc = fc[:, ::-1].copy()
+    o = pe.orienter_par_la_vue(sc, fc, directions=VUES, resolution=COTE,
+                               dessiner_pixels=pe.dessiner_pixels_par_le_tramage_du_juge,
+                               dessiner_image=pe.dessiner_image_par_le_tramage_du_juge)
+    sortie = np.asarray(o["faces"])
+    assert len(sortie) == origine and _sortantes(sc, sortie).all()
+    assert o["rapport"]["faces_confondues_apres"] == 0 and _incoherentes_soudees(sc, sortie) == 0
+
+
+def _bande(nx=36, ny=5, lx=1.8, ly=0.25, z=0.013):
+    xs, ys = np.linspace(-lx, lx, nx + 1), np.linspace(-ly, ly, ny + 1)
+    x, y = np.meshgrid(xs, ys, indexing="ij")
+    s = np.stack([x.ravel(), y.ravel(), np.full(x.size, z)], 1)
+    i, j = np.meshgrid(np.arange(nx), np.arange(ny), indexing="ij")
+    i, j = i.ravel(), j.ravel()
+    k = lambda a, b: a * (ny + 1) + b  # noqa: E731
+    f = np.concatenate([np.stack([k(i, j), k(i + 1, j), k(i + 1, j + 1)], 1),
+                        np.stack([k(i, j), k(i + 1, j + 1), k(i, j + 1)], 1)])
+    return s, f.astype(np.int64)
+
+
+def _aretes_libres_soudees(sommets, faces):
+    arete = pe._aretes_des_faces(pe._souder_par_position(sommets, faces))[2]
+    return int((np.bincount(arete) == 1).sum())
+
+
+def test_une_feuille_double_a_demi_enfouie_perd_sa_partie_cachee_et_garde_sa_partie_vue():
+    """Une bande faite de deux copies dos à dos (feuille d'épaisseur nulle, sommets dédoublés) traverse une sphère
+    fermée : dedans, rien ne la montre ; dehors, elle est vue des deux côtés. La garder entière à une face par
+    triangle (la loi du matin du 28/11 : une région touchée par un seul pixel ne perdait rien) laisse libre tout son
+    pourtour ; la partie enfouie part entière (ses copies s'annulent, son retrait ne découvre rien) dès que cela
+    laisse moins d'arêtes libres, et chaque triangle vu de la bande garde exactement une face."""
+    sphere = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
+    sp, fp = np.asarray(sphere.vertices, np.float64), np.asarray(sphere.faces, np.int64)
+    sb, fb = _bande()
+    s = np.concatenate([sp, sb, sb])
+    f = np.concatenate([fp, fb + len(sp), fb[:, ::-1] + len(sp) + len(sb)])
+    une_face = np.concatenate([fp, fb + len(sp)])
+    # La règle 0 seule (sans la lentille de la règle 8, mesurée plus bas) : une face par triangle vu.
+    o = _orienter(s, f, epaissir_les_feuilles=False)
+    sortie = np.asarray(o["faces"])
+    rap = o["rapport"]["faces_confondues"]
+    assert rap["groupes_confondus_retires_entierement"] > 0
+    assert _aretes_libres_soudees(s, sortie) < _aretes_libres_soudees(s, une_face)
+    assert _incoherentes_soudees(s, sortie) == 0 and o["rapport"]["faces_confondues_apres"] == 0
+    centres_bande = sb[fb].mean(axis=1)
+    dehors = np.linalg.norm(centres_bande, axis=1) > 1.03
+    gardes = np.sort(pe._souder_par_position(s, sortie), axis=1)
+    cles = {tuple(c) for c in gardes.tolist()}
+    bande_soudee = np.sort(pe._souder_par_position(s, f)[len(fp):len(fp) + len(fb)], axis=1)
+    assert all(tuple(c) in cles for c in bande_soudee[dehors].tolist())
+    assert len(gardes) == len({tuple(c) for c in gardes.tolist()})
+    # la sphère ne perd rien
+    assert all(tuple(c) in cles for c in np.sort(pe._souder_par_position(s, f)[:len(fp)], axis=1).tolist())
+    # Avec la règle 8, la partie vue garde ses deux côtés en lentille : plus aucun bord libre, rien en double.
+    lentille = _orienter(s, f)
+    j = pe._topologie_du_juge(np.asarray(lentille["sommets"]), np.asarray(lentille["faces"]))
+    assert j["aretes_libres"] == 0 and j["faces_en_double"] == 0 and j["paires_voisines_incoherentes"] == 0
+
+
+def test_les_faces_hors_nappes_se_tournent_comme_leurs_voisines_de_proche_en_proche():
+    """`_tourner_comme_les_voisines` : une chaîne de faces libres (hors nappes) livrées à l'envers au milieu d'une
+    sphère bien tournée se retourne entière, de proche en proche depuis ses voisines décidées, et rien d'autre ne
+    bouge ; une libre sans aucune voisine décidée garde son orientation."""
+    s, f = _sphere(1.0, finesse=3)
+    voisines = pe._voisines_par_arete(f)
+    chaine = [0]
+    while len(chaine) < 12:                      # une chaîne de faces voisines par arête
+        dernier = chaine[-1]
+        suivantes = np.concatenate([voisines["f2"][voisines["f1"] == dernier], voisines["f1"][voisines["f2"] == dernier]])
+        chaine.append(int(next(x for x in suivantes.tolist() if x not in chaine)))
+    libres = np.zeros(len(f), dtype=bool)
+    libres[chaine] = True
+    livrees = f.copy()
+    livrees[libres] = livrees[libres][:, [0, 2, 1]]
+    tourner = pe._tourner_comme_les_voisines(livrees, ~libres, libres)
+    assert np.array_equal(tourner, libres)
+    seule = np.zeros(len(f), dtype=bool)
+    seule[5] = True
+    assert not pe._tourner_comme_les_voisines(livrees, np.zeros(len(f), dtype=bool), seule).any()

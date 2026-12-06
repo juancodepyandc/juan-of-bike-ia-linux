@@ -75,13 +75,64 @@ def lance(cmd: list[str], cwd: Path, titre: str) -> int:
     return subprocess.call(cmd, cwd=str(cwd))
 
 
+def arguments_3d(a, projet: str, sortie: Path) -> list[str]:
+    """Les options du pipeline 3D, sous les memes noms que `aurora_3d_pipeline.py` et que la route du pont."""
+    cmd = [PY, str(APP / "python-services" / "aurora_3d_pipeline.py"),
+           "--prompt", a.prompt, "--run-id", projet,
+           "--output-dir", str(sortie), "--purpose", a.purpose,
+           "--engine", a.engine, "--animation", a.animation]
+    if a.subject_kind:
+        cmd += ["--subject-kind", a.subject_kind]
+    if a.motion_prompt:
+        cmd += ["--motion-prompt", a.motion_prompt]
+    for image in a.images:
+        cmd += ["--image", image]
+    if a.contrat:
+        cmd += ["--contrat", a.contrat]
+    if a.vues:
+        cmd.append("--multi-view" if a.vues == "multi" else "--single-view")
+    for drapeau, actif in (("--max-precision", a.max_precision), ("--no-scene", a.no_scene),
+                           ("--defer-motion", a.defer_motion), ("--force", a.force)):
+        if actif:
+            cmd.append(drapeau)
+    if a.raffinage_forme:
+        cmd += ["--raffinage-forme", a.raffinage_forme]
+    if a.raffinage_moteurs:
+        cmd += ["--raffinage-moteurs", a.raffinage_moteurs]
+    return cmd
+
+
+def resultat_final(sortie_standard: str) -> dict | None:
+    """Le JSON final du pipeline : la derniere ligne qui en est un objet complet."""
+    for ligne in reversed(sortie_standard.splitlines()):
+        ligne = ligne.strip()
+        if ligne.startswith("{"):
+            try:
+                valeur = json.loads(ligne)
+            except ValueError:
+                continue
+            if isinstance(valeur, dict):
+                return valeur
+    return None
+
+
 def cmd_3d(a) -> int:
     projet = projet_depuis(a.prompt, a.projet)
     sortie = get_module_output_dir("3d")
-    code = lance([PY, str(APP / "python-services" / "aurora_3d_pipeline.py"),
-                  "--prompt", a.prompt, "--run-id", projet,
-                  "--output-dir", str(sortie), "--purpose", a.purpose],
-                 APP / "python-services", "3D - projet %s" % projet)
+    print("\n\033[1m%s\033[0m" % ("3D - projet %s" % projet))
+    # La sortie du pipeline passe telle quelle (JSON final compris) ; elle est aussi lue pour dire le verdict.
+    proc = subprocess.Popen(arguments_3d(a, projet, sortie), cwd=str(APP / "python-services"),
+                            stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    lu = []
+    for ligne in proc.stdout:
+        sys.stdout.write(ligne)
+        lu.append(ligne)
+    code = proc.wait()
+    from pipeline_delivery import lignes_du_verdict
+    resultat = resultat_final("".join(lu))
+    print()
+    for ligne in (lignes_du_verdict(resultat) if resultat else ["aucun resultat JSON du pipeline"]):
+        print("  " + ligne)
     print("\n  sortie : %s" % (sortie / projet))
     return code
 
@@ -208,7 +259,22 @@ def main() -> int:
         p.add_argument("--projet", default=None)
 
     p = sub.add_parser("3d"); commun(p)
-    p.add_argument("--purpose", default="visual_preview"); p.set_defaults(fn=cmd_3d)
+    p.add_argument("--purpose", default="visual_preview")
+    p.add_argument("--engine", choices=["auto", "hunyuan3d", "trellis"], default="auto")
+    p.add_argument("--animation", choices=["auto", "on", "off"], default="auto")
+    p.add_argument("--motion-prompt", default=None, dest="motion_prompt")
+    p.add_argument("--subject-kind", default=None, dest="subject_kind")
+    p.add_argument("--image", action="append", dest="images", default=[])
+    p.add_argument("--contrat", default=None)
+    p.add_argument("--vues", choices=["multi", "unique"], default=None,
+                   help="multi : --multi-view ; unique : --single-view ; absent : politique automatique")
+    p.add_argument("--max-precision", action="store_true", dest="max_precision")
+    p.add_argument("--no-scene", action="store_true", dest="no_scene")
+    p.add_argument("--defer-motion", action="store_true", dest="defer_motion")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--raffinage-forme", choices=["on", "off"], default=None, dest="raffinage_forme")
+    p.add_argument("--raffinage-moteurs", default=None, dest="raffinage_moteurs")
+    p.set_defaults(fn=cmd_3d)
     p = sub.add_parser("image"); commun(p)
     p.add_argument("--style", default=None); p.set_defaults(fn=cmd_image)
     p = sub.add_parser("video"); commun(p)

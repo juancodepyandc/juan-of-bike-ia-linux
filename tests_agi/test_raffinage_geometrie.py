@@ -131,6 +131,121 @@ def test_direct3d_indisponible_est_dit(tmp_path, monkeypatch):
     assert not r["ok"] and "environnement à part absent" in r["motif"]
 
 
+def test_hi3d_est_enregistre_mais_pas_par_defaut():
+    assert rg.RAFFINEURS["hi3d"] is rg.raffiner_hi3d
+    assert "hi3d" not in rg.moteurs_demandes()
+
+
+def test_hi3d_indisponible_est_dit(tmp_path, monkeypatch):
+    monkeypatch.setattr(rg, "HI_PYTHON", tmp_path / "absent" / "python")
+    monkeypatch.setattr(rg, "HI_RACINE", tmp_path / "pas_de_code")
+    monkeypatch.setenv("AURORA_HI3D_MODELE", str(tmp_path / "pas_de_poids"))
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "cache_vide"))
+    r = rg.raffiner_hi3d(tmp_path / "m.glb", tmp_path / "ref.png", tmp_path / "o")
+    assert not r["ok"] and r["moteur_nom"] == "hi3d"
+    for manque in ("code Hi3D v1.0 absent", "environnement à part absent", "poids hi3d-official/Hi3Dv1.0",
+                   "encodeur facebook/dinov2-large", "encodeur openai/clip-vit-large-patch14"):
+        assert manque in r["motif"]
+
+
+def _hi3d_installe(tmp_path, monkeypatch) -> Path:
+    """Code, environnement, poids complets et encodeurs simulés dans un cache du Hub vide."""
+    racine = tmp_path / "Hi3Dv1.0"
+    (racine / "sparc3d").mkdir(parents=True)
+    python = tmp_path / "env" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    cache = tmp_path / "hub"
+    poids = cache / "models--hi3d-official--Hi3Dv1.0" / "snapshots" / "abc"
+    for f in rg.HI_FICHIERS:
+        (poids / f).parent.mkdir(parents=True, exist_ok=True)
+        (poids / f).write_text("{}")
+    for depot in rg.HI_ENCODEURS:
+        d = cache / ("models--" + depot.replace("/", "--")) / "snapshots" / "x"
+        d.mkdir(parents=True)
+        (d / "config.json").write_text("{}")
+        (d / "model.safetensors").write_text("")
+    monkeypatch.setattr(rg, "HI_RACINE", racine)
+    monkeypatch.setattr(rg, "HI_PYTHON", python)
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.delenv("AURORA_HI3D_MODELE", raising=False)
+    monkeypatch.delenv("AURORA_HI3D_RESOLUTION", raising=False)
+    return poids
+
+
+def test_hi3d_poids_incomplets_sont_dits(tmp_path, monkeypatch):
+    poids = _hi3d_installe(tmp_path, monkeypatch)
+    assert rg.disponibilite_hi3d() == {"pret": True, "manques": []} and rg.poids_hi3d() == poids
+    (poids / "transformer_1024" / "model.safetensors").unlink()
+    assert rg.poids_hi3d() is None
+    assert any("incomplets" in m for m in rg.disponibilite_hi3d()["manques"])
+
+
+def test_hi3d_ligne_de_commande_et_candidat(tmp_path, monkeypatch):
+    import subprocess
+
+    poids = _hi3d_installe(tmp_path, monkeypatch)
+    maillage, image = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+    vu: dict = {}
+
+    def lanceur(commande, cwd, env, stdout, stderr, timeout, check):
+        vu.update(commande=commande, cwd=cwd, env=env, timeout=timeout)
+        a = dict(zip(commande[3::2], commande[4::2]))
+        shutil.copy(a["--mesh"], a["--sortie"])
+        Path(a["--rapport"]).write_text('{"ok": true, "sortie": "%s"}' % a["--sortie"], encoding="utf-8")
+        return subprocess.CompletedProcess(commande, 0)
+
+    r = rg.raffiner_hi3d(maillage, image, tmp_path / "o", lanceur=lanceur, delai_s=12.0, attente_carte_s=34.0)
+    c = vu["commande"]
+    assert c[:3] == [str(rg.HI_PYTHON), "-u", str(rg.HI_MOTEUR)]
+    assert dict(zip(c[3::2], c[4::2])) == {
+        "--racine": str(rg.HI_RACINE), "--modele": str(poids), "--image": str(image.resolve()),
+        "--mesh": str(maillage.resolve()), "--sortie": str(tmp_path / "o" / "raffine.glb"),
+        "--rapport": str(tmp_path / "o" / "moteur.json"), "--attente-carte-s": "34", "--resolution": "1536"}
+    assert vu["cwd"] == str(rg.HI_RACINE) and vu["timeout"] == 12.0
+    assert vu["env"]["HF_HUB_OFFLINE"] == "1" and vu["env"]["PYTHONNOUSERSITE"] == "1"
+    assert r["ok"] and r["candidat"] == str(tmp_path / "o" / "raffine.glb") and r["moteur"]["ok"]
+    monkeypatch.setenv("AURORA_HI3D_RESOLUTION", "1024")
+    rg.raffiner_hi3d(maillage, image, tmp_path / "o", lanceur=lanceur)
+    assert vu["commande"][-2:] == ["--resolution", "1024"]
+
+
+def test_hi3d_echec_et_delai_du_moteur_rendent_leur_motif(tmp_path, monkeypatch):
+    import subprocess
+
+    _hi3d_installe(tmp_path, monkeypatch)
+    maillage, image = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+
+    def en_echec(commande, **_):
+        a = dict(zip(commande[3::2], commande[4::2]))
+        Path(a["--rapport"]).write_text('{"ok": false, "motif": "carte graphique indisponible"}', encoding="utf-8")
+        return subprocess.CompletedProcess(commande, 1)
+
+    r = rg.raffiner_hi3d(maillage, image, tmp_path / "o", lanceur=en_echec)
+    assert not r["ok"] and r["motif"] == "moteur en échec (code 1) : carte graphique indisponible"
+
+    def trop_long(commande, **options):
+        raise subprocess.TimeoutExpired(commande, options["timeout"])
+
+    r = rg.raffiner_hi3d(maillage, image, tmp_path / "o", lanceur=trop_long, delai_s=5.0)
+    assert not r["ok"] and r["motif"] == "Hi3D v1.0 hors délai (5 s)"
+
+
+def test_le_moteur_hi3d_rend_le_repere_d_entree_et_ne_decime_pas():
+    """Lois pures du moteur, sans torch : recalage sur la boîte d'entrée et tri des seuls débris."""
+    import types
+
+    import hi3d_moteur as hm
+
+    v = np.array([[-1.0, -0.5, -0.25], [1.0, 0.5, 0.25]])
+    w, facteur, _ = hm.ramener_au_repere(v, [[10.0, 0.0, 0.0], [14.0, 2.0, 1.0]])
+    assert facteur == pytest.approx(2.0) and np.allclose(w, [[10.0, 0.0, 0.0], [14.0, 2.0, 1.0]])
+    vu = {}
+    post = types.SimpleNamespace(COMPONENT_FACE_RATIO=0.005, validate_mesh=lambda m: ("valide", m),
+                                 _filter_components=lambda m, r: vu.setdefault("filtre", (m, r)))
+    assert hm.sans_decimation(post)("maillage", target_face_count=1_000_000) == (("valide", "maillage"), 0.005)
+
+
 def test_le_pipeline_poursuit_avec_le_candidat_adopte_et_le_dit(tmp_path, monkeypatch):
     import aurora_3d_pipeline as p
     m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
@@ -166,13 +281,14 @@ def test_le_pipeline_garde_l_original_pour_plusieurs_sujets_ou_en_panne(tmp_path
     assert audit[-1]["ok"] is False and "essai" in audit[-1]["motif"]
 
 
-def test_le_transfert_lit_le_mode_alpha_et_la_resolution_de_la_source(tmp_path):
+def test_le_transfert_lit_le_mode_alpha_de_la_source(tmp_path):
+    """La résolution ne vient plus de l'image source (4096 à moitié vide chez TRELLIS.2) : l'atlas est cuit à celle
+    d'atlas_8k (test_transfert_texture_atlas_8k)."""
     import transfert_texture as tt
 
     m = _glb(tmp_path / "t.glb", texture=True)
     assert tt._mode_alpha(m) == "OPAQUE"
-    assert tt._resolution_de(m) == 8
-    assert tt._resolution_de(_glb(tmp_path / "g.glb"), defaut=2048) == 2048
+    assert not hasattr(tt, "_resolution_de")
 
 
 def test_le_candidat_est_remis_a_la_taille_et_a_la_place_de_l_original(tmp_path):
@@ -190,3 +306,63 @@ def test_le_candidat_est_remis_a_la_taille_et_a_la_place_de_l_original(tmp_path)
     v, _ = lire_sommets_faces(tmp_path / "c.glb")
     assert np.allclose(v, o.vertices, atol=1e-7)
     assert abs(r["facteur"] - 1 / 0.996) < 1e-6
+
+
+def test_le_verrou_de_la_carte_n_est_tenu_que_pendant_le_moteur(tmp_path, monkeypatch):
+    import fcntl
+
+    verrou = tmp_path / "carte.verrou"
+    monkeypatch.setenv("AURORA_VERROU_CARTE", str(verrou))
+    pris = {}
+
+    def libre():
+        with open(verrou, "a+") as f:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                return True
+            except BlockingIOError:
+                return False
+
+    def raffineur(maillage, image, dossier, **_):
+        pris["moteur"] = libre()
+        return _raffineur()(maillage, image, dossier)
+
+    def ramener(*a, **k):
+        pris["budget"] = libre()
+        return _ramener(*a, **k)
+
+    m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+    r = rg.porte(m, im, [], {}, tmp_path / "porte", moteurs=("a",), raffineurs={"a": raffineur}, ramener=ramener,
+                 juger=_juge(True))
+    assert pris == {"moteur": False, "budget": True} and r["adopte"]
+    assert r["candidats"][0]["attente_verrou_carte_s"] is not None
+
+
+def test_un_verrou_de_carte_jamais_obtenu_est_dit(tmp_path, monkeypatch):
+    import fcntl
+
+    verrou = tmp_path / "carte.verrou"
+    monkeypatch.setenv("AURORA_VERROU_CARTE", str(verrou))
+    monkeypatch.setenv("AURORA_VERROU_CARTE_ATTENTE_S", "0")
+    m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+    with open(verrou, "a+") as tenu:
+        fcntl.flock(tenu.fileno(), fcntl.LOCK_EX)
+        r = rg.porte(m, im, [], {}, tmp_path / "porte", moteurs=("a",), raffineurs={"a": _raffineur()},
+                     ramener=_ramener, juger=_juge(True))
+    assert not r["adopte"] and "verrou de la carte non obtenu" in r["candidats"][0]["motif"]
+
+
+def test_la_fidelite_a_la_reference_est_toujours_mesuree(tmp_path):
+    vues, contextes = [], []
+
+    def juge(o, c, exigences, x, d):
+        vues.append(list(exigences))
+        contextes.append(x.get("reference"))
+        return _juge(True)(o, c, exigences, x, d)
+
+    m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+    rg.porte(m, im, ["imprimable", "volume_ferme"], {}, tmp_path / "porte", moteurs=("a",),
+             raffineurs={"a": _raffineur()}, ramener=_ramener, juger=juge)
+    assert vues == [["imprimable", "volume_ferme", "fidelite_reference"]]
+    assert contextes == [str(im)]

@@ -36,6 +36,11 @@ VUES: dict[str, tuple[str, ...]] = {
     "aerienne_sud_est": (f"--camera-direction={_direction(35.0, 42.0)}",),
     "aerienne_nord_ouest": (f"--camera-direction={_direction(215.0, 42.0)}",),
     "rasante": (f"--camera-direction={_direction(20.0, 14.0)}",),
+    # vues d'un sujet seul, glTF (+Y en haut, l'avant regarde +Z) : la direction va de la caméra vers le sujet
+    "face": ("--camera-direction=0,0,-1",),
+    "dos": ("--camera-direction=0,0,1",),
+    "gauche": ("--camera-direction=-1,0,0",),
+    "droite": ("--camera-direction=1,0,0",),
 }
 
 
