@@ -346,9 +346,12 @@ def libres(o):
         gpu = sum(1 for s in k["sessions"] if s["gpu"])
         cpu = sum(1 for s in k["sessions"] if not s["gpu"])
         # Ce que le répartiteur vient d'envoyer peut ne pas encore apparaître côté Kaggle : on le compte aussi.
+        vus = {s["reference"].split("/")[-1] for s in k["sessions"]}
         for e in o["en_cours"]:
             m = e.get("machine") or {}
-            if m.get("cible") == "kaggle" and not m.get("vu_distant"):
+            # Déjà visible côté Kaggle (son noyau porte le nom du job) : déjà compté dans les sessions ci-dessus.
+            noyau = "aurora-lourd-" + str((e.get("job") or {}).get("nom", ""))
+            if m.get("cible") == "kaggle" and noyau not in vus:
                 if m.get("gpu"):
                     gpu += 1
                 else:
