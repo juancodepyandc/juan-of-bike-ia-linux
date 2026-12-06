@@ -1338,6 +1338,83 @@ def choisir_batterie_projet(lo: float, hi: float, energie_Wh: float, courant_cre
     return dim.choisir_batterie(lo, hi, energie_Wh, courant_crete_A, "auto")
 
 
+# Organes d'usage : ce qu'un objet fini doit offrir à son utilisateur sans démontage, discret mais accessible
+C_CHARGE = 0.5                  # courant de charge standard des fiches Li-ion et LiPo (0,5 C)
+H_CONVECTION_W_M2K = 5.0        # convection naturelle de l'air, paroi verticale (ordre de grandeur des manuels)
+ECHAUFFEMENT_INTERNE_MAX_K = 15.0   # au-delà, l'électronique et la batterie vieillissent (loi d'Arrhenius)
+E24 = [1.0, 1.1, 1.2, 1.3, 1.5, 1.6, 1.8, 2.0, 2.2, 2.4, 2.7, 3.0, 3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6, 6.2, 6.8, 7.5, 8.2, 9.1]
+
+
+def _e24_au_dessus(x: float) -> float:
+    dec = 10 ** math.floor(math.log10(x))
+    return next((v * dec for v in E24 if v * dec >= x - 1e-9), 10 * dec)
+
+
+def organes_usage(cdc: dict[str, Any], sss: list[dict[str, Any]], arch: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Charge, accès batterie, service, commande, mesure de la batterie et aération, chacun dimensionné ; la mise en
+    volume les intègre au carénage (ouverture discrète : dessous, dos ou sous un capot, jamais dans la course d'un
+    membre ni sous une hélice)."""
+    if not arch:
+        return []
+    out: list[dict[str, Any]] = []
+    comps = [c for ss in sss for c in ss.get("composants") or []]
+    batt = next((c for c in comps if c.get("role") == "source d'énergie" and c.get("energie_Wh")), None)
+    v_nom, v_max = arch["tension_bus_V"][1], arch["tension_bus_V"][2]
+    if batt is not None:
+        ah = batt["energie_Wh"] / v_nom
+        i_ch = C_CHARGE * ah
+        conn = _connecteur(i_ch, i_ch)
+        lipo = "LiPo" in batt["ref"]
+        cellules = max(1, round(v_max / 4.2))
+        out.append({"organe": "port de charge", "ref": conn["ref"], "courant_A": round(i_ch, 2),
+                    "tension_fin_de_charge_V": round(v_max, 2), "duree_h": round(1 / C_CHARGE, 1),
+                    "regle": f"0,5 C ({i_ch:.1f} A) en courant constant puis {v_max:g} V en tension constante ; "
+                             + ("chargeur équilibreur (LiPo sans BMS)" if lipo else "par le BMS du pack"),
+                    "placement": "en retrait dans le carénage, détrompé, sous un cache ; hors de la course des membres"})
+        if lipo:
+            out.append({"organe": "prise d'équilibrage", "ref": f"JST-XH {cellules + 1} broches",
+                        "regle": f"{cellules} cellules : une broche par cellule plus le commun",
+                        "placement": "à côté du port de charge, sous le même cache"})
+        e = sorted(batt.get("enveloppe_mm") or [0, 0, 0], reverse=True)
+        out.append({"organe": "trappe d'accès batterie", "ouverture_mm": [round(e[0] + 10, 1), round(e[1] + 10, 1)],
+                    "regle": "deux plus grandes faces de la batterie + 5 mm de jeu par côté ; fermeture par vis imperdables "
+                             "ou quart de tour ; batterie retenue par sangle, jamais par la trappe",
+                    "placement": "dessous ou dos, du côté opposé aux appuis et aux hélices"})
+        # mesure de la batterie par le microcontrôleur : pont diviseur ramenant la tension pleine charge sous 3,0 V
+        r2 = 10.0
+        r1 = _e24_au_dessus(r2 * (v_max / 3.0 - 1.0))
+        out.append({"organe": "mesure de la tension batterie", "ref": f"pont diviseur {r1:g} kΩ / {r2:g} kΩ",
+                    "tension_adc_max_V": round(v_max * r2 / (r1 + r2), 3),
+                    "regle": "R1 = R2·(Vmax/3,0 − 1) arrondie au-dessus (E24) : jamais plus de 3,0 V sur l'entrée analogique",
+                    "placement": "sur la carte de commande ; voyant d'état visible de l'extérieur"})
+    mcu = next((ss["microcontroleur"] for ss in sss if ss.get("microcontroleur")), None)
+    if mcu:
+        out.append({"organe": "port de programmation", "ref": f"USB de {mcu['ref']}",
+                    "regle": "reprogrammer sans démonter", "placement": "sous la trappe de service ou la trappe batterie"})
+    out.append({"organe": "commande marche/arrêt", "ref": arch.get("coupure"),
+                "regle": "atteignable sans passer la main près d'une pièce mobile", "placement": "dos ou dessus, en retrait"})
+    for p in arch.get("protections") or []:
+        if p["fonction"] == "arrêt d'urgence":
+            out.append({"organe": "arrêt d'urgence", "ref": p["ref"], "regle": "visible et atteignable (ISO 13850), jamais masqué",
+                        "placement": "dessus ou dos, saillant et rouge sur fond jaune : la seule pièce volontairement visible"})
+    # aération : pertes internes contre convection naturelle sur la surface du carénage
+    pertes = sum(r.get("pertes_W") or 0.0 for r in arch.get("rails") or []) + sum(
+        p.get("pertes_W") or 0.0 for p in arch.get("protections") or [])
+    dims = [float(x) for x in cdc.get("dimensions_max_mm") or [] if isinstance(x, (int, float)) and x > 0]
+    if pertes > 0 and len(dims) >= 2:
+        x, y = dims[0] / 1000, dims[1] / 1000
+        z = dims[2] / 1000 if len(dims) > 2 else 0.4 * min(x, y)
+        aire = 2 * (x * y + x * z + y * z)
+        dT = pertes / (H_CONVECTION_W_M2K * aire)
+        out.append({"organe": "aération", "pertes_W": round(pertes, 2), "echauffement_K": round(dT, 1),
+                    "necessaire": dT > ECHAUFFEMENT_INTERNE_MAX_K,
+                    "regle": f"ΔT = P/(h·S), h = {H_CONVECTION_W_M2K:g} W/m²K, S = {aire:.3f} m² ; ouïes si ΔT > "
+                             f"{ECHAUFFEMENT_INTERNE_MAX_K:g} K",
+                    "placement": "ouïes basses et hautes (tirage), masquées sous les arêtes du carénage"})
+    return out
+
+
+
 def assembler_dossier(cdc: dict[str, Any], r: dict[str, Any], hyp: list[str]) -> dict[str, Any]:
     sss = r.get("sous_systemes", [])
     verifs = []
@@ -1379,6 +1456,7 @@ def assembler_dossier(cdc: dict[str, Any], r: dict[str, Any], hyp: list[str]) ->
         "conforme": bool(r.get("faisable")) and not ecarts and all(v["ok"] for v in verifs),
         "hypotheses": hyp, "gamme_electrique": gamme_electrique(sss, r.get("architecture")),
         "contraintes_structure": contraintes_structure(cdc, sss, r.get("architecture")),
+        "organes_usage": organes_usage(cdc, sss, r.get("architecture")),
     }
     dossier["resume"] = resume(dossier)
     return dossier

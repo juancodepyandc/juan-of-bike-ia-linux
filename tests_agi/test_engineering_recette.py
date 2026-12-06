@@ -69,3 +69,12 @@ def test_les_treize_cas_du_banc_sans_maquette():
         d = ec.concevoir_projet(cas["cahier"])
         r = rc.recette(cas["demande"], {"conception": d, "fichiers": {"netlist_kicad": "x", "netlist": "x"}})
         assert (r["verdict"] == "prêt") == (cas["attendu"] != "infaisable"), (cas["id"], r["bloquants"])
+
+
+def test_organes_d_usage_dimensionnes():
+    d = ec.concevoir_projet(_cas("humanoide")["cahier"])
+    o = {x["organe"]: x for x in d["organes_usage"]}
+    v_max = d["architecture_electrique"]["tension_bus_V"][2]
+    assert o["port de charge"]["tension_fin_de_charge_V"] == v_max and o["port de charge"]["courant_A"] > 0
+    assert o["mesure de la tension batterie"]["tension_adc_max_V"] <= 3.0
+    assert "arrêt d'urgence" in o and "trappe d'accès batterie" in o and "port de programmation" in o

@@ -103,9 +103,16 @@ def recette(demande: str, res: dict[str, Any]) -> dict[str, Any]:
             _ligne("architecture électrique : source, fils, protections", bool(a.get("source") and a.get("fils") and a.get("protections"))),
             _ligne("netlist KiCad et netlist neutre écrites", bool(fichiers.get("netlist_kicad") and fichiers.get("netlist"))),
         ]
+    if a:
+        organes = {o["organe"] for o in d.get("organes_usage") or []}
+        attendus = {"commande marche/arrêt"} | ({"port de charge", "trappe d'accès batterie"}
+                                               if any(c.get("energie_Wh") for ss in d.get("sous_systemes") or []
+                                                      for c in ss.get("composants") or []) else set())
+        completude.append(_ligne("organes d'usage définis (charge, accès batterie, commande, arrêt)", attendus <= organes,
+                                 ", ".join(sorted(attendus - organes))))
     if res.get("assemblage") is not None:
         completude.append(_ligne("maquette 3D livrée", glb is not None, glb or ""))
-    non_couvert = ["firmware de base généré depuis le brochage", "faisceau : longueurs tirées de la maquette",
+    non_couvert = ["organes d'usage (charge, trappes, voyants) découpés dans le carénage 3D", "firmware de base généré depuis le brochage", "faisceau : longueurs tirées de la maquette",
                    "carte de distribution routée (chantier des cartes électroniques)"]
     if sans_maquette:
         non_couvert.insert(0, "maquette 3D non demandée : encombrement non mesuré")
