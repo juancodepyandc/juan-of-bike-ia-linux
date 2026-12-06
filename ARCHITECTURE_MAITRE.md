@@ -1605,6 +1605,12 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   batterie atteignable sans rien casser (à l'air libre ou sous des coques à liaisons démontables, elle-même tenue de
   façon démontable), face d'usage des composants affleurants dégagée (rayon libre hors de la coque), source de
   chaleur enfermée aérée ; remède par point manquant, repris par le vérificateur.
+- **Boîtier en coquille** (`_coquille`) : un porteur trop mince pour tenir le filet de deux coques (platine de 3 mm)
+  garde la coque de sa face la plus chargée, vissée depuis sa face libre. La seconde coque ferme alors le boîtier : ses
+  bossages traversent le porteur, percé au passage avec un jeu de 0,3 mm, et rejoignent des colonnes ajoutées à la
+  première coque, arrêtées au milieu de sa paroi. Une vis M3 ISO 4762 avec insert entre par un puits profond de la
+  seconde coque, tête cachée sur la face d'appui. C'est la construction des manettes et radiocommandes du commerce : plus
+  aucun composant n'est à nu.
 - **Carène en V à relevé constant** : le fond monte de 20° (V profond de vedette) de la quille au bouchain, quel
   que soit le creux (`bouchain_relatif`, bouchain borné à 45–90 % du creux) ; auparavant le bouchain à hauteur
   relative fixe raidissait le V à 45°+ quand la coque devait s'approfondir. La hauteur requise d'une carène ou d'un

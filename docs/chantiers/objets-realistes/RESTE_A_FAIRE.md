@@ -53,21 +53,15 @@ PY
   `test_acces_refuse_une_batterie_collee_sous_coque`. Voir ARCHITECTURE_MAITRE §1.53.
 
 ## Reste à faire (par priorité)
-0. **Boîtier en coquille (priorité haute, constat du 6/12).** La radiocommande a sa batterie et sa carte à nu sous la platine.
-   La platine fait 3 mm et ne tient pas le filet de deux coques, donc `habiller` se replie sur une seule coque (décision
-   « une seule coque sur platine »). Un vrai boîtier est une coquille : la vis traverse le bossage de la coque du dessous et la
-   platine, puis se visse dans le bossage de la coque du dessus (insert ou vis à plastique). Tête en lamage SOUS l'objet (face
-   cachée), rien de visible dessus. Plan :
-   - (a) `_coque_sur_face(..., bossages_imposes=[(x, y), ...])` : sauter le choix des bossages (l. ~1321-1381 de
-     engineering_style.py) et prendre ceux de la première coque (refuser si un candidat n'est pas libre).
-   - (b) dans `habiller`, branche `len(faces) == 2` en échec : poser la coque du dessus, puis celle du dessous avec ses bossages,
-     platine percée au passage (jeu du procédé).
-   - (c) une liaison par bossage entre [coque_dessous, porteur, coque_dessus], vis depuis le dessous. Il faut une variante de
-     `liaison_vis` à 3 corps (traversée de la platine, filet dans le bossage du dessus) ; `liaison_boulon` empile la tête en haut,
-     ce qui ne convient pas tel quel.
-   - (d) ensuite seulement, une **trappe de batterie** dans la coque du dessous, en face de la batterie : panneau découpé avec
-     lèvre, tenu par un clip (`liaison_clip`) côté opposé à une languette. Le contrôle `acces` l'acceptera comme accès sans outil.
-   Tester avec la radiocommande (`lecture_telecommande_rc.json`) : batterie couverte, accès « trappe », verdict conforme.
+0. **Boîtier en coquille : FAIT le 6/12** (`_coquille`, `_fixation_coquille`, option `coquille` de `_coque_sur_face`).
+   Quand le porteur est trop mince pour tenir un filet, la coque du dessus se visse depuis le dessous du porteur. La coque du
+   dessous a des bossages qui traversent le porteur, percé au passage avec un jeu de 0,3 mm. Ils rejoignent des colonnes ajoutées
+   à la coque du dessus, qui s'arrêtent au milieu de sa paroi. Vis M3 ISO 4762 avec insert, imposées par `_diametres` dans
+   `liaison_vis`, entrant par des puits profonds de la coque du dessous (têtes cachées).
+   Test : `test_radiocommande_boitier_en_coquille`. Rendus : `/mnt/project-files/assemblages-styles-v2/radiocommande-coquille/`.
+   **Suite immédiate : la trappe de batterie.** Une coque de dessous peut porter un panneau découpé en face de la batterie, avec
+   lèvre, languette d'un côté et clip de l'autre (`liaison_clip`). Le contrôle `acces` l'acceptera comme accès sans outil et
+   préférera « trappe » à « dépose de la coque » pour une batterie qu'on change souvent.
 0bis. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
    - **Écoutille ou trappe.** Fait le 6/12 : la carène d'un bateau se dépose (vis dans des puits fermés, au-dessus de la flottaison)
      et son plan de joint porte un cordon EPDM (`joint_de_carene`, exigé par le contrôle `acces`), comme sur un pont amovible réel.
