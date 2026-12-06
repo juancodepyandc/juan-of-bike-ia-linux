@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import re
 import json
 import sys
 import time
@@ -211,6 +212,9 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     decisions: list[dict[str, Any]] = []
     if demande and not exigences.get("_demande"):
         exigences = dict(exigences, _demande=demande)       # la normalisation lit aussi la demande (fixations comptées)
+    for rep in exigences.get("_reparations") or []:
+        decisions.append({"sujet": rep["piece"], "decision": f"cotes portées de {rep['avant']} à {rep['apres']} mm",
+                          "hypothese": True, "raison": f"réparation déterministe : {rep['raison']}"})
     graphe = fermetures_sans_outil(normaliser(exigences), decisions)
     graphe = developper_motifs(graphe, decisions)
     graphe = decomposer_contenants(graphe, decisions)
@@ -578,7 +582,8 @@ def verifier_fidele(demande: str):
         portes = ecarts_de_lecture(demande, exigences)
         if portes:
             return " ; ".join(portes)
-        return verifier_constructible(dict(exigences, _demande=demande) if demande else exigences)
+        ecart = verifier_constructible(dict(exigences, _demande=demande) if demande else exigences)
+        return reparer_si_unique(exigences, demande, ecart)
 
     def remede(exigences: dict[str, Any]) -> str | None:
         return remede_de_lecture(dict(exigences, _demande=demande) if demande else exigences)
@@ -612,14 +617,79 @@ def remede_de_lecture(exigences: dict[str, Any]) -> str | None:
     return " ; ".join(remedes) or None
 
 
+# Réparation déterministe : la seule réparation possible d'un écart, quand elle ne fait qu'agrandir des cotes d'une
+# pièce fabriquée pour respecter une règle de conception (paroi de chape, tablette sous un objet porté), est appliquée
+# par le moteur comme hypothèse tracée au lieu de refuser. Jamais une cote écrite dans la demande, jamais un
+# déplacement, jamais un choix entre plusieurs remèdes (ces écarts reviennent au modèle comme avant). Les réparations
+# ne sont gardées que si la lecture devient conforme ; sinon elle est rendue intacte avec son premier écart.
+_REMEDE_DETERMINISTE: list[dict[str, Any]] = []
+MAX_REPARATIONS = 4
+
+
+def _noter_remede(remede: dict[str, Any] | None) -> None:
+    _REMEDE_DETERMINISTE.clear()
+    if remede:
+        _REMEDE_DETERMINISTE.append(remede)
+
+
+def _nombres_ecrits(demande: str) -> list[float]:
+    return [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", demande or "")]
+
+
+def appliquer_reparation(exigences: dict[str, Any], remede: dict[str, Any], demande: str) -> bool:
+    """Agrandit les cotes du remède sur la pièce de la lecture (en place) ; False si une condition manque."""
+    from application.engineering_assembly import _slug
+    pieces = [p for p in exigences.get("pieces") or [] if isinstance(p, dict)
+              and _slug(str(p.get("id") or p.get("nom") or "")) == remede.get("piece")]
+    if len(pieces) != 1:
+        return False
+    p = pieces[0]
+    dims = p.get("dimensions_mm")
+    if not isinstance(dims, list) or _slug(str(p.get("origine", ""))) in ("achete", "achat", "commerce", "acheter"):
+        return False
+    ecrits = _nombres_ecrits(demande)
+    nouvelles = list(dims)
+    for i, v in (remede.get("cotes") or {}).items():
+        i = int(i)
+        if i >= len(dims) or not isinstance(dims[i], (int, float)) or float(v) <= float(dims[i]) + 1e-6:
+            return False
+        if any(abs(float(dims[i]) - x) < 1e-6 for x in ecrits):
+            return False                                   # cote fixée par la demande : l'écart revient au modèle
+        nouvelles[i] = float(v)
+    p["dimensions_mm"] = nouvelles
+    exigences.setdefault("_reparations", []).append(
+        {"piece": remede["piece"], "avant": [float(x) for x in dims], "apres": nouvelles, "raison": remede.get("raison", "")})
+    return True
+
+
+def reparer_si_unique(exigences: dict[str, Any], demande: str, ecart: str | None) -> str | None:
+    """Applique les réparations déterministes successives ; garde la lecture réparée seulement si elle passe."""
+    if not ecart or not _REMEDE_DETERMINISTE:
+        return ecart
+    sauvegarde = copy.deepcopy({k: v for k, v in exigences.items()})
+    courant = ecart
+    for _ in range(MAX_REPARATIONS):
+        remede = _REMEDE_DETERMINISTE[0] if _REMEDE_DETERMINISTE else None
+        if not remede or not appliquer_reparation(exigences, remede, demande):
+            break
+        courant = verifier_constructible(dict(exigences, _demande=demande) if demande else exigences)
+        if not courant:
+            return None
+    exigences.clear()
+    exigences.update(sauvegarde)
+    return ecart
+
+
 def verifier_constructible(exigences: dict[str, Any]) -> str | None:
     """Refus d'une lecture valide au contrat mais impossible à assembler : message pour le modèle."""
+    _REMEDE_DETERMINISTE.clear()
     try:
         decisions: list[dict[str, Any]] = []
         g = decomposer_contenants(developper_motifs(normaliser(exigences), decisions), decisions)
         pieces = placer(g, decisions)
         liaisons_portees_par_un_tiers(g, pieces, decisions)
     except ErreurConception as exc:
+        _noter_remede(getattr(exc, "remede", None))
         return str(exc)
     lies = {e for l in g["liaisons"] for e in l["entre"]}
     bases = {p.base_id for p in pieces.values() if p.base_id}
@@ -643,6 +713,7 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
         try:
             calcul = calculer(copy.deepcopy(exigences))
         except ErreurConception as exc:
+            _noter_remede(getattr(exc, "remede", None))
             return str(exc)
         ecarts.extend(ecarts_de_conception(calcul))
         if exigences.get("_demande"):
@@ -651,6 +722,8 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
                                         calcul["pieces"]))
         _DERNIER_CALCUL.clear()
         _DERNIERS_REMEDES.clear()
+        if ecarts and len(ecarts) == 1:
+            _noter_remede(getattr(ecarts[0], "remede", None))
         if ecarts:
             _DERNIERS_REMEDES[cle] = remedes_chiffres(calcul)
         if not ecarts:
