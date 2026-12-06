@@ -360,11 +360,33 @@ def _figees(source: dict[str, Any], h: float) -> dict[str, Any]:
             "fige": bool(amplitude <= EGALITE_RELATIVE)}
 
 
+
+def hauteur_du_sol(pos: np.ndarray, pas: float, h: float) -> float:
+    """Hauteur du sol d'un clip (T, J, 3) : médiane du point le plus bas aux images où ce point est AU REPOS (vitesse
+    centrée en trois dimensions sous VITESSE_CONTACT), à défaut médiane sur toutes les images.
+
+    Pourquoi (06/12/2026) : la médiane du point le plus bas sur TOUTES les images met le sol en l'air dès que le corps
+    passe plus de la moitié du clip sans appui (sauts) : saut MoMask « saute sur place à pieds joints », appuis 45 %
+    du temps, sol placé 1,5 cm au-dessus des pieds posés, qui comptaient alors comme enfoncés. Un appui est lent ; un
+    corps en vol ne l'est qu'aux sommets, une image ou deux par saut."""
+    bas_j = np.argmin(pos @ HAUT, axis=1)
+    bas = (pos @ HAUT).min(axis=1)
+    if len(pos) < 3 or not pas > 0 or not h > 0:
+        return float(np.median(bas))
+    p = pos[np.arange(len(pos)), bas_j]
+    v = np.zeros(len(pos))
+    v[1:] = np.linalg.norm(np.diff(p, axis=0), axis=1) / pas / h
+    v[0] = v[1]
+    vc = v.copy()
+    vc[:-1] = np.maximum(v[:-1], v[1:])
+    repos = vc <= VITESSE_CONTACT
+    return float(np.median(bas[repos])) if repos.sum() >= 2 else float(np.median(bas))
+
 def _sol(source: dict[str, Any], h: float, pas: float) -> dict[str, Any]:
     pos = source["positions"]
     hauteur = pos @ HAUT
     plus_bas = hauteur.min(axis=1)
-    sol = float(np.median(plus_bas))
+    sol = hauteur_du_sol(pos, pas, h)
     tol = CONTACT_SOURCE * h
     horizontal = pos - (pos @ HAUT)[..., None] * HAUT
     pas_h = np.linalg.norm(np.diff(horizontal, axis=0), axis=2)          # (T-1, J)
@@ -407,7 +429,7 @@ def _patinage(source: dict[str, Any], h: float, pas: float) -> dict[str, Any]:
     glissement, qui ne compte que les contacts (bas ET lents) : un pied qui patine vite n'en est jamais un."""
     pos = source["positions"]
     hauteur = pos @ HAUT
-    sol = float(np.median(hauteur.min(axis=1)))
+    sol = hauteur_du_sol(pos, pas, h)
     horizontal = pos - hauteur[..., None] * HAUT
     v = np.zeros(hauteur.shape)
     if len(v) > 1:
@@ -802,7 +824,7 @@ def planche(source: str | Path | dict[str, Any], sortie: str | Path, *, instants
         for x in db:
             couleur[x] = "#1d6fb8"
     racine = parents.index(-1) if -1 in parents else 0
-    sol = float(np.median((pos @ HAUT).min(axis=1)))
+    sol = hauteur_du_sol(pos, pas, h)
     haut_max = float((pos @ HAUT).max()) - sol
     sortie = Path(sortie)
     sortie.parent.mkdir(parents=True, exist_ok=True)
