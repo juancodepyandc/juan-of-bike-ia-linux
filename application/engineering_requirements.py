@@ -159,7 +159,11 @@ CONSIGNE = (
     "tenir un composant acheté SANS trous de fixation, batterie, réservoir, module ; la pièce porteuse doit dépasser de "
     "quelques millimètres de chaque côté pour ses fentes) ; et les liaisons de MOUVEMENT : glissiere (une pièce coulisse sur une autre ou sur une tige : axe et "
     "course_mm obligatoires), pivot (une tige tourne dans la pièce qu'elle traverse ; arret_axial true par défaut, le "
-    "moteur pose épaulement et goupille), helicoidale (une vis traverse la pièce taraudée : un tour avance d'un pas ; "
+    "moteur pose épaulement et goupille ; une roue, un roulement, une poulie ou un disque qui tourne sur la pièce qui "
+    "le porte : liaison pivot entre eux deux, la pièce ronde posée contre la face que son axe traverse, SANS déclarer "
+    "d'arbre — le moteur crée l'arbre emmanché dans le porteur, la rondelle d'appui et l'arrêt en bout d'arbre, écrou "
+    "autofreiné pour une roue, anneau élastique pour un roulement, goupille pour une pièce fabriquée ; jamais colle ni "
+    "vis pour une roue qui doit tourner), helicoidale (une vis traverse la pièce taraudée : un tour avance d'un pas ; "
     "pas_mm et filetage facultatifs, le moteur prend la norme, trapézoïdale par défaut). Une tige serrée dans une pièce "
     "qu'elle traverse : emmanchement. Une vis qui fait avancer une pièce : la vis traverse la pièce taraudée "
     "(helicoidale) et la pièce entraînée (pivot), la pièce entraînée coulisse sur son guidage (glissiere) ; ces axes sont "
@@ -278,14 +282,34 @@ def _couches_sur_carte(modele: str, essai: int) -> int | None:
     return max(0, min(couches + 1, n))
 
 
-def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 1200.0) -> str:
+# Couches posées sur la carte qui ont permis une réponse, par modèle : le tour suivant les reprend d'emblée. Sans
+# elles, chaque tour (mesuré le 05/12, run drone n° 4) rechargeait le modèle en répartition automatique, manquait de
+# mémoire, libérait la carte et rechargeait encore : trois chargements de 18 Go par tour au lieu d'aucun.
+_REPARTITION_RETENUE: dict[str, int] = {}
+
+
+CONSIGNE_CONVERSION = (
+    "Tu reçois la réponse d'un ingénieur qui décrit un assemblage, en JSON partiel, en prose ou mêlée d'explications. "
+    "Recopie-la dans l'objet JSON du schéma imposé, sans rien concevoir ni corriger : mêmes pièces, mêmes cotes, mêmes "
+    "positions, mêmes liaisons. Ce qu'elle ne dit pas reste absent.")
+
+
+def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 1200.0,
+                format_impose: dict[str, Any] | None = None) -> str:
+    # format_impose : schéma JSON appliqué par Ollama. Bug connu d'Ollama (issues 14645 et 15260) : avec « think: false »,
+    # le format est IGNORÉ sur les modèles qui raisonnent (observé ici le 14/11 et au 4e tour du run 2) ; avec think
+    # omis, il est appliqué. Ce mode omet donc think et garde le num_ctx de la lecture (un num_ctx différent ferait
+    # recharger le modèle).
     # Mesuré le 14/11/2026 (Ollama 0.31.1) : avec « think: false », le modèle 27B ignore entièrement le
     # schéma imposé et répond en prose ; sans ce paramètre il réfléchit puis respecte le schéma. On
     # laisse donc la réflexion (budget de jetons en conséquence).
     # Par défaut : lecture rapide (sans réflexion, JSON demandé par la consigne puis validé et réparé). Mesuré le
     # 14/11 : ~1,5 min par tour, contre 6 à plus de 30 min avec réflexion (modèle partagé GPU/CPU, budget de jetons
     # parfois épuisé avant le JSON). AURORA_ASSEMBLAGE_REFLEXION=1 rend la réflexion et le schéma imposé.
-    if os.environ.get("AURORA_ASSEMBLAGE_REFLEXION", "0") != "1":
+    if format_impose is not None:
+        corps = {"model": modele, "stream": False, "format": format_impose,
+                 "options": {"temperature": 0.0, "num_predict": 6000, "num_ctx": 16384}, "messages": messages}
+    elif os.environ.get("AURORA_ASSEMBLAGE_REFLEXION", "0") != "1":
         corps = {"model": modele, "stream": False, "format": "json", "think": False,
                  "options": {"temperature": 0.1, "num_predict": 6000, "num_ctx": 16384}, "messages": messages}
     else:
@@ -293,12 +317,17 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
                  "options": {"temperature": 0.1, "num_predict": 14000, "num_ctx": 20480}, "messages": messages}
     sans_reflexion_retiree = place_refaite = False
     reparti = 0
+    if modele in _REPARTITION_RETENUE:
+        corps["options"]["num_gpu"] = _REPARTITION_RETENUE[modele]
     while True:
         requete = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(corps).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(requete, timeout=timeout_s) as reponse:
-                return str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
+                contenu = str(json.loads(reponse.read().decode("utf-8")).get("message", {}).get("content", ""))
+            if "num_gpu" in corps["options"]:
+                _REPARTITION_RETENUE[modele] = int(corps["options"]["num_gpu"])
+            return contenu
         except urllib.error.HTTPError as exc:
             texte = exc.read().decode("utf-8", "replace")[:300]
             if not sans_reflexion_retiree and "think" in texte.lower():
@@ -328,6 +357,18 @@ def _interroger(modele: str, messages: list[dict[str, str]], timeout_s: float = 
             raise RuntimeError(f"Ollama HTTP {exc.code} : {texte}") from exc
 
 
+def _est_un_delai_depasse(exc: BaseException) -> bool:
+    """Délai de réponse du modèle dépassé (socket, urllib) — pas une erreur de lecture ni une panne du service."""
+    vus: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in vus:
+        vus.add(id(e))
+        if isinstance(e, TimeoutError) or "timed out" in str(e).lower():
+            return True
+        e = getattr(e, "reason", None) if isinstance(getattr(e, "reason", None), BaseException) else (e.__cause__ or e.__context__)
+    return False
+
+
 def _extraire(texte: str) -> dict[str, Any] | None:
     texte = re.sub(r"<think>.*?</think>", "", texte, flags=re.S)
     debut, fin = texte.find("{"), texte.rfind("}")
@@ -342,7 +383,8 @@ def _extraire(texte: str) -> dict[str, Any] | None:
 
 def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]], str] | None = None,
                    modele: str | None = None, verifier: Callable[[dict[str, Any]], str | None] | None = None,
-                   reparations: int = 2, journal: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                   reparations: int = 2, journal: list[dict[str, Any]] | None = None,
+                   convertir: Callable[[str], str] | None = None) -> dict[str, Any]:
     """Exigences validées, ou {"ok": False, "raison": …}. `verifier` peut refuser une lecture valide
     au contrat mais inconstructible (pièces qui ne se touchent pas…) : son message est renvoyé au modèle."""
     demande = " ".join(str(demande or "").split())
@@ -362,9 +404,18 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
 
         def interroger(messages):  # noqa: E306
             return _interroger(nom, messages)
+
+        if convertir is None:
+            def convertir(texte_libre):  # noqa: E306
+                # appel court au schéma imposé (think omis) : la réponse libre recopiée en objet, sans reconcevoir
+                return _interroger(nom, [{"role": "system", "content": CONSIGNE_CONVERSION},
+                                         {"role": "user", "content": texte_libre[:24000]}], format_impose=SCHEMA_JSON)
     messages = [{"role": "system", "content": CONSIGNE}, {"role": "user", "content": demande}]
     derniere = None
-    for tour in range(reparations + 1):
+    lecture_precedente = None
+    tour = 0
+    relances_delai: set[int] = set()
+    while tour < reparations + 1:
         try:
             texte = interroger(messages)
             brut = _extraire(texte)
@@ -372,15 +423,31 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
                 # Prose au lieu de l'objet (observé au 4e tour du run réel du 5/12, malgré format=json : Ollama ignore
                 # la contrainte de sortie quand la réflexion est coupée). Ce n'est pas un défaut de conception : le
                 # tour n'est pas consommé, le modèle est relancé une fois pour l'objet seul, son explication gardée.
-                journal.append({"tour": tour + 1, "relance_json": True, "reponse": texte[:2000]})
                 texte_prose = texte
-                texte = interroger(messages + [
-                    {"role": "assistant", "content": texte_prose[:12000]},
-                    {"role": "user", "content": "Ta réponse n'est pas l'objet JSON demandé. Applique exactement ce que tu "
-                                                "viens d'expliquer et renvoie UNIQUEMENT l'objet JSON complet (toutes les "
-                                                "pièces et toutes les liaisons), sans aucun texte avant ni après."}])
-                brut = _extraire(texte)
+                if convertir is not None:
+                    # le schéma est imposé à un appel de conversion (think omis) : il ne peut pas répondre en prose
+                    journal.append({"tour": tour + 1, "conversion_schema": True, "reponse": texte[:2000]})
+                    brut = _extraire(convertir(texte_prose))
+                    if brut is not None:
+                        texte = json.dumps(brut, ensure_ascii=False)
+                if brut is None:
+                    journal.append({"tour": tour + 1, "relance_json": True, "reponse": texte[:2000]})
+                    texte = interroger(messages + [
+                        {"role": "assistant", "content": texte_prose[:12000]},
+                        {"role": "user", "content": "Ta réponse n'est pas l'objet JSON demandé. Applique exactement ce que "
+                                                    "tu viens d'expliquer et renvoie UNIQUEMENT l'objet JSON complet (toutes "
+                                                    "les pièces et toutes les liaisons), sans aucun texte avant ni après."}])
+                    brut = _extraire(texte)
         except Exception as exc:  # noqa: BLE001 — panne du modèle : dite, pas maquillée
+            if _est_un_delai_depasse(exc) and tour not in relances_delai:
+                # Délai dépassé (run drone n° 4 du 05/12, 4e tour : machine chargée, modèle partagé carte/processeur) :
+                # ce n'est pas un défaut de lecture. Le tour est relancé une fois, avec la répartition de couches qui a
+                # déjà répondu (_REPARTITION_RETENUE, reprise par _interroger) ; il ne compte pas dans les réparations.
+                relances_delai.add(tour)
+                journal.append({"tour": tour + 1, "delai_depasse": True, "erreur": str(exc)[:300],
+                                "relance": "même tour, répartition retenue"})
+                print(f"PROGRESS:lecture:délai dépassé au tour {tour + 1}, tour relancé une fois", flush=True)
+                continue
             return {"ok": False, "raison": f"modèle indisponible : {exc}", "schema": SCHEMA, "modele": choix.get("modele")}
         journal.append({"tour": tour + 1, "reponse": brut if brut is not None else texte[:2000]})
         if brut is None:
@@ -397,14 +464,30 @@ def lire_exigences(demande: str, *, interroger: Callable[[list[dict[str, str]]],
             if not ecart:
                 return {"ok": True, "assemblage": True, "schema": SCHEMA, "exigences": brut,
                         "modele": choix.get("modele"), "tours": tour + 1}
-        repete = ecart == derniere
+        repete = ecart == derniere or (brut is not None and brut == lecture_precedente)
         derniere = ecart
+        lecture_precedente = brut
         journal[-1]["ecart"] = ecart
         consigne = "Ta réponse a ces défauts, corrige-les et renvoie le JSON complet : " + ecart
         if repete:
-            # le même refus deux fois : le modèle réécrit la même chose ; lui dire de changer d'écriture
-            consigne += (" — C'est EXACTEMENT le même défaut qu'à ta réponse précédente : ne réécris pas la même position ni "
-                         "la même liaison, emploie l'écriture que ce message indique.")
+            # Lecture revenue inchangée après un écart : le constat ne lui a pas suffi, le répéter ne sert à rien
+            # (run drone n° 4 : tours 2 et 3 identiques). Le vérificateur donne le remède chiffré qu'il a mesuré.
+            remede = getattr(verifier, "remede", None)
+            chiffre = None
+            if callable(remede) and brut is not None:
+                try:
+                    chiffre = remede(brut)
+                except Exception as exc:  # noqa: BLE001 — le remède est une aide : sa panne est dite, le tour continue
+                    journal[-1]["remede_erreur"] = repr(exc)[:200]
+            if chiffre:
+                journal[-1]["remede"] = chiffre
+                consigne = ("Ta lecture est revenue sans changement après le même défaut : ne la renvoie pas telle quelle. "
+                            "Voici le remède concret, chiffré sur ta conception ; applique-le et renvoie le JSON complet : "
+                            + chiffre)
+            else:
+                consigne += (" — C'est EXACTEMENT le même défaut qu'à ta réponse précédente : ne réécris pas la même position "
+                             "ni la même liaison, emploie l'écriture que ce message indique.")
         messages = messages + [{"role": "assistant", "content": texte[:12000]}, {"role": "user", "content": consigne}]
+        tour += 1
     return {"ok": False, "raison": f"lecture hors contrat après {reparations + 1} essais : {derniere}", "schema": SCHEMA,
             "modele": choix.get("modele")}

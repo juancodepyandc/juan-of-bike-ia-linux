@@ -281,13 +281,14 @@ def test_le_pipeline_garde_l_original_pour_plusieurs_sujets_ou_en_panne(tmp_path
     assert audit[-1]["ok"] is False and "essai" in audit[-1]["motif"]
 
 
-def test_le_transfert_lit_le_mode_alpha_et_la_resolution_de_la_source(tmp_path):
+def test_le_transfert_lit_le_mode_alpha_de_la_source(tmp_path):
+    """La résolution ne vient plus de l'image source (4096 à moitié vide chez TRELLIS.2) : l'atlas est cuit à celle
+    d'atlas_8k (test_transfert_texture_atlas_8k)."""
     import transfert_texture as tt
 
     m = _glb(tmp_path / "t.glb", texture=True)
     assert tt._mode_alpha(m) == "OPAQUE"
-    assert tt._resolution_de(m) == 8
-    assert tt._resolution_de(_glb(tmp_path / "g.glb"), defaut=2048) == 2048
+    assert not hasattr(tt, "_resolution_de")
 
 
 def test_le_candidat_est_remis_a_la_taille_et_a_la_place_de_l_original(tmp_path):

@@ -50,6 +50,7 @@ def serveur(monkeypatch):
 
     monkeypatch.setattr(exigences.urllib.request, "urlopen", ouvrir)
     monkeypatch.setattr(memoire_gpu, "faire_place", faire_place)
+    monkeypatch.setattr(exigences, "_REPARTITION_RETENUE", {})
     return etat
 
 
@@ -74,6 +75,19 @@ def test_repartition_trop_juste_reposee_couche_par_couche(serveur, monkeypatch):
     serveur["reponses"] = [_erreur(500, MANQUE), _erreur(500, MANQUE), _erreur(500, MANQUE), '{"assemblage": true}']
     assert exigences._interroger("modele", [{"role": "user", "content": "x"}]) == '{"assemblage": true}'
     assert [c["options"].get("num_gpu") for c in serveur["corps"]] == [None, None, 31, 26]
+
+
+def test_repartition_qui_a_marche_reprise_au_tour_suivant(serveur, monkeypatch):
+    """Le tour suivant reprend d'emblée les couches qui ont permis la réponse : aucun rechargement en répartition
+    automatique, aucun manque de mémoire, aucune libération."""
+    monkeypatch.setattr(exigences, "_couches_sur_carte", lambda modele, essai: [31, 26, 22][essai])
+    serveur["reponses"] = [_erreur(500, MANQUE), _erreur(500, MANQUE), '{"tour": 1}', '{"tour": 2}']
+    assert exigences._interroger("modele", [{"role": "user", "content": "x"}]) == '{"tour": 1}'
+    liberations = serveur["liberations"]
+    assert exigences._interroger("modele", [{"role": "user", "content": "y"}]) == '{"tour": 2}'
+    assert [c["options"].get("num_gpu") for c in serveur["corps"]] == [None, None, 31, 31]
+    assert serveur["liberations"] == liberations
+    assert exigences._REPARTITION_RETENUE == {"modele": 31}
 
 
 def test_repartition_bornee_a_trois_essais(serveur, monkeypatch):
@@ -115,3 +129,40 @@ def test_la_place_est_faite_pour_le_modele_vise_sans_le_decharger_s_il_est_deja_
     assert vu == {"besoin": 5.0 * 1024, "garder": []}
     monkeypatch.setattr(exigences, "_modeles", lambda: ({}, set()))
     assert exigences.faire_place_pour() is None                           # rien d'installé : rien à faire
+
+
+def test_format_impose_omet_think_et_garde_le_contexte(serveur):
+    """Bug d'Ollama (issues 14645 et 15260) : avec think=false, le schéma est ignoré par un modèle qui raisonne. L'appel
+    au schéma imposé omet donc think, et garde le num_ctx de la lecture (sinon le modèle serait rechargé)."""
+    serveur["reponses"] = ['{"assemblage": true}']
+    exigences._interroger("modele", [{"role": "user", "content": "x"}], format_impose=exigences.SCHEMA_JSON)
+    corps = serveur["corps"][0]
+    assert corps["format"] == exigences.SCHEMA_JSON and "think" not in corps
+    assert corps["options"]["num_ctx"] == 16384
+
+
+def test_prose_convertie_par_un_appel_au_schema_impose():
+    """Réponse en prose : un appel de conversion au schéma imposé la recopie en objet, le tour n'est ni perdu ni
+    refait par le modèle de lecture."""
+    objet = {"assemblage": False}
+    appels, conversions = [], []
+
+    def interroger(messages):
+        appels.append(messages)
+        return "Je pense que ce n'est pas un assemblage, voici mon explication…"
+
+    def convertir(texte):
+        conversions.append(texte)
+        return json.dumps(objet)
+    journal: list = []
+    r = exigences.lire_exigences("un caillou", interroger=interroger, convertir=convertir, reparations=0, journal=journal)
+    assert r["ok"] is True and r["assemblage"] is False
+    assert len(appels) == 1 and len(conversions) == 1 and "explication" in conversions[0]
+    assert journal[0].get("conversion_schema") is True
+
+
+def test_conversion_ratee_retombe_sur_la_relance():
+    reponses = iter(["de la prose", '{"assemblage": false}'])
+    r = exigences.lire_exigences("x", interroger=lambda m: next(reponses), convertir=lambda t: "encore de la prose",
+                                 reparations=0)
+    assert r["ok"] is True and r["assemblage"] is False

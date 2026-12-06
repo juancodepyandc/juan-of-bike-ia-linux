@@ -48,11 +48,15 @@ def test_chaque_tour_reel_est_accepte_par_le_verificateur(k):
 
 @pytest.mark.parametrize("k", CONTREDITS)
 def test_taille_contredite_par_le_diametre_revient_au_modele(k):
-    """Une désignation fixe la taille : le moteur ne la réduit pas en silence, il renvoie la contradiction chiffrée."""
+    """Désignation « 10x4.5 » écrite à 100 mm. Depuis le 05/12 (tailles_des_designations) : la demande ne fixant aucune
+    taille, la désignation fait foi (254 mm, hypothèse écrite) et la contradiction ne revient plus au modèle ; quand la
+    demande fixe une taille, la contradiction chiffrée lui revient toujours."""
     assert CONTREDITS == [4, 5, 6]
     message = verifier_fidele(DEMANDE)(copy.deepcopy(TOURS[k]))
+    assert not message or "annonce un diamètre" not in message
+    fixee = DEMANDE + " et des hélices de 10 pouces"
+    message = verifier_fidele(fixee)(copy.deepcopy(TOURS[k]))
     assert message and "« 10x4.5 »" in message and "254 mm" in message and "100" in message
-    assert verifier_fidele(DEMANDE)(_sans_reference(TOURS[k])) is None
 
 
 def test_normalisation_tolerante_consignee():
@@ -82,8 +86,8 @@ def test_tour_avec_boulon_sur_composant_concu_conforme(tmp_path):
 
 
 def test_cadre_en_h_un_support_par_bras_et_bras_poses_sur_le_plateau(tmp_path):
-    """Run 2 : quatre bras nommés à part, contre les flancs du plateau, un support ×4 relié à chacun, liaisons
-    écrites « piece_1 »/« piece_2 » et motif sous une clé mal orthographiée."""
+    """Run 2 : quatre bras nommés à part, rayonnants contre les flancs du plateau (posés en X), un support ×4 relié à
+    chacun, liaisons écrites « piece_1 »/« piece_2 » et motif sous une clé mal orthographiée."""
     ex = _sans_reference(TOURS[4])
     assert "entre" not in ex["liaisons"][0] and "motif_repition" in json.dumps(ex)
     g = normaliser(copy.deepcopy(ex))
@@ -92,7 +96,9 @@ def test_cadre_en_h_un_support_par_bras_et_bras_poses_sur_le_plateau(tmp_path):
     assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
     decisions = json.dumps(rapport.get("decisions") or [], ensure_ascii=False)
     assert "un exemplaire sur chacun de" in decisions          # un support par bras, pas 16 liaisons croisées
-    assert "recouvrement" in decisions and "chant contre chant" in decisions
+    # bras rayonnants déclarés contre les flancs : depuis le 05/12 (couronnes_rayonnantes), une couronne régulière en X
+    # autour du centre du plateau, et non plus deux bras par flanc en chant contre chant (cadre en H)
+    assert "couronne régulière" in decisions
 
 
 def test_prose_au_lieu_du_json_ne_consomme_pas_un_tour():

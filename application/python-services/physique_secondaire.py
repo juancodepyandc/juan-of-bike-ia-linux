@@ -297,6 +297,15 @@ def construire_chaines(peau: dict[str, Any], partie: dict[str, Any], rang: int) 
     nj = len(peau["articulations"])
     colonnes_os = [np.where(o[:, 0] >= 0, nj + debut[np.maximum(o[:, 0], 0)] + o[:, 1], 0) for o in candidats_os]
     j_att, w_att_v = peau["j"][attache_proche], peau["w"][attache_proche] * (1.0 - lam)[:, None]
+    if porteur_commun is not None:
+        # Le raccord va au porteur commun des racines, pas aux poids d'origine de l'attache : ceux-ci sont les
+        # membres éloignés qui tiraient la partie (le défaut corrigé). Mesuré le 05/12/2026 sur l'escrimeuse
+        # (salue puis se met en garde) : racines sur le buste, raccord sur les deux bras ; bras en avant, la bande
+        # du raccord s'ouvrait entre eux (étirement p99 de la cape 1,71 → 1,26 avec ce raccord).
+        j_att = np.zeros_like(j_att)
+        j_att[:, 0] = porteur_commun
+        w_att_v = np.zeros_like(w_att_v)
+        w_att_v[:, 0] = 1.0 - lam
     tous_os = np.concatenate([np.stack(colonnes_os, axis=1), j_att], axis=1)
     tous_w = np.concatenate([np.stack(candidats_w, axis=1), w_att_v], axis=1)
     # Somme des doublons, puis quatre plus forts diminués du cinquième.

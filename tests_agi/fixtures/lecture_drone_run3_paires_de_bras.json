@@ -1,0 +1,250 @@
+{
+ "demande": "un châssis de drone quadrirotor avec quatre supports moteur, quatre moteurs brushless, leurs hélices et une batterie LiPo",
+ "origine": "run réel n° 3 du 05/12/2026, modèle local (orcarouter/Qwen3.8-27B-Uncensored), tour 1 ; les tours 2 à 4 sont identiques",
+ "lecture": {
+  "assemblage": true,
+  "pieces": [
+   {
+    "nom": "chassis_central",
+    "forme": "plaque",
+    "dimensions_mm": [
+     120,
+     120,
+     3
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": null,
+    "quantite": 1,
+    "trous_existants": {
+     "vis": "M3",
+     "nombre": 4,
+     "entraxe_mm": 80,
+     "profondeur_mm": 2.5,
+     "degagement_central_mm": 0
+    }
+   },
+   {
+    "nom": "bras_avant_gauche",
+    "forme": "barre",
+    "dimensions_mm": [
+     180,
+     10,
+     10
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "gauche",
+     "centre_sur": "chassis_central",
+     "alignement": {
+      "axe": "y",
+      "valeur": "min"
+     },
+     "decalage_mm": 0,
+     "radial": {
+      "rayon_extremite_mm": 180
+     }
+    },
+    "quantite": 2,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 2,
+     "angle_depart_deg": 45,
+     "pas_angle_deg": 90
+    }
+   },
+   {
+    "nom": "bras_arriere_droite",
+    "forme": "barre",
+    "dimensions_mm": [
+     180,
+     10,
+     10
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "droite",
+     "centre_sur": "chassis_central",
+     "alignement": {
+      "axe": "y",
+      "valeur": "max"
+     },
+     "decalage_mm": 0,
+     "radial": {
+      "rayon_extremite_mm": 180
+     }
+    },
+    "quantite": 2,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 2,
+     "angle_depart_deg": -45,
+     "pas_angle_deg": 90
+    }
+   },
+   {
+    "nom": "support_moteur",
+    "forme": "bloc",
+    "dimensions_mm": [
+     30,
+     30,
+     15
+    ],
+    "matiere": "aluminium_7075",
+    "procede": "usinage_cnc",
+    "position": {
+     "cote": "dessus",
+     "centre_sur": "bras_avant_gauche",
+     "alignement": {
+      "axe": "x",
+      "valeur": "max"
+     },
+     "decalage_mm": 0,
+     "radial": null
+    },
+    "quantite": 4,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 4,
+     "angle_depart_deg": 45,
+     "pas_angle_deg": 90
+    }
+   },
+   {
+    "nom": "moteur_brushless_1",
+    "forme": "cylindre",
+    "dimensions_mm": [
+     28,
+     30
+    ],
+    "matiere": "acier_et_cuivre",
+    "procede": "achat",
+    "origine": "achete",
+    "categorie": "moteur_brushless",
+    "position": {
+     "cote": "dessus",
+     "centre_sur": "support_moteur",
+     "alignement": null,
+     "decalage_mm": 0,
+     "radial": null
+    },
+    "quantite": 4,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 4,
+     "angle_depart_deg": 45,
+     "pas_angle_deg": 90
+    }
+   },
+   {
+    "nom": "helice_1",
+    "forme": "cylindre",
+    "dimensions_mm": [
+     100,
+     20
+    ],
+    "matiere": "plastique_polypropylene",
+    "procede": "injection",
+    "origine": "achete",
+    "categorie": "helice",
+    "reference": "10x4.5",
+    "position": {
+     "cote": "dessus",
+     "centre_sur": "moteur_brushless_1",
+     "alignement": null,
+     "decalage_mm": 0,
+     "radial": null
+    },
+    "quantite": 4,
+    "motif_repition": {
+     "type": "polaire",
+     "nombre": 4,
+     "angle_depart_deg": 45,
+     "pas_angle_deg": 90
+    }
+   },
+   {
+    "nom": "batterie_lipo_1300mah",
+    "forme": "bac",
+    "dimensions_mm": [
+     80,
+     40,
+     25
+    ],
+    "matiere": "polymer_et_film_pvc",
+    "procede": "achat",
+    "origine": "achete",
+    "categorie": "batterie_lipo",
+    "position": {
+     "cote": "dessus",
+     "centre_sur": "chassis_central",
+     "alignement": null,
+     "decalage_mm": 0,
+     "radial": null
+    },
+    "quantite": 1
+   }
+  ],
+  "liaisons": [
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "bras_avant_gauche",
+    "type": "vis",
+    "bord": "gauche",
+    "justification": "Fixation démontable de la structure principale, effort modéré, aluminium sur aluminium."
+   },
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "bras_arriere_droite",
+    "type": "vis",
+    "bord": "droite",
+    "justification": "Fixation démontable de la structure principale, effort modéré, aluminium sur aluminium."
+   },
+   {
+    "piece_1": "bras_avant_gauche",
+    "piece_2": "support_moteur",
+    "type": "vis",
+    "bord": "exterieur",
+    "justification": "Fixation rigide du support au bras, transmission des efforts de poussée."
+   },
+   {
+    "piece_1": "bras_arriere_droite",
+    "piece_2": "support_moteur",
+    "type": "vis",
+    "bord": "exterieur",
+    "justification": "Fixation rigide du support au bras, transmission des efforts de poussée."
+   },
+   {
+    "piece_1": "support_moteur",
+    "piece_2": "moteur_brushless_1",
+    "type": "vis",
+    "bord": "dessus",
+    "justification": "Fixation standard des moteurs brushless (entraxe 19x19 ou 25.5x25.5), démontable pour maintenance."
+   },
+   {
+    "piece_1": "moteur_brushless_1",
+    "piece_2": "helice_1",
+    "type": "vis",
+    "bord": "dessus",
+    "justification": "Fixation de l'hélice sur le moyeu du moteur, démontable pour remplacement."
+   },
+   {
+    "piece_1": "chassis_central",
+    "piece_2": "batterie_lipo_1300mah",
+    "type": "sangle",
+    "bord": "dessus",
+    "justification": "Maintien démontable de la batterie sans usinage du châssis, absorption des vibrations, sécurité en cas de chute."
+   }
+  ],
+  "hypotheses": [
+   "Châssis en aluminium 7075 pour rigidité et légèreté.",
+   "Moteurs brushless de diamètre 28mm (type 2216 ou 2306) adaptés aux hélices 10 pouces.",
+   "Hélices 10x4.5 en plastique pour la sécurité et le poids.",
+   "Batterie LiPo 3S 1300mAh standard pour un quadrirotor de cette taille.",
+   "Fixation des bras par vis M3 traversantes.",
+   "Positionnement des moteurs aux extrémités des bras pour maximiser le couple de giration."
+  ]
+ }
+}

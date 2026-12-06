@@ -124,6 +124,12 @@ _PIPE_CACHE = None
 
 def _sync_trellis_adapter(pipe, prompt_text: str | None = None, style_hint: str | None = None) -> None:
     try:
+        pipe._aurora_adapter_args = (prompt_text, style_hint)   # pour le ré-attacher à un flux rechargé
+    except Exception:  # noqa: BLE001
+        pass
+    if pipe.models.get("sparse_structure_flow_model") is None:
+        return                                                  # flux libéré : attaché à son rechargement
+    try:
         from pathlib import Path as _Path
         import sys as _sys
         root_str = str(_Path(__file__).resolve().parents[3])
@@ -154,6 +160,58 @@ def _sync_trellis_adapter(pipe, prompt_text: str | None = None, style_hint: str 
                 )
     except Exception as _exc:
         log.warning("[trellis2] sync adapter warning: %s", _exc)
+
+
+def _rss_mo() -> int:
+    """Mémoire résidente du processus, en Mio (-1 si illisible)."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as _f:
+            return int(next(l for l in _f if l.startswith("VmRSS:")).split()[1]) // 1024
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _liberer_les_flux(pipe) -> list:
+    """Rend au système les modèles de flux avant le décodage.
+
+    En mode low_vram, TRELLIS.2 garde tous ses modèles en mémoire vive, dont 5 flux de 1,3 milliard de paramètres en
+    bf16 (12,5 Go), alors que le décodage n'en utilise aucun. Le 05/12/2026 (personnage, 1536_cascade), la génération
+    a été tuée par le plafond du noyau à 22,4 Go résidents, au décodage, juste après l'échantillonnage. Les flux sont
+    rechargés par `_recharger_les_flux` avant le `run` suivant : mêmes poids, mêmes calculs, aucun effet sur le
+    résultat ; le seul coût est leur relecture."""
+    _models = getattr(pipe, "models", None)
+    liberes = []
+    if isinstance(_models, dict):
+        for _k in list(_models):
+            if "flow_model" in _k and _models[_k] is not None:
+                _models[_k] = None
+                liberes.append(_k)
+    if liberes:
+        pipe._aurora_flux_liberes = sorted(set(getattr(pipe, "_aurora_flux_liberes", [])) | set(liberes))
+        import gc as _gc
+
+        _gc.collect()
+    return liberes
+
+
+def _recharger_les_flux(pipe) -> list:
+    """Recharge les flux libérés (même chemin que `Pipeline.from_pretrained`) et ré-attache l'adaptateur renforcé."""
+    manquants = [k for k in getattr(pipe, "_aurora_flux_liberes", []) if pipe.models.get(k) is None]
+    if not manquants:
+        return []
+    from trellis2 import models as _tm
+
+    chemins = pipe._pretrained_args["models"]
+    for _k in manquants:
+        try:
+            pipe.models[_k] = _tm.from_pretrained(f"{MODEL_ID}/{chemins[_k]}")
+        except Exception:  # noqa: BLE001 - même repli que Pipeline.from_pretrained
+            pipe.models[_k] = _tm.from_pretrained(chemins[_k])
+        pipe.models[_k].eval()
+    log.info("[trellis2] flux recharges avant run : %s (memoire residente %d Mo)", manquants, _rss_mo())
+    if "sparse_structure_flow_model" in manquants:
+        _sync_trellis_adapter(pipe, *getattr(pipe, "_aurora_adapter_args", (None, None)))
+    return manquants
 
 
 def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
@@ -220,6 +278,10 @@ def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
 
         def _decode_latent_lowmem(self, shape_slat, tex_slat, resolution):
             _cuda_ok = _t.cuda.is_available()
+            _avant = _rss_mo()
+            _liberes = _liberer_les_flux(self)
+            log.info("[trellis2] decodage %s : flux liberes %s, memoire residente %d -> %d Mo",
+                     resolution, _liberes, _avant, _rss_mo())
             # 1) Décodage géométrique seul, puis déchargement immédiat vers CPU avant decode_tex_slat
             meshes, subs = self.decode_shape_slat(shape_slat, resolution)
             _offload_sparse_to_cpu(shape_slat)
@@ -287,6 +349,14 @@ def _load_pipe(prompt_text: str | None = None, style_hint: str | None = None):
             return out
 
         pipe.decode_latent = _types.MethodType(_decode_latent_lowmem, pipe)
+
+        _run_origine = pipe.run
+
+        def _run_avec_flux(*args, **kwargs):
+            _recharger_les_flux(pipe)
+            return _run_origine(*args, **kwargs)
+
+        pipe.run = _run_avec_flux
         log.info("[trellis2] decode_latent low-mem patch actif (CPU offload + 1536_cascade)")
     except Exception as _e:  # noqa: BLE001
         log.warning("[trellis2] patch decode_latent ignore: %r", _e)

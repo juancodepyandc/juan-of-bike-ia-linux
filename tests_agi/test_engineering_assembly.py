@@ -523,6 +523,10 @@ def test_les_quantites_de_la_demande_sont_exigees_de_la_lecture():
     assert nombres_d_exemplaires("une table de 120 cm avec 4 pieds") == {4}
     assert nombres_d_exemplaires("un boîtier imprimé en 3D, couvercle de 2 mm") == set()
     assert nombres_d_exemplaires("une étagère avec trois tablettes") == {3}
+    # une échelle ou un rapport n'est pas une quantité, un nombre décimal non plus
+    assert nombres_d_exemplaires("une voiture radiocommandée au 1/10 avec quatre roues") == {4}
+    assert nombres_d_exemplaires("une maquette à l'échelle 1:24 avec 2 portes") == {2}
+    assert nombres_d_exemplaires("un réducteur de rapport 3/1 avec 2,5 de marge et 6 vis") == {6}
     un_bras = {"titre": "x", "pieces": [{"id": "plaque", "nom": "Plaque", "forme": "plaque", "dimensions_mm": [100, 100, 3]},
                                         {"id": "bras", "nom": "Bras", "forme": "barre", "dimensions_mm": [120, 18, 4], "quantite": 1,
                                          "position": {"par_rapport_a": "plaque", "cote": "dessus"}}],

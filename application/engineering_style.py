@@ -1,0 +1,1003 @@
+"""Style, finition et habillage d'un assemblage : ce qui fait passer d'un montage d'enveloppes à un objet fini.
+
+Trois étapes, toutes générales (aucune règle propre à un sujet), appliquées par `engineering_assembly_pipeline.calculer`
+AVANT les contrôles : tout ce qu'elles ajoutent ou retirent est donc vérifié comme le reste (solides fermés,
+interférences, ligaments, gamme de montage, stabilité).
+
+1. `choisir_style` : une LIVRÉE (couleurs et finitions par rôle de pièce) et des intentions (habiller ou non, alléger
+   ou non), lues dans la demande et la lecture (champ `style`), sinon déduites de la nature de l'objet.
+2. `habiller` : CARÉNAGE. Quand des composants achetés (batterie, électronique…) sont posés à nu sur une pièce porteuse
+   plate d'un engin (véhicule, drone, robot…), une coque fabriquée les couvre : superellipsoïde ajusté au contour du
+   porteur, hauteur calculée pour loger chaque composant avec son jeu, voûtes découpées au passage des pièces qui
+   sortent (bras, colonnes, volumes balayés des rotors), bossages de fixation. Elle devient une vraie pièce avec une
+   vraie liaison vissée, conçue par le moteur de liaisons.
+3. `alleger` : ALLÈGEMENT des pièces plates fabriquées (plaques, bras) : poches traversantes hors des zones d'appui et
+   des perçages, nervures de largeur constante, congés au rayon de l'outil. C'est la silhouette d'une pièce usinée ou
+   découpée réelle, et un vrai gain de masse (consigné).
+
+La livrée n'altère jamais la matière déclarée : un aluminium reste un aluminium (anodisé dans la teinte du style),
+un composite reste un composite (tissage carbone), un polymère prend la teinte de la livrée.
+"""
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from typing import Any
+
+import numpy as np
+
+from application import engineering_standards as normes
+from application.engineering_assembly import Piece, boite_englobante, manifold, volume
+
+# --------------------------------------------------------------------------- styles
+
+# Livrées : couleur sRGB, métallicité et rugosité par rôle. « structure » = pièces porteuses fabriquées, « coque » =
+# carénage, « accent » = pièces de liaison fabriquées (supports, pattes) et bandeau de la coque.
+STYLES: dict[str, dict[str, Any]] = {
+    "grand_public": {
+        "nom": "grand public caréné", "habiller": True, "carene_complet": True, "alleger": True,
+        "mots": ("grand public", "photo", "video", "camera", "elegant", "design", "epure", "premium", "luxe", "haut de gamme",
+                 "carene", "carenage", "coque", "carrosserie", "capot", "style", "beau", "realiste", "fidele"),
+        "livree": {"coque": ((232, 233, 235), 0.0, 0.32), "structure": ((52, 54, 58), 0.0, 0.45),
+                   "accent": ((72, 74, 80), 0.3, 0.4), "bandeau": ((38, 40, 44), 0.0, 0.3)},
+    },
+    "course": {
+        "nom": "course", "habiller": True, "alleger": True,
+        "mots": ("course", "racing", "racer", "fpv", "freestyle", "sport", "rapide", "vitesse", "competition", "rallye",
+                 "drift", "buggy"),
+        "livree": {"coque": ((214, 38, 30), 0.0, 0.28), "structure": ((22, 22, 24), 0.0, 0.4),
+                   "accent": ((214, 38, 30), 0.6, 0.35), "bandeau": ((18, 18, 20), 0.0, 0.3)},
+    },
+    "industriel": {
+        "nom": "industriel robuste", "habiller": True, "carene_complet": True, "alleger": False,
+        "mots": ("industriel", "robuste", "chantier", "agricole", "inspection", "tout terrain", "militaire", "renforce",
+                 "utilitaire", "transport", "livraison", "rover"),
+        "livree": {"coque": ((236, 178, 24), 0.0, 0.42), "structure": ((40, 42, 44), 0.2, 0.5),
+                   "accent": ((30, 30, 32), 0.0, 0.55), "bandeau": ((26, 26, 28), 0.0, 0.5)},
+    },
+    "technique": {
+        "nom": "technique", "habiller": False, "alleger": True,
+        "mots": ("prototype", "banc", "atelier", "chassis nu", "cadre nu", "squelette", "ouvert", "kit"),
+        "livree": {"coque": ((200, 202, 206), 0.0, 0.4), "structure": ((44, 46, 50), 0.0, 0.45),
+                   "accent": ((28, 98, 196), 0.6, 0.35), "bandeau": ((20, 20, 22), 0.0, 0.4)},
+    },
+}
+
+# Nature d'objet qui porte naturellement un carénage : engins (véhicules, aéronefs, robots, appareils embarqués).
+_ENGINS = ("drone", "quadri", "hexa", "octo", "multirotor", "avion", "aile", "helicoptere", "voiture", "vehicule",
+           "camion", "buggy", "kart", "moto", "bateau", "navire", "sous marin", "rover", "robot", "telecommande",
+           "teleguide", "radiocommande", "rc", "engin", "char", "chenille", "tondeuse", "aspirateur")
+
+
+def _texte(*xs: Any) -> str:
+    t = " ".join(str(x or "") for x in xs)
+    t = unicodedata.normalize("NFKD", t.lower()).encode("ascii", "ignore").decode()
+    return " " + re.sub(r"[^a-z0-9]+", " ", t) + " "
+
+
+def est_engin(demande: str, exigences: dict[str, Any] | None = None) -> bool:
+    ex = exigences or {}
+    t = _texte(demande, ex.get("titre"), " ".join(str(f) for f in ex.get("fonctions") or []))
+    return any(f" {m} " in t or f" {m}s " in t for m in _ENGINS)
+
+
+def choisir_style(demande: str = "", exigences: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Style de l'objet : celui que la lecture nomme (`style`), sinon celui dont le vocabulaire domine la demande,
+    sinon « grand public » pour un engin (on l'habille) et « technique » pour le reste (on ne carène pas un meuble)."""
+    ex = exigences or {}
+    nomme = ex.get("style")
+    if isinstance(nomme, dict):
+        nomme = nomme.get("nom") or nomme.get("style")
+    cle = None
+    if isinstance(nomme, str):
+        t = _texte(nomme).strip().replace(" ", "_")
+        cle = t if t in STYLES else None
+        if cle is None:
+            cle = _par_vocabulaire(_texte(nomme))
+    t = _texte(demande, ex.get("titre"))
+    negations = ("sans coque", "sans carenage", "chassis nu", "cadre nu", "squelette")
+    # « un châssis de drone », « le cadre d'un robot » : l'objet demandé est la structure elle-même, pas l'engin habillé
+    structure_seule = re.match(r"^ (?:(?:un|une|le|la|l|les|des|d) )?(?:chassis|cadre|frame|ossature|squelette|structure) ",
+                               _texte(demande)) is not None
+    sans = structure_seule or any(f" {m} " in t for m in negations)
+    if cle is None:
+        # une exclusion (« sans coque ») ne compte pas comme le mot « coque » d'un style caréné
+        t_pos = t
+        for m in negations:
+            t_pos = t_pos.replace(f" {m} ", " ")
+        cle = _par_vocabulaire(t_pos) or ("technique" if sans else None)
+    engin = est_engin(demande, ex)
+    if cle is None:
+        cle = "grand_public" if engin else "technique"
+    style = {"cle": cle, **STYLES[cle], "engin": engin}
+    # « sans coque » prime sur tout : la demande l'exclut explicitement
+    if sans:
+        style["habiller"] = False
+    # l'allègement sert la masse d'un engin (vol, autonomie, inertie) ou une demande explicite ; un panneau de
+    # boîtier ou de meuble ajouré perdrait sa fonction (poussière, rigidité, aspect)
+    allege = any(f" {m} " in t for m in ("allege", "allegee", "leger", "legere", "ajoure", "ajouree", "evide", "evidee"))
+    style["alleger"] = bool(style["alleger"] and (engin or allege))
+    style["habiller"] = bool(style["habiller"] and engin)
+    return style
+
+
+def _par_vocabulaire(t: str) -> str | None:
+    scores = {k: sum(1 for m in s["mots"] if f" {m} " in t) for k, s in STYLES.items()}
+    meilleur = max(scores, key=lambda k: scores[k])
+    return meilleur if scores[meilleur] > 0 else None
+
+
+def role(p: Piece, pieces: dict[str, Piece] | None = None) -> str | None:
+    """Rôle de livrée d'une pièce fabriquée : coque, structure (porteuse, plate ou longue) ou accent (petite pièce)."""
+    if p.origine != "fabrique":
+        return None
+    if (p.parametres or {}).get("habillage") == "coque":
+        return "coque"
+    t = np.sort(p.taille_locale())
+    if t[0] <= 0.35 * t[1] or t[2] >= 3.0 * t[1]:
+        return "structure"
+    return "accent"
+
+
+def finition(p: Piece, style: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Aspect de rendu d'une pièce fabriquée selon la livrée, dans le respect de sa matière déclarée :
+    {couleur sRGB, metal, rugosite, texture (carbone | brosse | impression | bois | None)}."""
+    if not style or p.origine != "fabrique":
+        return None
+    r = role(p)
+    if r is None:
+        return None
+    couleur, metal, rugo = style["livree"][r]
+    m = normes.MATIERES.get(p.matiere, {})
+    fam = m.get("famille")
+    if p.matiere == "carbone":
+        # le tissage carbone se montre, la livrée ne colore que la coque (peinte) ; vernis brillant
+        if r == "coque":
+            return {"couleur": couleur, "metal": metal, "rugosite": rugo, "texture": None}
+        return {"couleur": (92, 92, 98), "metal": 0.0, "rugosite": 0.2, "texture": "carbone"}
+    if fam == "metal":
+        # anodisation / laquage dans la teinte de la livrée ; le métal reste métal (reflets), finition brossée
+        return {"couleur": couleur, "metal": max(0.75, metal), "rugosite": max(0.28, rugo - 0.05), "texture": "brosse"}
+    if fam == "bois":
+        return {"couleur": m.get("couleur", couleur), "metal": 0.0, "rugosite": 0.6, "texture": "bois"}
+    texture = "impression" if p.procede.startswith("impression_fdm") else None
+    return {"couleur": couleur, "metal": 0.0 if fam == "polymere" else metal, "rugosite": rugo, "texture": texture}
+
+
+# --------------------------------------------------------------------------- outils 2D (sections dans le plan XY)
+
+def _section_xy(solide, z: float):
+    return solide.slice(float(z))
+
+
+def _projection_xy(solide):
+    return solide.project()
+
+
+def _cs_vide(cs) -> bool:
+    return cs is None or cs.is_empty() or cs.area() < 1e-6
+
+
+def _ouverture(cs, r: float):
+    """Ouverture morphologique : supprime les languettes plus fines que 2r et arrondit les coins convexes au rayon r."""
+    m3 = manifold()
+    return cs.offset(-r, m3.JoinType.Round, 2.0, 24).offset(r, m3.JoinType.Round, 2.0, 24)
+
+
+def _bande(p0, p1, largeur: float):
+    """Bande droite de largeur donnée entre deux points du plan (nervure)."""
+    m3 = manifold()
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    u = p1 - p0
+    n = np.array([-u[1], u[0]]) / max(np.linalg.norm(u), 1e-9) * largeur / 2.0
+    pts = [p0 + n, p1 + n, p1 - n, p0 - n]
+    aire = sum(a_[0] * b_[1] - b_[0] * a_[1] for a_, b_ in zip(pts, pts[1:] + pts[:1]))
+    if aire < 0:
+        pts = pts[::-1]                  # contour direct : un contour indirect serait lu comme un trou
+    return m3.CrossSection([[tuple(map(float, q)) for q in pts]])
+
+
+# --------------------------------------------------------------------------- allègement des pièces plates
+
+PROCEDES_POCHES = ("usinage", "decoupe_plaque", "impression_fdm", "impression_sls", "impression_resine", "moulage")
+
+
+def _plate(p: Piece) -> bool:
+    t = p.taille_locale()
+    return p.forme == "bloc" and float(t[2]) <= 0.35 * float(min(t[0], t[1])) and float(t[2]) >= 1.0
+
+
+def _zones_d_appui(p: Piece, pieces: dict[str, Piece], marge: float):
+    """Empreintes (plan XY) de tout ce qui touche la pièce plate, élargies de la marge : appuis, têtes de vis,
+    écrous, colonnes, composants posés. Les perçages de la pièce elle-même s'y ajoutent."""
+    m3 = manifold()
+    b = boite_englobante(p.final)
+    zones = []
+    for q in pieces.values():
+        if q.id == p.id or q.final is None or q.final.is_empty():
+            continue
+        bq = boite_englobante(q.final)
+        if np.any(bq[0] > b[1] + 1.0) or np.any(bq[1] < b[0] - 1.0):
+            continue
+        zones.append(_projection_xy(q.final))
+    if p.usinages is not None and not p.usinages.is_empty():
+        zones.append(_projection_xy(p.usinages ^ _boite_de(b, 0.5)))
+    if not zones:
+        return None
+    return m3.CrossSection.batch_boolean(zones, m3.OpType.Add).offset(marge, m3.JoinType.Round, 2.0, 24)
+
+
+def _boite_de(b: np.ndarray, marge: float):
+    m3 = manifold()
+    t = (b[1] - b[0]) + 2 * marge
+    return m3.Manifold.cube(t.tolist(), True).translate(((b[0] + b[1]) / 2.0).tolist())
+
+
+def motif_de_nervures(p: Piece, contour, largeur: float):
+    """Nervures de la pièce : un bras (pièce longue) porte des nervures transversales en treillis (N alternés), une
+    plaque un treillis triangulé à ±60° ; pas réglé sur la largeur utile pour des poches aux proportions d'usinage."""
+    m3 = manifold()
+    t = p.taille_locale()
+    ang = math.radians(p.orientation_deg)
+    u = np.array([math.cos(ang), math.sin(ang)])          # axe local x dans le plan monde
+    v = np.array([-u[1], u[0]])
+    c = np.asarray(p.centre[:2], float)
+    L, W = float(t[0]), float(t[1])
+    if W > L:
+        L, W, u, v = W, L, v, -u
+    bandes = []
+    if L >= 2.6 * W:
+        # treillis Warren le long du bras : diagonales alternées, pas ≈ largeur utile
+        utile = max(W - 2 * largeur, 1.0)
+        n = max(2, int(round(L / max(1.25 * utile, 1.0))))
+        xs = np.linspace(-L / 2, L / 2, n + 1)
+        for k in range(n):
+            y0, y1 = (-W / 2, W / 2) if k % 2 == 0 else (W / 2, -W / 2)
+            bandes.append(_bande(c + xs[k] * u + y0 * v, c + xs[k + 1] * u + y1 * v, largeur))
+        # nervure médiane : rigidité en flexion dans le plan
+    else:
+        # plaque : treillis triangulé (trois familles de lignes à 0°, +60°, −60°)
+        pas = max(min(L, W) / 3.0, 4.0 * largeur)
+        R = math.hypot(L, W)
+        for a in (0.0, 60.0, -60.0):
+            ra = math.radians(a)
+            d = math.cos(ra) * u + math.sin(ra) * v
+            nrm = np.array([-d[1], d[0]])
+            for k in range(-int(R / pas) - 1, int(R / pas) + 2):
+                o = c + k * pas * nrm
+                bandes.append(_bande(o - R * d, o + R * d, largeur))
+    if not bandes:
+        return None
+    return m3.CrossSection.batch_boolean(bandes, m3.OpType.Add)
+
+
+def alleger(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Poches traversantes dans les pièces plates fabriquées, hors appuis et perçages. Rend le bilan par pièce."""
+    bilan: dict[str, Any] = {}
+    if not style.get("alleger"):
+        return bilan
+    m3 = manifold()
+    for p in pieces.values():
+        if p.origine != "fabrique" or p.final is None or not _plate(p) or p.procede not in PROCEDES_POCHES:
+            continue
+        if normes.MATIERES.get(p.matiere, {}).get("famille") == "bois":
+            continue
+        if (p.parametres or {}).get("habillage"):
+            continue
+        t = p.taille_locale()
+        e = float(t[2])
+        b = boite_englobante(p.final)
+        zc = float((b[0][2] + b[1][2]) / 2.0)
+        contour = _section_xy(p.final, zc)
+        if _cs_vide(contour):
+            continue
+        plein = m3.CrossSection.batch_boolean([poly for poly in [contour]], m3.OpType.Add)
+        # rayon d'outil (congé des poches) et largeur de nervure : proportionnels à l'épaisseur, bornés par la fabrication
+        w = float(min(t[0], t[1]))
+        r_outil = max(1.0, min(3.0, 0.5 * e, 0.12 * w))
+        nervure = max(1.5, min(5.0, 0.8 * e, 0.18 * w))
+        bord = max(nervure, 0.12 * w)
+        marge = max(2.0, e, nervure)
+        interieur = plein.offset(-bord, m3.JoinType.Round, 2.0, 24)
+        appuis = _zones_d_appui(p, pieces, marge)
+        libre = interieur - appuis if appuis is not None else interieur
+        motif = motif_de_nervures(p, plein, nervure)
+        if motif is not None:
+            libre = libre - motif
+        libre = _ouverture(libre, r_outil)
+        # poches trop petites pour valoir un passage d'outil : écartées
+        polys = [m3.CrossSection([poly]) for poly in libre.to_polygons()]
+        a_min = max(12.0 * r_outil * r_outil, 0.01 * float(t[0] * t[1]))
+        polys = [q for q in polys if q.area() >= a_min]
+        if not polys:
+            continue
+        libre = m3.CrossSection.batch_boolean(polys, m3.OpType.Add)
+        poches = m3.Manifold.extrude(libre, e + 2.0).translate((0.0, 0.0, float(b[0][2]) - 1.0))
+        apres = p.final - poches
+        if apres.is_empty() or len(apres.decompose()) != 1:
+            continue
+        v0, v1 = volume(p.final), volume(apres)
+        gain = 1.0 - v1 / max(v0, 1e-9)
+        if gain < 0.04:
+            continue
+        p.final = apres
+        p.usinages = poches if p.usinages is None else (p.usinages + poches)
+        bilan[p.id] = {"poches": len(polys), "masse_retiree_pct": round(100.0 * gain, 1), "nervure_mm": round(nervure, 1),
+                       "rayon_outil_mm": round(r_outil, 1)}
+    if bilan:
+        moy = sum(x["masse_retiree_pct"] for x in bilan.values()) / len(bilan)
+        decisions.append({"sujet": "allègement", "decision": f"{len(bilan)} pièce(s) plate(s) évidée(s), "
+                          f"{moy:.0f} % de matière retirée en moyenne",
+                          "raison": "poches traversantes hors des appuis et perçages (marge ≥ épaisseur), nervures en "
+                                    "treillis, congés au rayon d'outil : silhouette d'une pièce découpée réelle et "
+                                    "masse en moins ; contrôles refaits sur la pièce évidée"})
+    return bilan
+
+
+# --------------------------------------------------------------------------- détourage arrondi
+
+def _protegees(p: Piece, pieces: dict[str, Piece], marge: float):
+    """Ce qu'un détourage ne doit jamais entamer : empreintes (plan XY) de la quincaillerie et des composants qui
+    touchent la pièce, et ses propres perçages, élargies de la marge. Les pièces fabriquées voisines sont jugées à part
+    (surface d'appui conservée)."""
+    m3 = manifold()
+    b = boite_englobante(p.final)
+    zones = []
+    for q in pieces.values():
+        if q.id == p.id or q.final is None or q.final.is_empty() or q.origine == "fabrique":
+            continue
+        bq = boite_englobante(q.final)
+        if np.any(bq[0] > b[1] + 1.0) or np.any(bq[1] < b[0] - 1.0):
+            continue
+        zones.append(_projection_xy(q.final))
+    if p.usinages is not None and not p.usinages.is_empty():
+        zones.append(_projection_xy(p.usinages ^ _boite_de(b, 0.5)))
+    if not zones:
+        return None
+    return m3.CrossSection.batch_boolean(zones, m3.OpType.Add).offset(marge, m3.JoinType.Round, 2.0, 24)
+
+
+def _appuis_fabriques(p: Piece, pieces: dict[str, Piece]) -> list[Any]:
+    """Empreintes (plan XY) des pièces fabriquées qui touchent la pièce."""
+    b = boite_englobante(p.final)
+    out = []
+    for q in pieces.values():
+        if q.id == p.id or q.origine != "fabrique" or q.final is None or q.final.is_empty():
+            continue
+        if (q.parametres or {}).get("habillage"):
+            continue
+        bq = boite_englobante(q.final)
+        if np.any(bq[0] > b[1] + 0.05) or np.any(bq[1] < b[0] - 0.05):
+            continue
+        out.append(_projection_xy(q.final))
+    return out
+
+
+def _aire_signee(poly) -> float:
+    q = np.asarray(poly, float)
+    return 0.5 * float(np.sum(q[:, 0] * np.roll(q[:, 1], -1) - np.roll(q[:, 0], -1) * q[:, 1]))
+
+
+def _pleine(cs):
+    """Section sans ses trous : réunion des seuls contours extérieurs (sens direct)."""
+    m3 = manifold()
+    ext = [m3.CrossSection([poly]) for poly in cs.to_polygons() if _aire_signee(poly) > 0]
+    return m3.CrossSection.batch_boolean(ext, m3.OpType.Add) if ext else cs
+
+
+def detourer(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Coins arrondis au détourage des pièces fabriquées (plaques, barres, blocs posés à plat) : une pièce découpée,
+    fraisée, imprimée ou moulée réelle n'a pas d'angle vif en plan (sécurité, amorce de fissure, aspect). Le rayon suit
+    la taille de la pièce ; un coin n'est arrondi que s'il n'entame ni perçage, ni quincaillerie, ni composant, et que
+    chaque appui sur une pièce voisine garde au moins 95 % de sa surface. Les contrôles sont refaits sur la pièce
+    détourée."""
+    bilan: dict[str, Any] = {}
+    if not style.get("alleger"):
+        return bilan
+    m3 = manifold()
+    candidats: dict[str, tuple[float, Any, np.ndarray, np.ndarray]] = {}
+    for p in pieces.values():
+        if p.origine != "fabrique" or p.final is None or p.forme != "bloc" or (p.parametres or {}).get("habillage"):
+            continue
+        b = boite_englobante(p.final)
+        t = b[1] - b[0]
+        w = float(min(t[0], t[1]))
+        if w < 4.0:
+            continue
+        zc = float((b[0][2] + b[1][2]) / 2.0)
+        contour = _section_xy(p.final, zc)
+        proj = _projection_xy(p.final)
+        if _cs_vide(contour) or abs(contour.area() - proj.area()) > 0.05 * proj.area():
+            continue                      # section variable en hauteur : pas une pièce détourée à plat
+        proj = _pleine(proj).simplify(0.005)   # seul le contour extérieur se détoure : les perçages restent tels quels
+        protegees = _protegees(p, pieces, max(1.0, 0.1 * w))
+        appuis = [(a, (a ^ proj).area()) for a in _appuis_fabriques(p, pieces)]
+        r = max(1.0, min(12.0, 0.18 * w))
+        retenu = None
+        while r >= 1.0:
+            arrondi = _ouverture(proj, r)
+            enleve = proj - arrondi
+            if enleve.area() < 1e-3:
+                break
+            ok = protegees is None or (enleve ^ protegees).area() < 0.5
+            ok = ok and all(a0 < 1e-6 or (a ^ arrondi).area() >= 0.95 * a0 for a, a0 in appuis)
+            if ok:
+                retenu = (r, enleve)
+                break
+            r *= 0.6
+        if retenu is None:
+            continue
+        candidats[p.id] = (retenu[0], proj, b, t)
+    # les instances d'une même pièce (motif) gardent le même rayon : le plus petit admis parmi elles
+    groupes: dict[str, float] = {}
+    for pid, (r, *_r) in candidats.items():
+        g = pieces[pid].base_id or pid
+        groupes[g] = min(r, groupes.get(g, r))
+    for pid, (_r0, proj, b, t) in candidats.items():
+        p = pieces[pid]
+        r = groupes[p.base_id or pid]
+        # outil = couronne autour de la pièce moins le contour arrondi élargi de 0,02 mm : il ne frôle jamais les côtés
+        # droits (aucune face confondue, aucune lamelle), seuls les coins tombent
+        outil = proj.offset(2.0, m3.JoinType.Miter, 2.0) - _ouverture(proj, r).offset(0.02, m3.JoinType.Round, 2.0, 24)
+        coupe = m3.Manifold.extrude(outil, float(t[2]) + 2.0).translate((0.0, 0.0, float(b[0][2]) - 1.0))
+        apres = p.final - coupe
+        if apres.is_empty() or len(apres.decompose()) != 1:
+            continue
+        p.final = apres
+        bilan[p.id] = {"rayon_mm": round(r, 1)}
+    if bilan:
+        rs = sorted({x["rayon_mm"] for x in bilan.values()})
+        decisions.append({"sujet": "détourage", "decision": f"{len(bilan)} pièce(s) aux coins arrondis "
+                          f"(rayons {', '.join(f'{x:g}' for x in rs)} mm)",
+                          "raison": "aucune pièce découpée ou fraisée réelle n'a d'angle vif en plan ; coins gardés vifs "
+                                    "là où ils portent un perçage, de la quincaillerie, un composant ou un appui"})
+    return bilan
+
+
+# --------------------------------------------------------------------------- carénage
+
+JEU_COQUE = 3.0          # jeu entre la coque et ce qu'elle couvre (vibrations, câbles, tolérance de moulage)
+ROULANTES = {"roue"}     # leur passage de roue garde le débattement (braquage, suspension) : 8 % du diamètre
+JOUR_LEVRE = 0.4         # jour entre la lèvre de la coque et le porteur : la coque s'appuie sur ses seuls bossages
+# Composants qu'on manipule, qu'on regarde ou qui regardent dehors : la coque ne les recouvre pas, elle s'ouvre sur
+# eux (fenêtre d'écran, passage de manche, de bouton, d'antenne, d'objectif), dans le sens où ils travaillent.
+AFFLEURANTES_DESSUS = {"joystick", "ecran", "interrupteur", "bouton_poussoir", "antenne"}
+AFFLEURANTES_AVANT = {"camera", "capteur_ultrason"}      # visent l'avant de leur repère (−Y local)
+
+
+def _epaisseur_coque(procede: str) -> float:
+    """Paroi d'une coque selon le procédé : 2 mm injecté ou imprimé FDM (deux à trois cordons), 1,6 mm en résine/SLS."""
+    return {"impression_resine": 1.6, "impression_sls": 1.6}.get(procede, 2.0)
+
+
+def _matiere_coque(graphe: dict[str, Any], porteur: Piece) -> tuple[str, str]:
+    """Matière et procédé de la coque : le polymère et le procédé de la lecture s'ils en sont, sinon ABS moulé."""
+    for p in graphe.get("pieces", []):
+        if p.get("origine") == "fabrique" and normes.MATIERES.get(p.get("matiere"), {}).get("famille") == "polymere" \
+                and str(p.get("procede", "")).startswith(("impression", "moulage")):
+            return p["matiere"], p["procede"]
+    return "abs", "moulage"
+
+
+def _local(porteur: Piece, sens: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    """Repère local d'une face du porteur (sens +1 : face supérieure, −1 : face inférieure ; z local sortant de la
+    face, origine au centre de la face, axes du contour) : matrices monde→local et local→monde."""
+    from application.engineering_assembly import rotation_z, translation
+    b = boite_englobante(porteur.solide)
+    o = np.array([porteur.centre[0], porteur.centre[1], b[1][2] if sens > 0 else b[0][2]])
+    M = translation(o) @ rotation_z(porteur.orientation_deg)
+    if sens < 0:
+        M = M @ np.diag([1.0, -1.0, -1.0, 1.0])
+    return np.linalg.inv(M), M
+
+
+def _coins_locaux(b: np.ndarray, Minv: np.ndarray) -> np.ndarray:
+    pts = np.array([[x, y, z, 1.0] for x in (b[0][0], b[1][0]) for y in (b[0][1], b[1][1]) for z in (b[0][2], b[1][2])])
+    return (Minv @ pts.T).T[:, :3]
+
+
+def galbe(v, profile: bool = True):
+    """Galbe longitudinal d'une coque : hauteur relative selon v = y/b (−1 = avant, face avant −Y du repère de
+    conception). Nez abaissé de 35 %, poupe de 12 % : silhouette en goutte qui donne un sens à l'objet. Fonction
+    concave : la forme reste convexe en z/H, et sa plus grande valeur sur une boîte est en un coin."""
+    v = np.clip(np.asarray(v, dtype=float), -1.0, 1.0)
+    if not profile:
+        return np.ones_like(v)
+    return 1.0 - 0.35 * ((1.0 - v) / 2.0) ** 2 - 0.12 * ((1.0 + v) / 2.0) ** 4
+
+
+def superellipsoide(a: float, b: float, H: float, n: float, m: float, z_bas: float = 0.0, anneaux: int = 22,
+                    secteurs: int = 96, profile: bool = False):
+    """Dôme superellipsoïdal fermé : |x/a|^n + |y/b|^n + (z/H)^m ≤ 1 pour z ≥ 0, prolongé à section constante jusqu'à
+    z_bas (< 0). n règle la carrure du plan (2 ellipse, 4 rectangle adouci), m l'arrondi du sommet."""
+    import trimesh
+    m3 = manifold()
+    phi = np.linspace(0.0, 2 * math.pi, secteurs, endpoint=False)
+    c, s = np.cos(phi), np.sin(phi)
+    ux = np.sign(c) * np.abs(c) ** (2.0 / n)
+    uy = np.sign(s) * np.abs(s) ** (2.0 / n)
+    # anneaux resserrés vers le sommet (là où la courbure est forte)
+    t = np.sin(np.linspace(0.0, math.pi / 2, anneaux)) ** 1.0
+    zs = H * t[:-1]
+    echelles = (1.0 - (zs / H) ** m) ** (1.0 / n)
+    sommets = [np.stack([a * ux, b * uy, np.full_like(ux, z_bas)], axis=1)]
+    for z, k in zip(zs, echelles):
+        sommets.append(np.stack([a * k * ux, b * k * uy, np.full_like(ux, z)], axis=1))
+    V = np.concatenate(sommets + [np.array([[0.0, 0.0, H], [0.0, 0.0, z_bas]])])
+    if profile:
+        haut = V[:, 2] > 0
+        V[haut, 2] = V[haut, 2] * galbe(V[haut, 1] / b)
+    S = secteurs
+    nb = len(sommets)
+    i_haut, i_bas = len(V) - 2, len(V) - 1
+    F = []
+    for r in range(nb - 1):
+        for j in range(S):
+            a0, a1 = r * S + j, r * S + (j + 1) % S
+            b0, b1 = a0 + S, a1 + S
+            F += [[a0, a1, b1], [a0, b1, b0]]
+    for j in range(S):
+        F.append([(nb - 1) * S + j, (nb - 1) * S + (j + 1) % S, i_haut])
+        F.append([(j + 1) % S, j, i_bas])
+    msh = trimesh.Trimesh(V, np.array(F), process=True)
+    if msh.volume < 0:
+        msh.invert()
+    return m3.Manifold(m3.Mesh(vert_properties=np.asarray(msh.vertices, np.float32),
+                               tri_verts=np.asarray(msh.faces, np.uint32)))
+
+
+def _hull_dilate(solide, d: float):
+    """Enveloppe convexe d'un solide élargie de d (somme avec un cube) : gabarit de découpe autour d'un passage."""
+    m3 = manifold()
+    pts = np.asarray(solide.to_mesh().vert_properties)[:, :3]
+    decal = np.array([[x, y, z] for x in (-d, d) for y in (-d, d) for z in (-d, d)])
+    tous = (pts[:, None, :] + decal[None, :, :]).reshape(-1, 3)
+    return m3.Manifold.hull_points(tous.tolist())
+
+
+def _touche_la_face(R: Piece, sens: int, pieces: dict[str, Piece]) -> bool:
+    """Quelque chose repose sur cette face du porteur, même en partie (racine d'un bras, tête de vis)."""
+    bR = boite_englobante(R.solide)
+    z_face = bR[1][2] if sens > 0 else bR[0][2]
+    for q in pieces.values():
+        if q.id == R.id or q.solide is None:
+            continue
+        bq = boite_englobante(q.solide)
+        appui = bq[0][2] if sens > 0 else bq[1][2]
+        if abs(appui - z_face) <= 1.0 and np.all(bq[0][:2] < bR[1][:2]) and np.all(bq[1][:2] > bR[0][:2]):
+            return True
+    return False
+
+
+def _poses_sur_face(R: Piece, sens: int, pieces: dict[str, Piece], seulement_achetes: bool) -> list[str]:
+    """Pièces posées sur une face du porteur (contact à 1 mm près, centre dans son contour), puis celles empilées
+    sur elles, de proche en proche."""
+    from application.engineering_composants import TOURNANTES
+    bR = boite_englobante(R.solide)
+    z_face = bR[1][2] if sens > 0 else bR[0][2]
+    poses = []
+    for q in pieces.values():
+        if q.id == R.id or q.solide is None or q.categorie in TOURNANTES:
+            continue
+        if seulement_achetes and q.origine != "achete":
+            continue
+        bq = boite_englobante(q.solide)
+        appui = bq[0][2] if sens > 0 else bq[1][2]
+        c = (bq[0][:2] + bq[1][:2]) / 2.0
+        if abs(appui - z_face) <= 1.0 and np.all(c > bR[0][:2]) and np.all(c < bR[1][:2]):
+            poses.append(q.id)
+    couverts = set(poses)
+    for _ in range(4):
+        for q in pieces.values():
+            if q.id in couverts or q.id == R.id or q.solide is None or q.categorie in TOURNANTES:
+                continue
+            bq = boite_englobante(q.solide)
+            for x in list(couverts):
+                bx = boite_englobante(pieces[x].solide)
+                appui = bq[0][2] if sens > 0 else bq[1][2]
+                dessus = bx[1][2] if sens > 0 else bx[0][2]
+                if abs(appui - dessus) <= 1.0 and np.all(bq[0][:2] >= bx[0][:2] - 1) and np.all(bq[1][:2] <= bx[1][:2] + 1):
+                    couverts.add(q.id)
+    return sorted(couverts)
+
+
+def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, Piece], matiere: str, procede: str,
+                    decisions: list[dict[str, Any]], puits: bool = False):
+    # puits=False : vis montées depuis la face opposée du porteur ; leur tête et la clé y ont besoin de place libre
+    """Coque d'une face du porteur. Rend (solide monde, paramètres) ou None (raison consignée)."""
+    from application.engineering_assembly import matrice_vers_3x4, solide_de_forme
+    from application.engineering_composants import TOURNANTES, jeu_rotor
+    m3 = manifold()
+    nom_face = "dessus" if sens > 0 else "dessous"
+    profile = sens > 0                       # le galbe se lit de dessus ; une coque de dessous reste symétrique
+    Minv, M = _local(R, sens)
+    tR = R.taille_locale()
+    e = _epaisseur_coque(procede)
+    jeu = JEU_COQUE
+    a = float(tR[0]) / 2.0 - 0.5
+    b = float(tR[1]) / 2.0 - 0.5
+    # hauteur intérieure : chaque coin de chaque pièce couverte (élargie du jeu) sous la surface intérieure. La
+    # fonction de forme est convexe : son maximum sur une boîte est atteint en un coin, les coins suffisent.
+    choix = None
+    # plan d'abord inscrit dans le contour du porteur ; si ce qu'il faut couvrir en déborde, la coque déborde aussi
+    # (carrosserie plus large que le châssis), jusqu'à +35 %, les roues et bras y taillant leurs passages
+    essais = [(n_, f) for f in (1.0, 1.06, 1.12, 1.2, 1.28, 1.35) for n_ in (4.0, 5.0, 6.5, 8.0)]
+    a0, b0 = a, b
+    valides = []
+    for n, f in essais:
+        a, b = a0 * f, b0 * f
+        m = 2.4
+        ai, bi = a - e, b - e
+        H_i = 0.0
+        for x in couverts:
+            if pieces[x].categorie in AFFLEURANTES_DESSUS | AFFLEURANTES_AVANT:
+                continue
+            bx = boite_englobante(pieces[x].solide)
+            bx = np.array([bx[0] - jeu, bx[1] + jeu])
+            for (px, py, pz) in _coins_locaux(bx, Minv):
+                if pz <= 0:
+                    continue
+                s_ = abs(px / ai) ** n + abs(py / bi) ** n
+                if s_ >= 0.985:
+                    H_i = None
+                    break
+                H_i = max(H_i, pz / ((1.0 - s_) ** (1.0 / m) * float(galbe(py / bi, profile))))
+            if H_i is None:
+                break
+        if H_i is not None:
+            # les composants affleurants tombent de préférence dans le plan de la coque : elle les entoure d'une
+            # vraie ouverture (cadre d'écran, puits de manche) au lieu d'une encoche dans son bord
+            dehors = 0
+            for x in couverts:
+                if pieces[x].categorie not in AFFLEURANTES_DESSUS | AFFLEURANTES_AVANT:
+                    continue
+                bx = boite_englobante(pieces[x].solide)
+                bx = np.array([bx[0] - jeu, bx[1] + jeu])
+                if any(abs(px / ai) ** n + abs(py / bi) ** n >= 0.985 for px, py, _pz in _coins_locaux(bx, Minv)):
+                    dehors += 1
+            valides.append((dehors, a * b * max(H_i, 0.16 * min(2 * a, 2 * b)), a, b, n, m, H_i))
+    # la plus compacte des coques qui logent tout (volume englobant minimal) : ni tour, ni galette
+    if valides:
+        _, _, a, b, n, m, H_i = min(valides)
+        choix = (n, m, H_i)
+    else:
+        a, b = a0, b0
+        decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
+                          "raison": "ce qui y est posé déborde du contour du porteur : une coque à ce contour ne le "
+                                    "loge pas avec son jeu"})
+        return None
+    n, m, H_i = choix
+    H_i = max(H_i, 0.16 * min(2 * a, 2 * b))          # une coque plate comme une feuille n'a ni raideur ni volume
+    H = H_i + e
+    # la coque repose sur ses bossages : sa lèvre garde un jour d'assise au-dessus du porteur (pas de double appui)
+    ext = superellipsoide(a, b, H, n, m, z_bas=JOUR_LEVRE, profile=profile)
+    inte = superellipsoide(a - e, b - e, H_i, n, m, z_bas=-2.0, profile=profile)
+    coque_l = ext - inte
+    # bossages de fixation : sur les diagonales, au plus près de la paroi, hors de tout ce qui occupe la face
+    # bossage : colonne pleine du porteur à la peau ; vissée depuis l'extérieur (puits), elle loge une tête M3 ISO 4762
+    # (Ø5,5 + jeu) dans un puits à fond plat entouré d'une paroi de 2 mm
+    r_puits = 3.3
+    d_boss = max(2 * (r_puits + 2.0) if puits else 9.0, 0.07 * min(2 * a, 2 * b))
+    r_b = d_boss / 2.0
+    t_R = float(tR[2])
+    obstacles = []
+    for q in pieces.values():
+        if q.id == R.id or q.solide is None:
+            continue
+        loc = _coins_locaux(boite_englobante(q.solide), Minv)
+        lo, hi = loc.min(axis=0), loc.max(axis=0)
+        # face opposée : avec des vis montées de ce côté (pas de puits), tout ce qui l'occupe sur la longueur d'une
+        # vis et de sa clé gêne ; sinon seul ce qui pénètre dans le porteur (vis de l'autre coque) compte
+        bas_utile = -t_R - 45.0 if not puits else -t_R + 0.5
+        if hi[2] < bas_utile or lo[2] > H + 1.0:
+            continue
+        obstacles.append((lo, hi))
+
+    def libre(px: float, py: float) -> bool:
+        for lo, hi in obstacles:
+            if lo[0] - r_b - jeu < px < hi[0] + r_b + jeu and lo[1] - r_b - jeu < py < hi[1] + r_b + jeu:
+                return False
+        # le bossage s'appuie tout entier sur le porteur (la coque peut déborder de son contour, pas ses appuis)
+        if abs(px) + r_b + 1.0 > float(tR[0]) / 2.0 or abs(py) + r_b + 1.0 > float(tR[1]) / 2.0:
+            return False
+        ai, bi = a - e - r_b, b - e - r_b
+        return ai > 0 and bi > 0 and abs(px / ai) ** n + abs(py / bi) ** n <= 1.0
+
+    # candidats : anneaux homothétiques du contour intérieur, du bord vers le centre ; on retient d'abord le plus près
+    # de la paroi, puis à chaque fois le candidat libre le plus éloigné des bossages déjà pris (répartition uniforme),
+    # à rayon égal on préfère la périphérie (bras de levier contre l'arrachement)
+    cands = []
+    ang = np.linspace(0.0, 2 * math.pi, 96, endpoint=False) + math.pi / 4
+    for f in np.linspace(0.97, 0.35, 32):
+        for t in ang:
+            c, s_ = math.cos(t), math.sin(t)
+            px = f * (a - e) * np.sign(c) * abs(c) ** (2.0 / n)
+            py = f * (b - e) * np.sign(s_) * abs(s_) ** (2.0 / n)
+            if libre(px, py):
+                cands.append((float(px), float(py), float(f)))
+    bossages: list[tuple[float, float]] = []
+    if cands:
+        bossages.append(max(cands, key=lambda c: (round(c[2], 3), -abs(abs(c[0]) / a - abs(c[1]) / b)))[:2])
+        while len(bossages) < 4:
+            meilleur_c, score = None, -1.0
+            for px, py, f in cands:
+                dmin = min(math.hypot(px - u, py - v) for u, v in bossages)
+                if dmin < 2.5 * d_boss:
+                    continue
+                sc = dmin * (0.6 + 0.4 * f)
+                if sc > score:
+                    meilleur_c, score = (px, py), sc
+            if meilleur_c is None:
+                break
+            bossages.append(meilleur_c)
+    if len(bossages) < 3:
+        decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
+                          "raison": "pas de place libre pour trois bossages de fixation"})
+        return None
+    # le bossage se fond dans le milieu de la paroi, jamais dans sa peau : une colonne tangente à la surface
+    # extérieure y laisserait des lamelles (maillage ouvert)
+    ame = superellipsoide(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, n, m, z_bas=0.0, profile=profile)
+    puits_l = []
+    for px, py in bossages:
+        boss = m3.Manifold.cylinder(H, r_b, r_b, 48, False).translate((px, py, 0.0))
+        coque_l = coque_l + (boss ^ ame)
+        if puits:
+            # fond plat du puits : sous le point le plus bas de la peau au-dessus du puits, moins une paroi
+            ang = np.linspace(0, 2 * math.pi, 32, endpoint=False)
+            zs = []
+            for x_, y_ in zip(px + r_b * np.cos(ang), py + r_b * np.sin(ang)):
+                s_ = abs(x_ / a) ** n + abs(y_ / b) ** n
+                zs.append(H * max(0.0, 1.0 - s_) ** (1.0 / m) * float(galbe(y_ / b, profile)))
+            z_fond = max(4.0, min(zs) - 1.0)
+            puits_l.append(m3.Manifold.cylinder(H + 2.0 - z_fond, r_puits, r_puits, 40, False).translate((px, py, z_fond)))
+    if puits_l:
+        coque_l = coque_l - m3.Manifold.batch_boolean(puits_l, m3.OpType.Add)
+    coque = coque_l.transform(matrice_vers_3x4(M))
+    # voûtes : ce qui traverse la paroi (bras, têtes de vis, sangles, volumes balayés des rotors) y taille son passage
+    passages = []
+    bc = boite_englobante(coque)
+    for q in pieces.values():
+        if q.id == R.id or q.solide is None:
+            continue
+        s_ = solide_de_forme(q) if q.categorie in TOURNANTES else q.solide
+        bq = boite_englobante(s_)
+        if np.any(bq[0] > bc[1]) or np.any(bq[1] < bc[0]) or (s_ ^ coque).is_empty():
+            continue
+        marge = jeu_rotor(float(q.dims[0])) if q.categorie in TOURNANTES else (
+            max(jeu, 0.08 * float(q.dims[0])) if q.categorie in ROULANTES else jeu)
+        for mo in (s_ ^ _boite_de(bc, 1.0)).decompose():
+            passages.append(_hull_dilate(mo, marge))
+    # ouvertures des composants affleurants : leur empreinte prolongée vers le dehors (normale de la face ou avant
+    # du composant) jusqu'au-delà de la coque, élargie du jeu
+    portee = float(np.linalg.norm(bc[1] - bc[0])) + 10.0
+    for x in couverts:
+        q = pieces[x]
+        if q.categorie in AFFLEURANTES_DESSUS:
+            u = np.array([0.0, 0.0, float(sens)])
+        elif q.categorie in AFFLEURANTES_AVANT:
+            u = -np.asarray(q.repere())[:3, 1]
+        else:
+            continue
+        colonne = m3.Manifold.batch_hull([q.solide, q.solide.translate(tuple(float(v) for v in u * portee))])
+        passages.append(_hull_dilate(colonne ^ _boite_de(bc, 1.0), jeu))
+    if passages:
+        coque = coque - m3.Manifold.batch_boolean(passages, m3.OpType.Add)
+    # les arêtes quasi confondues (paroi intérieure qui rejoint la lèvre, voûtes tangentes) laissent des triangles
+    # d'aire nulle : on les fond au micromètre, sans changer la forme
+    coque = coque.simplify(1e-3)
+    if len(coque.decompose()) != 1:
+        decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
+                          "raison": "les passages des pièces traversantes la coupent en plusieurs morceaux"})
+        return None
+    for q in pieces.values():
+        if q.id != R.id and q.solide is not None and volume(coque ^ q.solide) > 0.01:
+            decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
+                              "raison": f"elle couperait {q.id}"})
+            return None
+    return coque, {"face": nom_face, "a": a, "b": b, "H": H, "n": n, "m": m, "paroi": e, "bossages": bossages,
+                   "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts}
+
+
+def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, Any],
+             decisions: list[dict[str, Any]], fixer=None) -> list[dict[str, Any]]:
+    """Crée le carénage d'un engin (coques fabriquées) et leurs liaisons vissées au porteur ; rend les liaisons à
+    concevoir (liste vide si rien n'est à habiller).
+
+    Porteur : la pièce plate fabriquée qui porte le plus de composants achetés posés sur une de ses faces. Cette face
+    reçoit une coque ; l'autre face aussi quand le style carène complètement et qu'elle porte quelque chose (une coque
+    de chaque côté donne un corps fermé). Une coque n'est créée que si elle loge tout ce qu'elle couvre avec son jeu,
+    ne coupe aucune pièce et reste d'un seul tenant ; sinon rien n'est ajouté et la raison est consignée."""
+    if not style.get("habiller"):
+        return []
+    structure = {k: p for k, p in pieces.items() if not p.est_quincaillerie and p.solide is not None}
+    meilleur, score = None, 0.0
+    for R in structure.values():
+        if R.origine != "fabrique" or not _plate(R):
+            continue
+        for sens in (1, -1):
+            v = sum(volume(pieces[x].solide) for x in _poses_sur_face(R, sens, structure, True))
+            if v > score:
+                meilleur, score = R, v
+    if meilleur is None:
+        return []
+    R = meilleur
+    matiere, procede = _matiere_coque(graphe, R)
+    # un véhicule à roues garde son dessous libre (garde au sol, trains roulants) : pas de coque sous le porteur
+    roulant = any(q.categorie in ROULANTES for q in structure.values())
+    faces = [sens for sens in (1, -1) if not (roulant and sens < 0) and (_poses_sur_face(R, sens, structure, True)
+             or (style.get("carene_complet") and _touche_la_face(R, sens, pieces)))]
+    # une seule coque : vis montées depuis la face libre du porteur, têtes cachées. Deux coques (corps fermé) : cette
+    # face est sous l'autre coque, chaque coque est donc vissée depuis son propre extérieur (têtes en lamage)
+    tete_porteur = len(faces) == 1
+    if len(faces) == 2:
+        # corps fermé : chaque coque vissée depuis son extérieur, filets dans le porteur. Un porteur trop mince pour
+        # tenir un filet (plaque de 3 mm en polymère) ne le permet pas : on garde alors une seule coque, sur la face
+        # qui porte le plus, vissée depuis la face libre (têtes sous le porteur, filets dans les bossages)
+        essai = _poser_coques(graphe, pieces, R, faces, False, matiere, procede, decisions, fixer)
+        if essai is not None:
+            return essai
+        faces = [max(faces, key=lambda sens: sum(volume(pieces[x].solide)
+                                                 for x in _poses_sur_face(R, sens, structure, True)))]
+        decisions.append({"sujet": "carénage", "decision": f"une seule coque sur {R.id}",
+                          "raison": f"{R.nom} est trop mince pour tenir le filet des vis de deux coques ; la coque "
+                                    "de la face la plus chargée est vissée depuis la face libre"})
+    return _poser_coques(graphe, pieces, R, faces, True, matiere, procede, decisions, fixer) or []
+
+
+def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, faces: list[int], tete_porteur: bool,
+                  matiere: str, procede: str, decisions: list[dict[str, Any]], fixer) -> list[dict[str, Any]] | None:
+    """Pose et fixe une coque par face. Rend les liaisons, ou None si une fixation a échoué en corps fermé (les coques
+    déjà posées sont alors retirées, pour un nouvel essai)."""
+    from application.engineering_composants import TOURNANTES
+    liaisons = []
+    posees: list[tuple[str, dict[str, Any]]] = []
+    # un engin qui se déplace (rotors, roues) a un « nez » : pare-brise ou fenêtre de capteurs. Un appareil tenu en main
+    # (radiocommande, boîtier) n'en a pas
+    mobile = any(q.categorie in TOURNANTES | ROULANTES for q in pieces.values())
+    for sens in faces:
+        tout = _poses_sur_face(R, sens, pieces, False)
+        res = _coque_sur_face(R, sens, tout, pieces, matiere, procede, decisions, puits=not tete_porteur)
+        if res is None:
+            continue
+        coque, par = res
+        pid = f"coque_{par['face']}"
+        while pid in pieces:
+            pid += "_"
+        bc = boite_englobante(coque)
+        coq = Piece(id=pid, nom=f"Coque {par['face']}", forme="bac", dims=[2 * par["a"], 2 * par["b"], par["H"]],
+                    matiere=matiere, procede=procede, origine="fabrique",
+                    fonction="protéger et profiler les composants embarqués", paroi=par["paroi"], fond=par["paroi"],
+                    ouverture="dessous" if sens > 0 else "dessus", orientation_deg=R.orientation_deg)
+        coq.centre = (bc[0] + bc[1]) / 2.0
+        coq.solide = coque
+        coq.arrondi = False
+        coq.parametres = {"habillage": "coque", "porteur": R.id, **{k: v for k, v in par.items()},
+                          "visiere": mobile}
+        pieces[pid] = coq
+        graphe.setdefault("pieces", []).append({"id": pid, "nom": coq.nom, "fonction": coq.fonction, "forme": "bac",
+                                               "dims": coq.dims, "matiere": matiere, "procede": procede,
+                                               "origine": "fabrique", "reference": ""})
+        liaison = {"id": f"vis_{pid}_{R.id}", "type": "vis", "entre": [R.id, pid], "demontable": True,
+                   "nombre": len(par["bossages"]), "_tete": R.id if tete_porteur else pid,
+                   "justification": "coque vissée par ses bossages, vis montées depuis la face extérieure du porteur : "
+                                    "démontable pour accéder aux composants"}
+        graphe["liaisons"].append(liaison)
+        if fixer is not None and not fixer(liaison):
+            if not tete_porteur:
+                for pid_, dec in posees:
+                    _retirer_coque(graphe, pieces, pid_)
+                    decisions.remove(dec)
+                return None
+            continue
+        liaisons.append(liaison)
+        decisions.append({"sujet": "carénage", "decision": f"coque {par['face']} en {normes.MATIERES[matiere]['nom']} sur {R.id}",
+                          "raison": f"{len(par['couverts'])} pièce(s) couverte(s) ; superellipsoïde n={par['n']:g}, "
+                                    f"m={par['m']:g}, hauteur {par['H']:.1f} mm (jeu {JEU_COQUE:g} mm, paroi "
+                                    f"{par['paroi']:g} mm), {len(par['bossages'])} bossages Ø{par['d_bossage']:.1f}, "
+                                    f"{par['voutes']} voûte(s) de passage"})
+        posees.append((pid, decisions[-1]))
+    return liaisons
+
+
+def _retirer_coque(graphe: dict[str, Any], pieces: dict[str, Piece], pid: str) -> None:
+    """Retire une coque posée, sa liaison et sa quincaillerie (vis de ses bossages)."""
+    lid = next((l["id"] for l in graphe["liaisons"] if pid in l.get("entre", [])), None)
+    for k in [k for k, q in pieces.items() if k == pid or (lid and str(q.liaison or "").startswith(f"{lid}_"))]:
+        del pieces[k]
+    graphe["liaisons"] = [l for l in graphe["liaisons"] if pid not in l.get("entre", [])]
+    graphe["pieces"] = [p for p in graphe["pieces"] if p.get("id") != pid]
+
+
+def concevoir_fixation_coque(liaison: dict[str, Any], pieces: dict[str, Piece]) -> list[Any]:
+    """Vis de la coque, une par bossage : têtes sur la face extérieure du porteur (accessibles coque posée), filets
+    dans les bossages. Chaque vis est dimensionnée comme toute vis (`engineering_mates.liaison_vis`) : diamètre,
+    longueur normalisée, mode de filetage selon la matière de la coque, distances au bord du bossage."""
+    from application.engineering_assembly import ErreurConception, interfaces
+    from application.engineering_mates import liaison_vis
+    R, coque = pieces[liaison["entre"][0]], pieces[liaison["entre"][1]]
+    appuis = [i for i in interfaces(R, coque) if i.ecart <= 1e-3]
+    if not appuis:
+        raise ErreurConception(f"{liaison['id']} : la coque ne repose pas sur {R.nom}")
+    resultats = []
+    tete_coque = liaison.get("_tete") == coque.id
+    for k, itf in enumerate(sorted(appuis, key=lambda i: tuple(np.round(i.monde(*i.polygone.centroid.coords[0]), 1)))):
+        sous = {**liaison, "id": f"{liaison['id']}_{k + 1}", "nombre": 1}
+        if tete_coque:
+            itf_c = next((j for j in interfaces(coque, R) if j.ecart <= 1e-3 and
+                          j.polygone.centroid.distance(j.polygone.centroid) == 0.0 and
+                          np.linalg.norm(j.monde(*j.polygone.centroid.coords[0]) -
+                                         itf.monde(*itf.polygone.centroid.coords[0])) < 0.5), None)
+            if itf_c is None:
+                raise ErreurConception(f"{liaison['id']} : bossage {k + 1} sans appui")
+            resultats.append(liaison_vis(sous, coque, R, itf_c, pieces))
+        else:
+            resultats.append(liaison_vis(sous, R, coque, itf, pieces))
+    return resultats
+    return resultats
+
+
+# --------------------------------------------------------------------------- arêtes adoucies
+
+# Rayon d'arête cassée selon le procédé : chanfrein/congé d'ébavurage en usinage, rayon naturel de la buse en FDM,
+# moule dépouillé et arrondi en moulage. Plafonné au quart de la plus petite cote (la forme ne change pas).
+RAYON_ARETE_3D = {"usinage": 0.8, "decoupe_plaque": 0.5, "impression_fdm": 1.2, "impression_sls": 1.0,
+                  "impression_resine": 0.8, "moulage": 1.5, "tolerie": 0.5}
+
+
+def arete_cassee(p: Piece):
+    """Solide de rendu d'une pièce fabriquée en bloc aux arêtes cassées (rayon d'ébavurage du procédé, au plus le
+    quart de la plus petite cote), ou None. Cosmétique comme le filetage au noyau : la pièce d'ingénierie (contrôles,
+    STL, masses) garde ses arêtes vives, l'écart est de l'ordre du dixième de millimètre cube par arête."""
+    from application.engineering_assembly import matrice_vers_3x4
+    from application.engineering_composants import _coussin
+    if p.origine != "fabrique" or p.forme != "bloc" or p.final is None or (p.parametres or {}).get("habillage"):
+        return None
+    r0 = RAYON_ARETE_3D.get(p.procede)
+    if not r0:
+        return None
+    t = p.taille_locale()
+    r = min(r0, 0.25 * float(min(t)))
+    if r < 0.3:
+        return None
+    enveloppe = _coussin(float(t[0]), float(t[1]), float(t[2]), r).transform(matrice_vers_3x4(p.repere()))
+    apres = p.final ^ enveloppe
+    if apres.is_empty() or len(apres.decompose()) != len(p.final.decompose()):
+        return None
+    return apres
+
+
+def parties_de_rendu_fabriquee(p: Piece) -> list[tuple[Any, dict[str, Any]]] | None:
+    """Coque bicolore : bandeau de la livrée sur la partie basse (lèvre et flancs), teinte principale au-dessus. Même
+    géométrie que la pièce, seule la matière d'aspect change. None pour une pièce d'une seule teinte."""
+    par = p.parametres or {}
+    livree = par.get("livree")
+    if par.get("habillage") != "coque" or not livree or p.final is None:
+        return None
+    m3 = manifold()
+    b = boite_englobante(p.final)
+    H = float(par.get("H", b[1][2] - b[0][2]))
+    haut = par.get("face") == "dessus"
+    z_lim = (b[0][2] + 0.30 * H) if haut else (b[1][2] - 0.30 * H)
+    t = (b[1] - b[0]) + 4.0
+    bas = m3.Manifold.cube([float(t[0]), float(t[1]), float(abs(z_lim - (b[0][2] - 2.0)) if haut else abs(b[1][2] + 2.0 - z_lim))], False)
+    bas = bas.translate((float(b[0][0] - 2.0), float(b[0][1] - 2.0), float(b[0][2] - 2.0) if haut else float(z_lim)))
+    bandeau = p.final ^ bas
+    principal = p.final - bas
+    aspect = lambda cle: {"couleur": tuple(livree[cle][0]), "metal": float(livree[cle][1]), "rugosite": float(livree[cle][2])}
+    morceaux = [(principal, aspect("coque")), (bandeau, aspect("bandeau"))]
+    if haut and par.get("b") and par.get("a") and par.get("visiere", True):
+        # visière : verre fumé sur le haut du nez (avant = −Y du repère de conception), fenêtre des capteurs d'un
+        # engin, pare-brise d'un véhicule ; découpée dans le repère de la coque, matière d'aspect seulement
+        from application.engineering_assembly import matrice_vers_3x4, rotation_z, translation
+        a_, b_ = float(par["a"]), float(par["b"])
+        Mloc = translation([p.centre[0], p.centre[1], b[0][2]]) @ rotation_z(p.orientation_deg)
+        zone = m3.Manifold.cube([1.7 * a_, 0.75 * b_, 2.0 * H], False).translate((-0.85 * a_, -1.05 * b_, 0.42 * H))
+        zone = zone.transform(matrice_vers_3x4(Mloc))
+        visiere = principal ^ zone
+        if not visiere.is_empty():
+            morceaux = [(principal - zone, aspect("coque")), (visiere, {"couleur": (16, 20, 26), "metal": 0.0,
+                                                                       "rugosite": 0.04, "texture": None}),
+                        (bandeau, aspect("bandeau"))]
+    sortie = [(s_.simplify(1e-3), asp) for s_, asp in morceaux if not s_.is_empty()]
+    return sortie or None

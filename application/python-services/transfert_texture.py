@@ -15,9 +15,12 @@ La carte de normales d'origine n'est PAS portée : elle décrivait le relief qui
 la surface raffinée porte désormais dans sa géométrie ; la recuire doublerait ce relief. Les constantes du
 matériau (IOR, niveau spéculaire, double face) sont recopiées.
 
-La nouvelle surface reçoit un dépliage xatlas avec marge (même réglage que `reuv_rebake`).
+La nouvelle surface est dépliée par `atlas_8k.deplier` (sommets soudés, morceaux dépliés en parallèle, un seul
+atlas de 8192² rempli au plus dense) et chaque canal y est cuit à 8192. Le xatlas direct d'avant (marge 8, un seul
+morceau) ne finissait pas en 5 400 s sur les 626 110 faces du personnage (trois essais, 05/12/2026) ; atlas_8k le
+déplie en 254 s.
 
-    python transfert_texture.py ORIGINE_TEXTUREE.glb SURFACE.glb SORTIE.glb [--resolution 2048]
+    python transfert_texture.py ORIGINE_TEXTUREE.glb SURFACE.glb SORTIE.glb [--resolution 8192]
 """
 from __future__ import annotations
 
@@ -36,13 +39,16 @@ SCHEMA = "aurora.transfert-texture.v1"
 # de la justesse sur le fauteuil, 05/12/2026 : 4 % pour UltraShape, qui n'est pas retenu) : 3 % et 6 % le couvrent.
 CAGE = 0.03
 PORTEE = 0.06
+# Côté de l'atlas cuit : celui d'atlas_8k (8192). La source TRELLIS.2 est en 4096, à moitié vide ; la nouvelle surface
+# reçoit toute la place pour que les étapes suivantes y écrivent du détail (fil des textures, 05/12/2026).
+RESOLUTION = 8192
 
 BLENDER_SCRIPT = r'''
 import bpy, sys, json
 import numpy as np
 
 argv = sys.argv[sys.argv.index("--") + 1:]
-src, tgt, out, res, cage_rel, portee_rel, venv_py, journal_path, mode_alpha, appareil = argv[:10]
+src, tgt, out, res, cage_rel, portee_rel, venv_py, journal_path, mode_alpha, appareil, services = argv[:11]
 res, cage_rel, portee_rel = int(res), float(cage_rel), float(portee_rel)
 journal = {"etapes": []}
 
@@ -87,20 +93,25 @@ faces = np.empty(n * 3, dtype=np.int64); me.polygons.foreach_get("vertices", fac
 co = np.empty(len(me.vertices) * 3, dtype=np.float64); me.vertices.foreach_get("co", co)
 f_in = tempfile.mktemp(suffix=".npz"); f_out = tempfile.mktemp(suffix=".npz")
 np.savez(f_in, v=co.reshape(-1, 3), f=faces.reshape(-1, 3))
-code = ("import numpy as np, xatlas; d = np.load(%r); a = xatlas.Atlas(); "
-        "a.add_mesh(d['v'], d['f'].astype(np.uint32)); po = xatlas.PackOptions(); po.padding = 8; "
-        "po.resolution = %d; a.generate(pack_options=po); vm, idx, uv = a[0]; np.savez(%r, idx=idx, uv=uv)"
-        ) % (f_in, res, f_out)
+# atlas_8k : sommets soudés, morceaux dépliés en parallèle, densité la plus forte qui tienne dans UN atlas de
+# `res`² ; les faces gardent leur ordre, donc chaque coin de polygone Blender retrouve son UV.
+code = ("import sys, json, numpy as np; sys.path.insert(0, %r); import atlas_8k; d = np.load(%r); "
+        "s, r = atlas_8k.deplier([(d['v'], d['f'], None)], %d); "
+        "np.savez(%r, faces=s[0]['faces'], uv=s[0]['uv']); print('ATLAS_RAPPORT=' + json.dumps("
+        "{k: v for k, v in r.items() if k != 'essais'}))") % (services, f_in, res, f_out)
 r = sp.run([venv_py, "-c", code], capture_output=True, text=True)
 if r.returncode != 0 or not os.path.isfile(f_out):
-    dire(panne="xatlas : " + (r.stderr or "")[-300:]); json.dump(journal, open(journal_path, "w")); sys.exit(4)
+    dire(panne="atlas_8k : " + (r.stderr or "")[-300:]); json.dump(journal, open(journal_path, "w")); sys.exit(4)
 d = np.load(f_out)
-uv = d["uv"].astype(np.float32)[d["idx"].astype(np.int64).reshape(-1)]
+uv = d["uv"].astype(np.float32)[d["faces"].astype(np.int64).reshape(-1)]
+uv[:, 1] = 1.0 - uv[:, 1]                      # UV glTF (v vers le bas) -> UV Blender (v vers le haut)
+rapport_atlas = next((json.loads(l.split("=", 1)[1]) for l in r.stdout.splitlines()
+                      if l.startswith("ATLAS_RAPPORT=")), {})
 for nom in [l.name for l in me.uv_layers]:
     me.uv_layers.remove(me.uv_layers[nom])
 couche = me.uv_layers.new(name="UVMap")
 couche.data.foreach_set("uv", uv.reshape(-1))
-dire(depliage="xatlas", faces=n)
+dire(depliage="atlas_8k", faces=n, atlas=rapport_atlas)
 
 # Matériau de la cible : une image par canal, nœud actif = l'image en cours de cuisson.
 mat_c = bpy.data.materials.new("matiere_raffinee"); mat_c.use_nodes = True
@@ -252,26 +263,6 @@ def _mode_alpha(source: str | Path) -> str:
     return next((m for m in modes if m != "OPAQUE"), "OPAQUE")
 
 
-def _resolution_de(source: str | Path, defaut: int = 2048) -> int:
-    """Côté de l'image de couleur de base de l'origine (la cuisson garde la même finesse)."""
-    try:
-        import io
-
-        import pygltflib
-        from PIL import Image
-
-        g = pygltflib.GLTF2().load(str(source))
-        tex = g.materials[0].pbrMetallicRoughness.baseColorTexture
-        if tex is None:
-            return defaut
-        image = g.images[g.textures[tex.index].source]
-        vue = g.bufferViews[image.bufferView]
-        blob = g.binary_blob()[vue.byteOffset or 0:(vue.byteOffset or 0) + vue.byteLength]
-        return int(max(Image.open(io.BytesIO(blob)).size))
-    except Exception:  # noqa: BLE001 - une résolution illisible prend la valeur par défaut, dite au journal
-        return defaut
-
-
 def transferer(source: str | Path, cible: str | Path, sortie: str | Path, *, resolution: int | None = None,
                delai_s: int = 5400) -> dict[str, Any]:
     """Porte le matériau de `source` (texturé) sur la surface `cible` (géométrie), écrit `sortie`. Rend le
@@ -279,7 +270,7 @@ def transferer(source: str | Path, cible: str | Path, sortie: str | Path, *, res
     from blender_locator import find_blender
 
     blender = find_blender() or os.environ.get("AURORA_BLENDER") or "blender"
-    res = int(resolution or _resolution_de(source))
+    res = int(resolution or RESOLUTION)
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "transfert.py"
         script.write_text(BLENDER_SCRIPT, encoding="utf-8")
@@ -288,7 +279,8 @@ def transferer(source: str | Path, cible: str | Path, sortie: str | Path, *, res
             p = subprocess.run([blender, "--background", "--factory-startup", "--python", str(script), "--",
                                 str(source), str(cible), str(sortie), str(res), str(CAGE), str(PORTEE),
                                 sys.executable, str(journal), _mode_alpha(source),
-                                os.environ.get("AURORA_TRANSFERT_APPAREIL", "auto").upper()],
+                                os.environ.get("AURORA_TRANSFERT_APPAREIL", "auto").upper(),
+                                str(Path(__file__).resolve().parent)],
                                capture_output=True, text=True, timeout=delai_s)
         except subprocess.TimeoutExpired:
             return {"schema": SCHEMA, "ok": False, "motif": "délai de %d s dépassé" % delai_s}
