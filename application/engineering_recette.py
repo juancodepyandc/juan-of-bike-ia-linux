@@ -112,7 +112,12 @@ def recette(demande: str, res: dict[str, Any]) -> dict[str, Any]:
                                  ", ".join(sorted(attendus - organes))))
     if res.get("assemblage") is not None:
         completude.append(_ligne("maquette 3D livrée", glb is not None, glb or ""))
-    non_couvert = ["organes d'usage (charge, trappes, voyants) découpés dans le carénage 3D", "firmware de base généré depuis le brochage", "faisceau : longueurs tirées de la maquette",
+    acces = d.get("acces")
+    if acces is not None:
+        ko_a = [a["fonction"] for a in acces if not a.get("ok")]
+        completude.append(_ligne("organes d'usage découpés dans la coque 3D (trappe, capot de service, arrêt d'urgence)",
+                                 bool(acces) and not ko_a, ", ".join(ko_a)))
+    non_couvert = ([] if acces is not None else ["organes d'usage (charge, trappes, voyants) découpés dans le carénage 3D"]) + ["firmware de base généré depuis le brochage", "faisceau : longueurs tirées de la maquette",
                    "carte de distribution routée (chantier des cartes électroniques)"]
     if sans_maquette:
         non_couvert.insert(0, "maquette 3D non demandée : encombrement non mesuré")
