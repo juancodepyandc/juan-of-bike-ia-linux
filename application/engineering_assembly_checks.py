@@ -329,7 +329,8 @@ def _est_habillage(pieces: dict[str, Piece], pid: str) -> bool:
     return bool(p is not None and (p.parametres or {}).get("habillage"))
 
 
-def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: int = 400) -> dict[str, Any]:
+def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: int = 400,
+                     poses_gravite: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
     """Ordre de montage réalisable ; recourt aux sous-ensembles quand une fixation est inaccessible une fois en place.
 
     Un atelier visse le moteur sur son support AVANT de coller le support sur le bras : si la tête d'une fixation
@@ -337,7 +338,7 @@ def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict
     (avec leurs fixations internes, outil contrôlé sans les autres pièces), puis le sous-ensemble entier rejoint sa
     place par une translation libre. La gamme gardée est celle qui laisse le moins de blocages.
     """
-    gamme = _gamme(pieces, resultats, racine, reg, budget, [])
+    gamme = _gamme(pieces, resultats, racine, reg, budget, [], poses_gravite)
     if gamme["ok"]:
         return gamme
     par_liaison = {r.id: r for r in resultats}
@@ -358,14 +359,14 @@ def gamme_de_montage(pieces: dict[str, Piece], resultats, racine: str, reg: dict
         groupes.append(membres)
     if not groupes:
         return gamme
-    autre = _gamme(pieces, resultats, racine, reg, budget, [frozenset(g) for g in groupes])
+    autre = _gamme(pieces, resultats, racine, reg, budget, [frozenset(g) for g in groupes], poses_gravite)
     if len(autre["blocages"]) <= len(gamme["blocages"]):
         return autre
     return gamme
 
 
 def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: int,
-           sous_ensembles: list[frozenset]) -> dict[str, Any]:
+           sous_ensembles: list[frozenset], poses_gravite: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
     """Ordre de montage réalisable, trouvé par recherche avec retour arrière.
 
     Après chaque pièce de structure, la quincaillerie dont toutes les pièces sont posées est mise en
@@ -383,6 +384,21 @@ def _gamme(pieces: dict[str, Piece], resultats, racine: str, reg: dict, budget: 
             for y in r.entre:
                 if x != y and x in voisins and y in voisins:
                     voisins[x].append((y, r))
+    # objet porté posé par gravité (aucune liaison) : il se monte en s'appuyant sur les pièces qu'il touche
+    if poses_gravite:
+        from types import SimpleNamespace
+        for pid in poses_gravite:
+            if pid not in voisins or voisins[pid]:
+                continue
+            for q in structure:
+                if q.id == pid:
+                    continue
+                itf = interface_principale(pieces[q.id], pieces[pid], solide_a=pieces[q.id].final, solide_b=pieces[pid].final)
+                if itf is not None and itf.ecart <= 1e-3:
+                    appui = SimpleNamespace(id=f"appui_{pid}_{q.id}", type="appui", entre=[q.id, pid], contraintes=[],
+                                            elastiques=[])
+                    voisins[pid].append((q.id, appui))
+                    voisins[q.id].append((pid, appui))
     contraintes: dict[str, list] = {}
     for r in resultats:
         for c in r.contraintes:

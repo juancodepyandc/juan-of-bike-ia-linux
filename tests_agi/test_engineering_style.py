@@ -140,7 +140,8 @@ def test_radiocommande_coque_ouverte_sur_ses_commandes():
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     pieces = calc["pieces"]
     coque = pieces["coque_dessus"]
-    assert "coque_dessous" not in pieces
+    # platine trop mince pour deux coques vissées chacune dans elle : la coque du dessous ferme le boîtier en coquille
+    assert pieces["coque_dessous"].parametres.get("coquille") == "coque_dessus"
     assert coque.parametres["visiere"] is False
     m3 = manifold()
     bc = boite_englobante(coque.final)
@@ -236,6 +237,10 @@ def test_bateau_propulsion_reelle_et_flottaison():
     assert {"ecrou_arbre", "accouplement"} <= types
     quinc = [p.article["designation"] for p in calc["pieces"].values() if p.est_quincaillerie]
     assert any("ISO 10511" in q for q in quinc)
+    # la carène se dépose pour atteindre la batterie : plan de joint étanche (cordon sur tout le pourtour de la lèvre)
+    joint = calc["pieces"]["coque_dessous"].parametres["joint"]
+    assert joint["longueur_mm"] > 2 * 300 and "EPDM" in joint["designation"]
+    assert calc["controles"]["acces"]["ok"]
     # il traverse la carène dans un tube d'étambot ajusté (pas une lumière ouverte sous la flottaison)
     assert any("tube d'étambot" in d["decision"] for d in calc["decisions"])
     # l'arbre sort de la coque par le tableau arrière : il est monté après la carène, par l'arrière
@@ -342,3 +347,42 @@ def test_acces_refuse_une_batterie_collee_sous_coque():
     calc = calculer(voiture, "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur")
     acces = calc["controles"]["acces"]
     assert not acces["ok"] and any("batterie" in r for r in acces["remedes"])
+
+
+def test_radiocommande_boitier_en_coquille():
+    """Platine trop mince pour tenir un filet : boîtier en coquille. La coque du dessous ferme le boîtier (batterie
+    et carte couvertes, plus rien à nu), ses vis entrent par des puits (têtes cachées dessous), traversent la platine
+    percée au passage et se vissent dans des colonnes à inserts de la coque du dessus ; verdict conforme."""
+    from application.engineering_assembly_pipeline import calculer
+    rc = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text())
+    calc = calculer(copy.deepcopy(rc), "une radiocommande à deux manches avec écran de télémétrie, deux interrupteurs et batterie LiPo")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    dessous = calc["pieces"]["coque_dessous"]
+    assert dessous.parametres["coquille"] == "coque_dessus"
+    assert {"batterie", "carte"} <= set(dessous.parametres["couverts"])
+    vis = [r for r in calc["resultats"] if r.id.startswith("vis_coque_dessous_coque_dessus")]
+    assert len(vis) == len(dessous.parametres["bossages"]) >= 3
+    assert all(r.entre == ["coque_dessous", "coque_dessus"] and r.calculs["mode"] == "insert" for r in vis)
+    # têtes sous l'objet : chaque vis arrive par le bas
+    quinc = [q for q in calc["pieces"].values() if q.est_quincaillerie and (q.liaison or "").startswith("vis_coque_dessous")]
+    assert quinc and all(float(q.approche[2]) < -0.9 for q in quinc if "vis" in q.id)
+    batt = next(p for p in calc["controles"]["acces"]["points"] if p["piece"] == "batterie")
+    assert batt["ok"] and "coque_dessous" in batt["acces"]
+
+
+def test_organes_d_usage_perces_dans_la_coque():
+    """Ports de charge et de programmation, marche/arrêt sur la face la moins visible, en face de la batterie ;
+    arrêt d'urgence seul sur le dessus ; aucune ouverture ne touche une autre pièce et le verdict reste conforme."""
+    from application.engineering_assembly_pipeline import calculer
+    from application import engineering_conception as ec
+    banc = json.loads((Path(__file__).parent / "fixtures" / "banc_conception.json").read_text(encoding="utf-8"))
+    d = ec.concevoir_projet(next(c for c in banc["demandes"] if c["id"] == "rover_tout_terrain")["cahier"])
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    robot["organes_usage"] = d["organes_usage"]
+    calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    org = {o["fonction"]: o for o in calc["controles"]["acces"]["organes"]}
+    assert {"port de charge", "port de programmation", "commande marche/arrêt", "arrêt d'urgence"} <= set(org)
+    assert all(o["ok"] and o["centre_mm"] for o in org.values())
+    assert org["arrêt d'urgence"]["face"] == "dessus"
+    assert all(o["face"] not in ("dessus", "avant") for f, o in org.items() if f != "arrêt d'urgence")

@@ -862,6 +862,114 @@ def aerations(coque, sens: int, couverts: list[str], pieces: dict[str, Piece], n
     return fentes, bilan
 
 
+def joint_de_carene(coque, sens: int) -> dict[str, Any]:
+    """Cordon d'étanchéité du plan de joint carène / pont : mousse EPDM adhésive à cellules fermées, posée sur la
+    lèvre et comprimée d'environ 30 % par les vis. Longueur : périmètre de la lèvre (tranche juste sous le plan)."""
+    b = boite_englobante(coque)
+    longueur = 0.0
+    # la lèvre est sous le sommet des bossages (jour d'assise) : la plus grande tranche des 6 premiers millimètres
+    for dz in np.arange(0.3, 6.0, 0.5):
+        z = float(b[1][2]) - dz if sens < 0 else float(b[0][2]) + dz
+        for c in coque.slice(z).to_polygons():
+            c = np.asarray(c, dtype=float)
+            if len(c) > 2:
+                longueur = max(longueur, float(np.sum(np.linalg.norm(np.roll(c, -1, axis=0) - c, axis=1))))
+    return {"designation": "cordon EPDM adhésif à cellules fermées 3 × 2 mm", "longueur_mm": round(longueur, 0),
+            "compression": 0.3}
+
+# Organes d'usage du dossier regroupés sur un panneau de service (charge, équilibrage, programmation, marche/arrêt)
+ORGANES_PANNEAU = ("port de charge", "prise d'équilibrage", "port de programmation", "commande marche/arrêt")
+MARGE_PORT = 4.0             # mm entre deux ouvertures et autour du panneau
+
+
+def ports_de_service(coque, sens: int, couverts: list[str], pieces: dict[str, Piece], nautique: bool, paroi: float,
+                     organes: list[dict[str, Any]]) -> tuple[list, list[dict[str, Any]]]:
+    """Ouvertures des organes d'usage dans la paroi la plus discrète d'une coque, en face du composant servi (la
+    batterie qu'on charge, sinon la carte qu'on programme) : arrière, puis flancs, puis dessous ; jamais l'avant ni le
+    dessus (l'arrêt d'urgence seul va dessus, visible). Comme une fente d'aération, une ouverture n'est retenue que si
+    elle ne traverse que la paroi et ne rencontre aucune autre pièce. Une carène n'est jamais percée sous l'eau : son
+    panneau passe par le pont."""
+    from application import engineering_catalogue as cat
+    m3 = manifold()
+    if not organes or nautique:
+        return [], []
+    cibles = [pieces[x] for x in couverts if pieces[x].solide is not None]
+    servi = next((q for q in cibles if q.categorie in A_ATTEINDRE), None) or \
+        next((q for q in cibles if q.categorie == "carte_electronique"), None)
+    if servi is None:
+        return [], []
+    bc = boite_englobante(coque)
+    portee = float(np.linalg.norm(bc[1] - bc[0])) + 10.0
+    bq = boite_englobante(servi.solide)
+    cq = 0.5 * (bq[0] + bq[1])
+    trous, bilan = [], []
+
+    def essayer(u, axe_long, axe_pas, l, h, centre_long=None, forme="rect"):
+        k = int(np.argmax(np.abs(u)))
+        c = cq.copy()
+        if centre_long is not None:
+            c[axe_long] = centre_long
+        depart = (bq[1][k] if u[k] > 0 else bq[0][k]) + u[k] * 0.5 * JEU_COQUE
+        taille = np.zeros(3)
+        taille[axe_long], taille[axe_pas], taille[k] = l, h, portee
+        c[k] = depart + u[k] * portee / 2.0
+        if forme == "rond":            # perçage rond (interrupteur, arrêt d'urgence) d'axe u
+            prisme = m3.Manifold.cylinder(portee, l / 2.0, l / 2.0, 48, True)
+            prisme = prisme.rotate((0.0, 90.0, 0.0) if k == 0 else (90.0, 0.0, 0.0) if k == 1 else (0.0, 0.0, 0.0))
+            prisme = prisme.translate(tuple(float(v) for v in c))
+        else:
+            prisme = m3.Manifold.cube(tuple(float(t) for t in taille), True).translate(tuple(float(v) for v in c))
+        if any(p.solide is not None and not (p.solide ^ prisme).is_empty()
+               for p in pieces.values() if not p.est_quincaillerie):
+            return None
+        v = volume(coque ^ prisme)
+        if v < 1e-6 or v > l * h * paroi * 3.0:
+            return None
+        paroi_c = c.copy()
+        # centre sur la face extérieure de la paroi : premier point de la coque le long de u, depuis le composant
+        bi = boite_englobante(coque ^ prisme)
+        paroi_c[k] = bi[1][k] if u[k] > 0 else bi[0][k]
+        return prisme, paroi_c
+
+    candidats = [(np.array([0.0, 1.0, 0.0]), "arrière", 0, 2), (np.array([1.0, 0.0, 0.0]), "flanc droit", 1, 2),
+                 (np.array([-1.0, 0.0, 0.0]), "flanc gauche", 1, 2)] + \
+        ([(np.array([0.0, 0.0, -1.0]), "dessous", 1, 0)] if sens < 0 else [])
+    panneau = [(o, *cat.face_organe(o)) for o in organes if o["organe"] in ORGANES_PANNEAU and cat.face_organe(o)]
+    if panneau:
+        l_tot = sum(t[1][0] for t in panneau) + MARGE_PORT * (len(panneau) - 1)
+        for u, face, axe_long, axe_pas in candidats:
+            ok_all, res = True, []
+            x = cq[axe_long] - l_tot / 2.0
+            for o, (l, h), forme in panneau:
+                r = essayer(u, axe_long, axe_pas, l, h, centre_long=x + l / 2.0, forme=forme)
+                if r is None:
+                    ok_all = False
+                    break
+                res.append((o, l, h, forme, r))
+                x += l + MARGE_PORT
+            if ok_all:
+                for o, l, h, forme, (prisme, c) in res:
+                    trous.append(prisme)
+                    bilan.append({"fonction": o["organe"], "ref": o.get("ref"), "ouverture_mm": [round(l, 1), round(h, 1)],
+                                  "forme": forme, "centre_mm": [round(float(v), 2) for v in c], "normale": [float(v) for v in u],
+                                  "face": face, "piece_servie": servi.id, "ok": True})
+                break
+        else:
+            bilan += [{"fonction": o["organe"], "ref": o.get("ref"), "ouverture_mm": [round(l, 1), round(h, 1)],
+                       "piece_servie": servi.id, "ok": False} for o, (l, h), _ in panneau]
+    au = next((o for o in organes if o["organe"] == "arrêt d'urgence"), None)
+    if au is not None and sens > 0:
+        # emplacement réservé et vérifié (paroi seule, rien dessous) ; le perçage Ø22 n'est fait que lorsque le bouton
+        # est modélisé dans l'assemblage, pour ne jamais livrer un trou nu
+        d = cat.TROU_ARRET_URGENCE_MM
+        r = essayer(np.array([0.0, 0.0, 1.0]), 0, 1, d, d, forme="rond")
+        bilan.append({"fonction": "arrêt d'urgence", "ref": au.get("ref"), "ouverture_mm": [d, d], "forme": "rond",
+                      "normale": [0.0, 0.0, 1.0], "face": "dessus", "piece_servie": servi.id, "ok": r is not None,
+                      "percage": "au montage (bouton non modélisé)",
+                      **({"centre_mm": [round(float(v), 2) for v in r[1]]} if r is not None else {})})
+    return trous, bilan
+
+
 # Liaisons qu'on défait sans casser (une coque ou une trappe qu'on dépose pour atteindre ce qu'elle couvre)
 LIAISONS_DEMONTABLES = {"vis", "boulon_ecrou", "clip", "aimant", "sangle", "loquet", "charniere", "fournisseur",
                         "ecrou_arbre"}
@@ -891,6 +999,9 @@ def controle_acces(pieces: dict[str, Piece], resultats) -> dict[str, Any]:
         sous = [c for c in coques if q.id in (c.parametres.get("couverts") or [])]
         if q.categorie in A_ATTEINDRE:
             fermees = [c.id for c in sous if not demontable(c.id)]
+            # une carène qu'on dépose doit refermer étanche : cordon au plan de joint
+            sans_joint = [c.id for c in sous if c.parametres.get("forme") == "carene" and not c.parametres.get("joint")]
+            fermees += sans_joint
             ok = not fermees and demontable(q.id)
             acces = "à l'air libre" if not sous else "dépose de " + ", ".join(c.id for c in sous)
             points.append({"piece": q.id, "service": "remplacer et charger", "acces": acces, "ok": ok})
@@ -923,7 +1034,15 @@ def controle_acces(pieces: dict[str, Piece], resultats) -> dict[str, Any]:
             if not ok:
                 manques.append(f"{q.id} chauffe enfermé sans aération : rapproche-le d'une paroi libre (dessous, flanc) "
                                "pour que la coque y porte des fentes")
-    return {"ok": not manques, "points": points, **({"remedes": manques} if manques else {})}
+    # organes d'usage percés dans les coques (ports, marche/arrêt, arrêt d'urgence) : liste `acces` du dossier
+    organes = [dict(p, coque=c.id) for c in coques for p in (c.parametres.get("ports") or [])]
+    for o in organes:
+        points.append({"piece": o.get("piece_servie"), "service": o["fonction"], "acces": o.get("face") or "aucune",
+                       "ok": o["ok"]})
+        if not o["ok"]:
+            manques.append(f"{o['fonction']} : aucune paroi libre de la coque en face de {o.get('piece_servie')} ; "
+                           "rapproche ce composant d'un flanc ou de l'arrière de la coque")
+    return {"ok": not manques, "points": points, "organes": organes, **({"remedes": manques} if manques else {})}
 
 
 def _est_arbre(q: Piece) -> bool:
@@ -1186,7 +1305,10 @@ def _poses_sur_face(R: Piece, sens: int, pieces: dict[str, Piece], seulement_ach
 
 
 def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, Piece], matiere: str, procede: str,
-                    decisions: list[dict[str, Any]], puits: bool = False, forme: str = "dome"):
+                    decisions: list[dict[str, Any]], puits: bool = False, forme: str = "dome",
+                    organes: list[dict[str, Any]] | None = None, coquille: dict[str, Any] | None = None):
+    # coquille : seconde coque d'un boîtier en coquille ({"au_dela": creux de la coque d'en face, "eviter": [(point
+    # monde, rayon)]}) : ses bossages traversent le porteur et la place libre est vérifiée aussi au-delà de lui
     # puits=False : vis montées depuis la face opposée du porteur ; leur tête et la clé y ont besoin de place libre
     """Coque d'une face du porteur. Rend (solide monde, paramètres) ou None (raison consignée)."""
     from application.engineering_assembly import matrice_vers_3x4, solide_de_forme
@@ -1315,9 +1437,16 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         # face opposée : avec des vis montées de ce côté (pas de puits), tout ce qui l'occupe sur la longueur d'une
         # vis et de sa clé gêne ; sinon seul ce qui pénètre dans le porteur (vis de l'autre coque) compte
         bas_utile = -t_R - 45.0 if not puits else -t_R + 0.5
+        if coquille is not None:
+            if (q.parametres or {}).get("habillage") == "coque":
+                continue                 # la coque d'en face : seuls ses bossages comptent (« eviter »)
+            bas_utile = -t_R - float(coquille["au_dela"])
         if hi[2] < bas_utile or lo[2] > H + 1.0:
             continue
         obstacles.append((lo, hi))
+    for pt, r_ev in (coquille or {}).get("eviter", []):
+        c_ = (Minv @ np.r_[np.asarray(pt, dtype=float), 1.0])[:3]
+        obstacles.append((c_ - r_ev, c_ + r_ev))
 
     def libre(px: float, py: float) -> bool:
         for lo, hi in obstacles:
@@ -1372,6 +1501,9 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
     for px, py in bossages:
         boss = m3.Manifold.cylinder(H, r_b, r_b, 48, False).translate((px, py, 0.0))
         coque_l = coque_l + (boss ^ ame)
+        if coquille is not None:
+            # colonne qui traverse le porteur (percé à son passage) jusqu'à sa face opposée
+            coque_l = coque_l + m3.Manifold.cylinder(t_R + 0.5, r_b, r_b, 48, False).translate((px, py, -t_R))
         if puits:
             # fond plat du puits : sous le point le plus bas de la peau au-dessus du puits, moins une paroi
             ang = np.linspace(0, 2 * math.pi, 32, endpoint=False)
@@ -1385,7 +1517,8 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
                 else:
                     s_ = abs(x_ / a) ** n + abs(y_ / b) ** n
                     zs.append(H * max(0.0, 1.0 - s_) ** (1.0 / m) * float(galbe(y_ / b, profile)))
-            z_fond = max(4.0, min(zs) - 1.0)
+            # boîtier en coquille : puits profond, tête près du porteur (vis courte, comme une manette du commerce)
+            z_fond = 4.0 if coquille is not None else max(4.0, min(zs) - 1.0)
             puits_l.append(m3.Manifold.cylinder(H + 2.0 - z_fond, r_puits, r_puits, 40, False).translate((px, py, z_fond)))
     if puits_l:
         coque_l = coque_l - m3.Manifold.batch_boolean(puits_l, m3.OpType.Add)
@@ -1443,6 +1576,15 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             f"{a['piece']} ({a['fentes']} fentes {a['largeur_mm']:g} × {a['longueur_mm']:.0f} mm, {a['face']})" for a in aerees),
             "raison": "un composant qui chauffe (variateur, moteur) enfermé dans une coque doit évacuer sa chaleur : "
                       "fentes face à lui, sur la face la moins visible (dessous, sinon flanc), jamais sur une carène"})
+    # organes d'usage du dossier (ports de charge et de programmation, marche/arrêt, arrêt d'urgence)
+    trous, ports = ports_de_service(coque, sens, couverts, pieces, nautique, e, organes or [])
+    if trous:
+        coque = coque - m3.Manifold.batch_boolean(trous, m3.OpType.Add)
+        decisions.append({"sujet": "carénage", "decision": "organes d'usage : " + " ; ".join(
+            f"{p['fonction']} ({p.get('ref') or ''}, {p['ouverture_mm'][0]:g} × {p['ouverture_mm'][1]:g} mm, {p.get('face')})"
+            for p in ports if p["ok"]),
+            "raison": "charger, programmer et mettre en marche sans démonter : ouvertures sur la face la moins visible, "
+                      "en face du composant servi ; l'arrêt d'urgence seul sur le dessus"})
     # les arêtes quasi confondues (paroi intérieure qui rejoint la lèvre, voûtes tangentes) laissent des triangles
     # d'aire nulle : on les fond au micromètre, sans changer la forme
     coque = coque.simplify(1e-3)
@@ -1455,8 +1597,10 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
                               "raison": f"elle couperait {q.id}"})
             return None
+    monde = [((M @ np.array([px, py, -t_R if coquille is not None else 0.0, 1.0]))[:3]).tolist() for px, py in bossages]
     return coque, {"face": nom_face, "forme": forme, "a": a, "b": b, "H": H, "n": n, "m": m, "paroi": e, "bossages": bossages,
-                   "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts, "aerations": aerees}
+                   "bossages_monde": monde, "axe_monde": (M[:3, 2]).tolist(), "r_bossage": r_b,
+                   "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts, "aerations": aerees, "ports": ports}
 
 
 def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, Any],
@@ -1504,7 +1648,93 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
         decisions.append({"sujet": "carénage", "decision": f"une seule coque sur {R.id}",
                           "raison": f"{R.nom} est trop mince pour tenir le filet des vis de deux coques ; la coque "
                                     "de la face la plus chargée est vissée depuis la face libre"})
+        liaisons = _poser_coques(graphe, pieces, R, faces, True, matiere, procede, decisions, fixer, dessous) or []
+        if liaisons and not nautique:
+            # boîtier en coquille : la seconde coque se visse dans la première, à travers le porteur
+            liaisons += _coquille(graphe, pieces, R, -faces[0], matiere, procede, decisions, fixer)
+        return liaisons
     return _poser_coques(graphe, pieces, R, faces, True, matiere, procede, decisions, fixer, dessous) or []
+
+
+def _coquille(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, sens: int, matiere: str, procede: str,
+              decisions: list[dict[str, Any]], fixer) -> list[dict[str, Any]]:
+    """Seconde coque d'un boîtier en coquille (porteur trop mince pour tenir un filet) : ses bossages traversent le
+    porteur (percé au passage) et rejoignent des colonnes ajoutées à la première coque ; chaque vis entre par un puits
+    de la seconde coque (tête cachée sur la face d'appui de l'objet) et se visse dans la colonne de la première.
+    C'est la construction des radiocommandes, manettes et boîtiers du commerce. Rend la liaison, ou [] (rien posé)."""
+    m3 = manifold()
+    haut = next((p for p in pieces.values() if (p.parametres or {}).get("habillage") == "coque"
+                 and p.parametres.get("porteur") == R.id), None)
+    if haut is None:
+        return []
+    tout = _poses_sur_face(R, sens, pieces, False)
+    if not tout:
+        return []
+    eviter = [(pt, float(haut.parametres["r_bossage"]) + JEU_COQUE) for pt in haut.parametres.get("bossages_monde", [])]
+    res = _coque_sur_face(R, sens, tout, pieces, matiere, procede, decisions, puits=True, forme="dome",
+                          organes=graphe.get("organes_usage"), coquille={"au_dela": float(haut.parametres["H"]), "eviter": eviter})
+    if res is None:
+        return []
+    coque, par = res
+    # colonnes de la première coque, de la face du porteur jusqu'à sa peau, à l'aplomb des bossages de la seconde
+    r_b = float(par["r_bossage"])
+    haut_dir = -np.asarray(par["axe_monde"], dtype=float)
+    portee = float(haut.parametres["H"]) + 20.0
+    from application.engineering_mates import cyl_entre
+    colonnes = []
+    for pt in par["bossages_monde"]:
+        p0 = np.asarray(pt, dtype=float)
+        # la colonne s'arrête au milieu de la paroi qu'elle rencontre (jamais tangente à la peau : maillage fermé)
+        coups = sorted(float(h.distance) * portee for h in haut.solide.ray_cast(tuple(map(float, p0 + haut_dir * 0.5)),
+                                                                               tuple(map(float, p0 + haut_dir * portee))))
+        if len(coups) < 2:
+            decisions.append({"sujet": "carénage", "decision": "pas de boîtier en coquille",
+                              "raison": f"aucune paroi de {haut.id} au-dessus d'un bossage"})
+            return []
+        fin = 0.5 + 0.5 * (coups[0] + coups[1])
+        colonnes.append(cyl_entre(p0, p0 + haut_dir * fin, r_b))
+    colonnes_u = m3.Manifold.batch_boolean(colonnes, m3.OpType.Add)
+    for q in pieces.values():
+        if q.id in (R.id, haut.id) or q.solide is None:
+            continue
+        if volume(colonnes_u ^ q.solide) > 0.01:
+            decisions.append({"sujet": "carénage", "decision": "pas de boîtier en coquille",
+                              "raison": f"une colonne de vissage de {haut.id} couperait {q.id}"})
+            return []
+    pid = f"coque_{par['face']}"
+    while pid in pieces:
+        pid += "_"
+    bc = boite_englobante(coque)
+    coq = Piece(id=pid, nom=f"Coque {par['face']}", forme="bac", dims=[2 * par["a"], 2 * par["b"], par["H"]],
+                matiere=matiere, procede=procede, origine="fabrique",
+                fonction="fermer le boîtier en coquille et protéger les composants", paroi=par["paroi"], fond=par["paroi"],
+                ouverture="dessous" if sens > 0 else "dessus", orientation_deg=R.orientation_deg)
+    coq.centre = (bc[0] + bc[1]) / 2.0
+    coq.solide = coque
+    coq.arrondi = False
+    coq.parametres = {"habillage": "coque", "porteur": R.id, **par, "visiere": False, "coquille": haut.id}
+    ancien = haut.solide
+    haut.solide = haut.solide + colonnes_u
+    pieces[pid] = coq
+    graphe.setdefault("pieces", []).append({"id": pid, "nom": coq.nom, "fonction": coq.fonction, "forme": "bac",
+                                           "dims": coq.dims, "matiere": matiere, "procede": procede,
+                                           "origine": "fabrique", "reference": ""})
+    jeu_trou = 0.3
+    liaison = {"id": f"vis_{pid}_{haut.id}", "type": "vis", "entre": [haut.id, pid], "demontable": True,
+               "nombre": len(par["bossages"]), "_tete": pid,
+               "_coquille": {"porteur": R.id, "trous": [[list(map(float, pt)), (haut_dir * -1.0).tolist(), r_b + jeu_trou]
+                                                          for pt in par["bossages_monde"]], "epaisseur": float(R.taille_locale()[2])},
+               "justification": "boîtier en coquille : vis entrant par les puits de la coque d'appui, au travers du porteur, "
+                                "dans les colonnes de l'autre coque (têtes cachées, démontable)"}
+    graphe["liaisons"].append(liaison)
+    if fixer is not None and not fixer(liaison):
+        haut.solide = ancien
+        return []
+    decisions.append({"sujet": "carénage", "decision": f"boîtier en coquille : {pid} vissée dans {haut.id} au travers de {R.id}",
+                      "raison": f"{R.nom} est trop mince pour tenir un filet : {len(par['bossages'])} vis entrent par les puits "
+                                f"de {pid} (têtes cachées), traversent {R.id} percé au passage et se vissent dans des colonnes "
+                                f"de {haut.id} ; {len(par['couverts'])} pièce(s) couverte(s), plus rien n'est à nu"})
+    return [liaison]
 
 
 def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, faces: list[int], tete_porteur: bool,
@@ -1521,6 +1751,7 @@ def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, fa
     for sens in faces:
         tout = _poses_sur_face(R, sens, pieces, False)
         res = _coque_sur_face(R, sens, tout, pieces, matiere, procede, decisions, puits=not tete_porteur,
+                              organes=graphe.get("organes_usage"),
                               forme=dessous if sens < 0 else "dome")
         if res is None:
             continue
@@ -1564,6 +1795,14 @@ def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, fa
                                     f"{par['paroi']:g} mm), {len(par['bossages'])} bossages Ø{par['d_bossage']:.1f}, "
                                     f"{par['voutes']} voûte(s) de passage"})
         posees.append((pid, decisions[-1]))
+        if par.get("forme") == "carene":
+            coq.parametres["joint"] = joint_de_carene(coque, sens)
+            j = coq.parametres["joint"]
+            decisions.append({"sujet": "carénage", "decision": f"joint d'étanchéité au plan de joint de {pid} : {j['designation']}, "
+                                                              f"{j['longueur_mm'] / 10:.0f} cm",
+                              "raison": "la carène se dépose pour atteindre la batterie et l'électronique (vis au-dessus de "
+                                        "la flottaison, dans des puits fermés) ; le plan de joint avec le pont reçoit un cordon "
+                                        "adhésif compressé par les vis, sinon les embruns et l'eau embarquée entrent"})
         if par.get("forme") in ("carene", "fuseau"):
             _pont_au_plan_de_carene(R, par, sens, decisions, pieces)
     return liaisons
@@ -1626,6 +1865,8 @@ def concevoir_fixation_coque(liaison: dict[str, Any], pieces: dict[str, Piece]) 
     from application.engineering_assembly import ErreurConception, interfaces
     from application.engineering_mates import liaison_vis
     R, coque = pieces[liaison["entre"][0]], pieces[liaison["entre"][1]]
+    if liaison.get("_coquille"):
+        return _fixation_coquille(liaison, R, coque, pieces)
     appuis = [i for i in interfaces(R, coque) if i.ecart <= 1e-3]
     if not appuis:
         raise ErreurConception(f"{liaison['id']} : la coque ne repose pas sur {R.nom}")
@@ -1644,6 +1885,27 @@ def concevoir_fixation_coque(liaison: dict[str, Any], pieces: dict[str, Piece]) 
         else:
             resultats.append(liaison_vis(sous, R, coque, itf, pieces))
     return resultats
+    return resultats
+
+
+def _fixation_coquille(liaison: dict[str, Any], haut: Piece, bas: Piece, pieces: dict[str, Piece]) -> list[Any]:
+    """Vis d'un boîtier en coquille : une par bossage, tête dans le puits de la coque d'appui (`bas`), filet dans la
+    colonne de l'autre coque (`haut`) ; le porteur est percé au passage des bossages (jeu de 0,3 mm)."""
+    from application.engineering_assembly import ErreurConception, interfaces
+    from application.engineering_mates import cyl_entre, liaison_vis
+    info = liaison["_coquille"]
+    appuis = [i for i in interfaces(bas, haut) if i.ecart <= 1e-3]
+    if len(appuis) < len(info["trous"]):
+        raise ErreurConception(f"{liaison['id']} : {len(appuis)} appui(s) entre les coques pour {len(info['trous'])} bossages")
+    resultats = []
+    for k, itf in enumerate(sorted(appuis, key=lambda i: tuple(np.round(i.monde(*i.polygone.centroid.coords[0]), 1)))):
+        # le puits de la coque d'appui est taillé pour une tête M3 ISO 4762 (Ø5,5 + jeu)
+        sous = {**liaison, "id": f"{liaison['id']}_{k + 1}", "nombre": 1, "_diametres": [2.5, 3.0]}
+        resultats.append(liaison_vis(sous, bas, haut, itf, pieces))
+    t = float(info["epaisseur"])
+    for pt, axe, r in info["trous"]:
+        p0, a = np.asarray(pt, dtype=float), np.asarray(axe, dtype=float)
+        resultats[0].retirer(info["porteur"], cyl_entre(p0 - a * 0.5, p0 + a * (t + 0.5), r))
     return resultats
 
 

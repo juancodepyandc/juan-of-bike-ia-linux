@@ -53,11 +53,21 @@ PY
   `test_acces_refuse_une_batterie_collee_sous_coque`. Voir ARCHITECTURE_MAITRE §1.53.
 
 ## Reste à faire (par priorité)
-0. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
-   - **Écoutille ou trappe.** Aujourd'hui, la batterie d'un bateau n'est accessible qu'en dévissant la carène, ce qui est irréaliste.
-     Il faut une trappe dans le pont au-dessus de la batterie : une pièce découpée dans le porteur, avec lèvre et joint, tenue par
-     clips ou aimants (`liaison_clip` / `liaison_aimant`). Même chose pour une trappe à piles dans une coque de dessous
-     (télécommande, robot). Le contrôle `acces` devra alors refuser « dépose d'une carène » comme accès utilisateur.
+0. **Boîtier en coquille : FAIT le 6/12** (`_coquille`, `_fixation_coquille`, option `coquille` de `_coque_sur_face`).
+   Quand le porteur est trop mince pour tenir un filet, la coque du dessus se visse depuis le dessous du porteur. La coque du
+   dessous a des bossages qui traversent le porteur, percé au passage avec un jeu de 0,3 mm. Ils rejoignent des colonnes ajoutées
+   à la coque du dessus, qui s'arrêtent au milieu de sa paroi. Vis M3 ISO 4762 avec insert, imposées par `_diametres` dans
+   `liaison_vis`, entrant par des puits profonds de la coque du dessous (têtes cachées).
+   Test : `test_radiocommande_boitier_en_coquille`. Rendus : `/mnt/project-files/assemblages-styles-v2/radiocommande-coquille/`.
+   **Suite immédiate : la trappe de batterie.** Une coque de dessous peut porter un panneau découpé en face de la batterie, avec
+   lèvre, languette d'un côté et clip de l'autre (`liaison_clip`). Le contrôle `acces` l'acceptera comme accès sans outil et
+   préférera « trappe » à « dépose de la coque » pour une batterie qu'on change souvent.
+0bis. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
+   - **Écoutille ou trappe.** Fait le 6/12 : la carène d'un bateau se dépose (vis dans des puits fermés, au-dessus de la flottaison)
+     et son plan de joint porte un cordon EPDM (`joint_de_carene`, exigé par le contrôle `acces`), comme sur un pont amovible réel.
+     Reste à faire : une vraie trappe pour éviter de tout démonter. Ce serait une pièce découpée dans une coque ou dans le pont au-dessus de
+     la batterie, avec lèvre et joint, tenue par clips ou aimants (`liaison_clip` / `liaison_aimant`). Ce cas couvre la trappe à piles
+     d'une télécommande. Piège : la batterie du bateau est sanglée sous le pont, et ses fentes de sangle bordent la zone de la trappe.
    - **Port de charge.** Une batterie qui se charge en place (télécommande, robot) a besoin d'une prise (USB-C, XT60, jack) sur la
      face discrète la plus proche (arrière ou dessous). À coordonner avec le fil « cartes électroniques », qui place les connecteurs
      sur la carte : l'ouverture se taille en face du connecteur, comme pour `AFFLEURANTES_*`.
