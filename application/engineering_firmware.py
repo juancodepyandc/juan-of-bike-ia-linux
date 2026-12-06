@@ -2,8 +2,8 @@
 
 Pour chaque microcontrôleur temps réel du dossier, `generer` écrit un projet PlatformIO complet :
 
-- `platformio.ini` : plateforme et carte tirées du catalogue (`pio`), bibliothèques nécessaires (FlexCAN_T4 et WDT_T4 sur
-  Teensy, Servo hors Teensy et RP2040) ;
+- `platformio.ini` : plateforme et carte tirées du catalogue (`pio`), bibliothèques nécessaires (WDT_T4 sur Teensy, FlexCAN_T4 étant
+  livré avec son framework, Servo hors Teensy et RP2040) ;
 - `include/broches.h` : une constante par broche attribuée, nommée d'après le composant et le rôle du signal (`roles` du
   brochage : PWM, IN1, STEP, DIR, EN_N, TRIG…), avec le libellé du brochage en commentaire ;
 - `src/main.cpp` : initialisation de chaque bus (I2C avec inventaire des adresses au démarrage, SPI, CAN intégré ou MCP2515 à
@@ -211,10 +211,10 @@ def _platformio_ini(m: dict[str, Any], env: str) -> str:
     libs = []
     plateforme = pio["platform"]
     teensy = plateforme == "teensy"
-    if teensy and m["can"]:
-        libs.append("tonton81/FlexCAN_T4")
+    # Teensy : FlexCAN_T4 est livré avec le framework (framework-arduinoteensy/libraries) ; WDT_T4 n'est pas au registre
+    # PlatformIO, il se prend à sa source (compilation vérifiée sur le PC le 06/12, Teensy 4.1)
     if teensy:
-        libs.append("tonton81/WDT_T4")
+        libs.append("https://github.com/tonton81/WDT_T4.git")
     servos = any(s["type"] == "servo" for s in m["sorties"])
     if servos and plateforme == "atmelavr":
         libs.append("arduino-libraries/Servo")
