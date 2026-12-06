@@ -155,7 +155,7 @@ def moteur_factice(tmp_path):
 
     def fabrique(mode: str = "normal", seuil: float = -10.0) -> dict:
         script = tmp_path / f"faux_moteur_{mode}.py"
-        script.write_text(FAUX_MOTEUR.format(mode=mode, seuil=seuil))
+        script.write_text(FAUX_MOTEUR.format(mode=mode, seuil=seuil), encoding="utf-8")
         return {"python_moteur": sys.executable, "racine_moteur": racine, "script_moteur": script}
 
     return fabrique
