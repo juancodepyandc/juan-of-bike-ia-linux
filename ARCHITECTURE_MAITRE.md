@@ -2226,6 +2226,37 @@ bornée par la portée de chaque jambe depuis la hauteur de son pied, le ZMP cor
 marche d'appui. `monter_escalier` (appelée par `valider_bipede`, exigée si le cahier parle d'escalier) : humanoïde du
 banc, 6 marches montées sans chute avec ses actionneurs, genou 141 N·m de crête utile pour 151, cheville saturée 9 %
 du temps (120 N·m).
+Bras, manipulation, descente d'escalier (6 décembre, nuit) :
+- Correction : le site `pied_<côté>` de la cinématique inverse était à la semelle alors que les cibles valent appui
+  prévu + h_cheville ; le robot était lâché de 6,6 cm au départ et marchait plus accroupi que prévu. Le site est à la
+  cheville ; le bassin part à sa consigne `B[0]` ; genoux à `FLEXION_GENOU_REPOS_DEG` = 35° au repos (marche accroupie
+  des humanoïdes : à 20°, une variante de 37 kg tombait même aux couples illimités).
+- `bras_du_dossier` lit le sous-système « articulation » à deux bras (segments, actionneur de chaque axe, lacet s'il y a
+  un axe de plus que de segments) et la masse des mains (« prehension »). `modele_bipede(..., bras=)` les accroche au
+  bassin : épaule à 0,818 H, demi-largeur 0,1295 H (Winter) ; actionneur de chaque axe porté par le segment précédent,
+  main + charge (`charge_portee_kg`) au bout ; la masse mobile des bras est retirée du tronc (masse totale conservée).
+  Actionneurs des bras après les 12 des jambes (`bras<k>_<côté>`), même asservissement (crête / 3°) ; `simuler_marche`
+  tient les bras en `posture_bras` avec compensation de gravité et rend leurs couples (`res["bras"]`, séries pour le
+  bilan). `valider_bipede` simule les bras le long du corps et retire du forfait « autres » les consommateurs du
+  sous-système bras (leur maintien est compté par la simulation, veille comprise).
+- `simuler_manipulation` : prise au plan de travail (0,53 H, 90 cm pour 1,70 m ; genoux fléchis si le bras n'y descend
+  pas), levée à secousse minimale jusqu'au portage (main à 0,5 R devant, 0,35 R sous l'épaule) en une durée qui tient la
+  vitesse articulaire du cahier (crête = 1,875 × amplitude / durée), bassin recalé à chaque instant pour garder le
+  centre de masse (charge comprise) au-dessus du milieu des pieds, ZMP corps entier (dynamique inverse) comparé au
+  polygone d'appui, simulation MuJoCo aux couples bornés. `manipuler` : levée puis marche en portant (dichotomie sur la
+  vitesse si chute, avertissement si la vitesse chargée est plus basse, écart si nulle), bilan thermique des bras au
+  maintien. Écarts : chute, axe saturé plus de 2 % du temps, ZMP à moins de 20 mm du bord, échauffement.
+  Humanoïde du banc : prise à 0,90 m, levée de 5 kg en 0,72 s, ZMP à 119 mm du bord au plus près, main à 5 mm de sa
+  trajectoire, épaule 13,5 N·m / 68 de crête ; portage à 1 m/s, 107 min d'autonomie, axe 4 à 8,7 N·m efficaces pour 11,4.
+- Descente (`descendre_escalier`, `avec_escalier(..., sens="descente")`) : le robot part du palier haut, pointe à 2 cm du
+  nez ; le pied avance au-dessus de sa marche au-delà du nez puis descend. Sur un escalier, un retour du point de
+  capture (ξ = e + ė/ω, 0,2 de ξ en déplacement du ZMP par les chevilles d'appui, borné au tiers de la semelle) empêche
+  la dérive vers l'avant qui posait les pieds au bord des marches (sans lui : chute à la 6e marche de 18 cm) ; pas à
+  plat, où il rend les robots lourds moins robustes. Hauteur de marche lue dans le cahier (`hauteur_marche_mm`), giron
+  de Blondel 63 − 2h borné à 28-32 cm. Humanoïde du banc, 18 × 28 cm : 6 marches montées (genou 128 / 151 N·m,
+  cheville saturée 5,8 %) et 6 descendues (genou 114 N·m) sans chute.
+- Films : `filmer_essais` (montée, descente, manipulation) ; rendu logiciel aux faces de boîtes quadrillées (le peintre
+  ne fait plus passer une marche devant une jambe), visée au-dessus des pieds.
 
 ### 2.1 Architecture actuelle des parcours persistants
 
