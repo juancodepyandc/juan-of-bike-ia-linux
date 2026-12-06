@@ -1394,13 +1394,42 @@ def ecrire_dossier(dossier: dict[str, Any], sortie: Path) -> dict[str, str]:
     (sortie / "conception.json").write_text(json.dumps(dossier, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     (sortie / "CONCEPTION.md").write_text(dossier_markdown(dossier), encoding="utf-8")
     (sortie / "schema_electrique.svg").write_text(schema_svg(dossier), encoding="utf-8")
-    return {"json": str(sortie / "conception.json"), "md": str(sortie / "CONCEPTION.md"), "svg": str(sortie / "schema_electrique.svg")}
+    fichiers = {"json": str(sortie / "conception.json"), "md": str(sortie / "CONCEPTION.md"), "svg": str(sortie / "schema_electrique.svg")}
+    if dossier.get("dynamique"):
+        from application import engineering_dynamique as dyn
+        fichiers.update(dyn.ecrire_modele(dossier, sortie))
+    return fichiers
 
 
 def _f(x: Any) -> str:
     if isinstance(x, float):
         return f"{x:.3g}" if abs(x) < 100 else f"{x:.0f}"
     return str(x)
+
+
+def _dynamique_markdown(r: dict[str, Any]) -> list[str]:
+    mr = r["marche_reelle"]
+    L = ["### Marche simulée (MuJoCo)", "",
+         f"Méthode : {r['methode']}. Vitesse demandée {r['vitesse_m_s']:g} m/s, pas de {r['duree_pas_s']:g} s ; "
+         f"vitesse tenue avec les actionneurs choisis : **{r['vitesse_validee_m_s']:g} m/s**.", ""]
+    if mr["chute"]:
+        L.append(f"- Avec les actionneurs choisis : chute à {mr['instant_chute_s']:.2f} s après {mr['distance_m']:.2f} m.")
+    else:
+        L.append(f"- Avec les actionneurs choisis : {mr['distance_m']:.2f} m parcourus sans chute, "
+                 f"{mr['vitesse_moyenne_m_s']:g} m/s mesurés en régime établi.")
+    b = r.get("bilan")
+    if b:
+        L += ["", f"Bilan à {b['vitesse_m_s']:g} m/s : puissance mécanique {b['puissance_mecanique_W']:g} W, pertes Joule "
+                  f"{b['pertes_joule_W']:g} W (majorant), veille {b['veille_W']:g} W, autres {b['autres_W']:g} W, total "
+                  f"{b['puissance_totale_W']:g} W ; coût de transport {b['cout_de_transport']:g}"
+                  + (f" ; autonomie en marche {b['autonomie_marche_min']:g} min." if b.get("autonomie_marche_min") else "."), "",
+              "| Articulation | Couple efficace | Couple continu | Échauffement relatif |", "|---|---|---|---|"]
+        L += [f"| {k[:-2]} | {t['couple_efficace_Nm']:.1f} N·m | {t['couple_continu_Nm']:.1f} N·m | × {t['echauffement_relatif']:.2f} |"
+              for k, t in b["thermique"].items() if k.endswith("_g")]
+    L += ["", "| Articulation | Crête utile | Crête max | Vitesse max |", "|---|---|---|---|"]
+    L += [f"| {k[:-2]} | {a['couple_crete_utile_Nm']:.0f} N·m | {a['couple_crete_Nm']:.0f} N·m | {a['vitesse_max_deg_s']:.0f} °/s |"
+          for k, a in mr["articulations"].items() if k.endswith("_g")]
+    return L + [""]
 
 
 def dossier_markdown(d: dict[str, Any]) -> str:
@@ -1411,6 +1440,8 @@ def dossier_markdown(d: dict[str, Any]) -> str:
              f"(structure : {d.get('origine_masse_structure')}).")
     if d["ecarts"]:
         L += ["", "**Écarts :**"] + [f"- {e}" for e in d["ecarts"]]
+    if d.get("remedes"):
+        L += ["", "**Remèdes chiffrés :**"] + [f"- {e}" for e in d["remedes"]]
     L += ["", "## 1. Cahier des charges", "", f"Besoin : {cdc.get('besoin', '')}", ""]
     for k in ("charge_utile_kg", "masse_max_kg", "dimensions_max_mm", "autonomie_min", "alimentation", "environnement", "commande"):
         if cdc.get(k) not in (None, "", []):
@@ -1437,6 +1468,8 @@ def dossier_markdown(d: dict[str, Any]) -> str:
             L.append("<details><summary>Articles écartés</summary>\n")
             L += [f"- {e['ref']} : {e['raison']}" for e in ss["ecartes"][:12]]
             L.append("\n</details>\n")
+    if d.get("dynamique"):
+        L += _dynamique_markdown(d["dynamique"])
     a = d.get("architecture_electrique")
     if a:
         L += ["## 3. Architecture électrique", "",
@@ -1792,6 +1825,10 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
                         "conception": d, "ok": d["conforme"] and rapport.get("verdict") == "conforme"})
         else:
             res.update({"assemblage": {"verdict": "lecture refusée", "raison": lecture.get("raison")}, "ok": False})
+    from application import engineering_dynamique as dyn
+    if dyn.appliquer_au_dossier(res["conception"]) is not None:
+        res["conception"]["resume"] = resume(res["conception"])
+        res["ok"] = bool(res["ok"]) and res["conception"]["conforme"]
     res["fichiers"] = ecrire_dossier(res["conception"], sortie)
     return res
 
@@ -1808,6 +1845,9 @@ def main() -> int:
     args = a.parse_args()
     if args.cahier:
         d = concevoir_projet(json.loads(Path(args.cahier).read_text(encoding="utf-8")))
+        from application import engineering_dynamique as dyn
+        if dyn.appliquer_au_dossier(d) is not None:
+            d["resume"] = resume(d)
         sortie = Path(args.sortie or "conception_sortie")
         f = ecrire_dossier(d, sortie)
         print(json.dumps({"conforme": d["conforme"], "resume": d["resume"], "ecarts": d["ecarts"], "fichiers": f}, ensure_ascii=False, indent=2))

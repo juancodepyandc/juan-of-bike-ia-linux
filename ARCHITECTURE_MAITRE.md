@@ -1963,7 +1963,47 @@ non une régression. Tests existants revus : les refus restants sont de vrais d�
 0,5 mm du bord, coque de 40 cm et aile d'un mètre d'un seul tenant plus grandes que le plateau).
 
 Limites : liaisons collées dans le modèle (une liaison vissée réelle est semi-rigide : flèche sous-estimée près des
-liaisons) ; pas encore de dynamique multicorps, de thermique des actionneurs ni de bilan d'énergie d'un robot à pattes.
+liaisons). La dynamique d'un robot bipède, la thermique de ses actionneurs et son bilan d'énergie sont au §1.58.
+
+### 1.58 Conception d'ingénieur : marche simulée d'un robot bipède (MuJoCo), thermique des actionneurs, énergie — 6 décembre 2026
+
+Implémenté et mesuré (cloud, sans modèle de langage). `application/engineering_dynamique.py` valide le sous-système
+`locomotion_pattes` à 12 actionneurs d'un dossier de `engineering_conception` : rien n'est propre à un robot, le modèle
+est construit à partir des segments, des pieds, des actionneurs choisis et de la masse totale du dossier.
+
+- Modèle multicorps MuJoCo (`modele_bipede`) : masses réparties (l'actionneur du genou sur la cuisse, ceux de la
+  cheville sur le tibia), inerties de tubes et de boîtes, semelles de contact, asservissements de position implicites
+  dont le couple est borné à chaque pas de temps par l'enveloppe couple-vitesse de la fiche (crête jusqu'à la vitesse
+  nominale, puis linéaire jusqu'à zéro à vide).
+- Marche : plan de pas (longueur = vitesse × durée de pas tirée de la foulée du dossier, 20 % de double appui), centre
+  de masse par pré-visée du ZMP (Kajita 2003), bassin qui descend seulement là où les pieds sont écartés (jambe ≤ 97 %
+  de sa longueur tendue), cinématique inverse sur les jacobiens du simulateur, filtre dynamique (Nishiwaki) : le ZMP du
+  corps entier est recalculé par dynamique inverse et son écart corrige le centre de masse (3 passes), stabilisateur
+  d'assiette du bassin par les hanches.
+- Verdict (`valider_bipede`) : marche avec les vrais actionneurs ; si chute, marche aux couples illimités (raideur
+  d'asservissement d'au moins m g l / 3°) pour séparer un actionneur faible d'une limite de la commande, puis
+  dichotomie sur la vitesse tenue. Remèdes chiffrés : couple de crête utile (99,5e centile, × 1,2) par articulation,
+  vitesse limite, couple continu, énergie de batterie.
+- Thermique : échauffement relatif (couple efficace / couple continu)² en régime établi. Énergie : puissance
+  mécanique positive + pertes Joule (résistance tirée du rendement nominal de 80 %, toutes les pertes comptées en
+  cuivre : majorant) + veille ; coût de transport ; autonomie sur 80 % de la batterie.
+- Branchement : `appliquer_au_dossier` (appelé par `depuis_demande` et par la ligne de commande `--cahier`) ajoute la
+  section `dynamique`, les vérifications et les remèdes au dossier ; `ecrire_dossier` écrit `bipede.xml` (ouvrable
+  par `python -m mujoco.viewer --mjcf bipede.xml`) et `marche_dynamique.json`. `AURORA_SANS_DYNAMIQUE=1` la saute
+  (bancs rapides) ; sans MuJoCo, rien n'est ajouté.
+
+Mesures sur l'humanoïde du banc (34 kg, 1,7 m, CubeMars AK10-9 + 3:1 aux genoux, AK80-64 aux hanches et chevilles,
+LiPo 8S 22 Ah) : marche 1,01 m/s mesurée pour 1 m/s demandé, 10 pas sans chute avec ses actionneurs ; écart de ZMP du
+corps entier 220 → 45 mm par le filtre ; tenue de 0,3 à 1 m/s et pour des durées de pas de 0,505 à 0,52 s (sans
+stabilisateur d'assiette : chute en roulis vers 3,9 s ; sans filtre dynamique : chute même aux couples illimités) ;
+genou 46,9 N·m efficaces pour 51,3 continus ; 577 W dont 346 W de pertes Joule (majorant), coût de transport 1,52,
+autonomie en marche 54 min pour 60 demandées : écart et remède « batterie d'au moins 722 Wh ». Genou remplacé par un
+AK80-9 + 3:1 (51 N·m) : chute à 2,6 s, marche aux couples illimités, remède chiffré au-dessus de 113 N·m demandés.
+Preuves : `tests_agi/test_engineering_dynamique.py` (6 tests, ≈ 75 s).
+
+Limites : pieds plats sans déroulé talon-pointe (genou fléchi jusqu'à 68° en double appui à 1 m/s), sol plat, pas de
+virage ni de perturbation extérieure, partie haute rigide (bras immobiles), pertes Joule majorées faute de résistance
+de phase dans les fiches.
 
 ## 2. Vue d’ensemble
 
