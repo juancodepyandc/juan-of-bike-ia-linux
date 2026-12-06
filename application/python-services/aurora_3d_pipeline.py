@@ -9643,6 +9643,11 @@ def _raffiner_la_forme(maillage, reference, *, run_id: str, output_dir: Path, au
             audit.append({"stage": "raffinage_forme", "ok": True, "adopte": False,
                           "motif": "porte coupée (AURORA_RAFFINAGE_FORME=0)"})
             return maillage
+        if not raffinage_geometrie.moteurs_demandes():
+            # aucun moteur par défaut : chacun a été refusé par le juge actuel sur les sujets mesurés
+            audit.append({"stage": "raffinage_forme", "ok": True, "adopte": False,
+                          "motif": "aucun moteur demandé (AURORA_RAFFINAGE_MOTEURS vide)"})
+            return maillage
         import juge_livraison
         racine = _racine_du_run(output_dir, run_id)
         dossier = racine / "raffinage_forme"
