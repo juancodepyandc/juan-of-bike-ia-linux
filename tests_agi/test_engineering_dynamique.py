@@ -119,9 +119,11 @@ def test_desactivable_pour_les_bancs(dossier, monkeypatch):
     assert dy.appliquer_au_dossier(copy.deepcopy(dossier)) is None
 
 
-def test_rebouclage_rend_l_humanoide_conforme(dossier):
-    # première conception : l'autonomie simulée manque ; le redimensionnement sur les mesures de marche (coût de
-    # transport, couples efficaces) change la batterie et rend le dossier conforme, sans hypothèse propre au robot
+def test_rebouclage_rend_l_humanoide_conforme(dossier, monkeypatch):
+    # première conception : l'autonomie simulée manque (pertes au rendement nominal, le majorant d'avant les constantes
+    # moteur publiées) ; le redimensionnement sur les mesures de marche (coût de transport, couples efficaces) change la
+    # batterie et rend le dossier conforme, sans hypothèse propre au robot
+    monkeypatch.setattr(dy, "PERTES_PAR_KM", False)
     d = dy.reboucler(copy.deepcopy(dossier))
     h = d["rebouclage_dynamique"]
     assert not h[0]["conforme"] and h[-1]["conforme"]
@@ -139,3 +141,12 @@ def test_film_de_la_marche(dossier, jambes, tmp_path):
     from PIL import Image
     planche = np.asarray(Image.open(f["planche"]))
     assert planche.shape[:2] == (180, 640) and planche.std() > 5      # une image, pas un aplat
+
+
+def test_pertes_moteur_par_constante_publiee(dossier):
+    # pertes cuivre (τ/Km)² des actionneurs du catalogue, pertes de réducteur au rendement par étage : la première
+    # conception de l'humanoïde tient alors l'autonomie demandée sans redimensionnement
+    d = dy.reboucler(copy.deepcopy(dossier))
+    b = d["dynamique"]["bilan"]
+    assert d["conforme"] and len(d["rebouclage_dynamique"]) == 1
+    assert b["origine_pertes"] == ["constante moteur publiée"] and b["pertes_reducteurs_W"] > 0

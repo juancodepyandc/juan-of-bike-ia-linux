@@ -789,7 +789,9 @@ def candidats_actionneurs(tension_bus: float | None = None) -> list[dict[str, An
                         "enveloppe_mm": [a["enveloppe_mm"][0], a["enveloppe_mm"][0], a["enveloppe_mm"][1]],
                         "tension_V": a["tension_V"], "tension_nominale_V": a["tension_nominale_V"], "signal": "can",
                         "courant_crete_A": a["courant_crete_A"], "courant_nominal_A": a["courant_nominal_A"],
-                        "rapport_externe": r, "source": a["source"], "verifie": a["verifie"] and r == 1, "article": a})
+                        "rapport_externe": r, "rendement_externe": eta, "rapport_interne": a["rapport"],
+                        "km_Nm_racine_W": a.get("km_Nm_racine_W"),
+                        "source": a["source"], "verifie": a["verifie"] and r == 1, "article": a})
     for mot in cat.PAS_A_PAS:
         for red in cat.REDUCTEURS_PLANETAIRES:
             if ("NEMA 17" in mot["ref"]) != (red["pour"] == "NEMA 17"):

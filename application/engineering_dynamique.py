@@ -22,6 +22,8 @@ from typing import Any
 import numpy as np
 
 G = 9.81
+RENDEMENT_ETAGE_PLANETAIRE = 0.95     # par étage de planétaire (fiches de réducteurs : 0,95 à 0,97)
+PERTES_PAR_KM = True                  # pertes cuivre par la constante moteur publiée ; False : rendement nominal (majorant)
 RENDEMENT_ACTIONNEUR_NOMINAL = 0.80    # actionneurs robotiques à réducteur au point nominal (fiches CubeMars : 75 à 85 %)
 VEILLE_ACTIONNEUR_W = 2.0              # même hypothèse que le dimensionnement (pilote et codeur alimentés)
 PAS_SIMULATION_S = 0.001
@@ -553,21 +555,34 @@ def thermique_et_energie(m: dict[str, Any], sim: dict[str, Any], v: float, puiss
                          energie_batterie_Wh: float | None = None) -> dict[str, Any]:
     """Échauffement en régime établi et puissance électrique de la marche simulée.
 
-    Pertes Joule : courant = couple / kt (kt de sortie = couple nominal / courant nominal de la fiche) ; résistance
-    équivalente tirée du rendement nominal (pertes au point nominal = P_méca nominale × (1/η − 1), toutes en cuivre).
-    Puissance absorbée : Σ max(τ ω, 0) + pertes Joule + veille ; la puissance négative (freinage) n'est pas récupérée."""
+    Pertes cuivre, à partir des fiches : couple côté moteur τm = τ / (N_interne η_interne N_externe η_externe), pertes
+    (τm / Km)², Km = Kt / √R la constante moteur publiée (N·m/√W). Réducteur : la puissance qui le traverse perd
+    (1 − η) (planétaire 0,95 par étage, un étage jusqu'à 10:1, deux au-delà ; étage externe selon le catalogue).
+    Sans Km publié : résistance équivalente tirée du rendement nominal (toutes les pertes comptées en cuivre, majorant).
+    Puissance absorbée : Σ max(τ ω, 0) + pertes + veille ; la puissance négative (freinage) n'est pas récupérée."""
     s = sim["_series"]
     reg = s["regime"]
     noms = s["noms"]
-    therm, p_j, p_meca = {}, 0.0, 0.0
+    therm, p_j, p_meca, p_red = {}, 0.0, 0.0, 0.0
+    sources_pertes = set()
     for j, nom in enumerate(noms):
         a = m["actionneurs"][nom[:-2]]
         tau, w = s["couples"][reg, j], s["vitesses"][reg, j]
-        kt = a["couple_continu_Nm"] / max(a["courant_nominal_A"], 1e-9)
-        p_nom = a["couple_continu_Nm"] * math.radians(a["vitesse_nominale_deg_s"])
-        r_eq = p_nom * (1 / RENDEMENT_ACTIONNEUR_NOMINAL - 1) / max(a["courant_nominal_A"], 1e-9) ** 2
-        i = tau / kt
-        pj = float(np.mean(r_eq * i * i))
+        km = a.get("km_Nm_racine_W") if PERTES_PAR_KM else None
+        if km and a.get("rapport_interne"):
+            n_int = float(a["rapport_interne"])
+            eta_int = RENDEMENT_ETAGE_PLANETAIRE ** (1 if n_int <= 10 else 2)
+            eta_ext = float(a.get("rendement_externe") or 1.0)
+            tau_m = tau / (n_int * eta_int * float(a.get("rapport_externe") or 1.0) * eta_ext)
+            pj = float(np.mean((tau_m / km) ** 2))
+            p_red += float(np.mean(np.abs(tau * w))) * (1.0 - eta_int * eta_ext)
+            sources_pertes.add("constante moteur publiée")
+        else:
+            kt = a["couple_continu_Nm"] / max(a["courant_nominal_A"], 1e-9)
+            p_nom = a["couple_continu_Nm"] * math.radians(a["vitesse_nominale_deg_s"])
+            r_eq = p_nom * (1 / RENDEMENT_ACTIONNEUR_NOMINAL - 1) / max(a["courant_nominal_A"], 1e-9) ** 2
+            pj = float(np.mean(r_eq * (tau / kt) ** 2))
+            sources_pertes.add("rendement nominal (majorant)")
         pm = float(np.mean(np.clip(tau * w, 0, None)))
         p_j += pj
         p_meca += pm
@@ -576,12 +591,13 @@ def thermique_et_energie(m: dict[str, Any], sim: dict[str, Any], v: float, puiss
                       "echauffement_relatif": round((t_eff / a["couple_continu_Nm"]) ** 2, 3),
                       "ok": t_eff <= a["couple_continu_Nm"]}
     p_veille = VEILLE_ACTIONNEUR_W * len(noms)
-    p_tot = p_meca + p_j + p_veille + puissance_autres_W
+    p_tot = p_meca + p_j + p_red + p_veille + puissance_autres_W
     M = m["masse_kg"]
     out = {"thermique": therm, "puissance_mecanique_W": round(p_meca, 1), "pertes_joule_W": round(p_j, 1),
+           "pertes_reducteurs_W": round(p_red, 1), "origine_pertes": sorted(sources_pertes),
            "veille_W": p_veille, "autres_W": round(puissance_autres_W, 1), "puissance_totale_W": round(p_tot, 1),
-           "cout_de_transport": round((p_meca + p_j + p_veille) / (M * G * max(v, 1e-9)), 3),
-           "cout_de_transport_actionneurs": round((p_meca + p_j) / (M * G * max(v, 1e-9)), 3)}
+           "cout_de_transport": round((p_meca + p_j + p_red + p_veille) / (M * G * max(v, 1e-9)), 3),
+           "cout_de_transport_actionneurs": round((p_meca + p_j + p_red) / (M * G * max(v, 1e-9)), 3)}
     if energie_batterie_Wh:
         out["autonomie_marche_min"] = round(60.0 * 0.8 * energie_batterie_Wh / max(p_tot, 1e-9), 1)
     return out

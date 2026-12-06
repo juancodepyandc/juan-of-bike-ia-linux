@@ -2032,6 +2032,16 @@ EN 1995-1-1 tableau 7.1 ; métal : tige E A_s / L_k, frottement rigide en latér
 itérations). La traction des vis est lue sur leurs ressorts (effet de levier compris). Interface non plane : collée.
 Étagère, tablette de 6 mm : flèche 13,1 mm collée → 23,7 mm vissée (entre l'encastrement, 13,2, et l'appui simple, 66) ;
 le remède en tient compte. `LIAISONS_SEMI_RIGIDES = False` rend l'ancien modèle collé.
+Frottement de Coulomb et robustesse (6 décembre, soir) : une face fermée adhère tant que son effort tangentiel reste
+sous μ |Fn| (`FROTTEMENT_SEC` : métal 0,2 EN 1090-2 classe D, bois 0,4, polymère et composite 0,3 ; la plus faible
+des deux matières), sinon elle glisse et ne transmet que μ |Fn| (raideur sécante, moyenne géométrique là où la
+correction s'inverse). Convergence jugée sur ce que la liaison transmet (efforts normal et tangentiel stables à 1 %,
+faces ouvertes stables à 0,5 %) ; une face qui bascule plus de deux fois reste fermée. Étagère : 4 itérations, 29 s
+au lieu de 105 s. Toutes les vis d'une même paire de pièces sont regroupées (une liaison par vis ne laisse plus tenir
+qu'une seule vis), un nœud commun qui porte une troisième pièce reste collé, et `_vis_de` ne compte plus les inserts,
+écrous ni rondelles comme des vis. Objet posé sur une carène ou un fond courbe : si ses points les plus bas ne
+contiennent pas le centre de gravité (ligne de quille → charnière), la bande d'appui s'élargit par pas jusqu'à
+l'assise qui le porte (`_assise`) ; l'avion RC redevient conforme (fuselage 63 MPa fictifs → conforme).
 La dynamique d'un robot bipède, la thermique de ses actionneurs et son bilan d'énergie sont au §1.58.
 
 ### 1.58 Conception d'ingénieur : marche simulée d'un robot bipède (MuJoCo), thermique des actionneurs, énergie — 6 décembre 2026
@@ -2116,6 +2126,13 @@ flowchart TD
 ```
 
 Le nom AGI dans le code désigne des classes et un daemon. Il ne prouve ni une intelligence générale, ni une autonomie sans limite, ni une capacité fiable d’auto-réparation. De même, les mots « validé », « expert » et les notes historiques doivent être rattachés à des critères mesurables.
+
+Pertes des actionneurs mesurées (6 décembre, soir) : `engineering_catalogue.RESISTANCE_KM` donne pour chaque actionneur
+CubeMars la résistance phase-phase et la constante moteur Km publiées (fiches et PDF du fabricant). Pertes cuivre
+(τ_moteur / Km)², τ_moteur = τ / (N_int η_int N_ext η_ext), planétaire 0,95 par étage (un étage jusqu'à 10:1, deux
+au-delà) ; pertes de réducteur |τ ω| (1 − η) comptées à part (`pertes_reducteurs_W`, `origine_pertes`). Humanoïde :
+pertes 346 → 99 W, coût de transport 0,85, première conception conforme à 88 min sans rebouclage.
+`PERTES_PAR_KM = False` rend le rendement nominal (majorant).
 
 ### 2.1 Architecture actuelle des parcours persistants
 
