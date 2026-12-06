@@ -165,6 +165,9 @@ def _piece(lecture: dict, nom: str) -> dict:
 
 
 def test_drone_bras_en_pla_trop_fin_casse_avec_remede():
+    # Remède cherché par plusieurs calculs fins avec contact : sans le solveur direct PARDISO (absent sous macOS
+    # arm64), la voie gradient conjugué + multigrille dépasse 45 min sur une machine de CI. Le poste l'a.
+    pytest.importorskip("pypardiso", reason="solveur direct PARDISO absent : remède du drone trop long en itératif")
     def bras_pla(l):
         p = _piece(l, "bras_moteur")
         p.update(matiere="pla", procede="impression fdm", dimensions_mm=[100, 20, 1.2])
