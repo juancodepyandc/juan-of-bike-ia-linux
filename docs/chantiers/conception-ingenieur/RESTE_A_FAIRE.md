@@ -71,6 +71,7 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - Chaque loi doit écrire une vérification dans le dossier.
 3. **Mise en volume, aspect.**
    - Fait (06/12, v10) : épaulière en demi-ellipsoïde (dôme sur l'axe 1, sans socle) ; patin et semelle oblongs (talon et pointe arrondis), polygone d'appui = contour échantillonné.
+   - Fait (06/12, v11) : carénages de segment (`_carenage_segment`) : manchons PETG ouverts aux bouts entre les tambours, cuisse et tibia (sous les moteurs de cheville) ; segments de bras trop courts (plus courts que larges) laissés nus. Le balayage confronte maintenant aussi le corps parent (sauf l'actionneur de la liaison).
    - Pieds anatomiques : orteils articulés ou non, semelle bombée.
    - Paume aux arêtes arrondies.
    - Coques de roulis de hanche raccordées au dos (elles dépassent d'environ 6 cm vers l'arrière).
