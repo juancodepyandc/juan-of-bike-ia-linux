@@ -154,3 +154,33 @@ def test_un_metal_ne_recoit_pas_le_reflet_photographie(tmp_path):
     rapport = hd.projeter(metal, [hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "face")], tmp_path / "s.glb")
     assert not rapport.get("ecrit") or np.array_equal(_images(tmp_path / "s.glb")[0], _images(metal)[0]), \
         _json.dumps(rapport)[:400]
+
+
+def test_une_vue_sans_structure_partagee_est_ecartee(tmp_path):
+    """Une vue qui montre un autre contenu que le modèle (motif indépendant) ne peint rien."""
+    modele = _flou(_motif(), 3.0)
+    entree = _scene(tmp_path / "e.glb", modele, _motif(7))
+    # Motif indépendant SANS la sinusoïde commune à tous les `_motif` (qui serait une vraie structure partagée).
+    from scipy import ndimage
+    g = np.random.default_rng(123)
+    autre = sum(ndimage.gaussian_filter(g.normal(size=(COTE, COTE, 3)), (s, s, 0)) * s for s in (1.0, 3.0, 9.0))
+    autre = np.clip((autre - autre.min()) / np.ptp(autre) * 255, 0, 255).astype(np.uint8)
+    rapport = hd.projeter(entree, [hd.Vue(_rgba(autre), dict(CAMERA_FACE), "autre")], tmp_path / "s.glb")
+    vue = rapport["vues"][0]
+    assert "structure partagée" in vue.get("panne", ""), vue
+    assert not rapport.get("ecrit")
+
+
+def test_etage_de_recalage_garde_seulement_s_il_ameliore():
+    """L'affine et le flux ne sont gardés que s'ils dépassent l'accord du cadre (ou de l'étage retenu)."""
+    vrai = _motif()
+    rapport = None
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        entree = _scene(Path(d) / "e.glb", _flou(vrai, 3.0), _motif(7))
+        rapport = hd.projeter(entree, [hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "face")], Path(d) / "s.glb")
+    rc = rapport["vues"][0]["recalage"]
+    c = rc["correlation_gradients"]
+    retenu = max(c["cadre"], c["affine"] if rc["ecc_garde"] else c["cadre"])
+    assert rc["ecc_garde"] == (c["affine"] > c["cadre"])
+    assert rc["correlation_retenue"] >= retenu - 1e-9

@@ -195,7 +195,7 @@ def test_vue_toujours_inversee_signalee(tmp_path, monkeypatch):
                     essais_orientation=1, detoureur=None)
     # 1 essai de base + 1 nouvelle graine + 2 départs voisins (315° et 225°).
     assert len(r["vues"][0]["orientation"]["essais"]) == 4
-    assert any("tournée du côté" in p for p in r["pannes"])
+    assert any("jamais franchement orientée" in p for p in r["pannes"])
 
 
 VUES_0612 = Path("/home/juan/AuroraIA/application/output/calcul_distant/texture-hd/vues_qwen/"
@@ -209,3 +209,40 @@ def test_vraie_vue_270_du_06_12_reconnue_inversee():
     from PIL import ImageOps
     miroir = ImageOps.mirror(Image.open(VUES_0612 / "vue_090.png"))
     assert vaq.controle_orientation(miroir, Image.open(VUES_0612 / "vue_090.png"))["verdict"] == "oriente"
+
+
+def test_depart_depuis_une_vue_connue_proche(tmp_path, monkeypatch):
+    """Une vue déjà faite à 90° au plus (le dos pour 270°) sert de départ avant les vues voisines générées."""
+    entrees = []
+
+    def octets(img):
+        tampon = io.BytesIO()
+        fond = Image.new("RGBA", img.size, (255, 255, 255, 255))
+        fond.alpha_composite(img)
+        fond.convert("RGB").save(tampon, format="PNG")
+        return tampon.getvalue()
+
+    faux = types.ModuleType("comfy_client")
+    faux.check_comfy_health = lambda: {"online": True}
+    faux.upload_reference_image = lambda chemin: Path(chemin).name
+
+    def soumettre(g):
+        entrees.append(g["7"]["inputs"]["image"])
+        return g["7"]["inputs"]["image"]
+
+    faux.submit_workflow = soumettre
+    # Depuis la face : toujours du côté de la vue partenaire ; depuis le dos : bien retournée.
+    faux.poll_job_completion = lambda pid, timeout_s: octets(_profil(miroir=pid.startswith("depart_180")))
+    monkeypatch.setitem(sys.modules, "comfy_client", faux)
+    p90, p180, face = tmp_path / "p90.png", tmp_path / "p180.png", tmp_path / "face.png"
+    _profil().save(p90)
+    _profil().save(p180)
+    _profil().save(face)
+    detoureur = lambda im: Image.fromarray(  # noqa: E731
+        np.dstack([np.asarray(im), np.where(np.asarray(im).min(axis=2) < 250, 255, 0).astype(np.uint8)]), "RGBA")
+    r = vaq.generer(face, tmp_path / "v", [270], detourage=False, partenaires={90: p90, 180: p180},
+                    essais_orientation=1, detoureur=detoureur)
+    assert not r["pannes"], r["pannes"]
+    assert entrees == ["face.png", "face.png", "depart_180.png"]
+    assert r["vues"][0]["orientation"]["verdict"] == "oriente"
+    assert r["vues"][0]["brute"].endswith("vue_270_depuis180_brute.png")

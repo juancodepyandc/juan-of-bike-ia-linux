@@ -55,6 +55,9 @@ EMPREINTES_PROFONDEUR = 1.5
 # Critère usuel des valeurs aberrantes (écarts robustes, 1,4826 × MAD) : concordant jusqu'à 3, rejeté à 6.
 SIGMA_CONCORDANCE = (3.0, 6.0)
 ROBUSTE = 1.4826
+# Demi-pas des azimuts de la LoRA d'angles (8 azimuts, 45°) : une caméra retrouvée au-delà appartient à une autre
+# classe d'azimut que la vue demandée.
+DEMI_PAS_AZIMUT_DEG = 22.5
 
 
 @dataclass
@@ -287,9 +290,26 @@ def _recaler(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray, 
         rapport["ecc"] = {"panne": str(erreur)[:200]}
         W = np.eye(2, 3, dtype=np.float32)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+
+    def correlation(a: np.ndarray, b: np.ndarray) -> float:
+        if flou_px > 0:
+            a, b = ndimage.gaussian_filter(a, flou_px), ndimage.gaussian_filter(b, flou_px)
+        ga = np.hypot(*np.gradient(a))[couvert]
+        gb = np.hypot(*np.gradient(b))[couvert]
+        return float(np.corrcoef(ga, gb)[0, 1])
+
+    c_cadre = correlation(gris_m, gris_r)
     ax = W[0, 0] * xx + W[0, 1] * yy + W[0, 2]
     ay = W[1, 0] * xx + W[1, 1] * yy + W[1, 2]
     ref_aff = cv2.remap(gris_r, ax, ay, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    c_ecc = correlation(gris_m, ref_aff)
+    # Un étage de recalage n'est gardé que s'il accroît l'accord de structure sur l'étage retenu avant lui. Le
+    # 06/12/2026, l'ECC d'une vue de côté générée a convergé vers une compression horizontale de moitié (accord
+    # 0,149 → 0,046) ; le flux, comparé à cette seule affine, a été gardé et la vue a peint à 80 px de son contenu.
+    rapport["ecc_garde"] = bool(c_ecc > c_cadre)
+    if not rapport["ecc_garde"]:
+        W = np.eye(2, 3, dtype=np.float32)
+        ax, ay, ref_aff = xx.copy(), yy.copy(), gris_r.copy()
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     # Le flux est calculé sur des images réduites d'autant que le flou demandé (le détail plus fin que les
     # octaves partagées disparaît, la structure partagée reste nette en pixels), puis ramené à pleine taille.
@@ -347,19 +367,23 @@ def _recaler(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray, 
     sy = W[1, 0] * px + W[1, 1] * py + W[1, 2]
     aligne = cv2.remap(gris_r, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
-    def correlation(a: np.ndarray, b: np.ndarray) -> float:
-        if flou_px > 0:
-            a, b = ndimage.gaussian_filter(a, flou_px), ndimage.gaussian_filter(b, flou_px)
-        ga = np.hypot(*np.gradient(a))[couvert]
-        gb = np.hypot(*np.gradient(b))[couvert]
-        return float(np.corrcoef(ga, gb)[0, 1])
-
-    c_aff, c_flux = correlation(gris_m, ref_aff), correlation(gris_m, aligne)
-    rapport["correlation_gradients"] = {"cadre": round(correlation(gris_m, gris_r), 4),
-                                        "affine": round(c_aff, 4), "affine_et_flux": round(c_flux, 4),
-                                        "mesuree_apres_flou_px": float(flou_px)}
+    c_aff = c_ecc if rapport["ecc_garde"] else c_cadre
+    c_flux = correlation(gris_m, aligne)
+    rapport["correlation_gradients"] = {"cadre": round(c_cadre, 4), "affine": round(c_ecc, 4),
+                                        "affine_et_flux": round(c_flux, 4), "mesuree_apres_flou_px": float(flou_px)}
     # Un flux qui n'améliore pas l'accord de la structure partagée n'est pas gardé.
     rapport["flux_garde"] = bool(c_flux > c_aff)
+    rapport["correlation_retenue"] = round(max(c_flux, c_aff), 4)
+    # Accord dû au hasard : le flux dense s'ajuste à n'importe quel contenu (0,09 à 0,13 entre motifs
+    # indépendants, mesuré le 06/12/2026), on juge donc l'étage à peu de degrés de liberté (cadre ou affine). Sous
+    # l'hypothèse nulle, r suit à peu près N(0, 1/√(N−3)) (Fisher) avec N le nombre d'éléments indépendants :
+    # surface couverte / resel, resel = FWHM² = (2,355 σ)² du flou de mesure (Worsley). Seuil : 3 écarts-types.
+    sigma = max(float(flou_px), 1.0)
+    n_eff = float(couvert.sum()) / ((2.0 * np.sqrt(2.0 * np.log(2.0)) * sigma) ** 2)
+    rapport["accord_du_hasard"] = {"elements_independants": round(n_eff, 1),
+                                   "seuil_3_sigma": round(3.0 / np.sqrt(max(n_eff - 3.0, 1.0)), 4),
+                                   "accord_sans_flux": round(c_aff, 4)}
+    rapport["structure_partagee"] = bool(c_aff > rapport["accord_du_hasard"]["seuil_3_sigma"])
     if not rapport["flux_garde"]:
         sx, sy = ax, ay
         rapport["flux_px"] = {"mediane": 0.0, "p95": 0.0, "ecarte": rapport["flux_px"]}
@@ -634,6 +658,19 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         r_cam: dict[str, Any] = {}
         if vue.camera is None:
             vue.camera, r_cam = _camera_du_juge(modele, image)
+        elif vue.camera.get("chercher"):
+            # Direction donnée (azimut de la vue générée) : la caméra du juge, perspective et élévation comprises,
+            # la remplace si elle reste dans la même classe d'azimut, à moins d'un demi-pas de la LoRA d'angles.
+            trouvee, r_cam = _camera_du_juge(modele, image)
+            donnee = {k: v for k, v in vue.camera.items() if k != "chercher"}
+            if trouvee is not None:
+                a, b = np.asarray(trouvee["depuis"], float), np.asarray(donnee["depuis"], float)
+                ecart = float(np.degrees(np.arccos(np.clip(a @ b / np.linalg.norm(a) / np.linalg.norm(b), -1, 1))))
+                r_cam["ecart_a_la_direction_donnee_deg"] = round(ecart, 2)
+                r_cam["retenue"] = "juge" if ecart <= DEMI_PAS_AZIMUT_DEG else "donnee"
+                vue.camera = trouvee if ecart <= DEMI_PAS_AZIMUT_DEG else donnee
+            else:
+                vue.camera = donnee
         if vue.camera is None:
             rapport["vues"].append({"nom": vue.nom, "camera_du_juge": r_cam, "panne": "caméra introuvable"})
             continue
@@ -669,6 +706,12 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         r["composition"] = cp["rapport"]
         r["densite_vue_px_par_unite"] = round(float(rv["echelle"]), 3)
         rapport["vues"].append(r)
+        if not rc["rapport"]["structure_partagee"]:
+            # Aucune structure partagée au-delà du hasard : la vue montre un autre contenu que le modèle à cet
+            # endroit — un dos généré qui invente d'autres motifs que ceux du modèle (−0,09 le 06/12/2026). Ses
+            # octaves fines seraient un détail sans rapport avec la surface.
+            r["panne"] = "aucune structure partagée avec le modèle après recalage : vue écartée"
+            continue
         if cp["rapport"]["octaves_prises"] == 0:
             r["panne"] = "aucune octave de la vue n'est plus riche que l'ancienne texture : rien à reporter"
             continue
@@ -782,6 +825,8 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--vue", action="append", default=[], metavar="IMAGE:X,Y,Z[:VERTICALE]",
                    help="vue supplémentaire et la direction de sa caméra depuis le centre de l'objet")
     a.add_argument("--rapport", default=None)
+    a.add_argument("--sans-recherche", action="store_true",
+                   help="caméras des vues supplémentaires prises telles quelles (sinon cherchées par le juge autour)")
     a.add_argument("--camera", default=None, help="caméra de la référence (JSON du rapport précédent) : évite de la "
                    "chercher à nouveau")
     o = a.parse_args(sys.argv[1:] if arguments is None else arguments)
@@ -794,7 +839,8 @@ def main(arguments: list[str] | None = None) -> int:
         depuis = [float(t) for t in morceaux[1].split(",")]
         vert = morceaux[2] if len(morceaux) > 2 else "Y"
         vues.append(Vue(_lire_rgba(morceaux[0]), {"depuis": depuis, "verticale": vert, "roulis_deg": 0.0,
-                                                  "distance_relative": None}, Path(morceaux[0]).stem))
+                                                  "distance_relative": None, "chercher": not o.sans_recherche},
+                        Path(morceaux[0]).stem))
     rapport = projeter(o.entree, vues, o.sortie)
     texte = json.dumps(rapport, ensure_ascii=False, indent=1, default=float)
     if o.rapport:

@@ -111,6 +111,11 @@ def _masque_otsu(rgb: Any) -> Any:
     return d > (int(np.argmax(inter)) + 0.5) * (float(d.max()) + 1e-6) / 256
 
 
+def _ecart_azimut(a: int, b: int) -> int:
+    d = abs(a - b) % 360
+    return min(d, 360 - d)
+
+
 def masque_sujet(image: Any, detoureur: Any = None) -> tuple[Any, str]:
     """Masque du sujet : alpha s'il porte un détourage, sinon `detoureur(image) -> RGBA`, sinon Otsu sur la distance
     au fond (approximatif : il perd une fourrure blanche sur fond clair, vu le 06/12/2026)."""
@@ -239,29 +244,47 @@ def generer(face: str | Path, dossier: str | Path, azimuts: list[int], *, elevat
             if controle and partenaire is not None and partenaire in deja:
                 verdict = controle_orientation(image, deja[partenaire], detoureur)
                 essais.append(dict(verdict, graine=graine + az, depart="face"))
-                # Nouvelles graines, puis départ d'une vue voisine : la LoRA lit la pose de l'image d'entrée.
-                plans = [(nom_comfy, graine + az + 1000 * k, "face", "_essai%d" % k)
-                         for k in range(1, essais_orientation + 1)]
-                voisins = [v % 360 for v in (az + 45, az - 45) if v % 360 not in (0, 180, partenaire)]
-                for numero, plan in enumerate(plans + [None] * len(voisins)):
-                    if verdict["verdict"] != "inverse":
+                # Nouvelles graines ; puis départ d'une vue déjà faite à 90° au plus (la LoRA lit la pose de l'image
+                # d'entrée : le 06/12/2026, quatre graines depuis la face ont toutes rendu 270° du côté de 90°) ;
+                # puis d'une vue voisine générée (azimut ± 45°).
+                plans: list[Any] = [(nom_comfy, graine + az + 1000 * k, "face", "_essai%d" % k)
+                                    for k in range(1, essais_orientation + 1)]
+                connues = sorted((a for a in deja if a not in (az, partenaire) and _ecart_azimut(a, az) <= 90),
+                                 key=lambda a: _ecart_azimut(a, az))
+                plans += [("connue", a) for a in connues]
+                plans += [("voisine", v % 360) for v in (az + 45, az - 45)
+                          if v % 360 not in (0, 180, partenaire) and v % 360 not in connues]
+                if verdict["verdict"] != "inverse":
+                    plans = []
+                meilleur = (verdict.get("g") if verdict.get("g") is not None else -1.0, brute, image, brute_chemin,
+                            chemin)
+                for plan in plans:
+                    if verdict["verdict"] == "oriente":
                         break
-                    if plan is None:
-                        voisin = voisins[numero - len(plans)]
-                        _, img_v, _, chemin_v = rendre(voisin, nom_comfy, graine + voisin, "_voisine")
-                        nom_v = comfy_client.upload_reference_image(chemin_v)
-                        if not nom_v:
+                    if plan[0] in ("connue", "voisine"):
+                        depart_az = plan[1]
+                        if plan[0] == "voisine":
+                            _, _, _, chemin_d = rendre(depart_az, nom_comfy, graine + depart_az, "_voisine")
+                        else:
+                            chemin_d = dossier / ("depart_%03d.png" % depart_az)
+                            deja[depart_az].convert("RGB").save(chemin_d)
+                        nom_d = comfy_client.upload_reference_image(chemin_d)
+                        if not nom_d:
                             continue
-                        plan = (nom_v, graine + az, "vue %d" % voisin, "_depuis%03d" % voisin)
+                        plan = (nom_d, graine + az, "vue %d" % depart_az, "_depuis%03d" % depart_az)
                     entree, g_vue, depart, suffixe = plan
                     b2, i2, bc2, c2 = rendre(az, entree, g_vue, suffixe)
                     verdict = controle_orientation(i2, deja[partenaire], detoureur)
                     essais.append(dict(verdict, graine=g_vue, depart=depart))
-                    if verdict["verdict"] != "inverse":
-                        brute, image, brute_chemin, chemin = b2, i2, bc2, c2
-                if verdict["verdict"] == "inverse":
-                    rapport["pannes"].append("azimut %d : tournée du côté de la vue %d après %d essais"
-                                             % (az, partenaire, len(essais)))
+                    g2 = verdict.get("g") if verdict.get("g") is not None else -1.0
+                    if verdict["verdict"] == "oriente" or g2 > meilleur[0]:
+                        meilleur = (g2, b2, i2, bc2, c2)
+                _, brute, image, brute_chemin, chemin = meilleur
+                # Une vue déjà vue tournée du mauvais côté n'est acceptée que franchement orientée : un « indéterminé »
+                # après une inversion était un trois-quarts encore tourné du côté de la vue partenaire (06/12/2026).
+                if len(essais) > 1 and verdict["verdict"] != "oriente":
+                    rapport["pannes"].append("azimut %d : jamais franchement orientée à l'opposé de la vue %d en %d "
+                                             "essais (meilleur g = %.2f)" % (az, partenaire, len(essais), meilleur[0]))
         except (RuntimeError, OSError) as erreur:
             # OSError couvre TimeoutError : le 05/12/2026, ComfyUI a accepté le graphe mais répondu après les 30 s
             # de `submit_workflow` ; l'exception non rattrapée arrêtait le script et laissait le travail tourner seul.
@@ -272,7 +295,8 @@ def generer(face: str | Path, dossier: str | Path, azimuts: list[int], *, elevat
                                 "brute": str(brute_chemin), "detouree": detourage, "taille": list(brute.size),
                                 "duree_s": round(time.time() - t, 1),
                                 "orientation": {"partenaire": partenaire_miroir(az), "essais": essais,
-                                                "verdict": essais[-1]["verdict"] if essais else "sans partenaire"}})
+                                                "verdict": (max(essais, key=lambda e: -2 if e.get("g") is None else e["g"])["verdict"]
+                                                            if essais else "sans partenaire")}})
     (dossier / "vues.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1))
     return rapport
 
