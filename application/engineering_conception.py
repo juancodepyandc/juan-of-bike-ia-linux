@@ -1851,6 +1851,28 @@ def _dynamique_markdown(r: dict[str, Any]) -> list[str]:
     L += ["", "| Articulation | Crête utile | Crête max | Vitesse max |", "|---|---|---|---|"]
     L += [f"| {k[:-2]} | {a['couple_crete_utile_Nm']:.0f} N·m | {a['couple_crete_Nm']:.0f} N·m | {a['vitesse_max_deg_s']:.0f} °/s |"
           for k, a in mr["articulations"].items() if k.endswith("_g")]
+    for cle, nom in (("escalier", "Montée"), ("descente_escalier", "Descente")):
+        e = r.get(cle)
+        if e:
+            L += ["", f"{nom} d'escalier {e['hauteur_marche_m'] * 100:.0f} × {e['giron_m'] * 100:.0f} cm : "
+                  + (f"{e.get('marches_franchies')} marches sans chute" if e["ok"] else f"échec ({e['raison']})")
+                  + (f" ; genou {e['couples']['genou']['crete_utile_Nm']:.0f} N·m de crête utile pour "
+                     f"{e['couples']['genou']['crete_actionneur_Nm']:.0f}" if e.get("couples") else "") + "."]
+    mp = r.get("manipulation")
+    if mp:
+        lev = mp["levee"]
+        L += ["", "### Manipulation simulée (MuJoCo)", "",
+              f"Prise de {mp['charge_totale_kg']:g} kg au plan de travail ({lev['hauteur_prise_m']:.2f} m), levée en "
+              f"{lev['duree_levee_s']:.2f} s jusqu'au portage : " + ("chute" if lev["chute"] else "sans chute")
+              + f", ZMP à {lev['marge_zmp_min_mm']:.0f} mm du bord des pieds au plus près, main à {lev['ecart_main_max_mm']:.0f} mm "
+              f"de sa trajectoire au plus loin. Marche en portant : {mp['vitesse_portage_m_s']:g} m/s"
+              + (f", autonomie {mp['bilan_portage']['autonomie_marche_min']:g} min" if (mp.get("bilan_portage") or {}).get("autonomie_marche_min") else "")
+              + ".", "", "| Axe du bras | Crête utile (levée) | Crête actionneur | Efficace (portage) | Continu |", "|---|---|---|---|---|"]
+        th = (mp.get("bilan_portage") or {}).get("thermique") or {}
+        L += [f"| {k[:-2]} | {a['couple_crete_utile_Nm']:.1f} N·m | {a['couple_crete_actionneur_Nm']:.0f} N·m | "
+              f"{th.get(k, {}).get('couple_efficace_Nm', float('nan')):.1f} N·m | {a['couple_continu_actionneur_Nm']:.0f} N·m |"
+              for k, a in lev["bras"].items() if k.endswith("_g")]
+        L += [f"- {x}" for x in mp.get("avertissements", [])]
     return L + [""]
 
 
