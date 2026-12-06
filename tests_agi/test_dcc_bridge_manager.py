@@ -103,7 +103,7 @@ class DCCBridgeManagerTests(unittest.TestCase):
     def test_blender_locator_discovers_aurora_dcc_apps_without_changing_priorities(self) -> None:
         fake_home = self.root / "home"
         fake_home.mkdir()
-        dcc_blender = fake_home / ".local" / "share" / "auroraia" / "dcc_apps" / "blender" / "blender-5.2.0" / "blender"
+        dcc_blender = fake_home / ".local" / "share" / "auroraia" / "dcc_apps" / "blender" / "blender-5.2.0" / ("blender.exe" if os.name == "nt" else "blender")
         dcc_blender.parent.mkdir(parents=True)
         dcc_blender.write_text("#!/bin/sh\necho Blender 5.2.0\n", encoding="utf-8")
         dcc_blender.chmod(0o755)
@@ -171,10 +171,15 @@ class DCCBridgeManagerTests(unittest.TestCase):
         self.assertIn("adsk.fusion", fusion_py.read_text(encoding="utf-8"))
 
         # Check honest status when proprietary vendor engine binary is missing
-        if not shutil.which("Unity") and not shutil.which("unityhub"):
-            self.assertEqual(unity_res["engine_binary_status"], "not_installed_requires_vendor_hub")
-        if not shutil.which("Fusion360"):
-            self.assertEqual(fusion_res["engine_binary_status"], "not_installed_requires_vendor_hub")
+        # (the vendor binary may sit at a standard install path outside PATH, e.g. Unity Hub on
+        # GitHub's Windows runners: ask the manager's own locator, not shutil.which)
+        catalog = self.mgr.get_catalog()
+        for app_id, res in (("unity", unity_res), ("fusion360", fusion_res)):
+            binary, _ = self.mgr._locate_app_binary(app_id, catalog[app_id])
+            if binary is None:
+                self.assertEqual(res["engine_binary_status"], "not_installed_requires_vendor_hub")
+            else:
+                self.assertEqual(res["engine_binary_status"], "installed")
 
         # Also validate Blender, Godot & FreeCAD generated connector syntax
         bl_conn = self.mgr.deploy_connector("blender", project_path=self.root / "bl_proj")
@@ -215,6 +220,11 @@ class DCCBridgeManagerTests(unittest.TestCase):
         digest = _make_portable_tar_gz(good_tar, "portable_cad-2.4.1/portable_cad", "2.4.1")
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             self.mgr.install_app("portable_cad", archive_path=good_tar, expected_sha256="0" * 64)
+
+        if os.name == "nt":
+            # Traversal and SHA-256 guards above ran; the rest runs the fixture, a /bin/sh script
+            # exposed through a symlink in the user bin dir: a POSIX install layout.
+            self.skipTest("portable fixture is a /bin/sh script linked into ~/.local/bin (POSIX only)")
 
         # Ephemeral execute: installs on the fly, runs real binary, then uninstalls cleanly
         exec_res = self.mgr.execute_task(
