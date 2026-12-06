@@ -291,6 +291,24 @@ def construire(d: dict[str, Any]) -> dict[str, Any]:
                 for sig in ("CANH", "CANL"):
                     n.relier(f"CAN{k}_{sig[3:]}", act, sig)
             can_libres = can_libres[cap:]
+        elif ligne.get("roles") == ["VBAT"]:
+            # pont diviseur des organes d'usage, pris sur le bus (après la coupure : aucun courant tiré batterie au repos),
+            # filtré par 100 nF pour l'échantillonneur de l'ADC
+            pont = next((o for o in d.get("organes_usage") or [] if o["organe"] == "mesure de la tension batterie"), None)
+            if pont is None:
+                ecarts.append(f"{usage} : pas de pont diviseur dans les organes d'usage")
+                continue
+            for role, val, a_, b_ in (("haut", f"{pont['r1_kohm']:g} kΩ", BUS, "VBAT_MES"),
+                                      ("bas", f"{pont['r2_kohm']:g} kΩ", "VBAT_MES", GND)):
+                r = n.composant("R", val, f"pont de mesure de la batterie ({role})", ["1", "2"])
+                r["empreinte"] = "Resistor_SMD:R_0603_1608Metric"
+                n.relier(a_, r, "1")
+                n.relier(b_, r, "2")
+            cf = n.composant("C", "100 nF 16 V X7R", "filtre de la mesure de la batterie", ["1", "2"])
+            cf["empreinte"] = "Capacitor_SMD:C_0603_1608Metric"
+            n.relier("VBAT_MES", cf, "1")
+            n.relier(GND, cf, "2")
+            n.relier("VBAT_MES", mcu, broches[0])
         elif "bus série" in usage:
             if not adaptateurs:
                 ecarts.append(f"{usage} : aucun adaptateur de bus série au dossier")

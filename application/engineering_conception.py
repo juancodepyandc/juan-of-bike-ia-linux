@@ -1444,7 +1444,8 @@ def organes_usage(cdc: dict[str, Any], sss: list[dict[str, Any]], arch: dict[str
         r2 = 10.0
         r1 = _e24_au_dessus(r2 * (v_max / 3.0 - 1.0))
         out.append({"organe": "mesure de la tension batterie", "ref": f"pont diviseur {r1:g} kΩ / {r2:g} kΩ",
-                    "tension_adc_max_V": round(v_max * r2 / (r1 + r2), 3),
+                    "r1_kohm": r1, "r2_kohm": r2, "tension_min_V": round(arch["tension_bus_V"][0], 2),
+                    "tension_max_V": round(v_max, 2), "tension_adc_max_V": round(v_max * r2 / (r1 + r2), 3),
                     "regle": "R1 = R2·(Vmax/3,0 − 1) arrondie au-dessus (E24) : jamais plus de 3,0 V sur l'entrée analogique",
                     "placement": "sur la carte de commande ; voyant d'état visible de l'extérieur"})
     mcu = next((ss["microcontroleur"] for ss in sss if ss.get("microcontroleur")), None)
@@ -1518,8 +1519,30 @@ def assembler_dossier(cdc: dict[str, Any], r: dict[str, Any], hyp: list[str]) ->
         "contraintes_structure": contraintes_structure(cdc, sss, r.get("architecture")),
         "organes_usage": organes_usage(cdc, sss, r.get("architecture")),
     }
+    brancher_mesure_batterie(dossier)
     dossier["resume"] = resume(dossier)
     return dossier
+
+
+def brancher_mesure_batterie(dossier: dict[str, Any]) -> None:
+    """Relie le pont diviseur de mesure de la batterie à une entrée analogique libre du microcontrôleur (ligne
+    `ADC mesure de la tension batterie`, rôle VBAT) ; sans entrée libre, une vérification échoue."""
+    pont = next((o for o in dossier.get("organes_usage") or [] if o["organe"] == "mesure de la tension batterie"), None)
+    ss = next((s for s in dossier.get("sous_systemes") or [] if s.get("brochage") and s.get("microcontroleur")), None)
+    if pont is None or ss is None:
+        return
+    mcu, b = ss["microcontroleur"], ss["brochage"]
+    pris = {x for l in b["table"] for x in l["broches"]} | set(mcu.get("i2s_reservees") or [])
+    libres = sorted((x for x in mcu["broches"] if "adc" in x["caps"] and x["nom"] not in pris), key=lambda x: len(x["caps"]))
+    ok = bool(libres)
+    if ok:
+        b["table"].append({"broches": [libres[0]["nom"]], "usage": "ADC mesure de la tension batterie", "type": "adc",
+                           "composant": "mesure de la tension batterie", "indice": 1, "roles": ["VBAT"], "nature": None})
+        pont["broche"] = libres[0]["nom"]
+    v = dim.verif("entrée analogique libre pour la mesure de la batterie", 1 if ok else 0, 1)
+    ss.setdefault("verifications", []).append(v)
+    dossier["verifications"].append({**v, "sous_systeme": ss["id"]})
+    dossier["conforme"] = dossier["conforme"] and ok
 
 
 def nomenclature_projet(sss: list[dict[str, Any]]) -> list[dict[str, Any]]:

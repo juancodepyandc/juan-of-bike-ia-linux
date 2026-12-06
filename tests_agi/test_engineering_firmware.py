@@ -74,3 +74,14 @@ def test_firmware_avr_compile(tmp_path):
         for p in fw.ecrire(d, tmp_path / cas_id):
             r = fw.verifier_compilation(Path(p["dossier"]))
             assert r["ok"], (cas_id, r)
+
+
+def test_mesure_batterie_branchee_et_convertie():
+    d = _dossier("rover_tout_terrain")
+    pont = next(o for o in d["organes_usage"] if o["organe"] == "mesure de la tension batterie")
+    ligne = next(l for s in d["sous_systemes"] for l in (s.get("brochage") or {}).get("table") or [] if l.get("roles") == ["VBAT"])
+    assert ligne["broches"] == [pont["broche"]]
+    main = fw.generer(d)[0]["fichiers"]["src/main.cpp"]
+    assert "VBAT_MIN_MV" in main and "vbat_mV" in main
+    # pleine charge ramenée sous 3,0 V par le pont, quelle que soit la Vréf de la carte
+    assert pont["tension_adc_max_V"] <= 3.0
