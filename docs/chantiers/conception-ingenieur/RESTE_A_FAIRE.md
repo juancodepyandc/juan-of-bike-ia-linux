@@ -75,7 +75,7 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - Paume aux arêtes arrondies.
    - Coques de roulis de hanche raccordées au dos (elles dépassent d'environ 6 cm vers l'arrière).
    - Jour entre bras et tronc.
-4. **Débattements non balayés.** Bras (axes 1 à 5), cheville (tangage et roulis à travers la biellette), lacet et roulis de hanche. Ajouter les plages dans `Liaison` et vérifier avec `verifier`.
+4. **Débattements.** Fait (06/12) : toutes les articulations motorisées sont balayées (`DEBATTEMENTS_FONCTIONNELS`, `_poser_debattements` : lacet de hanche ±22,5°, roulis de hanche 2 × report du bassin (≥ 10°), cheville ±25° / ±10°, bras ±90° par axe), biellettes à rotules traitées comme passives, chaque sous-arbre confronté à la chaîne qui le porte jusqu'au tronc. Humanoïde et quadrupède conformes, 11 s. Reste : collisions entre membres en mouvement couplé (jambe contre jambe, main contre cuisse) à contrôler dans la simulation dynamique (contacts MuJoCo sur la marche et la manipulation), pas par balayage d'un axe seul.
 5. **Vitesse.** Fait (06/12) : `verifier` passe de 470 s à 3 s sur l'humanoïde. Les intersections OCC ne prenaient qu'1 s : le temps partait dans les boîtes englobantes optimales recalculées à chaque paire et dans la rotation du B-rep à chaque angle. Boîtes mémorisées sur la forme (`_boite`) et pré-filtre par la boîte tournée (huit coins, `_boite_tournee`) : le B-rep n'est tourné que si une pièce fixe est proche. Tests de la mise en volume : 5 min → 18 s.
 6. **Catalogue.** Pas de motoréducteur 24 V ; régulateurs 3,3 V à large entrée ; plus de capteurs (couple, force au pied).
 7. **CAO par code et rétro-conception.**
