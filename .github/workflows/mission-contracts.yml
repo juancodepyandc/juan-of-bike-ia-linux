@@ -49,7 +49,9 @@ jobs:
             python: '3.10'
     name: runtime (${{ matrix.os }}, ${{ matrix.python }}, part ${{ matrix.part }}/6)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Windows runners are ~1.5x slower than Linux on the render judges: a part balanced for ~50 min on
+    # Linux can pass 60 min there. 120 leaves room without hiding a real hang (1200 s per test).
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
         with:
