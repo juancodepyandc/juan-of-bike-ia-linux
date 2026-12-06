@@ -21,6 +21,9 @@ Commandes :
     repartiteur.py etat                      occupation des quatre machines + file (texte) ; --json pour les fils
     repartiteur.py deposer JOB --fil NOM [--cibles kaggle,colab,colab-g4] [--priorite N]
                                              met un job portable dans la file ; affiche l'id et le dossier du résultat
+    repartiteur.py reserve JOB --fil NOM [--cibles …]
+                                             inscrit un banc permanent (variance, paramètres plus élevés) : relancé, au plus
+                                             toutes les 2 h, dès qu'une machine est libre et que la file est vide
     repartiteur.py ronde                     une passe : clôt les demandes finies, puis envoie la file sur les machines libres
     repartiteur.py boucle [--pas 300]        rondes sans fin (service), une ligne de journal par événement
     repartiteur.py bilan                     bilan court d'occupation (pour le coordinateur)
@@ -56,12 +59,20 @@ import kaggle_lourd as kl  # noqa: E402
 
 BASE = Path(os.environ.get("AURORA_REPARTITEUR", RACINE / "application" / "output" / "calcul_distant" / "repartiteur"))
 FILE, EN_COURS, FAITS = BASE / "file", BASE / "en_cours", BASE / "faits"
+# Réserve : bancs permanents des chantiers (répétitions pour la variance, paramètres plus élevés). Quand la file est vide
+# et qu'une machine reste libre, la ronde en remet un en file (le moins récemment lancé), pour qu'aucune machine ne dorme.
+RESERVE = BASE / "reserve"
+RESERVE_ESPACEMENT_H = float(os.environ.get("AURORA_REPARTITEUR_RESERVE_ESPACEMENT_H", "2"))
 JOURNAL = BASE / "journal.log"
 VERROU_RONDE = BASE / "ronde.verrou"
 VERROU_JOURNAL = RACINE / "application" / "output" / "3d" / "juge" / "verrou_lourd" / "journal.log"
 FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
 KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "3"))
 KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "1"))
+# Colab : le compte gratuit ne prête qu'une carte à la fois ; le second compte (1 480 unités) a tenu une A100 et une
+# L4 en même temps qu'une G4 occupée (06/12/2026) : kaggle_lourd y essaie G4, puis A100, puis L4.
+COLAB_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_GPU_MAX", "1"))
+COLAB_G4_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_G4_GPU_MAX", "3"))
 KAGGLE_FILE_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_KAGGLE_FILE_MAX_MIN", "15"))
 FENETRE_KAGGLE_H = 13          # une session Kaggle dure 12 h au plus : au-delà de 13 h, un noyau ne peut plus tourner
 PYTHON_KAGGLE = os.environ.get("AURORA_REPARTITEUR_PYTHON", "/usr/bin/python3")   # le client kaggle vit là
@@ -128,7 +139,48 @@ def copier_job(source, cible):
                     ignore=shutil.ignore_patterns("__pycache__", ".git"), symlinks=False)
 
 
-def deposer(job, fil, cibles=None, priorite=50):
+def inscrire_reserve(job, fil, cibles=None):
+    """Range un banc permanent : il sera relancé quand une machine est libre et que la file est vide."""
+    dossier, conf = kl.lire_job(job)
+    RESERVE.mkdir(parents=True, exist_ok=True)
+    cible = RESERVE / conf["nom"]
+    if cible.exists():
+        shutil.rmtree(cible)
+    copier_job(dossier, cible)
+    permises = [c for c in (cibles or ["kaggle", "colab", "colab-g4"]) if c in {"kaggle", "colab", "colab-g4"}]
+    ecrire_json(cible / "reserve.json", {"fil": fil, "cibles": permises, "inscrit": maintenant(), "dernier": None})
+    journaliser(f"RESERVE {conf['nom']} fil={fil} cibles={','.join(permises)}")
+    return {"ok": True, "reserve": str(cible)}
+
+
+def puiser_reserve(places):
+    """Remet en file un banc de la réserve qu'une place libre peut prendre (le plus anciennement lancé d'abord)."""
+    if not RESERVE.is_dir():
+        return None
+    limite = (dt.datetime.now() - dt.timedelta(hours=RESERVE_ESPACEMENT_H)).isoformat()
+    candidats = []
+    for d in RESERVE.iterdir():
+        meta = lire_json(d / "reserve.json")
+        if not meta or (meta.get("dernier") or "") > limite:
+            continue
+        try:
+            _, conf = kl.lire_job(d)
+        except SystemExit:
+            continue
+        essai = {"job": {k: conf.get(k) for k in ("nom", "accelerateur", "duree_max_min", "gros", "carte_mo")},
+                 "cibles": meta["cibles"]}
+        if placer(essai, dict(places))[0]:
+            candidats.append((meta.get("dernier") or "", d, meta))
+    if not candidats:
+        return None
+    _, d, meta = min(candidats, key=lambda c: c[0])
+    r = deposer(d, meta["fil"] + " (banc de réserve)", meta["cibles"], priorite=0, repetition=True)
+    meta["dernier"] = maintenant()
+    ecrire_json(d / "reserve.json", meta)
+    return r
+
+
+def deposer(job, fil, cibles=None, priorite=50, repetition=False):
     dossier, conf = kl.lire_job(job)
     cle = empreinte(dossier)
     for etage in (FILE, EN_COURS):
@@ -137,7 +189,7 @@ def deposer(job, fil, cibles=None, priorite=50):
                 return {"ok": False, "doublon": True, "id": d.name, "etat": etage.name,
                         "message": f"même job déjà {etage.name.replace('_', ' ')} ({meta.get('fil')})",
                         "resultat": str(FAITS / d.name)}
-    for d, meta in demandes(FAITS):
+    for d, meta in ([] if repetition else demandes(FAITS)):
         res = lire_json(d / "resultat.json") or {}
         if meta.get("empreinte") == cle and res.get("ok"):
             return {"ok": False, "doublon": True, "id": d.name, "etat": "faits",
@@ -289,13 +341,15 @@ def libres(o):
             places["kaggle-gpu-bloque"] = True
         places["kaggle-cpu"] = max(0, KAGGLE_CPU_MAX - cpu)
         places["kaggle-quota-s"] = k["quota"]["gpu_restant_s"]
-    for cle in ("colab", "colab-g4"):
+    for cle, maxi in (("colab", COLAB_GPU_MAX), ("colab-g4", COLAB_G4_GPU_MAX)):
         c = o.get(cle, {})
         if "sessions" in c:
-            gpu_occupe = any(s["materiel"].upper() != "CPU" for s in c["sessions"])
-            gpu_occupe = gpu_occupe or any((e.get("machine") or {}).get("cible") == cle and (e.get("machine") or {}).get("gpu")
-                                           for e in o["en_cours"])
-            places[cle + "-gpu"] = 0 if gpu_occupe else 1
+            noms = {s["nom"] for s in c["sessions"] if s["materiel"].upper() != "CPU"}
+            # Un envoi du répartiteur pas encore visible côté Colab compte aussi (sa session porte le nom du job).
+            en_vol = sum(1 for e in o["en_cours"] if (e.get("machine") or {}).get("cible") == cle
+                         and (e.get("machine") or {}).get("gpu")
+                         and not any((e.get("job") or {}).get("nom", "~") in n for n in noms))
+            places[cle + "-gpu"] = max(0, maxi - len(noms) - en_vol)
             places[cle + "-cpu"] = 1
     return places
 
@@ -405,6 +459,17 @@ def ronde():
                     places["kaggle-quota-s"] -= float(meta["job"].get("duree_max_min") or 120) * 60
             else:
                 places[f"{cible}-{'gpu' if gpu else 'cpu'}"] -= 1
+        if not demandes(FILE):
+            puise = puiser_reserve(places)
+            if puise and puise.get("ok"):
+                d = FILE / puise["id"]
+                meta = lire_json(d / "demande.json")
+                cible, gpu = placer(meta, places)
+                if cible:
+                    EN_COURS.mkdir(parents=True, exist_ok=True)
+                    d.rename(EN_COURS / d.name)
+                    lancer(EN_COURS / d.name, meta, cible, gpu)
+                    lances.append((d.name, cible))
         return {"ok": True, "lances": lances, "places": places, "occupation": o}
 
 
@@ -465,6 +530,10 @@ def main(argv=None):
     p.add_argument("--fil", required=True)
     p.add_argument("--cibles")
     p.add_argument("--priorite", type=int, default=50)
+    p = sous.add_parser("reserve", help="inscrit un banc permanent, relancé quand une machine est libre")
+    p.add_argument("job")
+    p.add_argument("--fil", required=True)
+    p.add_argument("--cibles")
     sous.add_parser("ronde")
     p = sous.add_parser("boucle")
     p.add_argument("--pas", type=int, default=300)
@@ -479,6 +548,8 @@ def main(argv=None):
         r = deposer(a.job, a.fil, a.cibles.split(",") if a.cibles else None, a.priorite)
         print(json.dumps(r, ensure_ascii=False))
         return 0 if r["ok"] else 1
+    elif a.commande == "reserve":
+        print(json.dumps(inscrire_reserve(a.job, a.fil, a.cibles.split(",") if a.cibles else None), ensure_ascii=False))
     elif a.commande == "ronde":
         r = ronde()
         print(json.dumps({k: v for k, v in r.items() if k != "occupation"}, ensure_ascii=False, default=str))
