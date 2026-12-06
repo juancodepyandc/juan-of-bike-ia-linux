@@ -115,3 +115,20 @@ def test_comparer_ecrit_la_reference_de_chaque_carte(monkeypatch, tmp_path):
     etat = b.lire_etat()
     assert set(etat["references"]) == {"NVIDIA A100", "NVIDIA L4"} and etat["compares"] == ["1", "2"]
     assert b.comparer() == []
+
+
+def test_le_bruit_est_mesure_sur_deux_passages_de_la_meme_tete_et_couvre_un_recul_de_meme_taille():
+    """06/12 : la même tête 632d514, passée deux fois sur une L4, a reculé de 0,9518 à 0,9446 en recouvrement. Un
+    recul de cette taille sur une autre tête est donc du bruit mesuré ; un recul plus grand reste une régression."""
+    passages = [_rapatrie("1", "NVIDIA L4", 9.9, 0.95), _rapatrie("2", "NVIDIA L4", 9.9, 0.94),
+                _rapatrie("3", "NVIDIA L4", 9.9, 0.945), _rapatrie("4", "NVIDIA L4", 9.9, 0.90)]
+    passages[1]["tete"] = "1"                              # second passage de la même tête
+    tol = b.tolerances_par_carte(passages)
+    assert abs(tol["NVIDIA L4"]["fidelite.recouvrement"] - 0.01) < 1e-12
+    refs, jug = b.references_par_carte(passages)
+    assert jug[2][2]["regressions"] == [] and jug[2][2]["reculs_dans_le_bruit"]
+    assert [x["cle"] for x in jug[3][2]["regressions"]] == ["fidelite.recouvrement"]
+
+
+def test_sans_repetition_la_tolerance_est_nulle():
+    assert b.tolerances_par_carte([_rapatrie("1", "NVIDIA L4", 9.9, 0.95), _rapatrie("2", "NVIDIA L4", 9.9, 0.94)]) == {}

@@ -1583,6 +1583,24 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   ou collé bout à bout quand la section est une paroi trop mince. Le contrôle d'imprimabilité juge chaque tronçon
   (`parametres["troncons"]`). Le bord de fuite d'un profil est tronqué à 1,3 fois la paroi minimale du procédé, et la
   peau intérieure d'une carène ou d'un fuseau est décalée d'une épaisseur constante (paroi uniforme jusqu'à la queue).
+- **Propulsion réelle** (`engineering_style.controle_propulsion`, contrôle `propulsion`) : un véhicule motorisé
+  (milieu lu dans la demande : eau, air, sol ; pas « un châssis/cadre de … ») doit avoir l'organe qui transforme la
+  puissance du moteur en déplacement (hélice, roues), sinon refus avec remède. Sur l'eau, la ligne de flottaison est
+  calculée par Archimède (`flottaison` : enveloppe convexe carène + pont, eau douce, dichotomie, masses de la
+  validation physique) : l'engin ne doit pas couler et l'hélice doit être entièrement sous l'eau au repos. Montage
+  (`engineering_mates`) : une hélice achetée au bout d'un arbre fabriqué coaxial est serrée par un tenon fileté M(d)
+  plus fin que l'arbre (épaulement = butée qui transmet la poussée), rondelle ISO 7089 et écrou autofreiné ISO 10511
+  (`liaison_ecrou_arbre`, alésage existant du moyeu seul modélisé) ; un moteur acheté entraîne un arbre fabriqué dans
+  son prolongement par un accouplement rigide du commerce (`liaison_accouplement`, rien d'usiné sur le moteur). Un
+  arbre élancé qui traverse une carène passe dans un **tube d'étambot** venu de la coque (alésage Ø + 0,3, paroi 2,5,
+  ≥ 12 mm vers l'intérieur, graisse marine) et non dans une lumière ouverte. Bateau de référence
+  (`lecture_bateau_rc.json`) : flasque moteur, chaise-palier (pivot sans arrêt axial : tenu par l'accouplement et
+  l'hélice), arbre inox Ø4 par le tableau arrière, hélice Ø27 ; la gamme pose la carène puis l'arbre par l'arrière.
+- **Carène en V à relevé constant** : le fond monte de 20° (V profond de vedette) de la quille au bouchain, quel
+  que soit le creux (`bouchain_relatif`, bouchain borné à 45–90 % du creux) ; auparavant le bouchain à hauteur
+  relative fixe raidissait le V à 45°+ quand la coque devait s'approfondir. La hauteur requise d'une carène ou d'un
+  fuseau se calcule sur l'enveloppe convexe de chaque pièce élargie du jeu (`_sommets_locaux`), plus sur les coins de
+  sa boîte (qui logeaient du vide sous un moteur rond).
 - **Galbe des surfaces portantes** (`galber`, avant le détourage) : une pièce fabriquée dont le nom ou l'identifiant
   la désigne comme aile, empennage, stabilisateur, dérive, gouverne, safran, quille ou foil (la fonction ne compte que
   si elle est la portance elle-même) et dont l'épaisseur est au plus 25 % de la corde prend une section profilée (loi
@@ -2014,6 +2032,16 @@ EN 1995-1-1 tableau 7.1 ; métal : tige E A_s / L_k, frottement rigide en latér
 itérations). La traction des vis est lue sur leurs ressorts (effet de levier compris). Interface non plane : collée.
 Étagère, tablette de 6 mm : flèche 13,1 mm collée → 23,7 mm vissée (entre l'encastrement, 13,2, et l'appui simple, 66) ;
 le remède en tient compte. `LIAISONS_SEMI_RIGIDES = False` rend l'ancien modèle collé.
+Frottement de Coulomb et robustesse (6 décembre, soir) : une face fermée adhère tant que son effort tangentiel reste
+sous μ |Fn| (`FROTTEMENT_SEC` : métal 0,2 EN 1090-2 classe D, bois 0,4, polymère et composite 0,3 ; la plus faible
+des deux matières), sinon elle glisse et ne transmet que μ |Fn| (raideur sécante, moyenne géométrique là où la
+correction s'inverse). Convergence jugée sur ce que la liaison transmet (efforts normal et tangentiel stables à 1 %,
+faces ouvertes stables à 0,5 %) ; une face qui bascule plus de deux fois reste fermée. Étagère : 4 itérations, 29 s
+au lieu de 105 s. Toutes les vis d'une même paire de pièces sont regroupées (une liaison par vis ne laisse plus tenir
+qu'une seule vis), un nœud commun qui porte une troisième pièce reste collé, et `_vis_de` ne compte plus les inserts,
+écrous ni rondelles comme des vis. Objet posé sur une carène ou un fond courbe : si ses points les plus bas ne
+contiennent pas le centre de gravité (ligne de quille → charnière), la bande d'appui s'élargit par pas jusqu'à
+l'assise qui le porte (`_assise`) ; l'avion RC redevient conforme (fuselage 63 MPa fictifs → conforme).
 La dynamique d'un robot bipède, la thermique de ses actionneurs et son bilan d'énergie sont au §1.58.
 
 ### 1.58 Conception d'ingénieur : marche simulée d'un robot bipède (MuJoCo), thermique des actionneurs, énergie — 6 décembre 2026
@@ -2098,6 +2126,13 @@ flowchart TD
 ```
 
 Le nom AGI dans le code désigne des classes et un daemon. Il ne prouve ni une intelligence générale, ni une autonomie sans limite, ni une capacité fiable d’auto-réparation. De même, les mots « validé », « expert » et les notes historiques doivent être rattachés à des critères mesurables.
+
+Pertes des actionneurs mesurées (6 décembre, soir) : `engineering_catalogue.RESISTANCE_KM` donne pour chaque actionneur
+CubeMars la résistance phase-phase et la constante moteur Km publiées (fiches et PDF du fabricant). Pertes cuivre
+(τ_moteur / Km)², τ_moteur = τ / (N_int η_int N_ext η_ext), planétaire 0,95 par étage (un étage jusqu'à 10:1, deux
+au-delà) ; pertes de réducteur |τ ω| (1 − η) comptées à part (`pertes_reducteurs_W`, `origine_pertes`). Humanoïde :
+pertes 346 → 99 W, coût de transport 0,85, première conception conforme à 88 min sans rebouclage.
+`PERTES_PAR_KM = False` rend le rendement nominal (majorant).
 
 ### 2.1 Architecture actuelle des parcours persistants
 

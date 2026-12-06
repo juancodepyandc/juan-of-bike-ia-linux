@@ -1,124 +1,258 @@
 {
- "titre": "Vedette radiocommandée de 40 cm",
- "procede": "impression_fdm",
- "matiere": "abs",
- "fonctions": [
-  "naviguer",
-  "porter la propulsion et l'électronique à l'abri de l'eau"
- ],
- "hypotheses": [],
- "pieces": [
-  {
-   "id": "pont",
-   "nom": "Pont",
-   "fonction": "fermer la coque et porter les équipements",
-   "quantite": 1,
-   "forme": "plaque",
-   "dimensions_mm": [
-    130,
-    400,
-    4
-   ],
-   "origine": "fabrique",
-   "matiere": "abs",
-   "procede": "impression_fdm"
-  },
-  {
-   "id": "moteur",
-   "nom": "Moteur brushless 2840",
-   "fonction": "propulsion",
-   "quantite": 1,
-   "forme": "cylindre",
-   "axe": "z",
-   "dimensions_mm": [
-    28,
-    40
-   ],
-   "origine": "achete",
-   "categorie": "moteur_brushless",
-   "position": {
-    "par_rapport_a": "pont",
-    "cote": "dessous",
-    "decalage_mm": [
-     0,
-     130
-    ]
-   },
-   "trous_existants": {
-    "vis": "M3",
-    "diametre_cercle_mm": 19,
-    "nombre": 2,
-    "profondeur_mm": 5
-   }
-  },
-  {
-   "id": "batterie",
-   "nom": "Batterie LiPo 2S",
-   "fonction": "énergie",
-   "quantite": 1,
-   "forme": "bloc",
-   "dimensions_mm": [
-    47,
-    138,
-    25
-   ],
-   "origine": "achete",
-   "categorie": "batterie_lipo",
-   "position": {
-    "par_rapport_a": "pont",
-    "cote": "dessous"
-   }
-  },
-  {
-   "id": "variateur",
-   "nom": "Variateur à refroidissement par eau",
-   "fonction": "commander le moteur",
-   "quantite": 1,
-   "forme": "bloc",
-   "dimensions_mm": [
-    40,
-    30,
-    14
-   ],
-   "origine": "achete",
-   "categorie": "carte_electronique",
-   "position": {
-    "par_rapport_a": "pont",
-    "cote": "dessous",
-    "decalage_mm": [
-     0,
-     -110
-    ]
-   }
-  }
- ],
- "liaisons": [
-  {
-   "entre": [
-    "moteur",
-    "pont"
-   ],
-   "type": "vis",
-   "demontable": true,
-   "justification": "trous du fabricant"
-  },
-  {
-   "entre": [
-    "batterie",
-    "pont"
-   ],
-   "type": "sangle",
-   "demontable": true,
-   "justification": "remplacement rapide"
-  },
-  {
-   "entre": [
-    "variateur",
-    "pont"
-   ],
-   "type": "colle",
-   "demontable": false,
-   "justification": "adhésif double face"
-  }
- ]
+  "titre": "Vedette radiocommandée de 40 cm",
+  "procede": "impression_fdm",
+  "matiere": "abs",
+  "fonctions": [
+    "naviguer",
+    "porter la propulsion et l'électronique à l'abri de l'eau"
+  ],
+  "hypotheses": [],
+  "pieces": [
+    {
+      "id": "pont",
+      "nom": "Pont",
+      "fonction": "fermer la coque et porter les équipements",
+      "quantite": 1,
+      "forme": "plaque",
+      "dimensions_mm": [
+        130,
+        400,
+        4
+      ],
+      "origine": "fabrique",
+      "matiere": "abs",
+      "procede": "impression_fdm"
+    },
+    {
+      "id": "support_moteur",
+      "nom": "Chaise de palier d'arbre",
+      "fonction": "porter l'arbre d'hélice en rotation (palier) et reprendre la poussée",
+      "quantite": 1,
+      "forme": "plaque",
+      "dimensions_mm": [
+        16,
+        6,
+        72
+      ],
+      "origine": "fabrique",
+      "matiere": "abs",
+      "procede": "impression_fdm",
+      "position": {
+        "par_rapport_a": "pont",
+        "cote": "dessous",
+        "decalage_mm": [
+          0,
+          140
+        ]
+      }
+    },
+    {
+      "id": "flasque_moteur",
+      "nom": "Flasque moteur",
+      "fonction": "tenir le moteur dans l'axe de l'arbre d'hélice",
+      "quantite": 1,
+      "forme": "plaque",
+      "dimensions_mm": [
+        30,
+        6,
+        72
+      ],
+      "origine": "fabrique",
+      "matiere": "abs",
+      "procede": "impression_fdm",
+      "position": {
+        "par_rapport_a": "moteur",
+        "cote": "avant",
+        "decalage_mm": [
+          0,
+          0,
+          30
+        ]
+      }
+    },
+    {
+      "id": "moteur",
+      "nom": "Moteur brushless 2840",
+      "fonction": "propulsion",
+      "quantite": 1,
+      "forme": "cylindre",
+      "axe": "y",
+      "dimensions_mm": [
+        28,
+        40
+      ],
+      "origine": "achete",
+      "categorie": "moteur_brushless",
+      "position": {
+        "par_rapport_a": "arbre_helice",
+        "cote": "avant"
+      },
+      "trous_existants": {
+        "vis": "M3",
+        "diametre_cercle_mm": 19,
+        "nombre": 2,
+        "profondeur_mm": 5
+      }
+    },
+    {
+      "id": "arbre_helice",
+      "nom": "Arbre d'hélice inox Ø4",
+      "fonction": "transmettre la rotation du moteur à l'hélice à travers le tableau arrière",
+      "quantite": 1,
+      "forme": "cylindre",
+      "axe": "y",
+      "dimensions_mm": [
+        4,
+        80
+      ],
+      "origine": "fabrique",
+      "matiere": "inox",
+      "procede": "usinage",
+      "position": {
+        "par_rapport_a": "support_moteur",
+        "cote": "traverse",
+        "axe": "y",
+        "sortie": "arriere",
+        "depassement_mm": 72,
+        "decalage_mm": [
+          0,
+          0,
+          -30
+        ]
+      }
+    },
+    {
+      "id": "helice",
+      "nom": "Hélice marine bipale 27 mm",
+      "fonction": "propulsion dans l'eau",
+      "quantite": 1,
+      "forme": "cylindre",
+      "axe": "y",
+      "dimensions_mm": [
+        27,
+        8
+      ],
+      "origine": "achete",
+      "categorie": "helice",
+      "position": {
+        "par_rapport_a": "arbre_helice",
+        "cote": "arriere"
+      }
+    },
+    {
+      "id": "batterie",
+      "nom": "Batterie LiPo 2S",
+      "fonction": "énergie",
+      "quantite": 1,
+      "forme": "bloc",
+      "dimensions_mm": [
+        47,
+        138,
+        25
+      ],
+      "origine": "achete",
+      "categorie": "batterie_lipo",
+      "position": {
+        "par_rapport_a": "pont",
+        "cote": "dessous"
+      }
+    },
+    {
+      "id": "variateur",
+      "nom": "Variateur à refroidissement par eau",
+      "fonction": "commander le moteur",
+      "quantite": 1,
+      "forme": "bloc",
+      "dimensions_mm": [
+        40,
+        30,
+        14
+      ],
+      "origine": "achete",
+      "categorie": "carte_electronique",
+      "position": {
+        "par_rapport_a": "pont",
+        "cote": "dessous",
+        "decalage_mm": [
+          0,
+          -110
+        ]
+      }
+    }
+  ],
+  "liaisons": [
+    {
+      "entre": [
+        "moteur",
+        "flasque_moteur"
+      ],
+      "type": "vis",
+      "demontable": true,
+      "justification": "trous du fabricant"
+    },
+    {
+      "entre": [
+        "batterie",
+        "pont"
+      ],
+      "type": "sangle",
+      "demontable": true,
+      "justification": "remplacement rapide"
+    },
+    {
+      "entre": [
+        "variateur",
+        "pont"
+      ],
+      "type": "colle",
+      "demontable": false,
+      "justification": "adhésif double face"
+    },
+    {
+      "entre": [
+        "support_moteur",
+        "pont"
+      ],
+      "type": "colle",
+      "demontable": false,
+      "justification": "chaise collée sous le pont"
+    },
+    {
+      "entre": [
+        "arbre_helice",
+        "support_moteur"
+      ],
+      "type": "pivot",
+      "demontable": true,
+      "justification": "l'arbre tourne dans le palier de la chaise ; tenu en long par l'accouplement du moteur et l'hélice",
+      "arret_axial": false
+    },
+    {
+      "entre": [
+        "helice",
+        "arbre_helice"
+      ],
+      "type": "vis",
+      "demontable": true,
+      "justification": "hélice serrée en bout d'arbre par l'écrou d'arbre"
+    },
+    {
+      "entre": [
+        "moteur",
+        "arbre_helice"
+      ],
+      "type": "pivot",
+      "demontable": true,
+      "justification": "l'arbre tourne avec le rotor du moteur, accouplé à son axe"
+    },
+    {
+      "entre": [
+        "flasque_moteur",
+        "pont"
+      ],
+      "type": "colle",
+      "demontable": false,
+      "justification": "flasque collé sous le pont"
+    }
+  ]
 }
