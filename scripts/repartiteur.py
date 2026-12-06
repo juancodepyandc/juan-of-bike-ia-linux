@@ -67,13 +67,17 @@ JOURNAL = BASE / "journal.log"
 VERROU_RONDE = BASE / "ronde.verrou"
 VERROU_JOURNAL = RACINE / "application" / "output" / "3d" / "juge" / "verrou_lourd" / "journal.log"
 FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
-KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "3"))
+# Kaggle : 5 sessions processeur simultanées (06/12/2026 : refus « Maximum batch CPU session count of 5 reached ») ; un refus
+# « session count » remet la machine au repos.
+KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "5"))
 # Kaggle refuse un troisième noyau GPU : « Maximum batch GPU session count of 2 reached » (06/12/2026).
 KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "2"))
 # Colab : une carte à la fois par compte. Le second compte (1 480 unités) refuse A100 et L4 tant qu'il tient une G4
 # (mesuré le 06/12/2026 à 2 h 33, après trois rondes de refus) ; kaggle_lourd y essaie G4, puis A100, puis L4.
 COLAB_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_GPU_MAX", "1"))
 COLAB_G4_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_G4_GPU_MAX", "1"))
+# Sessions simultanées par compte Colab, processeur compris (mesuré le 06/12/2026 sur le compte gratuit).
+COLAB_SESSIONS_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_SESSIONS_MAX", "2"))
 KAGGLE_FILE_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_KAGGLE_FILE_MAX_MIN", "15"))
 FENETRE_KAGGLE_H = 13          # une session Kaggle dure 12 h au plus : au-delà de 13 h, un noyau ne peut plus tourner
 PYTHON_KAGGLE = os.environ.get("AURORA_REPARTITEUR_PYTHON", "/usr/bin/python3")   # le client kaggle vit là
@@ -159,14 +163,19 @@ def puiser_reserve(places):
     if not RESERVE.is_dir():
         return None
     limite = (dt.datetime.now() - dt.timedelta(hours=RESERVE_ESPACEMENT_H)).isoformat()
+    # Un banc dont un job du même nom est déjà en file ou en cours n'est pas re-déposé : deposer() remplacerait ce
+    # job (06/12/2026 à 6 h 51 : atlas-juge-banc ré-inscrit a arrêté son propre dépôt après 10 min de calcul).
+    occupes = {str((m.get("job") or {}).get("nom")) for etage in (FILE, EN_COURS) for _, m in demandes(etage)}
     candidats = []
     for d in RESERVE.iterdir():
         meta = lire_json(d / "reserve.json")
-        if not meta or (meta.get("dernier") or "") > limite:
+        if not meta or (meta.get("dernier") or "") > limite or int(meta.get("echecs_consecutifs", 0)) >= 2:
             continue
         try:
             _, conf = kl.lire_job(d)
         except SystemExit:
+            continue
+        if conf.get("nom") in occupes:
             continue
         essai = {"job": {k: conf.get(k) for k in ("nom", "accelerateur", "duree_max_min", "gros", "carte_mo")},
                  "cibles": meta["cibles"]}
@@ -195,6 +204,13 @@ def deposer(job, fil, cibles=None, priorite=50, repetition=False):
         if meta.get("empreinte") == cle and res.get("ok"):
             return {"ok": False, "doublon": True, "id": d.name, "etat": "faits",
                     "message": f"même job déjà fait avec succès ({meta.get('fil')})", "resultat": str(d)}
+    # Une répétition de banc ne remplace jamais rien : un job du même nom déjà en file ou en cours a la priorité.
+    if repetition:
+        for etage in (FILE, EN_COURS):
+            for d, meta in demandes(etage):
+                if (meta.get("job") or {}).get("nom") == conf["nom"]:
+                    return {"ok": False, "doublon": True, "id": d.name, "etat": etage.name,
+                            "message": f"job du même nom déjà {etage.name.replace('_', ' ')} : répétition sautée"}
     # Une nouvelle version d'un job encore en file le remplace (06/12/2026 : un fil a re-déposé ultratex avec Kaggle en
     # cible pendant que l'ancienne version, G4 seule, attendait encore : les deux ont tourné).
     for d, meta in demandes(FILE):
@@ -205,9 +221,16 @@ def deposer(job, fil, cibles=None, priorite=50, repetition=False):
     # qui la tuait lui-même (SIGKILL, 06/12/2026 2 h 46) laissait un échec muet et pouvait laisser une VM allouée.
     for d, meta in demandes(EN_COURS):
         if (meta.get("job") or {}).get("nom") == conf["nom"]:
-            pid = (lire_json(d / "machine.json") or {}).get("pid")
+            machine = lire_json(d / "machine.json") or {}
+            pid = machine.get("pid")
             meta["remplace_par"] = fil
             ecrire_json(d / "demande.json", meta)
+            if machine.get("cible") == "kaggle":
+                # Arrêter le suivi ne libère rien chez Kaggle (un noyau en file ne s'annule pas par l'API) et laissait
+                # des noyaux orphelins qui occupaient les deux places GPU (06/12/2026 : 7 h en file). Le suivi
+                # continue jusqu'à la fin du noyau ; son résultat est rangé, noté « remplacé ».
+                journaliser(f"REMPLACE {d.name} (Kaggle : suivi gardé jusqu'à sa fin) par une nouvelle version ({fil})")
+                continue
             if pid and vivant(pid):
                 try:
                     os.kill(pid, signal.SIGINT)
@@ -343,12 +366,18 @@ def libres(o):
     places = {}
     k = o.get("kaggle", {})
     if "sessions" in k:
+        # Un noyau GPU « queued » compte toujours, même si plus personne ne le suit et que le site ne le montre pas
+        # dans les noyaux actifs : Kaggle le compte dans sa limite de deux (mesuré le 06/12/2026 à 13 h : deux envois
+        # refusés « Maximum batch GPU session count of 2 reached » avec deux noyaux en file depuis 2 et 7 h).
         gpu = sum(1 for s in k["sessions"] if s["gpu"])
         cpu = sum(1 for s in k["sessions"] if not s["gpu"])
         # Ce que le répartiteur vient d'envoyer peut ne pas encore apparaître côté Kaggle : on le compte aussi.
+        vus = {s["reference"].split("/")[-1] for s in k["sessions"]}
         for e in o["en_cours"]:
             m = e.get("machine") or {}
-            if m.get("cible") == "kaggle" and not m.get("vu_distant"):
+            # Déjà visible côté Kaggle (son noyau porte le nom du job) : déjà compté dans les sessions ci-dessus.
+            noyau = "aurora-lourd-" + str((e.get("job") or {}).get("nom", ""))
+            if m.get("cible") == "kaggle" and noyau not in vus:
                 if m.get("gpu"):
                     gpu += 1
                 else:
@@ -356,7 +385,12 @@ def libres(o):
         places["kaggle-gpu"] = max(0, KAGGLE_GPU_MAX - gpu)
         # File GPU Kaggle bloquée (06/12/2026 : deux noyaux T4 « queued » près de 2 h la nuit) : tant qu'un noyau GPU
         # attend depuis plus de KAGGLE_FILE_MAX_MIN, aucun job à carte n'y est envoyé ; Colab prend le relais.
-        if any(s["gpu"] and s["statut"] == "queued" and s.get("attente_min", 0) > KAGGLE_FILE_MAX_MIN for s in k["sessions"]):
+        # Un noyau orphelin (son job a été remplacé ou abandonné, et personne ne le suit) ne mesure plus la file : resté
+        # « queued » 2 h 30 le 06/12/2026, il bloquait toute carte Kaggle. Seuls les noyaux d'un job suivi comptent ;
+        # si la file est vraiment pleine, le prochain envoi attendra à son tour et rebloquera après KAGGLE_FILE_MAX_MIN.
+        suivis = {"aurora-lourd-" + str((e.get("job") or {}).get("nom", "")) for e in o["en_cours"]}
+        if any(s["gpu"] and s["statut"] == "queued" and s.get("attente_min", 0) > KAGGLE_FILE_MAX_MIN
+               and s["reference"].split("/")[-1] in suivis for s in k["sessions"]):
             places["kaggle-gpu"] = 0
             places["kaggle-gpu-bloque"] = True
         places["kaggle-cpu"] = max(0, KAGGLE_CPU_MAX - cpu)
@@ -369,8 +403,14 @@ def libres(o):
             en_vol = sum(1 for e in o["en_cours"] if (e.get("machine") or {}).get("cible") == cle
                          and (e.get("machine") or {}).get("gpu")
                          and not any((e.get("job") or {}).get("nom", "~") in n for n in noms))
-            places[cle + "-gpu"] = max(0, maxi - len(noms) - en_vol)
-            places[cle + "-cpu"] = 1
+            # Le compte Colab limite aussi le nombre TOTAL de sessions, processeur compris (06/12/2026 : deux sessions
+            # processeur ouvertes par des fils, et la T4 comme le processeur refusés, « too many active sessions »).
+            tous = {s["nom"] for s in c["sessions"]}
+            en_vol_tous = sum(1 for e in o["en_cours"] if (e.get("machine") or {}).get("cible") == cle
+                              and not any((e.get("job") or {}).get("nom", "~") in n for n in tous))
+            restantes = max(0, COLAB_SESSIONS_MAX - len(tous) - en_vol_tous)
+            places[cle + "-gpu"] = min(restantes, max(0, maxi - len(noms) - en_vol))
+            places[cle + "-cpu"] = restantes
     for cle in au_repos():
         if cle in places:
             places[cle] = 0
@@ -426,19 +466,38 @@ def vivant(pid):
         return True
 
 
-REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session count", "n'est pas connecté",
-                    "quota GPU restant")
+REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session count", "Maximum batch CPU session count",
+                    "session count", "n'est pas connecté",
+                    "quota GPU restant",
+                    # Kaggle a monté une version précédente du dataset d'entrées : le noyau refuse de tourner
+                    # dessus ; on relance après le repos, le temps que la nouvelle version se propage.
+                    "version périmée du dataset",
+                    # réseau ou service injoignable avant que le job ne tourne (06/12/2026 : 499 de Kaggle à la
+                    # création du dataset d'entrées, coupure SSL d'un téléversement Colab)
+                    "499 Client Error", "Server Error", "ConnectionError", "ReadTimeout", "SSLError",
+                    "téléversement des entrées refusé")
 ESSAIS_MAX = int(os.environ.get("AURORA_REPARTITEUR_ESSAIS_MAX", "8"))
 REPOS_REFUS_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_REFUS_MIN", "15"))
 REPOS = BASE / "repos.json"
+REPOS_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_MAX_MIN", "120"))
 
 
 def mettre_au_repos(cible, gpu, raison):
     repos = lire_json(REPOS, {}) or {}
     cle = f"{cible}-{'gpu' if gpu else 'cpu'}"
-    repos[cle] = {"jusqua": (dt.datetime.now() + dt.timedelta(minutes=REPOS_REFUS_MIN)).isoformat(timespec="seconds"),
-                  "raison": raison}
+    # Refus répétés (06/12/2026 : T4 du compte gratuit refusée en boucle, quota du jour épuisé) : le repos double à
+    # chaque refus consécutif, jusqu'à REPOS_MAX_MIN ; une réussite sur cette machine remet la série à zéro.
+    serie = int((repos.get(cle) or {}).get("serie", 0)) + 1
+    duree = min(REPOS_MAX_MIN, REPOS_REFUS_MIN * 2 ** (serie - 1))
+    repos[cle] = {"jusqua": (dt.datetime.now() + dt.timedelta(minutes=duree)).isoformat(timespec="seconds"),
+                  "raison": raison, "serie": serie, "duree_min": duree}
     ecrire_json(REPOS, repos)
+
+
+def repos_fini(cible, gpu):
+    repos = lire_json(REPOS, {}) or {}
+    if repos.pop(f"{cible}-{'gpu' if gpu else 'cpu'}", None) is not None:
+        ecrire_json(REPOS, repos)
 
 
 def au_repos():
@@ -463,7 +522,8 @@ def clore():
             texte = (d / "lanceur.log").read_text(errors="replace")[-1500:] if (d / "lanceur.log").is_file() else ""
             res = {"ok": False, "erreur": "lanceur fini sans resultat.json", "fin_du_journal": texte}
         texte_lanceur = (d / "lanceur.log").read_text(errors="replace")[-4000:] if (d / "lanceur.log").is_file() else ""
-        refus = None if meta.get("remplace_par") else next((m for m in REFUS_DE_MACHINE if m in texte_lanceur), None)
+        refus = None if meta.get("remplace_par") else next((m for m in REFUS_DE_MACHINE
+                                                                  if m in texte_lanceur + str(res.get("erreur") or "")), None)
         if not res.get("ok") and refus and int(meta.get("essais", 0)) < ESSAIS_MAX:
             # La machine n'a pas été obtenue (capacité Colab, places GPU Kaggle) : le job n'a pas tourné. Il retourne
             # en file, et la machine se repose REPOS_REFUS_MIN avant qu'on lui redemande quoi que ce soit.
@@ -479,13 +539,23 @@ def clore():
                         f"retour en file (essai {meta['essais']}/{ESSAIS_MAX})")
             continue
         res["machine"] = machine.get("cible")
+        if res.get("ok") or res.get("statut") in ("complete", "error"):   # la machine a été obtenue
+            repos_fini(machine.get("cible"), machine.get("gpu"))
+        # Un banc de réserve qui échoue deux fois de suite n'est plus relancé (il brûlerait la machine pour rien) ;
+        # une réussite remet son compteur à zéro. Le fil le ré-inscrit une fois corrigé.
+        banc = RESERVE / (meta.get("job") or {}).get("nom", "~")
+        if str(meta.get("fil", "")).endswith("(banc de réserve)") and (banc / "reserve.json").is_file():
+            r = lire_json(banc / "reserve.json") or {}
+            r["echecs_consecutifs"] = 0 if res.get("ok") else int(r.get("echecs_consecutifs", 0)) + 1
+            ecrire_json(banc / "reserve.json", r)
         # kaggle_lourd écrit ses chemins sous en_cours/ : ils pointent vers faits/ une fois la demande close.
         res = json.loads(json.dumps(res, default=str).replace(json.dumps(str(d))[1:-1], json.dumps(str(FAITS / d.name))[1:-1]))
         ecrire_json(d / "resultat.json", res)
         FAITS.mkdir(parents=True, exist_ok=True)
         d.rename(FAITS / d.name)
         journaliser(f"FIN {d.name} fil={meta.get('fil')} sur {machine.get('cible')} → "
-                    f"{'OK' if res.get('ok') else 'ECHEC'} {(res.get('erreur') or '')[:160]}".rstrip())
+                    f"{'OK' if res.get('ok') else ('REMPLACE (arrêt voulu)' if meta.get('remplace_par') else 'ECHEC')} "
+                    f"{(res.get('erreur') or '')[:160]}".rstrip())
 
 
 def ronde():
@@ -517,8 +587,17 @@ def ronde():
                 if gpu:
                     places["kaggle-quota-s"] -= float(meta["job"].get("duree_max_min") or 120) * 60
             else:
-                places[f"{cible}-{'gpu' if gpu else 'cpu'}"] -= 1
-        if not demandes(FILE):
+                # Sur Colab, la place processeur compte les sessions du compte (toutes) : chaque lancement la consomme,
+                # et une carte ne peut plus partir quand le compte n'a plus de session (06/12/2026 : deux processeurs
+                # et une T4 lancés dans la même ronde pour une limite de deux sessions).
+                if gpu:
+                    places[f"{cible}-gpu"] -= 1
+                places[f"{cible}-cpu"] -= 1
+                places[f"{cible}-gpu"] = min(places[f"{cible}-gpu"], places[f"{cible}-cpu"])
+        # Une place qu'aucune demande en file ne peut prendre (cibles, taille de carte) reste vide sinon : un banc de
+        # la réserve la remplit même si la file n'est pas vide (06/12/2026 : Colab T4 vide pendant que trois demandes
+        # attendaient Kaggle ou la G4). puiser_reserve ne retient qu'un banc qu'une place restante accepte.
+        if any(v > 0 for k, v in places.items() if not k.endswith("-s")):
             puise = puiser_reserve(places)
             if puise and puise.get("ok"):
                 d = FILE / puise["id"]
