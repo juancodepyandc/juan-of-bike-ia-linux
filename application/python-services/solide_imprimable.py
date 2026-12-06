@@ -146,6 +146,19 @@ SEUIL_D_ENROULEMENT = 0.5
 # extérieure triée par `paroi_exterieure` l'est par construction ; mesuré le 06/12/2026 sur r1_tri : 913 309 sur
 # 913 309).
 COHERENCE_REQUISE = 1.0
+# Demi-épaisseur minimale d'une paroi mince épaissie, en pas, quand la loi d'enroulement s'applique. Définition :
+# l'épaisseur que le module tient pour résolue (`EPAISSEUR_RESOLUE`, deux pas), partagée des deux côtés de la
+# surface ; elle dépasse la demi-diagonale de cellule, donc une telle paroi contient toujours un nœud.
+DEMI_EPAISSEUR_MINIMALE = EPAISSEUR_RESOLUE / 2.0
+# Profondeur de la sonde qui dit si une paroi est mince, en pas : une diagonale de cellule. Une paroi plus épaisse
+# contient au moins un nœud sur toute normale (définition, comme `BANDE`) ; le nœud le plus proche d'une sonde à une
+# diagonale sous la surface est à au moins une diagonale moins une demi-diagonale de la surface, dans la paroi si
+# elle est épaisse.
+SONDE_DE_PAROI = math.sqrt(3.0)
+# Profondeur, en pas, à laquelle w est lu sous une face pour savoir si elle borde de la matière : assez près pour
+# qu'aucune autre surface ne s'interpose (mille fois sous le pas), assez loin pour que l'arrondi du point le plus
+# proche ne le pose pas sur la face (le pas vaut au moins 1e-4 de la taille, l'arrondi double précision 1e-16).
+SOUS_LA_FACE = 1e-3
 # Majorant de l'erreur du développement hiérarchique de w (`enroulement.BETA` = 3) : mesuré le 06/12/2026, 0,034 au
 # pire sur une sphère, 0,020 sur r1_tri ; arrondi à 0,05. Un nœud dont w approché est à moins de cette marge de 1/2
 # est recalculé exactement (somme sur tous les triangles) : derrière une feuille ouverte, w exact reste sous 1/2
@@ -409,6 +422,17 @@ def choisir_le_rayon(u: np.ndarray, plafond: float) -> tuple[float, np.ndarray, 
     return plafond, exterieur(~(u <= plafond)), essais
 
 
+def enroulements_decides(arbre: Any, points: np.ndarray) -> np.ndarray:
+    """w aux points, recalculé exactement là où l'approximation est à moins de `ERREUR_D_APPROXIMATION` de 1/2."""
+    import enroulement
+
+    w = enroulement.enroulements(arbre, points)
+    douteux = np.flatnonzero(np.abs(w - SEUIL_D_ENROULEMENT) <= ERREUR_D_APPROXIMATION)
+    if len(douteux):
+        w[douteux] = enroulement.enroulements(arbre, points[douteux], beta=np.inf)
+    return w
+
+
 def grille_d_enroulement(arbre: Any, dims: np.ndarray, origine: np.ndarray, pas: float
                          ) -> tuple[np.ndarray, dict[str, Any]]:
     """Nœuds de la grille où le nombre d'enroulement généralisé de la surface de `arbre` (repère source) atteint
@@ -437,8 +461,8 @@ def grille_d_enroulement(arbre: Any, dims: np.ndarray, origine: np.ndarray, pas:
 
 
 def champ_signe(u: np.ndarray, plus_proche: np.ndarray, ext: np.ndarray, sommets: np.ndarray, faces: np.ndarray,
-                rayon: float, bande: float, ecart_a_zero: float, matiere_enroulee: np.ndarray | None = None
-                ) -> dict[str, Any]:
+                rayon: float, bande: float, ecart_a_zero: float, matiere_enroulee: np.ndarray | None = None,
+                arbre: Any = None, origine: np.ndarray | None = None, pas: float | None = None) -> dict[str, Any]:
     """Signe la distance à la frontière, positive dehors et négative dans la matière. `matiere_enroulee` (booléen
     de la grille, w ≥ 1/2) : ces nœuds sont matière quoi que dise la projection (union des deux lois)."""
     forme = u.shape
@@ -475,10 +499,51 @@ def champ_signe(u: np.ndarray, plus_proche: np.ndarray, ext: np.ndarray, sommets
         m = matiere_enroulee.reshape(-1)
         forces = int(np.count_nonzero(m & (plat > 0)))
         np.negative(np.abs(plat, where=m, out=plat), where=m, out=plat)
+    epaissis = 0
+    if matiere_enroulee is not None and arbre is not None:
+        epaissis = _epaissir_les_parois_minces(plat, proche, forme, sommets, faces, arbre, origine, pas)
     proche_zero = np.abs(plat) < ecart_a_zero
     plat[proche_zero] = np.where(plat[proche_zero] < 0, -ecart_a_zero, ecart_a_zero)
     return {"noeuds_bloques": int(len(bloques)), "bloques_du_cote_exterieur": exterieurs,
-            "noeuds_rendus_matiere_par_l_enroulement": forces}
+            "noeuds_rendus_matiere_par_l_enroulement": forces,
+            "noeuds_de_paroi_mince_epaissie": epaissis, "demi_epaisseur_minimale_pas": round(DEMI_EPAISSEUR_MINIMALE, 4),
+            "sonde_de_paroi_pas": round(SONDE_DE_PAROI, 4)}
+
+
+def _epaissir_les_parois_minces(plat: np.ndarray, proche: np.ndarray, forme: tuple[int, ...], sommets: np.ndarray,
+                                faces: np.ndarray, arbre: Any, origine: np.ndarray, pas: float) -> int:
+    """Une paroi plus mince que la grille ne contient aucun nœud : l'isosurface la perd et l'objet imprimé est
+    percé là (capuche, ourlet, mèche). Sur une surface orientée de façon cohérente, chaque nœud extérieur de la bande sonde la matière derrière son
+    triangle le plus proche, à `SONDE_DE_PAROI` sous lui le
+    long de sa normale : si le nœud le plus proche de la sonde n'est pas matière, la paroi est mince. Elle n'est
+    épaissie que si elle borde de la matière : w juste sous le triangle (à `SOUS_LA_FACE` pas) atteint 1/2 — une
+    paroi fermée mince (capuche : deux faces, de la matière entre elles) l'est, une feuille d'un seul feuillet (w
+    juste derrière elle sous 1/2) ne l'est pas, elle reste une feuille sans épaisseur. Le nœud prend alors la valeur u − demi-épaisseur
+    (`DEMI_EPAISSEUR_MINIMALE`) : l'isosurface passe à la demi-épaisseur minimale de la surface, des deux côtés
+    d'une paroi mince. Une paroi épaisse n'est pas touchée : sa sonde tombe dans la
+    matière. Rend le nombre de nœuds épaissis."""
+    ny, nz = forme[1], forme[2]
+    # Tous les nœuds extérieurs de la bande (et pas seulement ceux à moins de la demi-épaisseur) : le champ entier y
+    # est décalé, sinon l'isosurface s'interpolerait entre u - e et u' (sans décalage) et la paroi sortirait plus mince.
+    candidats = np.flatnonzero((plat > 0) & (plat < plat.max()) & (proche >= 0))
+    dehors = plat > 0                                  # signe avant épaississement : les sondes ne se lisent pas entre elles
+    epaissis = 0
+    for debut in range(0, len(candidats), PAIRES_PAR_LOT):
+        lot = candidats[debut:debut + PAIRES_PAR_LOT]
+        i, j, k = lot // (ny * nz), (lot // nz) % ny, lot % nz
+        x = np.column_stack([i, j, k]).astype(np.float64)
+        tri = sommets[faces[proche[lot]]]
+        q = plus_proches_sur_triangles(x, tri[:, 0], tri[:, 1], tri[:, 2])
+        n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-300)
+        sonde = np.clip(np.rint(q - n * SONDE_DE_PAROI).astype(np.int64), 0, np.array(forme) - 1)
+        mince = dehors[(sonde[:, 0] * ny + sonde[:, 1]) * nz + sonde[:, 2]]
+        if mince.any():
+            sous = (q[mince] - n[mince] * SOUS_LA_FACE) * pas + origine
+            mince[np.flatnonzero(mince)] = enroulements_decides(arbre, sous) >= SEUIL_D_ENROULEMENT
+        plat[lot[mince]] -= DEMI_EPAISSEUR_MINIMALE
+        epaissis += int(mince.sum())
+    return epaissis
 
 
 # ---------------------------------------------------------------------------------------------- le maillage
@@ -895,7 +960,8 @@ def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, ta
         u, plus_proche = distances_en_bande(dans_grille, faces_bord, dims, bande)
     else:
         faces_bord = tous_f
-    signe = champ_signe(u, plus_proche, ext, dans_grille, faces_bord, rayon, bande, ecart_a_zero, matiere_enroulee)
+    signe = champ_signe(u, plus_proche, ext, dans_grille, faces_bord, rayon, bande, ecart_a_zero, matiere_enroulee,
+                        arbre, origine, pas)
     del plus_proche, matiere_enroulee
     signe["triangles_du_bord"] = int(len(bord))
     signe["part_des_triangles_au_bord"] = round(len(bord) / len(tous_f), 6)

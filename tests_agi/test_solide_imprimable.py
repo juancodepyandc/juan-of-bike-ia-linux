@@ -226,10 +226,11 @@ def test_feuille_ouverte_refusee(tmp_path):
     assert "solide" in r["motif"] or "mince" in r["motif"]
 
 
-def test_coque_mince_ouverte_refusee(tmp_path):
+def test_coque_mince_ouverte_epaissie(tmp_path):
     """Buste creux ouvert par-dessous : une demi-sphère de paroi 0,2 % du rayon, fermée sur elle-même (deux
-    feuillets reliés au bord), mais ouverte sur l'intérieur. L'extérieur y entre ; la paroi est plus mince que la
-    grille : rien d'imprimable, et le module le dit."""
+    feuillets reliés au bord), ouverte sur l'intérieur. La paroi est plus mince que la grille ; elle borde de la
+    matière (w ≈ 1 entre ses deux faces) : elle est épaissie à l'épaisseur résolue (2 pas), et le buste sort en
+    une coque imprimable au lieu d'être perdu. (Jusqu'au 06/12/2026 le module la refusait.)"""
     R = 0.05
     coque = trimesh.boolean.difference([trimesh.creation.icosphere(subdivisions=4, radius=R),
                                         trimesh.creation.icosphere(subdivisions=4, radius=R * 0.998)],
@@ -239,9 +240,16 @@ def test_coque_mince_ouverte_refusee(tmp_path):
     demi = _vers_y_haut(trimesh.boolean.difference([coque, dessous], engine="manifold"))
     source = _ecrire_glb(tmp_path / "buste.glb", demi.vertices, demi.faces)
     r = si.fabriquer(source, tmp_path / "buste.stl", budget_memoire_octets=BUDGET, tri_visible=False)
-    assert r["imprimable"] is False
-    assert r["sortie"] is None
-    assert "solide" in r["motif"] or "mince" in r["motif"], r["motif"]
+    _verifie(r)
+    assert r["etapes"]["signe"]["noeuds_de_paroi_mince_epaissie"] > 0
+    assert r["apres"]["coques"] == 1
+    h = r["etapes"]["grille"]["pas_mm"]
+    # Épaisseur : deux pas visés ; la mesure de l'instrument et l'interpolation de l'isosurface s'en écartent d'au
+    # plus un pas.
+    assert abs(r["apres"]["epaisseur_mm"]["mediane"] - si.EPAISSEUR_RESOLUE * h) <= h
+    # Volume : aire de la demi-sphère × épaisseur visée, à un pas d'épaisseur près.
+    aire_cm2 = 2 * math.pi * (R * 100) ** 2
+    assert abs(r["volume_cm3"] - aire_cm2 * si.EPAISSEUR_RESOLUE * h / 10) <= aire_cm2 * h / 10
 
 
 def test_echelle_en_millimetres(tmp_path):

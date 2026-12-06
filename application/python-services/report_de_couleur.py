@@ -3,9 +3,11 @@ atlas, chaque texel lu au point le plus proche de la surface livrée.
 
 La loi, sans rien savoir du sujet :
 
-1. Le maillage neuf est déplié (`atlas_8k.deplier`, xatlas, marge `atlas_8k.MARGE`) dans un atlas carré de la
-   résolution de la texture de couleur livrée (même nombre de texels : la densité ne baisse pas, elle est mesurée
-   et rapportée des deux côtés).
+1. Le maillage neuf est déplié (`atlas_8k.deplier`, xatlas, marge `atlas_8k.MARGE`) dans un atlas carré, d'abord
+   de la résolution de la texture de couleur livrée, doublée tant que sa densité de texels (par unité de longueur)
+   reste sous celle du fichier livré, jusqu'à `atlas_8k.RESOLUTION` : la couleur ne perd pas de finesse. Mesuré le
+   06/12/2026 sur le solide de r1_tri : 4096² ne donne que 989 texels/m (64 294 îlots, marges comprises) contre
+   2 246 pour l'atlas livré.
 2. Chaque texel dont le centre tombe dans un triangle de l'atlas reçoit ce triangle et ses barycentriques
    (tramage exact des centres), donc son point 3D.
 3. Ce point est porté au point le plus proche de la surface livrée : les `CANDIDATS` échantillons les plus proches
@@ -239,22 +241,29 @@ def reporter(source_glb: str | Path, sommets: np.ndarray, faces: np.ndarray, sor
         tailles = [max(im.shape[:2]) for im in modele.images.values()]
         resolution = int(max(tailles)) if tailles else 2048
     normales = normales_lissees(sommets, faces)
+    densite_livree = densite_source(modele)
     t0 = time.monotonic()
-    depli, info = atlas_8k.deplier([(sommets, faces, normales)], resolution)
+    essais = []
+    while True:
+        depli, info = atlas_8k.deplier([(sommets, faces, normales)], resolution)
+        essais.append({"resolution": resolution, "texels_par_unite": info["texels_par_unite"]})
+        if densite_livree is None or info["texels_par_unite"] >= densite_livree or resolution >= atlas_8k.RESOLUTION:
+            break
+        resolution = min(2 * resolution, atlas_8k.RESOLUTION)
     d = depli[0]
     rapport["atlas"] = {"resolution": resolution, **{k: info[k] for k in ("iles", "texels_par_unite", "utilisation")},
-                        "duree_s": round(time.monotonic() - t0, 1)}
+                        "essais": essais, "duree_s": round(time.monotonic() - t0, 1)}
     s2, f2, uv2 = sommets[d["source"]], d["faces"], d["uv"]
     n2 = normales[d["source"]]
-    face_de = np.full((resolution, resolution), -1, np.int64)
-    l0 = np.zeros((resolution, resolution))
-    l1 = np.zeros((resolution, resolution))
+    face_de = np.full((resolution, resolution), -1, np.int32)
+    l0 = np.zeros((resolution, resolution), np.float32)
+    l1 = np.zeros((resolution, resolution), np.float32)
     t0 = time.monotonic()
     _tramer(uv2 * resolution - 0.5, f2, resolution, resolution, face_de, l0, l1)
     couvert = face_de >= 0
     lignes, colonnes = np.nonzero(couvert)
-    fc = face_de[lignes, colonnes]
-    a, b = l0[lignes, colonnes], l1[lignes, colonnes]
+    fc = face_de[lignes, colonnes].astype(np.int64)
+    a, b = l0[lignes, colonnes].astype(np.float64), l1[lignes, colonnes].astype(np.float64)
     del l0, l1, face_de
     tri = s2[f2[fc]]
     points = tri[:, 0] * a[:, None] + tri[:, 1] * b[:, None] + tri[:, 2] * (1 - a - b)[:, None]
@@ -305,7 +314,7 @@ def reporter(source_glb: str | Path, sommets: np.ndarray, faces: np.ndarray, sor
         materiau["metallicFactor"] = 0.0 if "metallicFactor" not in pbr0 else pbr0["metallicFactor"]
     ecrire_glb(sortie_glb, s2, n2, uv2, f2, png(base), None if mr is None else png(mr), materiau)
     rapport["sortie"] = str(sortie_glb)
-    rapport["texels_par_unite_source"] = densite_source(modele)
+    rapport["texels_par_unite_source"] = densite_livree
     rapport["duree_s"] = round(time.monotonic() - debut, 1)
     return rapport
 
