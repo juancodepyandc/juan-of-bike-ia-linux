@@ -74,7 +74,9 @@ SOUS_PAS = 16                     # sous-pas par image (petits pas XPBD : une it
 PRE_ROULEMENT_S = 2.0             # secondes figées sur la première pose : la période d'un pendule d'un mètre
 DRAPE_S = 4.0                     # durée du drapé d'une livraison statique (deux périodes d'un pendule d'un mètre)
 COS_LATERAL_MAX = 0.9             # repère de nappe : voisin latéral à plus de ~26° du fil (sinon repère dégénéré)
-VOIE = "chaines"                  # voie par défaut : "chaines" ou "nappe" (physique_nappe.py)
+VOIE = "nappe"                    # voie par défaut : "nappe" (physique_nappe.py) ou "chaines"
+#   Banc distant du 06/12/2026 (escrimeuse qui salue puis se met en garde) : toutes les variantes « chaines » sont
+#   refusées par le juge (cape p99 1,06 → 2,8 et 3,2) ; la nappe est adoptée (p99 0,72, pénétration 0,27 → 0,01).
 MASSE_MIN_RELATIVE = 1e-3         # une particule a au moins ce rapport de la masse moyenne (anneau vide)
 
 MATIERES: dict[str, dict[str, Any]] = {

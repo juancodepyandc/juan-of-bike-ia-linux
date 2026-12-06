@@ -47,12 +47,17 @@ import numpy as np
 
 from juge_3d.secondaire import MELANGE_SUSPECT, SEGMENTS
 
-NAPPE_MAX = 384                   # particules par partie au plus (budget : pistes de 384 os × T images)
-PAS_RELATIF = 0.5                 # pas des particules au plus fin, en pas Δ du juge (étendue / SEGMENTS)
+NAPPE_MAX = 1024                  # particules par partie au plus (budget : pistes de 1024 os × T images)
+PAS_RELATIF = 0.25                # pas des particules au plus fin, en pas Δ du juge (étendue / SEGMENTS)
 RAYON_LIENS = 1.6                 # premier anneau du treillis, en pas Δp (√2 < 1,6 < 2 : diagonales d'une maille)
 RAYON_FLEXION = 2.6               # second anneau : flexion (au-delà de deux mailles)
 VOISINS_MIN = 4                   # liens d'inextensibilité au moins par particule (rigidité d'un treillis plan)
 INFLUENCES = 4                    # glTF JOINTS_0 : quatre influences par sommet
+ITERATIONS = 4                    # projections des contraintes par sous-pas (une seule : treillis étiré de 14 % au p99)
+FLEXION_EN_PAS = 2.0              # longueur de flexion du treillis bornée en dessous par FLEXION_EN_PAS × Δp
+#   Banc distant du 06/12/2026 (cape de l'escrimeuse, Δp = Δ/4 = 4,5 cm, quatre itérations) : étirement p99 de la
+#   cape 0,95 sans plancher, 0,81 à 1·Δp, 0,72 à 2·Δp (avant : 1,06) ; pénétration 0,27 → 0,01 ; aucun tremblement.
+LISSAGE_ROTATION = 1              # passes de moyenne des rotations sur les voisines (champ de rotations lisse)
 REGULARISATION_ROTATION = 0.05    # part de Σ|d₀|² ajoutée vers la rotation précédente (torsion indéterminée)
 
 
@@ -161,7 +166,12 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
     l0 = np.linalg.norm(repos[liens[:, 0]] - repos[liens[:, 1]], axis=1)
     lf = np.linalg.norm(repos[flexion[:, 0]] - repos[flexion[:, 1]], axis=1) if len(flexion) else np.zeros(0)
     mf = 0.5 * (masse[flexion[:, 0]] + masse[flexion[:, 1]]) if len(flexion) else np.zeros(0)
-    b = (mf / np.maximum(lf, plancher)) * GRAVITE * matiere["longueur_de_flexion"] ** 3
+    # Longueur de flexion effective : un pli plus serré que la maille n'est pas représentable (Nyquist) ; la peau
+    # interpolée entre particules s'y écrase. Mesuré le 06/12/2026 sur la cape de l'escrimeuse (pas 4,5 cm,
+    # c = 2,5 cm) : second anneau replié à 0,72 de son repos dès la première image, pli qui s'ouvre et se ferme
+    # (0,86 au p99), arêtes de la peau comprimées puis étirées (p99 0,87) alors que le premier anneau tient.
+    c_eff = max(matiere["longueur_de_flexion"], FLEXION_EN_PAS * pas)
+    b = (mf / np.maximum(lf, plancher)) * GRAVITE * c_eff ** 3
     souplesse = lf ** 3 / np.maximum(b, 1e-30)
     voisins = [[] for _ in range(n)]
     for a, c in liens.tolist():
@@ -187,6 +197,20 @@ def _poses_epingles(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray) 
     a = np.einsum("ei,teirc->terc", peau["w"][g], k[:, peau["j"][g]][:, :, :, :3, :])
     pos = np.einsum("terc,ec->ter", a[..., :3], p) + a[..., 3]
     return pos, orthonormer(a[..., :3])
+
+
+def _flechir(x: np.ndarray, w: np.ndarray, flexion: np.ndarray, lf: np.ndarray, alpha: np.ndarray,
+             couleurs: list[np.ndarray]) -> None:
+    """Flexion par le second anneau : distances XPBD de souplesse α/h² (sans multiplicateur cumulé : petits pas)."""
+    for sel in couleurs:
+        a, b = flexion[sel, 0], flexion[sel, 1]
+        d = x[b] - x[a]
+        l = np.linalg.norm(d, axis=1)
+        denom = w[a] + w[b] + alpha[sel]
+        ok = (l > 1e-12) & (denom > 0)
+        corr = np.where(ok, (l - lf[sel]) / np.where(ok, denom * l, 1.0), 0.0)[:, None] * d
+        x[a] += w[a][:, None] * corr
+        x[b] -= w[b][:, None] * corr
 
 
 def simuler_nappe(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray, caps: dict[str, np.ndarray] | None,
@@ -230,17 +254,9 @@ def simuler_nappe(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray, ca
         x_prec = x.copy()
         x = x + vit * h
         x[ep] = pos_ep[t]
-        _projeter_distances(x, w, liens, l0, couleurs)
-        # Flexion (XPBD souple) sur le second anneau.
-        for sel in couleurs_f:
-            a, b = flexion[sel, 0], flexion[sel, 1]
-            d = x[b] - x[a]
-            l = np.linalg.norm(d, axis=1)
-            denom = w[a] + w[b] + alpha_f[sel]
-            ok = (l > 1e-12) & (denom > 0)
-            corr = np.where(ok, (l - lf[sel]) / np.where(ok, denom * l, 1.0), 0.0)[:, None] * d
-            x[a] += w[a][:, None] * corr
-            x[b] -= w[b][:, None] * corr
+        for _ in range(ITERATIONS):
+            _projeter_distances(x, w, liens, l0, couleurs)
+            _flechir(x, w, flexion, lf, alpha_f, couleurs_f)
         if caps is not None:
             a, b, r_eff = caps["a"][t], caps["b"][t], caps["rayon"]
             ab = b - a
@@ -288,6 +304,13 @@ def rotations_nappe(nappe: dict[str, Any], x: np.ndarray, rot_epingles: np.ndarr
         m = np.einsum("nki,nkj->nij", d, d0) + mu[:, None, None] * r_prec
         r = orthonormer(m)
         r[ep] = rot_epingles[t]
+        # Champ de rotations lissé sur les voisines : deux particules voisines qui tournent différemment écartent
+        # les sommets posés entre elles (décalage jusqu'à Δp). Mesuré le 06/12/2026 sur la cape : étirement p99
+        # 0,87 → 0,81 avec une passe.
+        for _ in range(LISSAGE_ROTATION):
+            lisse = orthonormer(r + np.einsum("nk,nkij->nij", present[..., 0].astype(float), r[tableau]))
+            lisse[ep] = rot_epingles[t]
+            r = lisse
         sortie[t] = r
         r_prec = r
     return sortie
