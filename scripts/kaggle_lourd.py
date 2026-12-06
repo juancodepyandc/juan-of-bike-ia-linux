@@ -79,7 +79,10 @@ VERROU_DEFAUT = RACINE / "application" / "output" / "3d" / "juge" / "vague_20261
 ACCELERATEURS = {"t4x2": "NvidiaTeslaT4", "p100": "NvidiaTeslaP100", "l4": "NvidiaL4", "aucun": ""}
 SESSION_MAX_S = 12 * 3600
 SORTIES_MAX_OCTETS = 20 * 1024 ** 3
-DATASET_FICHIERS_MAX = 900             # Kaggle refuse un dataset de plus de 1 000 fichiers (06/12/2026)
+# Au-delà, les entrées partent en une seule archive : Kaggle refuse un dataset de plus de 1 000 fichiers, et la création
+# d'un dataset de quelques centaines de fichiers échouait en « 499 Client Error » (06/12/2026, 4 h 31 et 4 h 41) alors
+# que l'archive unique passait (cape-nappe2, extraite et vérifiée sur le noyau).
+DATASET_FICHIERS_MAX = int(os.environ.get("AURORA_KAGGLE_FICHIERS_MAX", "50"))
 CODE_EMBARQUE_MAX = 900 * 1024          # au-delà, le code doit passer par entrees/ (le source d'un noyau reste petit)
 JOB_DEFAUT = {
     "nom": None,                 # identifiant stable du job (le noyau Kaggle est réutilisé et versionné à chaque envoi)
