@@ -204,6 +204,8 @@ def test_drone_de_reference_conforme_et_bilan_de_vol_plausible():
         assert cas["residu_relatif"] < 1e-5
     for p in res["pieces"]:
         assert p.get("desequilibre_interfaces", 0.0) < 0.05, p      # les efforts transmis gardent leur résultante
+    # flèche = état limite de service : la poussée maximale y compte, l'atterrissage dur (accidentel) non (EN 1990)
+    assert {c["cas"].split(" (")[0]: c["service"] for c in res["cas"]} == {"poussée maximale": True, "atterrissage dur": False}
 
 
 # --------------------------------------------------------------------------- fabrication

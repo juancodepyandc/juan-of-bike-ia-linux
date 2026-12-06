@@ -365,9 +365,13 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
 ]
 CONTROLEURS_DE_VOL: list[dict[str, Any]] = [
     {"ref": "SpeedyBee F405 V4 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 8, "uart": 6, "cellules": [3, 6], "bec_5V_A": 2.0,
+     "uarts": ["UART1", "UART2", "UART3", "UART6"], "uart_recepteur": "UART2",
+     "uart_reservees": {"UART4": "Bluetooth intégré", "UART5": "télémétrie des variateurs"},
      "masse_g": 10.5, "enveloppe_mm": [41.6, 39.4, 7.8], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},
      "source": "fiche SpeedyBee F405 V4", "verifie": False},
     {"ref": "Matek H743-SLIM V3 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 12, "uart": 7, "cellules": [2, 8], "bec_5V_A": 2.0,
+     "uarts": ["UART1", "UART2", "UART3", "UART4", "UART6", "UART8"], "uart_recepteur": "UART6",
+     "uart_reservees": {"UART7": "télémétrie des variateurs (RX seul)"},
      "masse_g": 8, "enveloppe_mm": [36, 36, 7], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},
      "source": "mateksys.com H743-SLIM", "verifie": False},
 ]

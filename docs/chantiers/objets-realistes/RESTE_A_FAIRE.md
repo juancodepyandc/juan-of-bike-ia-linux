@@ -91,21 +91,35 @@ PY
    - **Vis apparentes** noyées en lamage côté face visible, sinon tête placée sur la face cachée.
    - **Charnières et boutons** : déjà gérés en partie (`liaison_charniere`, `AFFLEURANTES_DESSUS`). Reste à les placer par défaut sur
      l'arête la moins visible.
-1. **Chaîne cinématique et direction (constat du 6/12 au soir, prochain gros lot).** Aucune lecture de test ne sait tourner,
-   et le robot ne relie même pas son moteur à une roue :
-   - `lecture_voiture_rc.json` : un moteur, pas de servo de direction, porte-moyeux vissés (pas de pivot d'axe vertical) ;
-   - `lecture_robot_roues.json` : un motoréducteur vissé sous le châssis, relié à aucune roue ;
-   - `lecture_bateau_rc.json` : pas de safran ;
-   - `lecture_avion_rc.json` : `servo_profondeur` existe, mais aucune gouverne articulée.
-   Plan : un contrôle générique `direction`, sur le modèle de `controle_propulsion`. Il accepte trois moyens :
-   - un différentiel : au moins deux moteurs de propulsion écartés latéralement (les multirotors passent) ;
-   - une surface orientable (safran, gouverne) en pivot ou en charnière, reliée à un servo par une chaîne de liaisons ;
-   - des roues directrices : porte-moyeux en pivot d'axe vertical sur le châssis, reliés à un servo par des biellettes
-     (épure d'Ackermann).
-   Il faut aussi un contrôle `transmission` : chaque roue motrice est reliée au moteur (arbre du motoréducteur, ou
-   courroie et pignons). Mettre ces contrôles en place en même temps que les lectures de test corrigées : sinon les
-   tests du style tombent. Réutiliser `dimensionner_biellette` de `engineering_mise_en_volume.py` (fil ingénieur) plutôt
-   que d'en écrire un second.
+1. **Chaîne cinématique et direction (lot en cours, commencé le 6/12 au soir).**
+   - **FAIT : contrôle `pilotage`** (`controle_pilotage` dans engineering_style.py, branché dans `calculer`). Il porte deux
+     vérifications.
+     - *Transmission* : chaque moteur de propulsion atteint un propulseur par une chaîne de liaisons qui ne traverse que des
+       pièces de transmission (arbre, pignon, poulie, biellette… voir `_TRANSMISSION`). Le châssis qui porte les deux ne
+       compte pas.
+     - *Direction* : il faut un différentiel (deux moteurs dont les propulseurs entraînés sont écartés d'au moins 30 % de
+       la largeur), une surface orientable articulée reliée à un servo, ou une roue directrice (porte-roue articulé relié
+       à un servo).
+     - **Il n'est pas encore bloquant** (`PILOTAGE_EXIGE = False`) : `ok` reste vrai et `conforme` dit la vérité. Passer
+       `PILOTAGE_EXIGE` à True quand voiture, bateau et avion sont refaits. Le vérificateur ne relaie ses remèdes que s'il
+       bloque.
+   - **FAIT : robot différentiel** (`lecture_robot_roues.json`).
+     - Deux motoréducteurs (`motoreducteur_g` orienté à 90°, `motoreducteur_d` à −90°) ; chaque roue arrière est emmanchée
+       sur l'arbre de sortie (liaison fournisseur, roue en second dans `entre`). Arbre de sortie à 22,75 mm du centre du
+       motoréducteur selon sa longueur, d'où les décalages.
+     - La batterie est avancée de 15 mm pour que les ports de service du flanc droit passent entre les roues.
+     - Test : `test_pilotage_robot_differentiel_et_engins_qui_ne_tournent_pas`.
+   - **Piège des ports de service** (`ports_de_service`, autre fil) : une ouverture de port posée près d'une autre
+     ouverture ou d'un bossage laisse des parois de 0,9 à 1,2 mm. L'imprimabilité tombe alors selon la position exacte de
+     la batterie. Il faudrait une distance minimale entre ouvertures dans `ports_de_service`.
+   - **Reste, dans l'ordre :**
+     - *Voiture* : une transmission réelle. Il n'existe ni pignon, ni poulie, ni courroie dans le moteur de liaisons. À
+       créer : pignon moteur et couronne de module 0,8 ou 1 avec rapport calculé (vitesse cible, kv, tension), essieu
+       arrière (arbre) en paliers, roues par écrou d'arbre. Ensuite la direction : fusées en pivot d'axe vertical sur
+       des porte-fusées, servo, biellettes (Ackermann).
+     - *Bateau* : safran, voir plus bas.
+     - *Avion* : gouvernes, voir le point 3.
+     - Réutiliser `dimensionner_biellette` de `engineering_mise_en_volume.py` (fil ingénieur, prévenu : import seul).
    **Gouvernail du bateau.** Ajouter un safran profilé (galbe NACA symétrique déjà prévu pour « safran ») derrière l'hélice, sur une mèche qui traverse la coque dans un tube étanche, avec un servo et un palonnier.
    - Ajouter un contrôle générique de direction : tout véhicule radiocommandé a besoin d'un organe de direction (safran, roues directrices, gouvernes). Sinon, refus avec remède.
 2. **Arbre d'hélice incliné.** Le moteur ne pose une pièce que selon x, y ou z (rotation seulement autour de Z). Un vrai bateau incline l'arbre d'environ 8 à 12° pour passer une grande hélice sous la coque.
@@ -132,3 +146,8 @@ PY
 - Toute tâche lourde passe par `scripts/verrou_lourd.sh`, une seule à la fois (le PC a déjà gelé faute de RAM, 30,5 Go).
 - Ne jamais supprimer les modèles Ollama ni SDXL. Le disque est presque plein : éviter les gros téléchargements.
 - Donner à Juan le chemin absolu de chaque fichier produit.
+
+- 06/12 nuit : gâches de trappe reliées à la paroi. Sur une coque galbée (drone de course), la gâche posée sous le
+  dessous de la trappe ne touchait pas la feuillure : coque_dessous en 3 morceaux, contrôle solides_fermes rouge.
+  La gâche monte désormais en colonne hors de l'ouverture jusqu'à la paroi (bornée par l'enveloppe convexe de la
+  coque), et une position de crochet qui laisserait une gâche détachée est refusée.

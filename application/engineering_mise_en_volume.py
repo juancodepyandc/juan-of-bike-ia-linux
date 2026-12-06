@@ -446,10 +446,14 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
             Lp_ = float(g["pied_mm"][0])
             xc = A[0] + Lp_ * (0.5 - float(g["cheville_dans_pied"]))
             e_patin = 4.0
-            mq.ajouter(Piece(f"patin_{cote}", pave((Lp_, Wp, e_patin), np.array([xc, A[1], e_patin / 2.0]), rayon=1.5), pied,
-                             "caoutchouc", "semelle"))
+            # contour du pied en plan : talon et pointe arrondis au demi-largeur du pied (contour oblong, comme une
+            # semelle de chaussure), même longueur hors tout que le pied du calcul
+            p_talon = np.array([xc - Lp_ / 2.0 + Wp / 2.0, A[1], 0.0])
+            p_pointe = np.array([xc + Lp_ / 2.0 - Wp / 2.0, A[1], 0.0])
+            mq.ajouter(Piece(f"patin_{cote}", flasque(p_talon + z_ * e_patin / 2.0, p_pointe + z_ * e_patin / 2.0, Wp, e_patin, z_),
+                             pied, "caoutchouc", "semelle"))
             z_sem = e_patin + e / 2.0
-            mq.ajouter(Piece(f"semelle_{cote}", pave((Lp_, Wp, e), np.array([xc, A[1], z_sem]), rayon=min(0.18 * Wp, 12.0)), pied,
+            mq.ajouter(Piece(f"semelle_{cote}", flasque(p_talon + z_ * z_sem, p_pointe + z_ * z_sem, Wp - 2.0, e, z_), pied,
                              alu, "structure"))
             for sg in (-1, 1):
                 yj = A[1] + sg * dj
@@ -516,8 +520,11 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
                 lev = lev.fuse(pave((2.0 * d_rod, abs(yl - A[1]) + e / 2.0, e),
                                     np.array([bas_b[0], (yl + A[1]) / 2.0, z_sem + e]), rayon=0.8))
                 mq.ajouter(Piece(f"levier_{nom_a}_{cote}", lev.clean(), pied, alu, "structure"))
-            x0, x1 = xc - Lp_ / 2.0, xc + Lp_ / 2.0
-            mq.appuis.append([(x0, A[1] - Wp / 2.0), (x1, A[1] - Wp / 2.0), (x1, A[1] + Wp / 2.0), (x0, A[1] + Wp / 2.0)])
+            # polygone d'appui : le contour oblong du patin (demi-cercles échantillonnés tous les 15°)
+            ang_t = np.radians(np.arange(90, 271, 15))
+            ang_p = np.radians(np.arange(-90, 91, 15))
+            mq.appuis.append([(p_talon[0] + Wp / 2.0 * math.cos(a), A[1] + Wp / 2.0 * math.sin(a)) for a in ang_t]
+                             + [(p_pointe[0] + Wp / 2.0 * math.cos(a), A[1] + Wp / 2.0 * math.sin(a)) for a in ang_p])
         else:
             r_pied = 0.8 * D_tb
             pa = np.array([A[0], y_fl, A[2]]) + z_ * r_pied
@@ -550,6 +557,8 @@ def _poser_bras(mq: Maquette, bras: dict[str, Any], mains: dict[str, Any] | None
                 lin = float(h.split(" g/mm")[0].split()[-1].replace(",", "."))
             except ValueError:
                 pass
+    if bras.get("masse_lineique_g_mm"):
+        lin = float(bras["masse_lineique_g_mm"])       # relevée au besoin par la vérification du profilé
     # profilé carré d'aluminium de la masse linéique du calcul : côté c, paroi c/15
     aire = lin / MASSE_VOLUMIQUE["aluminium 6061-T6"]
     c_prof = math.sqrt(aire / (4 / 15 - 4 / 225))
@@ -1048,9 +1057,14 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
                 h_c = 0.35 * D1
                 y_in = demi_tronc - 0.12 * larg_ext
                 y_out = abs(S[1]) + D1 / 2 + e_c
-                # coiffe bombée : congés au plus grand rayon que permet son épaisseur
-                coiffe = pave((D1 + 2 * e_c, y_out - y_in, h_c), np.array([0, s * (y_in + y_out) / 2, z1 + h_c / 2]),
-                              rayon=0.45 * h_c)
+                # coiffe en demi-ellipsoïde (galbe d'un deltoïde) posée sur le carter de l'axe 1, dans l'emprise de
+                # l'ancien pavé : demi-axes = demi-largeur et demi-portée de la coiffe, hauteur h_c ; elle se soude au
+                # montant qu'elle recouvre côté tronc
+                from build123d import Solid as _S, scale as _scale, Location as _Loc
+                a_x, a_y = (D1 + 2 * e_c) / 2, (y_out - y_in) / 2
+                dome = _scale(_S.make_sphere(1.0), by=(a_x, a_y, h_c)).moved(_Loc((0.0, s * (y_in + y_out) / 2, z1)))
+                dome = dome & pave((2 * a_x + 2, 2 * a_y + 2, h_c + 1), np.array([0, s * (y_in + y_out) / 2, z1 + (h_c + 1) / 2]))
+                coiffe = dome
                 mont = pave((D1 + 2 * e_c, demi_tronc - y_in, z1 + h_c - z_haut_tronc + e_c),
                             np.array([0, s * (y_in + demi_tronc) / 2, (z_haut_tronc - e_c + z1 + h_c) / 2]), rayon=0.3 * h_c)
                 coque = coque.fuse(coiffe.fuse(mont)).clean()
