@@ -209,6 +209,118 @@ def _bande(p0, p1, largeur: float):
     return m3.CrossSection([[tuple(map(float, q)) for q in pts]])
 
 
+# --------------------------------------------------------------------------- propulsion d'un véhicule
+
+# Véhicules terrestres (roues ou chenilles) ; les engins nautiques (_NAUTIQUES) et aériens (_AERIENS) ont leurs mots
+_TERRESTRES = ("voiture", "vehicule", "camion", "buggy", "kart", "moto", "rover", "char", "tondeuse", "aspirateur",
+               "robot mobile", "robot a roues", "robot roulant", "tracteur", "trottinette", "chariot")
+_MULTIROTORS = ("drone", "quadri", "quadrirotor", "hexa", "hexarotor", "octo", "multirotor", "helicoptere")
+# organe qui transforme la puissance d'un moteur en poussée ou en traction, selon le milieu
+PROPULSEURS = {"eau": {"helice"}, "air": {"helice"}, "sol": {"roue"}}
+MOTEURS_DE_PROPULSION = {"moteur_brushless", "moteur_pas_a_pas", "motoreducteur"}
+
+
+def milieu_de_deplacement(demande: str, exigences: dict[str, Any] | None = None) -> str | None:
+    """Milieu où l'objet demandé se déplace (« eau », « air », « sol »), ou None si ce n'est pas un véhicule."""
+    ex = exigences or {}
+    # « un châssis de drone », « cadre de voiture » : la structure seule, pas le véhicule qui se déplace
+    for texte in (demande, ex.get("titre")):
+        if texte and re.match(r"^ (?:(?:un|une|le|la|l|les|des|d) )?(?:chassis|cadre|frame|ossature|squelette|structure) ",
+                              _texte(texte)):
+            return None
+    t = _texte(demande, ex.get("titre"))
+    a = lambda mots: any(f" {m} " in t or f" {m}s " in t for m in mots)
+    if a(_NAUTIQUES):
+        return "eau"
+    if a(_AERIENS) or a(_MULTIROTORS):
+        return "air"
+    if a(_TERRESTRES):
+        return "sol"
+    return None
+
+
+RHO_EAU_G_MM3 = 1.0e-3          # eau douce, 1 g/cm³ (bassin, étang : le cas défavorable pour l'enfoncement)
+
+
+def flottaison(pieces: dict[str, Piece], masse_g: float) -> dict[str, Any] | None:
+    """Ligne de flottaison au repos par le principe d'Archimède : la carène (enveloppe convexe des coques et du pont
+    qui les ferme) s'enfonce jusqu'à déplacer son poids d'eau. Rend le plan d'eau (z, mm), le tirant d'eau, le
+    franc-bord et le volume immergé, ou None sans coque. Recherche par dichotomie sur la hauteur du plan d'eau."""
+    m3 = manifold()
+    coques = [p for p in pieces.values() if (p.parametres or {}).get("habillage") and p.final is not None]
+    if not coques or masse_g <= 0:
+        return None
+    fermes = coques + [p for p in pieces.values() if p.final is not None and not p.est_quincaillerie
+                       and any(c.id in (p.id,) or (c.position or {}).get("par_rapport_a") == p.id for c in coques)]
+    pts = np.concatenate([np.asarray(p.final.to_mesh().vert_properties, dtype=float)[:, :3] for p in fermes])
+    carene_ = m3.Manifold.hull_points([tuple(map(float, q)) for q in pts])
+    b = boite_englobante(carene_)
+    cible = masse_g / RHO_EAU_G_MM3
+
+    def immerge(z: float) -> float:
+        if z <= b[0][2]:
+            return 0.0
+        pave = m3.Manifold.cube((float(b[1][0] - b[0][0]) + 2, float(b[1][1] - b[0][1]) + 2, float(z - b[0][2]) + 1)) \
+            .translate((float(b[0][0]) - 1, float(b[0][1]) - 1, float(b[0][2]) - 1))
+        return volume(carene_ ^ pave)
+
+    if immerge(float(b[1][2])) < cible:
+        return {"coule": True, "volume_carene_mm3": round(immerge(float(b[1][2])), 0), "deplacement_requis_mm3": round(cible, 0)}
+    lo, hi = float(b[0][2]), float(b[1][2])
+    for _ in range(40):
+        mi = 0.5 * (lo + hi)
+        lo, hi = (mi, hi) if immerge(mi) < cible else (lo, mi)
+    zw = 0.5 * (lo + hi)
+    return {"coule": False, "plan_eau_z_mm": round(zw, 2), "tirant_eau_mm": round(zw - float(b[0][2]), 2),
+            "franc_bord_mm": round(float(b[1][2]) - zw, 2), "volume_immerge_mm3": round(cible, 0),
+            "reserve_flottabilite": round(immerge(float(b[1][2])) / cible - 1.0, 3)}
+
+
+def controle_propulsion(pieces: dict[str, Piece], demande: str, exigences: dict[str, Any] | None = None,
+                        masse_g: float | None = None) -> dict[str, Any]:
+    """Un véhicule motorisé doit avoir l'organe qui transforme la puissance de son moteur en déplacement dans son
+    milieu : hélice pour un bateau ou un aéronef, roues (ou chenilles) au sol. Un moteur sans propulseur ne fait pas
+    avancer l'engin. Un véhicule sans moteur (planeur, voilier, remorque) n'est pas concerné.
+
+    Sur l'eau, l'hélice doit en plus être entièrement sous la ligne de flottaison au repos (flottaison) : une hélice
+    qui brasse l'air ne pousse pas ; et la coque doit porter le poids (pas de naufrage au repos)."""
+    milieu = milieu_de_deplacement(demande, exigences)
+    moteurs = sorted(p.base_id or p.id for p in pieces.values() if p.categorie in MOTEURS_DE_PROPULSION)
+    if milieu is None or not moteurs:
+        return {"ok": True, "applicable": False, "milieu": milieu}
+    attendus = PROPULSEURS[milieu]
+    propulseurs = sorted({p.base_id or p.id for p in pieces.values() if p.categorie in attendus})
+    ok = bool(propulseurs)
+    eau = None
+    if ok and milieu == "eau" and masse_g:
+        eau = flottaison(pieces, float(masse_g))
+        if eau is not None:
+            if eau.get("coule"):
+                ok = False
+                eau["remede"] = (f"la carène ne déplace que {eau['volume_carene_mm3'] / 1000:.0f} cm³ pour "
+                                 f"{eau['deplacement_requis_mm3'] / 1000:.0f} cm³ requis : l'engin coule ; agrandis la coque ou allège-le")
+            else:
+                zw = eau["plan_eau_z_mm"]
+                hors = [p.base_id or p.id for p in pieces.values() if p.categorie in attendus and p.final is not None
+                        and float(boite_englobante(p.final)[1][2]) > zw - 1e-6]
+                eau["helices_hors_eau"] = sorted(set(hors))
+                if hors:
+                    ok = False
+                    haut = max(float(boite_englobante(pieces[h].final)[1][2]) for h in hors if h in pieces) if any(h in pieces for h in hors) else zw
+                    eau["remede"] = (f"{', '.join(sorted(set(hors)))} dépasse la ligne de flottaison (plan d'eau z = {zw:.1f} mm, "
+                                     f"tirant d'eau {eau['tirant_eau_mm']:.1f} mm) de {haut - zw:.1f} mm : elle brasserait l'air ; "
+                                     "abaisse l'arbre (arbre incliné, chaise plus basse) ou prends une hélice plus petite")
+    nom = {"eau": "une hélice marine (catégorie helice) sur l'arbre du moteur, qui sort de la coque sous la flottaison",
+           "air": "une hélice (catégorie helice) sur l'arbre du moteur",
+           "sol": "des roues (catégorie roue) entraînées par le moteur"}[milieu]
+    if propulseurs and eau is not None:
+        return {"ok": ok, "applicable": True, "milieu": milieu, "moteurs": sorted(set(moteurs)), "propulseurs": propulseurs,
+                "flottaison": eau, **({} if ok else {"remede": eau["remede"]})}
+    return {"ok": ok, "applicable": True, "milieu": milieu, "moteurs": sorted(set(moteurs)), "propulseurs": propulseurs,
+            **({} if ok else {"remede": f"le moteur {', '.join(sorted(set(moteurs)))} n'entraîne aucun propulseur : "
+                                        f"ce véhicule ne peut pas avancer ; ajoute {nom}"})}
+
+
 # --------------------------------------------------------------------------- galbe des surfaces portantes
 
 # Une aile, un empennage, une dérive, un safran ou une quille de bateau réels ne sont pas des planches : leur section
@@ -241,7 +353,7 @@ def profil_aile(porteur: bool, n: int = 64) -> tuple[np.ndarray, np.ndarray, np.
     return x, e / 2.0, -e / 2.0
 
 
-def _section_profil(c: float, t: float, porteur: bool, partie: str = "profil"):
+def _section_profil(c: float, t: float, porteur: bool, partie: str = "profil", e_min: float = 0.0):
     """Section du profil dans le plan (corde, épaisseur), centrée sur la boîte c × t, bord d'attaque vers −corde.
     `partie` : « profil », « sous » (entre la face inférieure de la boîte et l'intrados) ou « sur » (entre l'extrados
     et la face supérieure) : ces deux bandes servent de méplats d'appui là où une pièce voisine porte."""
@@ -250,6 +362,11 @@ def _section_profil(c: float, t: float, porteur: bool, partie: str = "profil"):
     z0 = -t / 2.0 if porteur else 0.0
     u = -c / 2.0 + x * c
     zh, zb = z0 + haut * t, z0 + bas * t
+    # bord de fuite tronqué à l'épaisseur minimale imprimable ou usinable (un bord de fuite réel n'est jamais un fil)
+    zh = np.maximum(zh, np.minimum(zb + e_min, z0 + t if porteur else t / 2.0))
+    if not porteur:
+        zb = np.minimum(zb, -(zh - zb) / 2.0)
+        zh = -zb
     if partie == "profil":
         pts = list(zip(u[::-1], zh[::-1])) + list(zip(u[1:], zb[1:]))
     elif partie == "sous":
@@ -309,7 +426,9 @@ def galber(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict
             return m3.Manifold.extrude(sec, L + 4.0).transform(
                 np.array([[1.0, 0, 0, 0], [0, 0, -1.0, L / 2.0 + 2.0], [0, 1.0, 0, 0]]))
 
-        profil = prisme(_section_profil(c, t, porteur))
+        # épaisseur minimale du procédé, avec une marge : la mesure se fait sur un maillage facetté
+        e_min = 1.3 * float(normes.PROCEDES.get(p.procede, {}).get("paroi_min", 1.0))
+        profil = prisme(_section_profil(c, t, porteur, e_min=e_min))
         marge = 1.0 + 0.15 * t
         meplats = []
         for face, partie in ((1.0, "sur"), (-1.0, "sous")):
@@ -328,7 +447,7 @@ def galber(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict
             if empreintes:
                 zone = m3.CrossSection.batch_boolean(empreintes, m3.OpType.Add).offset(marge, m3.JoinType.Round, 2.0, 24)
                 colonne = m3.Manifold.extrude(zone, t + 2.0).translate((0.0, 0.0, -t / 2.0 - 1.0))
-                meplats.append(colonne ^ prisme(_section_profil(c, t, porteur, partie)))
+                meplats.append(colonne ^ prisme(_section_profil(c, t, porteur, partie, e_min=e_min)))
         forme = m3.Manifold.batch_boolean([profil] + meplats, m3.OpType.Add) if meplats else profil
         # bouts libres arrondis en plan (saumons) : coins adoucis au quart de la corde ; un bout qui s'appuie sur une
         # pièce (emplanture d'une dérive, d'une aile en deux parties) garde son contour droit, comme sous un appui
@@ -661,6 +780,63 @@ def _coins_locaux(b: np.ndarray, Minv: np.ndarray) -> np.ndarray:
     return (Minv @ pts.T).T[:, :3]
 
 
+# Tube d'étambot (stern tube) : alésage au jeu tournant de l'usinage, garni de graisse marine ; paroi de 2,5 mm ;
+# il dépasse de la peau intérieure de 3 diamètres d'arbre (au moins 12 mm) pour guider l'arbre et retenir la graisse.
+JEU_ETAMBOT = 0.15
+PAROI_ETAMBOT = 2.5
+
+
+def _est_arbre(q: Piece) -> bool:
+    """Arbre de transmission fabriqué : cylindre plein, élancé (longueur ≥ 6 diamètres)."""
+    return q.origine == "fabrique" and q.forme == "cylindre" and q.categorie is None \
+        and float(q.dims[-1]) >= 6.0 * float(q.dims[0])
+
+
+def tube_etambot(coque, enveloppe, q: Piece, pieces: dict[str, Piece]) -> dict[str, Any] | None:
+    """Tube d'étambot d'un arbre q qui traverse la coque : renfort tubulaire autour de l'arbre, de la peau extérieure
+    vers l'intérieur, et son alésage. `enveloppe` : la carène pleine (pour ne pas dépasser dehors)."""
+    from application.engineering_assembly import _segments_sur_axe, rotation_z
+    from application.engineering_mates import cyl_entre
+    k = "xyz".index(q.axe)
+    u = rotation_z(q.orientation_deg)[:3, :3] @ np.eye(3)[k]
+    c = np.asarray(q.centre, dtype=float)
+    L, D = float(q.dims[-1]), float(q.dims[0])
+    segs = _segments_sur_axe(coque, c, u, float(c @ u) - L, float(c @ u) + L)
+    t0, t1 = float(c @ u) - L / 2.0, float(c @ u) + L / 2.0
+    murs = [(a, b) for a, b in segs if b > t0 - 1e-6 and a < t1 + 1e-6]
+    if not murs:
+        return None
+    a, b = min(murs, key=lambda m: abs(0.5 * (m[0] + m[1]) - float(c @ u)) * -1.0)   # la paroi la plus loin du milieu
+    sens = 1.0 if 0.5 * (a + b) > float(c @ u) else -1.0           # du milieu de l'arbre vers la paroi
+    dedans = (a if sens > 0 else b) - sens * max(12.0, 3.0 * D)
+    dehors = b if sens > 0 else a
+    pt = lambda x: c + u * (x - float(c @ u))
+    r_a = D / 2.0 + JEU_ETAMBOT
+    tube = cyl_entre(pt(dedans), pt(dehors), r_a + PAROI_ETAMBOT) ^ enveloppe
+    # le tube ne doit toucher aucune autre pièce (chaise, moteur) : raccourci sinon
+    for p in pieces.values():
+        if p.id != q.id and p.solide is not None and not (p.solide ^ tube).is_empty():
+            return None
+    alesage = cyl_entre(pt(dedans - sens * 1.0), pt(dehors + sens * 5.0), r_a)
+    return {"tube": tube, "alesage": alesage, "diametre_arbre_mm": D, "alesage_mm": round(2 * r_a, 2),
+            "longueur_mm": round(abs(dehors - dedans), 1)}
+
+
+def _sommets_locaux(solide, jeu: float, Minv: np.ndarray) -> np.ndarray:
+    """Sommets de l'enveloppe convexe d'une pièce élargie du jeu, dans le repère local de la coque. Pour une carène ou
+    un fuseau (sections en V ou en U), les coins de la boîte englobante d'une pièce ronde (moteur, roue, arbre)
+    tombent hors de la pièce là où le fond se relève : la coque se creusait pour loger du vide (run du 06/12 : 4 mm de
+    creux et de tirant d'eau de trop sous un moteur Ø28). L'enveloppe convexe suffit : le volume intérieur est convexe."""
+    m3 = manifold()
+    pts = np.asarray(m3.Manifold.hull(solide).to_mesh().vert_properties, dtype=float)[:, :3]
+    # élargie du jeu dans 26 directions unitaires (et non aux coins d'un cube, qui gonflent de jeu·√3 en diagonale)
+    dirs = np.array([(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1) if (x, y, z) != (0, 0, 0)], dtype=float)
+    dirs = dirs / np.linalg.norm(dirs, axis=1)[:, None] / math.cos(math.radians(22.5))
+    pts = (pts[:, None, :] + jeu * dirs[None, :, :]).reshape(-1, 3)
+    pts = np.asarray(m3.Manifold.hull_points(pts.tolist()).to_mesh().vert_properties, dtype=float)[:, :3]
+    return (Minv @ np.c_[pts, np.ones(len(pts))].T).T[:, :3]
+
+
 def galbe(v, profile: bool = True):
     """Galbe longitudinal d'une coque : hauteur relative selon v = y/b (−1 = avant, face avant −Y du repère de
     conception). Nez abaissé de 35 %, poupe de 12 % : silhouette en goutte qui donne un sens à l'objet. Fonction
@@ -728,12 +904,33 @@ def carene_profil(v, entree: float = 0.15):
 
 
 _SECTION_V = ((0.0, 1.0), (0.80, 0.56), (1.0, 0.34), (1.0, 0.0))     # (|x|/w, z/d) : quille, bouchain, muraille, pont
+# Angle de relevé du fond (deadrise) d'une carène en V, de la quille au bouchain : 20° est celui des coques en V
+# profond de vedettes (Hunt) ; il ne dépend pas du creux. Avec un bouchain à hauteur RELATIVE fixe, une coque qui
+# doit s'approfondir (moteur bas dans l'axe) voyait son V se raidir jusqu'à 45°+ et son tirant d'eau fuir devant
+# l'hélice. Bouchain borné entre 45 % et 90 % du creux (fond presque plat d'une coque très creuse et étroite exclu).
+RELEVE_FOND_DEG = 20.0
+BOUCHAIN_REL = (0.45, 0.90)
 
 
-def carene_fond(u):
-    """Profondeur relative du fond (z/d) à la distance relative u = |x|/w de l'axe."""
+def bouchain_relatif(w: float, d: float) -> float:
+    """Hauteur relative (z/d) du bouchain d'une section de demi-largeur w et de creux d au relevé RELEVE_FOND_DEG."""
+    u1 = _SECTION_V[1][0]
+    z = 1.0 - u1 * float(w) * math.tan(math.radians(RELEVE_FOND_DEG)) / max(float(d), 1e-6)
+    return float(min(max(z, BOUCHAIN_REL[0]), BOUCHAIN_REL[1]))
+
+
+def section_v(w: float, d: float) -> tuple[tuple[float, float], ...]:
+    (u0, z0), (u1, _), (u2, z2), fin = _SECTION_V
+    return ((u0, z0), (u1, bouchain_relatif(w, d)), (u2, min(z2, bouchain_relatif(w, d) - 0.05)), fin)
+
+
+def carene_fond(u, z1: float | None = None):
+    """Profondeur relative du fond (z/d) à la distance relative u = |x|/w de l'axe ; z1 : hauteur relative du
+    bouchain (bouchain_relatif), celle de _SECTION_V par défaut."""
     u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
-    (u0, z0), (u1, z1), (u2, z2) = _SECTION_V[:3]
+    (u0, z0), (u1, z1_), (u2, z2) = _SECTION_V[:3]
+    z1 = z1_ if z1 is None else float(z1)
+    z2 = min(z2, z1 - 0.05)
     return np.where(u <= u1, z0 + (z1 - z0) * u / u1, z1 + (z2 - z1) * (u - u1) / max(u2 - u1, 1e-9))
 
 
@@ -772,17 +969,20 @@ def fond_de(genre: str):
 
 
 def carene(a: float, b: float, D: float, z_haut: float = 0.0, stations: int = 36, entree: float = 0.15,
-           genre: str = "carene"):
+           genre: str = "carene", retrait: float = 0.0):
     """Carène fermée (ou fuseau, `genre`) : demi-largeur a, demi-longueur b, creux D, bord à z_haut (repère local,
-    z vers le bas)."""
+    z vers le bas). `retrait` : surface décalée vers l'intérieur d'autant à chaque station (peau intérieure d'une
+    paroi d'épaisseur constante, même là où la forme s'effile)."""
     m3 = manifold()
     vs = np.linspace(-1.0, 1.0, stations)
     sections = []
     profil = profil_de(genre)
-    section = _SECTION_U if genre == "fuseau" else _SECTION_V
     for v in vs:
         lw, kd = profil(v, entree)
-        w, d = a * float(lw), max(D * float(kd), 0.5)
+        w, d = max(a * float(lw) - retrait, 0.3), max(D * float(kd) - retrait, 0.5)
+        # relevé du fond constant (carène) : le bouchain de la peau extérieure à cette station, la peau intérieure
+        # (retrait) gardant le même bouchain en absolu, donc des parois parallèles
+        section = _SECTION_U if genre == "fuseau" else section_v(w + retrait, d + retrait)
         pts = [(sx * w * u, b * v, z_haut + (d - z_haut) * zr if zr > 0 else z_haut)
                for (u, zr) in section for sx in ((-1, 1) if u > 0 else (1,))]
         sections.append(pts)
@@ -879,12 +1079,27 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         if nautique:
             if abs(py) >= bi:
                 return 2.0
-            return abs(px) / (ai * float(prof(py / bi, n)[0]))
+            # peau intérieure à paroi constante : demi-largeur a·l(v) − e (ai = a − e ici)
+            return abs(px) / max((ai + e) * float(prof(py / bi, n)[0]) - e, 1e-6)
         return abs(px / ai) ** n + abs(py / bi) ** n
 
     def hauteur_requise(px, py, pz, ai, bi, n, m, s_):
         if nautique:
-            return pz / max(float(prof(py / bi, n)[1]) * float(fond(s_)), 1e-6)
+            # creux intérieur H·k(v) − e : la hauteur totale H = H_i + e doit loger le coin
+            lw, kd = prof(py / bi, n)
+            kd = max(float(kd), 1e-6)
+            if forme != "carene":
+                return (pz / max(float(fond(s_)), 1e-6) + e) / kd - e
+            # carène à relevé de fond constant : le bouchain dépend du creux, point fixe (converge en quelques pas)
+            w_ext = (ai + e) * float(lw)
+            H = (pz / max(float(fond(s_)), 1e-6) + e) / kd - e
+            for _ in range(30):
+                z1 = bouchain_relatif(w_ext, (H + e) * kd)
+                H_n = (pz / max(float(fond(s_, z1)), 1e-6) + e) / kd - e
+                if abs(H_n - H) < 1e-3:
+                    break
+                H = H_n
+            return H_n
         return pz / ((1.0 - s_) ** (1.0 / m) * float(galbe(py / bi, profile)))
 
     valides = []
@@ -898,7 +1113,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
                 continue
             bx = boite_englobante(pieces[x].solide)
             bx = np.array([bx[0] - jeu, bx[1] + jeu])
-            for (px, py, pz) in _coins_locaux(bx, Minv):
+            for (px, py, pz) in (_sommets_locaux(pieces[x].solide, jeu, Minv) if nautique else _coins_locaux(bx, Minv)):
                 if pz <= 0:
                     continue
                 s_ = plan(px, py, ai, bi, n)
@@ -939,7 +1154,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
     # la coque repose sur ses bossages : sa lèvre garde un jour d'assise au-dessus du porteur (pas de double appui)
     if nautique:
         ext = carene(a, b, H, z_haut=JOUR_LEVRE, entree=n, genre=forme)
-        inte = carene(a - e, b - e, H_i, z_haut=-2.0, entree=n, genre=forme)
+        inte = carene(a, b - e, H, z_haut=-2.0, entree=n, genre=forme, retrait=e)
     else:
         ext = superellipsoide(a, b, H, n, m, z_bas=JOUR_LEVRE, profile=profile)
         inte = superellipsoide(a - e, b - e, H_i, n, m, z_bas=-2.0, profile=profile)
@@ -1011,7 +1226,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         return None
     # le bossage se fond dans le milieu de la paroi, jamais dans sa peau : une colonne tangente à la surface
     # extérieure y laisserait des lamelles (maillage ouvert)
-    ame = carene(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, z_haut=0.0, entree=n, genre=forme) if nautique else \
+    ame = carene(a, b - 0.5 * e, H, z_haut=0.0, entree=n, genre=forme, retrait=0.5 * e) if nautique else \
         superellipsoide(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, n, m, z_bas=0.0, profile=profile)
     puits_l = []
     for px, py in bossages:
@@ -1024,7 +1239,9 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             for x_, y_ in zip(px + r_b * np.cos(ang), py + r_b * np.sin(ang)):
                 if nautique:
                     lw, kd = prof(y_ / b, n)
-                    zs.append(H * float(kd) * float(fond(abs(x_) / (a * float(lw)))))
+                    u_ = abs(x_) / (a * float(lw))
+                    zs.append(H * float(kd) * float(fond(u_, bouchain_relatif(a * float(lw), H * float(kd)))
+                                                    if forme == "carene" else fond(u_)))
                 else:
                     s_ = abs(x_ / a) ** n + abs(y_ / b) ** n
                     zs.append(H * max(0.0, 1.0 - s_) ** (1.0 / m) * float(galbe(y_ / b, profile)))
@@ -1035,6 +1252,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
     coque = coque_l.transform(matrice_vers_3x4(M))
     # voûtes : ce qui traverse la paroi (bras, têtes de vis, sangles, volumes balayés des rotors) y taille son passage
     passages = []
+    tubes: list[Piece] = []
     bc = boite_englobante(coque)
     for q in pieces.values():
         if q.id == R.id or q.solide is None:
@@ -1045,6 +1263,10 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             continue
         marge = jeu_rotor(float(q.dims[0])) if q.categorie in TOURNANTES else (
             max(jeu, 0.08 * float(q.dims[0])) if q.categorie in ROULANTES else jeu)
+        if nautique and _est_arbre(q):
+            # arbre qui sort d'une carène : tube d'étambot, pas une lumière ouverte sous la flottaison
+            tubes.append(q)
+            continue
         for mo in (s_ ^ _boite_de(bc, 1.0)).decompose():
             passages.append(_hull_dilate(mo, marge))
     # ouvertures des composants affleurants : leur empreinte prolongée vers le dehors (normale de la face ou avant
@@ -1062,6 +1284,17 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         passages.append(_hull_dilate(colonne ^ _boite_de(bc, 1.0), jeu))
     if passages:
         coque = coque - m3.Manifold.batch_boolean(passages, m3.OpType.Add)
+    etambots = []
+    for q in tubes:
+        t = tube_etambot(coque, ext.transform(matrice_vers_3x4(M)), q, pieces)
+        if t is not None:
+            coque = (coque + t["tube"]) - t["alesage"]
+            etambots.append({"arbre": q.id, **{k: v for k, v in t.items() if k not in ("tube", "alesage")}})
+    if etambots:
+        decisions.append({"sujet": "carénage", "decision": "tube d'étambot : " + " ; ".join(
+            f"{t['arbre']} Ø{t['diametre_arbre_mm']:g}, alésage Ø{t['alesage_mm']:g} sur {t['longueur_mm']:.0f} mm" for t in etambots),
+            "raison": "un arbre qui traverse la carène sous la flottaison passe dans un tube d'étambot ajusté, garni de "
+                      "graisse marine, et non dans une lumière ouverte : sinon l'eau entre et la coque coule"})
     # les arêtes quasi confondues (paroi intérieure qui rejoint la lèvre, voûtes tangentes) laissent des triangles
     # d'aire nulle : on les fond au micromètre, sans changer la forme
     coque = coque.simplify(1e-3)

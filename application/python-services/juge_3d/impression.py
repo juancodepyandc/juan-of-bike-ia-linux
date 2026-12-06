@@ -804,6 +804,20 @@ def _auto_intersections(grille: _Grille, triangles: np.ndarray, faces: np.ndarra
             "meme_coque": coque[a] == coque[b]}
 
 
+def _confirmer_exactement(inter: dict[str, Any], triangles: np.ndarray) -> dict[str, Any]:
+    """Ne garde que les paires dont la coupe est confirmée en arithmétique exacte (`coupe_exacte`, origine et règle
+    dans son en-tête) : le test flottant propose, l'arithmétique exacte décide. Le seuil ne change pas."""
+    from juge_3d.coupe_exacte import coupe_exacte
+
+    garde = np.array([coupe_exacte(triangles[a], triangles[b]) for a, b in zip(inter["a"].tolist(),
+                                                                                  inter["b"].tolist())], dtype=bool)
+    if not len(garde):
+        return {**inter, "ecartees_par_le_test_exact": 0}
+    return {**inter, "a": inter["a"][garde], "b": inter["b"][garde], "longueur": inter["longueur"][garde],
+            "coplanaire": inter["coplanaire"][garde], "meme_coque": inter["meme_coque"][garde],
+            "ecartees_par_le_test_exact": int((~garde).sum())}
+
+
 # --------------------------------------------------------------------------- coques et volumes
 
 def _volumes(triangles_coherents: np.ndarray, origine: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1284,7 +1298,7 @@ def mesurer(source: str | Path | lecture.Maillage, plus_grande_dimension_mm: flo
 
     # ---- grille, auto-intersections
     grille = _Grille(triangles_coh, CELLULES_PAR_FACE * len(faces))
-    inter = _auto_intersections(grille, triangles, faces, coque, taille)
+    inter = _confirmer_exactement(_auto_intersections(grille, triangles, faces, coque, taille), triangles)
     complet = inter["pas"] == 1
     parois = _parois(grille, triangles_coh, aire_faces, normale_coh, taille)
     enfoui = parois["enfoui"]
@@ -1300,6 +1314,7 @@ def mesurer(source: str | Path | lecture.Maillage, plus_grande_dimension_mm: flo
     trouve = {
         "paires_examinees": int(inter["testees"]),
         "paires_qui_se_coupent": int(len(inter["a"])),
+        "paires_ecartees_par_le_test_exact": inter["ecartees_par_le_test_exact"],
         "dont_coplanaires_superposees": int(inter["coplanaire"].sum()),
         "dans_une_meme_coque": int(inter["meme_coque"].sum()),
         "entre_coques": int(entre.sum()),

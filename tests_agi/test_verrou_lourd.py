@@ -199,3 +199,39 @@ def test_reecrire_le_script_pendant_qu_une_demande_attend_ne_la_casse_pas(tmp_pa
 def test_le_script_se_termine_par_l_appel_de_main():
     lignes = [l for l in SCRIPT.read_text().splitlines() if l.strip()]
     assert lignes[-1] == 'main "$@"; exit $?' and "main() {" in SCRIPT.read_text()
+
+
+def test_un_ticket_perdu_est_repris_a_sa_place_d_origine(tmp_path):
+    """Contre le gel du 06/12 (17 h 08) : la file réécrite vide par un disque plein faisait perdre leur ticket à deux
+    demandes vivantes, et plus personne n'était servi. Une demande qui ne retrouve plus son ticket le reprend, à la
+    place que lui donne son démarrage : l'ordre d'arrivée est conservé."""
+    env = _env(tmp_path)
+    tenant = _demande(env, tmp_path, "tenant", "2")
+    time.sleep(0.6)
+    a = _demande(env, tmp_path, "a", "0.3")
+    time.sleep(0.4)
+    b = _demande(env, tmp_path, "b", "0.3")
+    time.sleep(0.4)
+    (tmp_path / "verrou.file").write_text("")          # ce que laissait la réécriture sur disque plein
+    assert tenant.wait(timeout=60) == 0 and a.wait(timeout=60) == 0 and b.wait(timeout=60) == 0
+    assert _ordre(tmp_path) == ["tenant", "a", "b"]
+    assert "TICKET_PRIS place d'origine" in (tmp_path / "journal.log").read_text()
+
+
+def test_une_file_qu_on_ne_peut_pas_reecrire_garde_ses_tickets_et_sert_quand_meme(tmp_path):
+    """Disque plein simulé : aucun nouveau fichier ne peut être créé dans le dossier de la file. La réécriture échoue,
+    l'ancien fichier est gardé tel quel (jamais remplacé par un fichier vide) et la demande est servie."""
+    dossier = tmp_path / "file"
+    dossier.mkdir()
+    fichier = dossier / "verrou.file"
+    fichier.write_text("")
+    (dossier / "verrou.file.verrou").write_text("")
+    dossier.chmod(0o555)
+    try:
+        env = _env(tmp_path, AURORA_VERROU_LOURD_FILE=str(fichier))
+        r = subprocess.run([str(SCRIPT), "--carte", "0", "--attente", "20", "--", "true"], env=env, timeout=60)
+        assert r.returncode == 0
+        assert "TICKET_PRIS en fin de file" in (tmp_path / "journal.log").read_text()
+        assert not list(dossier.glob("verrou.file.tmp.*"))
+    finally:
+        dossier.chmod(0o755)

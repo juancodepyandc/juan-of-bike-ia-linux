@@ -22,7 +22,7 @@ import numpy as np
 from application import engineering_standards as normes
 from application.engineering_assembly import (COTES, ErreurConception, Interface, Piece, boite_englobante, cone,  # noqa: E501
                                               cylindre, extrusion_profil, interface_principale, prisme_hexagonal,
-                                              profondeur, union, volume)
+                                              profondeur, rotation_z, union, volume)
 
 G = 9.81
 
@@ -1015,6 +1015,39 @@ ADHESIFS = {
 }
 
 
+def _plots_de_collage(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]):
+    """Faces à coller écartées (carte tenue à 10 mm du fond « sur entretoises ») : la pièce fabriquée dont le procédé
+    produit un élément saillant d'un seul tenant (dans_la_masse) porte des plots cylindriques jusqu'à l'autre, et l'on
+    colle sur leur sommet. Plots aux quatre coins de l'interface (un seul si elle est petite), jamais contre une autre
+    pièce. None si aucune des deux pièces ne peut les porter ou si l'écart dépasse 60 mm."""
+    if itf.ecart > 60.0:
+        return None
+    n = np.asarray(itf.normale, dtype=float)                 # de A vers B
+    for hote, vers_hote in ((b, 1.0), (a, -1.0)):
+        if hote.origine != "fabrique" or not dans_la_masse(hote):
+            continue
+        rp = max(3.0, 2.0 * float(proc(hote)["paroi_min"]), itf.ecart / 6.0)
+        region = itf.polygone.buffer(-(rp + 1.0))
+        if region.is_empty:
+            continue
+        nombre = 4 if region.area >= (6.0 * rp) ** 2 else 1
+        autres = [q for q in pieces.values() if q.id not in (a.id, b.id) and not q.est_quincaillerie and q.solide is not None]
+        exclusions = list(liaison.get("_exclusions") or [])
+        solides = []
+        for u, v in repartir(region, nombre):
+            P = itf.monde(u, v)                              # sur la face de A
+            if vers_hote > 0:
+                s = cyl_entre(P, P + n * (itf.ecart + 0.3), rp)
+            else:
+                s = cyl_entre(P - n * 0.3, P + n * itf.ecart, rp)
+            if any(volume(s ^ q.solide) > 0.01 for q in autres) or any(volume(s ^ x) > 0.01 for x in exclusions):
+                continue
+            solides.append(s)
+        if solides:
+            return hote, solides, rp
+    return None
+
+
 def liaison_colle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
     r = Resultat(liaison["id"], "colle", [a.id, b.id])
     fa, fb = famille(a), famille(b)
@@ -1022,9 +1055,20 @@ def liaison_colle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, p
     tau = min(tau, normes.resistance_effective(a.matiere, a.procede, "cisaillement"),
               normes.resistance_effective(b.matiere, b.procede, "cisaillement"))
     F, source_F = effort(liaison, a, b)
+    plots = None
     if itf.ecart > 0.5:
-        raise ErreurConception(f"{liaison['id']} : on ne colle pas deux faces écartées de {itf.ecart:.1f} mm")
-    aire = itf.aire
+        plots = _plots_de_collage(liaison, a, b, itf, pieces)
+        if plots is None:
+            raise ErreurConception(f"{liaison['id']} : on ne colle pas deux faces écartées de {itf.ecart:.1f} mm")
+        hote, solides, rp = plots
+        for s in solides:
+            r.ajouter(hote.id, s)
+        r.decisions.append({"sujet": liaison["id"], "decision": f"{len(solides)} plot(s) Ø{2 * rp:g} mm venus de "
+                            f"{hote.nom}, collés sous l'autre pièce", "hypothese": True,
+                            "raison": f"les faces à coller sont écartées de {itf.ecart:.1f} mm (pièce tenue à distance, "
+                                      f"sur entretoises) : {hote.nom} est {normes.PROCEDES[hote.procede]['nom']}, "
+                                      "les plots en sortent d'un seul tenant, comme les bossages d'une vis"})
+    aire = itf.aire if plots is None else len(plots[1]) * math.pi * plots[2] ** 2
     capacite = aire * tau / 3.0
     r.calculs.update({"adhesif": nom, "aire_collee_mm2": round(aire, 1), "cisaillement_retenu_MPa": tau,
                       "capacite_estimee_N": round(capacite, 1), "effort_N": round(F, 1), "source_effort": source_F,
@@ -2321,10 +2365,107 @@ def liaison_fournisseur(liaison: dict[str, Any], membres: list[Piece]) -> Result
     return r
 
 
+def _arbre_coaxial(arbre: Piece, autre: Piece) -> tuple[np.ndarray, float, float] | None:
+    """Arbre fabriqué (cylindre) dans le prolongement d'une autre pièce de même axe : (axe unitaire orienté vers
+    l'autre, abscisse de la face d'extrémité de l'arbre de ce côté, écart entre cette face et l'autre), sinon None."""
+    if arbre.origine != "fabrique" or arbre.forme != "cylindre" or autre.axe != arbre.axe:
+        return None
+    k = "xyz".index(arbre.axe)
+    u = rotation_z(arbre.orientation_deg)[:3, :3] @ np.eye(3)[k]
+    if abs(float(u @ (rotation_z(autre.orientation_deg)[:3, :3] @ np.eye(3)[k]))) < 0.99:
+        return None
+    dc = np.asarray(autre.centre, dtype=float) - np.asarray(arbre.centre, dtype=float)
+    s = 1.0 if float(dc @ u) >= 0 else -1.0
+    u = u * s
+    if float(np.linalg.norm(dc - u * float(dc @ u))) > 0.25 * float(arbre.dims[0]) + 0.05:
+        return None
+    (bmin, bmax) = boite_englobante(arbre.final if arbre.final is not None else arbre.solide)
+    fin = max(float(np.asarray(bmin) @ u), float(np.asarray(bmax) @ u))
+    (amin, amax) = boite_englobante(autre.final if autre.final is not None else autre.solide)
+    debut = min(float(np.asarray(amin) @ u), float(np.asarray(amax) @ u))
+    return u, fin, debut - fin
+
+
+def liaison_ecrou_arbre(liaison: dict[str, Any], sur: Piece, arbre: Piece, u: np.ndarray, fin: float,
+                        pieces: dict[str, Piece]) -> Resultat:
+    """Composant acheté qui se monte sur un arbre (hélice) au bout d'un arbre fabriqué : comme sur un vrai bateau,
+    l'arbre est fileté en bout et le moyeu, alésé par son fabricant au diamètre du filet, est serré par un écrou
+    autofreiné ISO 10511 sur rondelle ISO 7089. On ne modélise du composant que son alésage existant ; l'arbre
+    (fabriqué) reçoit le tenon fileté qui traverse le moyeu et porte l'écrou."""
+    D = float(arbre.dims[0])
+    # filet plus fin que l'arbre d'au moins 1 mm : l'épaulement qui reste en bout d'arbre est la butée du moyeu
+    d = max([x for x in normes.ISO10511 if x <= D - 1.0 + 1e-9] or [min(normes.ISO10511)])
+    if d > D - 1.0 + 1e-9:
+        raise ErreurConception(f"{liaison['id']} : arbre Ø{D:g} trop fin pour un épaulement et le plus petit écrou d'arbre M{d:g}")
+    s_e, m_e = normes.ISO10511[d]
+    rond = normes.ISO7089.get(d)
+    h_r = float(rond[2]) if rond else 0.0
+    (bmin, bmax) = boite_englobante(sur.final if sur.final is not None else sur.solide)
+    a0 = min(float(np.asarray(bmin) @ u), float(np.asarray(bmax) @ u))
+    a1 = max(float(np.asarray(bmin) @ u), float(np.asarray(bmax) @ u))
+    k = int(np.argmax(np.abs(u)))
+    axe_pt = np.asarray(arbre.centre, dtype=float).copy()
+    axe_pt[k] = 0.0
+    p = lambda x: axe_pt + u * x                     # point de l'axe à l'abscisse x (u est un axe du repère)
+    debut, bout = min(fin, a0), a1 + h_r + m_e + max(1.0, 0.3 * d)
+    r = Resultat(liaison["id"], "ecrou_arbre", [sur.id, arbre.id])
+    r.ajouter(arbre.id, cyl_entre(p(fin - 0.05), p(bout), d / 2.0))
+    r.retirer(sur.id, cyl_entre(p(a0 - 0.5), p(a1 + 0.5), d / 2.0 + 0.05))
+    r.trous_existants.add(sur.id)
+    rondelle = cyl_entre(p(a1), p(a1 + h_r), float(rond[1]) / 2.0) - cyl_entre(p(a1 - 1), p(a1 + h_r + 1), float(rond[0]) / 2.0) \
+        if rond else None
+    c_e = a1 + h_r + m_e / 2.0
+    ecrou = prisme_hexagonal(s_e, m_e, u, p(c_e)) - cyl_entre(p(c_e - m_e), p(c_e + m_e), d / 2.0)
+    if rondelle is not None:
+        r.quincaillerie.append(quincaillerie(f"{liaison['id']}_rondelle", f"rondelle M{d:g}", rondelle, "inox",
+                                             article(f"rondelle ISO 7089 – {normes.format_mm(d)} – inox", "ISO 7089", d),
+                                             sur.id, u, liaison["id"], rang=0))
+    r.quincaillerie.append(quincaillerie(f"{liaison['id']}_ecrou", f"écrou M{d:g}", ecrou, "inox",
+                                         article(f"écrou hexagonal bas autofreiné ISO 10511 – M{normes.format_mm(d)} – inox",
+                                                 "ISO 10511", d), sur.id, u, liaison["id"], rang=1))
+    r.decisions.append({"sujet": liaison["id"], "decision": f"{sur.nom} serrée en bout de {arbre.nom} : filet M{normes.format_mm(d)}, "
+                                                            "écrou autofreiné ISO 10511 sur rondelle",
+                        "raison": f"{sur.nom} est vendue alésée pour un arbre ; on ne l'usine pas. L'arbre fabriqué "
+                                  f"(Ø{D:g}) reçoit en bout un tenon fileté M{normes.format_mm(d)} qui traverse le moyeu ; "
+                                  "l'épaulement de l'arbre est la butée du moyeu et transmet la poussée"
+                                  + (f" ({liaison['type']} demandé)" if liaison["type"] not in ("vis", "ecrou_arbre") else "")})
+    r.calculs.update({"type_demande": liaison["type"], "filet": f"M{normes.format_mm(d)}", "diametre_arbre_mm": D,
+                      "longueur_tenon_mm": round(bout - fin, 2), "ecrou": f"ISO 10511 M{normes.format_mm(d)} (s {s_e:g}, m {m_e:g})"})
+    r.etapes.append(f"Fileter le bout de {arbre.nom} en M{normes.format_mm(d)} sur {bout - fin:.0f} mm, enfiler {sur.nom}, "
+                    f"poser la rondelle et serrer l'écrou autofreiné M{normes.format_mm(d)}.")
+    return r
+
+
+def liaison_accouplement(liaison: dict[str, Any], moteur: Piece, arbre: Piece, ecart: float) -> Resultat:
+    """Moteur acheté qui entraîne un arbre fabriqué dans son prolongement : accouplement rigide du commerce à vis
+    pointeau (alésages : arbre du moteur / arbre entraîné), logé dans l'écart entre les deux. Rien n'est usiné sur le
+    moteur ; l'arbre reçoit un méplat pour la vis pointeau."""
+    D = float(arbre.dims[0])
+    r = Resultat(liaison["id"], "accouplement", [moteur.id, arbre.id])
+    r.decisions.append({"sujet": liaison["id"], "decision": f"accouplement rigide à vis pointeau entre {moteur.nom} et {arbre.nom}",
+                        "raison": "un moteur du commerce entraîne un arbre dans son prolongement par un accouplement ; "
+                                  "on n'usine pas le moteur" + (f" ({liaison['type']} demandé)" if liaison["type"] != "accouplement" else "")})
+    r.calculs.update({"type_demande": liaison["type"], "diametre_arbre_mm": D, "ecart_mm": round(max(ecart, 0.0), 2),
+                      "mode": "accouplement rigide du commerce, vis pointeau M3 sur méplat"})
+    r.etapes.append(f"Accoupler {arbre.nom} (Ø{D:g}, méplat pour la vis pointeau) à l'arbre de {moteur.nom} par un "
+                    "accouplement rigide, puis serrer les vis pointeau.")
+    return r
+
+
 def _generer_type(liaison: dict[str, Any], pieces: dict[str, Piece]) -> Resultat:
     type_ = liaison["type"]
     membres = [pieces[e] for e in liaison["entre"]]
-    from application.engineering_composants import SUR_ARBRE
+    from application.engineering_composants import MOTEURS, SUR_ARBRE
+    if len(membres) == 2:
+        for x, y in (membres, membres[::-1]):
+            # un ARBRE, pas un support rond : nettement plus fin que le composant qu'il porte ou qui l'entraîne
+            if x.origine == "achete" and (x.categorie in SUR_ARBRE or (x.categorie in MOTEURS and x.categorie != "servomoteur")) \
+                    and y.origine == "fabrique" and float(y.dims[0]) < 0.5 * float(x.dims[0]):
+                co = _arbre_coaxial(y, x)
+                if co is not None and co[2] <= 1.0 + 1e-6 and co[2] >= -0.5 * float(y.dims[-1]):
+                    if x.categorie in SUR_ARBRE:
+                        return liaison_ecrou_arbre(liaison, x, y, co[0], co[1], pieces)
+                    return liaison_accouplement(liaison, x, y, co[2])
     if all(p.origine == "achete" for p in membres) and (
             not any(p.trous_existants for p in membres[1:]) or any(p.categorie in SUR_ARBRE for p in membres)):
         # une hélice se monte sur l'arbre de son moteur (écrou d'arbre), pas dans ses trous de fixation d'embase
@@ -2366,7 +2507,7 @@ def _generer_type(liaison: dict[str, Any], pieces: dict[str, Piece]) -> Resultat
     itf = interface_principale(a, b)
     if itf is None:
         raise ErreurConception(f"{liaison['id']} : {a.nom} et {b.nom} ne se touchent ni ne se font face")
-    if itf.ecart > 1e-3 and type_ not in ("vis", "aimant"):
+    if itf.ecart > 1e-3 and type_ not in ("vis", "aimant", "colle"):
         raise ErreurConception(f"{liaison['id']} : {a.nom} et {b.nom} sont écartées de {itf.ecart:.1f} mm")
     return _sans_usiner_les_achats(GENERATEURS[type_](liaison, a, b, itf, pieces), pieces)
 

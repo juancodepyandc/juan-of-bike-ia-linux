@@ -33,6 +33,11 @@ G = 9.81
 RHO_AIR = 1.225                       # kg/m³, air standard au niveau de la mer
 SECURITE_STATIQUE = 2.0               # coefficient de sécurité visé sur la limite de la matière (charges de service)
 SECURITE_VIS = 2.0
+LIAISONS_SEMI_RIGIDES = True          # vis : collé dans le cône de pression, contact unilatéral ailleurs (sinon tout collé)
+# frottement sec au contact de deux faces serrées (la plus faible des deux familles) : acier non traité 0,2 (coefficient
+# de glissement de la classe D, EN 1090-2 tableau 18), bois sur bois 0,4, polymères et composites 0,3
+FROTTEMENT_SEC = {"metal": 0.2, "bois": 0.4, "polymere": 0.3, "composite": 0.3}
+RAIDEUR_INTERFACE = 10.0              # ressort d'interface par nœud = 10 × E h (pénalité : interpénétration < 1 % de h)
 FLECHE_RELATIVE_MAX = 1.0 / 100.0     # flèche / longueur de la pièce sous charges de service (au-delà : trop souple)
 POUSSEE_POIDS_MIN = 2.0               # règle des multirotors : en dessous, plus de réserve pour manœuvrer ni contrer le vent
 GAZ_STATIONNAIRE_MAX = 0.5
@@ -163,6 +168,14 @@ def est_actif(pieces) -> bool:
     return any(q.origine != "fabrique" and str(q.categorie or "").startswith(CATEGORIES_ACTIVES) for q in vals)
 
 
+def fixations_exterieures(pieces: dict[str, Piece], graphe: dict[str, Any]) -> list[Piece]:
+    """Pièces FABRIQUÉES qui déclarent des trous de fixation (« fixation_exterieure » de la lecture) : ces trous ne
+    servent aucune liaison de l'assemblage (le moteur usine les siens), ils fixent l'objet à un support qui n'est pas
+    modélisé (« fixé au mur par deux vis »). L'objet est alors tenu par eux, pas posé."""
+    return [p for p in pieces.values() if p.origine == "fabrique" and not p.est_quincaillerie
+            and isinstance(donnee_de_lecture(graphe, p).get("fixation_exterieure"), dict)]
+
+
 def contexte_de_service(pieces: dict[str, Piece], graphe: dict[str, Any]) -> dict[str, Any]:
     ctx = _contexte(pieces, graphe)
     ctx["actif"] = est_actif(pieces)
@@ -183,6 +196,10 @@ def _contexte(pieces: dict[str, Piece], graphe: dict[str, Any]) -> dict[str, Any
                 "raison": f"{len(rot)} pièce(s) tournante(s) portante(s) d'axe vertical : engin volant"}
     if env:
         return {"type": "fixe", "environnement": env, "raison": f"fixé à {', '.join(env)} (support existant)"}
+    fix = [p.id for p in fixations_exterieures(pieces, graphe)]
+    if fix:
+        return {"type": "fixe", "environnement": [], "fixations": fix,
+                "raison": f"fixé à un support extérieur (mur, plafond, bâti) par les trous de {', '.join(fix)}"}
     return {"type": "sol", "raison": "objet posé : appuis au point le plus bas"}
 
 
@@ -385,6 +402,101 @@ def _faces_libres_dessus(M, et: int) -> np.ndarray:
     return np.nonzero(M.mat == et)[0][dessus]
 
 
+def _face_de_fixation(M, et: int, cg: np.ndarray) -> dict[str, Any]:
+    """Face libre par laquelle une pièce à trous de fixation s'appuie sur son support extérieur : parmi ses six faces,
+    celle dont la normale s'éloigne du reste de l'objet (le mur est derrière la plaque, pas sous la tablette) et qui
+    offre le plus de surface libre. Rend ses nœuds, son centre, sa normale sortante."""
+    lab = M.lab
+    idx = np.nonzero(M.mat == et)[0]
+    e = M.elems[idx]
+    centre_piece = M.origine + (e.mean(axis=0) + 0.5) * M.h
+    meilleur = None
+    for a in range(3):
+        for sgn in (1, -1):
+            v = e.copy()
+            v[:, a] += sgn
+            dedans = (v[:, a] >= 0) & (v[:, a] < lab.shape[a])
+            libre = np.full(len(e), True)
+            libre[dedans] = lab[tuple(v[dedans].T)] < 0
+            if not libre.any():
+                continue
+            nrm = np.zeros(3)
+            nrm[a] = sgn
+            eloigne = float(np.dot(nrm, np.asarray(cg, dtype=float) - centre_piece)) < 0
+            score = (eloigne, int(libre.sum()))
+            if meilleur is None or score > meilleur[0]:
+                meilleur = (score, idx[libre], a, sgn, nrm)
+    _, els, a, sgn, nrm = meilleur
+    nds = np.unique(M.noeuds[els].ravel())
+    coord = M.xyz[nds, a]
+    nds = nds[np.isclose(coord, coord.max() if sgn > 0 else coord.min())]
+    pts = M.xyz[nds]
+    return {"noeuds": nds, "centre": pts.mean(axis=0), "normale": nrm, "points": pts}
+
+
+def controle_fixation_exterieure(p: Piece, trous: dict[str, Any], face: dict[str, Any],
+                                 mass: dict[str, Any]) -> dict[str, Any]:
+    """Efforts dans les vis qui fixent l'objet à son support extérieur, par la statique du corps rigide : le poids
+    majoré (FACTEUR_USAGE) au centre de gravité tire les vis (composante qui décolle la face) et fait basculer la
+    pièce autour du bord comprimé de la face d'appui — les vis, au centre de la face, retiennent ce moment avec le
+    bras de levier centre → bord. Le cisaillement est la composante du poids dans le plan de la face. La cheville du
+    support (béton, brique, plaque de plâtre) n'est pas connue : l'effort d'arrachement qu'elle doit tenir est rendu."""
+    n = max(int(trous.get("nombre") or 1), 1)
+    d = float(str(trous.get("vis", "M6")).upper().lstrip("M").split("X")[0] or 6)
+    W = FACTEUR_USAGE * mass["total_g"] * G / 1000.0
+    F = np.array([0.0, 0.0, -W])
+    nrm = face["normale"]
+    r = np.asarray(mass["cg"], dtype=float) - face["centre"]
+    Mo = np.cross(r, F)
+    Mp = Mo - np.dot(Mo, nrm) * nrm                    # moment qui fait pivoter la face hors de son plan
+    decolle = max(0.0, -float(np.dot(F, nrm)))        # composante qui éloigne la pièce du support
+    if np.linalg.norm(Mp) > 1e-9:
+        u = np.cross(nrm, Mp / np.linalg.norm(Mp))     # direction du bras de levier dans le plan de la face
+        bras = float(np.max(np.abs((face["points"] - face["centre"]) @ u)))
+    else:
+        bras = 1.0
+    traction = (decolle + float(np.linalg.norm(Mp)) / max(bras, 1e-6)) / n
+    cisaillement = float(np.linalg.norm(F - np.dot(F, nrm) * nrm)) / n
+    rm = normes.CLASSES.get("8.8", 800.0)
+    As = normes.SECTION_RESISTANTE.get(d, math.pi * (0.8 * d) ** 2 / 4)
+    capa_t, capa_c = As * 0.9 * rm, As * 0.6 * rm
+    securite = 1.0 / max(math.hypot(traction / capa_t, cisaillement / capa_c), 1e-12)
+    return {"liaison": f"fixation_{p.id}", "entre": [p.id, "support extérieur"], "vis": n, "d_mm": d,
+            "traction_par_vis_n": round(traction, 1), "cisaillement_par_vis_n": round(cisaillement, 1),
+            "capacite_traction_n": round(capa_t), "capacite_filet_n": None, "securite": round(securite, 2),
+            "ok": securite >= SECURITE_VIS, "bras_de_levier_mm": round(bras, 1),
+            "arrachement_requis_cheville_n": round(traction * SECURITE_VIS),
+            "methode": "statique du corps rigide : poids majoré au centre de gravité, basculement autour du bord "
+                       "comprimé de la face d'appui ; la cheville doit tenir l'arrachement requis"}
+
+
+def _assise(M, bas: np.ndarray, cg: np.ndarray, h: float) -> np.ndarray:
+    """Appuis d'un objet posé : ses points les plus bas, s'ils l'assoient. Une carène, une quille ou un fond courbe ne
+    touchent le sol que sur une ligne ou un point qui ne tient pas le centre de gravité : l'objet s'incline jusqu'à
+    reposer sur une assise qui l'entoure. On élargit donc la bande d'appui (par pas d'une maille, jusqu'au quart de la
+    hauteur) jusqu'à ce que l'enveloppe des appuis contienne le centre de gravité en plan, sans quoi le calcul
+    tournerait autour d'une charnière (mécanisme)."""
+    from shapely.geometry import MultiPoint, Point
+
+    def assoit(nds) -> bool:
+        if len(nds) < 3:
+            return False
+        poly = MultiPoint([tuple(p) for p in M.xyz[nds, :2]]).convex_hull
+        return poly.area > 0 and poly.buffer(-0.5 * h).contains(Point(float(cg[0]), float(cg[1])))
+    if assoit(bas):
+        return bas
+    z = M.xyz[:, 2]
+    zmin = float(z[bas].min()) if len(bas) else float(z.min())
+    hauteur = float(z.max() - zmin)
+    tol = h
+    while tol <= 0.25 * hauteur:
+        nds = np.nonzero(z <= zmin + tol + 1e-6)[0]
+        if assoit(nds):
+            return nds
+        tol *= 1.5
+    return bas
+
+
 def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, contexte: dict[str, Any],
                mass: dict[str, Any], vol: dict[str, Any], *, budget_mailles: int = 40_000) -> dict[str, Any]:
     """Éléments finis de la structure fabriquée. Les composants du commerce (moteurs, batteries, hélices, roues…) ne
@@ -423,6 +535,9 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
     phi_vrai = frac[tuple(M.elems.T)]
     if M.ne == 0:
         return {"ok": True, "applicable": False, "raison": "aucune maille"}
+    # liaisons vissées semi-rigides : les nœuds communs de deux pièces fabriquées vissées sont dédoublés, puis reliés
+    # par des ressorts (collés dans le cône de pression sous chaque vis, contact unilatéral ailleurs)
+    souples = _dedoubler_liaisons_vissees(M, liste, idx_tout, resultats, porte, h) if LIAISONS_SEMI_RIGIDES else []
     K, _ = M.rigidite()
     nn = M.nn
     n_grille = np.array(lab.shape) + 1
@@ -528,6 +643,7 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
             nds = np.unique(elements_noeuds(np.nonzero(M.mat == et)[0]))
             bas.extend(nds[M.xyz[nds, 2] <= M.xyz[nds, 2].min() + 1e-6].tolist())
     bas = np.unique(np.asarray(bas, dtype=int)) if bas else np.nonzero(M.xyz[:, 2] <= zmin + 1e-6)[0]
+    bas = _assise(M, bas, np.asarray(mass["cg"], dtype=float), h)
     gz = np.array([0.0, 0.0, -G])
     if contexte["type"] == "vol":
         t_tot = vol["poussee_totale_g"] * G / 1000.0
@@ -577,6 +693,8 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                         break
         if contexte["type"] == "fixe":
             fx = np.unique(M.noeuds[np.isin(M.mat, [idx_tout[e] for e in env])].ravel())
+            for pid in contexte.get("fixations") or []:
+                fx = np.union1d(fx, _face_de_fixation(M, idx_tout[pid], mass["cg"])["noeuds"])
             nom = "poids propre et charges de service, fixé au support"
         else:
             fx = bas
@@ -596,15 +714,23 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
     for i, c in enumerate(cas):                    # cas de même matrice résolus ensemble
         groupes_cas.setdefault((c["fixes"].tobytes(), c["ressort"], c.get("appuis_libres") is not None), []).append(i)
     infos_resolution: dict[int, dict[str, Any]] = {}
-    for ids in groupes_cas.values():
-        U, inf = resoudre(K, np.stack([cas[i]["f"] for i in ids], axis=1), cas[ids[0]]["fixes"], M.xyz,
-                          ressort=cas[ids[0]]["ressort"], appuis=cas[ids[0]].get("appuis_libres"))
-        for k, i in enumerate(ids):
-            solutions[i] = U[:, k]
-            infos_resolution[i] = {**inf, **({"iterations": inf["iterations"][k], "residu_relatif": inf["residu_relatif"][k]}
-                                             if isinstance(inf.get("iterations"), list) else {})}
-            if inf.get("converge") is False:
-                infos_resolution[i]["alerte"] = "résolution itérative non convergée : installer pypardiso (direct)"
+    actifs_cas: dict[int, list[np.ndarray]] = {}
+    if souples:
+        # contact unilatéral : chaque cas a son propre ensemble de contacts fermés (itération d'ensemble actif)
+        for i, c in enumerate(cas):
+            u, inf, actifs = _resoudre_avec_contacts(K, c, M, souples)
+            solutions[i], infos_resolution[i], actifs_cas[i] = u, inf, actifs
+    else:
+        for ids in groupes_cas.values():
+            U, inf = resoudre(K, np.stack([cas[i]["f"] for i in ids], axis=1), cas[ids[0]]["fixes"], M.xyz,
+                              ressort=cas[ids[0]]["ressort"], appuis=cas[ids[0]].get("appuis_libres"))
+            for k, i in enumerate(ids):
+                solutions[i] = U[:, k]
+                infos_resolution[i] = {**inf, **({"iterations": inf["iterations"][k], "residu_relatif": inf["residu_relatif"][k]}
+                                                 if isinstance(inf.get("iterations"), list) else {})}
+                if inf.get("converge") is False:
+                    infos_resolution[i]["alerte"] = "résolution itérative non convergée : installer pypardiso (direct)"
+    interface = np.unique(np.concatenate([np.concatenate([L["orig"], L["copie"]]) for L in souples])) if souples else np.array([], dtype=int)
     for i, c in enumerate(cas):
         u, info = solutions[i], infos_resolution[i]
         vm = np.nan_to_num(M.contraintes(u), nan=0.0)
@@ -615,18 +741,23 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
             nds = noeuds_piece.setdefault(et, np.unique(M.noeuds[M.mat == et].ravel()))
             if et not in appuis_piece:             # nœuds partagés avec une autre pièce de la structure
                 autres = np.unique(M.noeuds[M.mat != et].ravel())
-                appuis_piece[et] = np.isin(nds, autres)
+                appuis_piece[et] = np.isin(nds, autres) | np.isin(nds, interface)
             if len(nds) >= 4:
                 depl_env[nds] = np.maximum(depl_env[nds], _deformation_propre(M.xyz[nds], uu[nds], appuis_piece[et]))
         infos.append({"cas": c["nom"], **info, **({"charges": c["charges"]} if c.get("charges") else {}),
                       **({"equilibre": {k: round(v, 4) for k, v in c["equilibre"].items()}} if c.get("equilibre") else {})})
-        for lid, F in _efforts_aux_liaisons(M, u, liste, idx_tout, resultats, c["f"], contact, trouver, parent,
-                                            centre_etiquette).items():
+        ef = _efforts_aux_liaisons(M, u, liste, idx_tout, resultats, c["f"], contact, trouver, parent, centre_etiquette)
+        for L, actif in zip(souples, actifs_cas.get(i, [])):
+            ef[L["liaison"]] = _effort_liaison_souple(M, u, L, actif, centre_etiquette(L["b"]))
+        for lid, F in ef.items():
             if lid not in efforts:                 # enveloppe des cas : chaque composante à son maximum
                 efforts[lid] = dict(F)
             else:
                 for k, v in F.items():
                     a = efforts[lid].get(k)
+                    if isinstance(v, dict) or isinstance(a, dict):
+                        efforts[lid][k] = v if v is not None else a
+                        continue
                     efforts[lid][k] = v if a is None else (a if v is None else max(a, v))
     # appuis : singularité ponctuelle écartée de la contrainte maximale (Saint-Venant, une maille)
     exclus = np.zeros(nn, dtype=bool)
@@ -685,6 +816,12 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                  ok=securite >= SECURITE_STATIQUE and fleche / max(L, 1e-9) <= FLECHE_RELATIVE_MAX)
         pieces_res.append(r)
     vis = controle_vis(pieces, resultats, efforts)
+    for pid in contexte.get("fixations") or []:
+        vis["liaisons"].append(controle_fixation_exterieure(
+            pieces[pid], donnee_de_lecture(graphe, pieces[pid])["fixation_exterieure"],
+            _face_de_fixation(M, idx_tout[pid], mass["cg"]), mass))
+    vis["liaisons"].sort(key=lambda x: x["securite"])
+    vis["ok"] = all(x["ok"] for x in vis["liaisons"])
     return {"ok": all(r["ok"] for r in pieces_res) and vis["ok"], "applicable": True, "contexte": contexte,
             "pas_voxel_mm": round(h, 3), "mailles": int(M.ne), "noeuds": int(nn), "cas": infos,
             "pieces": sorted(pieces_res, key=lambda r: (r["securite"] or 1e9)), "vis": vis,
@@ -925,6 +1062,225 @@ def _efforts_aux_liaisons(M, u, liste, idx, resultats, f_ext, contact, trouver, 
     return sortie
 
 
+def _vis_de(r) -> list:
+    """Les vis d'une liaison (pas ses écrous, inserts ni rondelles, dont l'identifiant porte aussi « vis_ »)."""
+    autres = ("insert", "ecrou", "rondelle", "goupille")
+    return [q for q in r.quincaillerie if (q.article or {}).get("d") and q.nom
+            and "vis" in _slug(q.nom + " " + q.id)
+            and not any(w in _slug(q.nom) or q.id.rsplit("_", 2)[-2:-1] == [w] for w in autres)]
+
+
+def _dedoubler_liaisons_vissees(M, liste, idx, resultats, porte, h: float) -> list[dict[str, Any]]:
+    """Dédouble les nœuds communs de chaque paire de pièces FABRIQUÉES reliées par des vis (modifie M en place) et rend
+    la description des ressorts d'interface. Une interface non plane (goupille, emboîtement) reste collée.
+
+    Cône de pression (VDI 2230, Rötscher) : sous la tête, la pièce serrée est comprimée dans un cône de demi-angle 30°
+    qui part de l'appui de la tête (≈ 1,8 d) ; à l'interface il couvre un disque de diamètre 1,8 d + 2 L_k tan 30°, L_k
+    l'épaisseur serrée (la plus mince des deux pièces le long de la normale). Dans ce disque, les pièces sont tenues
+    (collées) ; ailleurs, elles s'appuient l'une sur l'autre mais peuvent se séparer (contact unilatéral, sans
+    frottement : prudent)."""
+    from application.engineering_assembly import boite_englobante
+    sortie = []
+    noeuds_de: dict[int, np.ndarray] = {}
+    # toutes les vis d'une même paire de pièces ensemble (une lecture peut poser une liaison par vis : sans ce
+    # regroupement, la première liaison dédoublerait toute l'interface et ne tiendrait que par sa propre vis)
+    paires: dict[tuple[int, int], tuple[Any, list]] = {}
+    for r in resultats:
+        vis = _vis_de(r)
+        if not vis or len(r.entre) < 2 or r.entre[0] not in idx or r.entre[1] not in idx:
+            continue
+        a, b = idx[r.entre[0]], idx[r.entre[1]]
+        if porte[a] or porte[b] or a == b:
+            continue
+        cle = (a, b) if (b, a) not in paires else (b, a)
+        r0, vs = paires.get(cle, (r, []))
+        paires[cle] = (r0, vs + list(vis))
+    for (a, b), (r, vis) in paires.items():
+        for x in (a, b):
+            noeuds_de[x] = np.unique(M.noeuds[M.mat == x].ravel())
+        communs = np.intersect1d(noeuds_de[a], noeuds_de[b])
+        # un nœud commun qui porte aussi une troisième pièce (couple moteur collé aux deux) reste collé : le dédoubler
+        # couperait cette troisième pièce de l'une des deux
+        tiers = np.unique(M.noeuds[(M.mat != a) & (M.mat != b)].ravel())
+        communs = np.setdiff1d(communs, tiers)
+        if len(communs) < 4:
+            continue
+        X = M.xyz[communs]
+        c0 = X.mean(axis=0)
+        _, sv, vt = np.linalg.svd(X - c0, full_matrices=False)
+        n = vt[-1]
+        if sv[-1] / math.sqrt(len(X)) > 0.5 * h:            # interface non plane : laissée collée
+            continue
+        if (M.xyz[noeuds_de[b]].mean(axis=0) - M.xyz[noeuds_de[a]].mean(axis=0)) @ n < 0:
+            n = -n
+        ep = [float(np.ptp(M.xyz[noeuds_de[x]] @ n)) for x in (a, b)]
+        d = float(vis[0].article["d"])
+        L_k = max(min(ep), h)
+        rayon = 0.5 * (1.8 * d + 2 * L_k * math.tan(math.radians(30.0)))
+        colle = np.zeros(len(communs), dtype=bool)
+        k_ax_n = np.zeros(len(communs))                  # raideur de la vis rapportée à chaque nœud de son cône
+        k_lat_n = np.zeros(len(communs))
+        k_ax, k_lat = _raideur_vis(d, L_k, [liste[a], liste[b]])
+        for q in vis:
+            sol = q.final if q.final is not None else q.solide
+            if sol is None:
+                continue
+            bb = np.asarray(boite_englobante(sol))
+            centre = bb.mean(axis=0)
+            axe = np.zeros(3)
+            axe[int(np.argmax(bb[1] - bb[0]))] = 1.0
+            rel = X - centre
+            dist = np.linalg.norm(rel - np.outer(rel @ axe, axe), axis=1)
+            proche = dist <= max(rayon, 0.75 * h)
+            if not proche.any():                          # vis hors de l'interface voxelisée : son nœud le plus proche
+                proche[int(np.argmin(dist))] = True
+            colle |= proche
+            k_ax_n[proche] += k_ax / proche.sum()
+            k_lat_n[proche] += k_lat / proche.sum()
+        copie = np.arange(M.nn, M.nn + len(communs))
+        M.xyz = np.vstack([M.xyz, X])
+        corr = np.arange(M.nn)                            # M.nn a déjà grandi : table de correspondance des nœuds
+        corr[communs] = copie
+        els_b = M.mat == b
+        M.noeuds[els_b] = corr[M.noeuds[els_b]]
+        noeuds_de[b] = np.unique(M.noeuds[els_b].ravel())
+        k = RAIDEUR_INTERFACE * float(min(M.E[a], M.E[b])) * h
+        t1 = np.cross(n, [1.0, 0, 0] if abs(n[0]) < 0.9 else [0, 1.0, 0])
+        t1 /= np.linalg.norm(t1)
+        sortie.append({"liaison": r.id, "a": a, "b": b, "orig": communs, "copie": copie, "n": n, "t": (t1, np.cross(n, t1)),
+                       "colle": colle, "k": k, "k_ax": k_ax_n, "k_lat": k_lat_n,
+                       "mu": min(FROTTEMENT_SEC.get(normes.MATIERES.get(liste[x].matiere, {}).get("famille"), 0.2) for x in (a, b)),
+                       "raideur_vis_n_mm": {"axiale": round(k_ax), "laterale": round(k_lat)},
+                       "rayon_cone_mm": round(rayon, 2), "noeuds_colles": int(colle.sum()), "noeuds_contact": int((~colle).sum())})
+    return sortie
+
+
+def _ressorts_par_noeud(L, etat):
+    """Raideurs (normale, tangentielle) par nœud d'interface. Normale : face fermée = contact (pénalité), face ouverte
+    = la vis seule (raideur axiale dans son cône, rien ailleurs). Tangentielle : la vis, plus le frottement d'une face
+    fermée : pénalité tant qu'elle adhère, raideur sécante μ |Fn| / glissement quand elle glisse (toujours positive :
+    le système reste défini positif)."""
+    ferme = etat["ferme"]
+    kn = np.where(ferme, L["k"], L["k_ax"])
+    kt = L["k_lat"] + np.where(ferme, etat["kt_frottement"], 0.0)
+    return kn, kt
+
+
+def _raideur_ressorts(nn: int, souples, actifs):
+    import scipy.sparse as sp
+    li, co, va = [], [], []
+    for L, etat in zip(souples, actifs):
+        i, j = L["orig"], L["copie"]
+        kn, kt = _ressorts_par_noeud(L, etat)
+        for kk, e in ((kn, L["n"]), (kt, L["t"][0]), (kt, L["t"][1])):
+            garde = kk > 0
+            if not garde.any():
+                continue
+            x_i, x_j, kv = i[garde], j[garde], kk[garde]
+            P = np.outer(e, e)
+            for (x, y, sgn) in ((x_i, x_i, 1), (x_j, x_j, 1), (x_i, x_j, -1), (x_j, x_i, -1)):
+                for p_ in range(3):
+                    for q_ in range(3):
+                        if abs(P[p_, q_]) > 1e-15:
+                            li.append(3 * x + p_)
+                            co.append(3 * y + q_)
+                            va.append(sgn * P[p_, q_] * kv)
+    if not li:
+        return sp.csr_matrix((3 * nn, 3 * nn))
+    return sp.coo_matrix((np.concatenate(va), (np.concatenate(li), np.concatenate(co))), shape=(3 * nn, 3 * nn)).tocsr()
+
+
+def _raideur_vis(d: float, L_k: float, pieces_reliees) -> tuple[float, float]:
+    """Raideur axiale et latérale (N/mm) d'une vis. Dans le bois : module de glissement K_ser = ρm^1,5 d / 23
+    (EN 1995-1-1 tableau 7.1, vis), pris aussi en axial (même ordre de grandeur que la raideur d'arrachement). Sinon :
+    tige d'acier E A_s / L_k en axial, et en latéral le serrage par frottement, rigide avant glissement (pénalité)."""
+    bois = [p for p in pieces_reliees if normes.MATIERES.get(p.matiere, {}).get("famille") == "bois"]
+    if bois:
+        rho = min(normes.MATIERES[p.matiere]["densite"] for p in bois) * 1000.0
+        k = rho ** 1.5 * d / 23.0
+        return k, k
+    As = normes.SECTION_RESISTANTE.get(d, math.pi * (0.8 * d) ** 2 / 4)
+    return 210000.0 * As / max(L_k, d), RAIDEUR_INTERFACE * 210000.0 * d
+
+
+def _resoudre_avec_contacts(K, c, M, souples, iterations: int = 40):
+    """Contact unilatéral avec frottement de Coulomb : une face s'ouvre si les pièces se séparent (écart normal > 0),
+    se referme si elles s'interpénètrent ; une face fermée adhère tant que son effort tangentiel reste sous μ |Fn|,
+    sinon elle glisse et ne transmet que μ |Fn| (raideur sécante μ |Fn| / glissement, amortie par moyenne géométrique
+    pour les nœuds qui oscillent). Convergence jugée sur ce que la liaison TRANSMET : ensemble des faces ouvertes stable
+    (à 0,5 % des nœuds près) et efforts normal et tangentiel de chaque liaison stables à 1 % — la raideur sécante d'un
+    nœud qui ne glisse presque pas n'a pas de sens physique et ne doit pas retenir le calcul."""
+    from application.engineering_fem import resoudre
+    actifs = [{"ferme": np.ones(len(L["orig"]), dtype=bool), "kt_frottement": np.full(len(L["orig"]), L["k"]),
+               "adhere": np.ones(len(L["orig"]), dtype=bool)} for L in souples]
+    histo = []
+    precedent = None
+    n_noeuds = max(sum(len(L["orig"]) for L in souples), 1)
+    converge = False
+    sens = [np.zeros(len(L["orig"])) for L in souples]
+    bascules = [np.zeros(len(L["orig"]), dtype=int) for L in souples]
+    for it in range(iterations):
+        U, inf = resoudre(K + _raideur_ressorts(M.nn, souples, actifs), c["f"], c["fixes"], M.xyz,
+                          ressort=c["ressort"], appuis=c.get("appuis_libres"))
+        uu = U.reshape(-1, 3)
+        change = 0
+        nouveaux, bilan = [], []
+        for idx, (L, e) in enumerate(zip(souples, actifs)):
+            du = uu[L["copie"]] - uu[L["orig"]]
+            dn = du @ L["n"]
+            glis = np.linalg.norm(du - np.outer(dn, L["n"]), axis=1)
+            ferme = dn <= 0.0
+            # une face qui bascule sans cesse entre ouverte et fermée est à la frontière du contact (écart nul à la
+            # précision du calcul) : au-delà de deux bascules elle reste fermée, sans quoi l'ensemble actif oscille
+            bascules[idx] += ferme != e["ferme"]
+            ferme = np.where(bascules[idx] > 2, True, ferme)
+            fn = np.where(ferme, np.maximum(-L["k"] * dn, 0.0), 0.0)
+            kn, kt_eff = _ressorts_par_noeud(L, e)
+            bilan.append((float(np.sum(np.abs(kn * dn))), float(np.sum(kt_eff * glis))))
+            cible = np.where(ferme, np.minimum(L["k"], L["mu"] * fn / np.maximum(glis, 1e-12)), 0.0)
+            plancher = 1e-6 * L["k"]
+            # mise à jour directe (sécante) ; moyenne géométrique seulement là où le sens de la correction s'inverse
+            d_log = np.log(np.maximum(cible, plancher) / np.maximum(e["kt_frottement"], plancher))
+            oscille = np.sign(d_log) * sens[idx] < 0
+            kt = np.where(oscille, np.sqrt(np.maximum(e["kt_frottement"], plancher) * np.maximum(cible, plancher)),
+                          np.maximum(cible, plancher))
+            sens[idx] = np.sign(d_log)
+            kt = np.where(ferme, kt, L["k"])                  # une face qui se referme repart adhérente
+            change += int(np.sum(ferme != e["ferme"]))
+            nouveaux.append({"ferme": ferme, "kt_frottement": kt, "adhere": cible >= L["k"] * (1 - 1e-9)})
+        histo.append(change)
+        stable = precedent is not None and all(
+            abs(a - b) <= 0.01 * max(abs(b), 1e-9) + 1e-6 and abs(x - y) <= 0.01 * max(abs(y), abs(b) * 1e-3, 1e-9) + 1e-6
+            for (a, x), (b, y) in zip(bilan, precedent))
+        precedent = bilan
+        if change <= 0.005 * n_noeuds and stable:
+            converge = True
+            break
+        actifs = nouveaux
+    inf = {**inf, "contact_iterations": len(histo), "contact_converge": converge,
+           "faces_ouvertes": int(sum(int(np.sum(~a["ferme"])) for a in actifs)),
+           "faces_glissantes": int(sum(int(np.sum(a["ferme"] & ~a["adhere"])) for a in actifs))}
+    return U, inf, actifs
+
+
+def _effort_liaison_souple(M, u, L, etat, vers) -> dict[str, Any]:
+    """Efforts transmis par les ressorts d'interface et le frottement, appliqués SUR la pièce a ; `traction_vis_n` :
+    ce que tirent les vis là où les faces se sont ouvertes (seules les vis tiennent en traction), levier compris."""
+    uu = u.reshape(-1, 3)
+    du = uu[L["copie"]] - uu[L["orig"]]
+    n, (t1, t2) = L["n"], L["t"]
+    kn, kt = _ressorts_par_noeud(L, etat)
+    dn = du @ n
+    F = np.outer(kn * dn, n) + np.outer(kt * (du @ t1), t1) + np.outer(kt * (du @ t2), t2)
+    r = _resume_effort(M.xyz[L["orig"]], F, vers)
+    r["traction_vis_n"] = float(np.sum(np.where(~etat["ferme"], L["k_ax"] * np.clip(dn, 0.0, None), 0.0)))
+    r["semi_rigide"] = {"rayon_cone_mm": L["rayon_cone_mm"], "noeuds_sous_vis": L["noeuds_colles"],
+                        "raideur_vis_n_mm": L["raideur_vis_n_mm"], "frottement": L["mu"],
+                        "faces_ouvertes": int(np.sum(~etat["ferme"])),
+                        "faces_glissantes": int(np.sum(etat["ferme"] & ~etat.get("adhere", etat["ferme"])))}
+    return r
+
+
 def arrachement_filet(hote: Piece, d: float, prise: float) -> float:
     """Effort axial (N) qui arrache le filet d'une vis de diamètre d (mm) en prise sur `prise` mm dans la pièce hôte.
 
@@ -948,13 +1304,16 @@ def controle_vis(pieces: dict[str, Piece], resultats, efforts: dict[str, dict[st
     res = []
     for r in resultats:
         F = efforts.get(r.id)
-        vis = [q for q in r.quincaillerie if (q.article or {}).get("d") and q.nom and "vis" in _slug(q.nom + " " + q.id)]
+        vis = _vis_de(r)
         if not F or not vis:
             continue
         n = len(vis)
         d = float(vis[0].article["d"])
         r_int = max(F["rayon_interface_mm"], d)
-        if F.get("ouverture_n") is not None:
+        if F.get("traction_vis_n") is not None:
+            # liaison semi-rigide : effort réellement porté par les cônes de pression des vis (effet de levier compris)
+            traction = F["traction_vis_n"] / n
+        elif F.get("ouverture_n") is not None:
             # interface de contact : les vis retiennent les forces nodales qui ouvrent la liaison (flexion comprise)
             traction = F["ouverture_n"] / n
         else:

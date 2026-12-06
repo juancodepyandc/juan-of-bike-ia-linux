@@ -869,9 +869,12 @@ def masse_piece(p: Piece) -> float:
     return volume(p.final) * normes.MATIERES[p.matiere]["densite"] * 1e-3
 
 
-def masse_et_stabilite(pieces: dict[str, Piece], masses_g: dict[str, float] | None = None) -> dict[str, Any]:
+def masse_et_stabilite(pieces: dict[str, Piece], masses_g: dict[str, float] | None = None,
+                       mobiles: set[str] | frozenset = frozenset()) -> dict[str, Any]:
     """Masse, centre de gravité et marge de stabilité au repos. `masses_g` : masses retenues par la validation physique
-    (engineering_physique, qui ajoute les masses déclarées et les hélices) ; sinon `masse_piece`."""
+    (engineering_physique, qui ajoute les masses déclarées et les hélices) ; sinon `masse_piece`. Les pièces `mobiles`
+    (portées par un pivot, une glissière) comptent dans la masse mais ne sont pas des appuis : une poulie qui dépasse
+    sous le socle tourne, l'objet ne repose pas sur elle."""
     from shapely.geometry import MultiPoint, Point
     masses, centres = [], []
     for p in pieces.values():
@@ -881,9 +884,10 @@ def masse_et_stabilite(pieces: dict[str, Piece], masses_g: dict[str, float] | No
         centres.append(np.asarray(mesh.center_mass if mesh.is_volume else mesh.bounds.mean(axis=0)))
     total = float(sum(masses))
     cg = np.sum([c * m for c, m in zip(centres, masses)], axis=0) / max(total, 1e-9)
-    zmin = min(boite_englobante(p.final)[0][2] for p in pieces.values())
+    porteuses = [p for p in pieces.values() if p.id not in mobiles] or list(pieces.values())
+    zmin = min(boite_englobante(p.final)[0][2] for p in porteuses)
     appuis = []
-    for p in pieces.values():
+    for p in porteuses:
         mesh = vers_trimesh(p.final)
         bas = mesh.vertices[mesh.vertices[:, 2] <= zmin + 0.3]
         appuis.extend(bas[:, :2].tolist())

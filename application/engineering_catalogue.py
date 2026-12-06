@@ -221,11 +221,25 @@ SERVOS: list[dict[str, Any]] = [
      "source": "e-manual ROBOTIS XM430-W350", "verifie": False},
 ]
 
+# Résistance entre phases (mΩ) et constante moteur Km = Kt / √R (N·m/√W, côté moteur) des fiches CubeMars : les pertes
+# cuivre valent (couple moteur / Km)² (relevé le 06/12/2026).
+_FICHE_CUBEMARS = "https://www.cubemars.com/images/file/20230703/1688352405877552.pdf"
+RESISTANCE_KM = {
+    "AK60-6 V3.0 KV140": (202.0, 0.17, _FICHE_CUBEMARS + " (ligne Ke 7,5 V/krpm, soit KV ≈ 140)"),
+    "AK80-9 KV100": (170.0, 0.25, _FICHE_CUBEMARS),
+    "AK70-10 KV100": (272.0, 0.24, "https://www.cubemars.com/product/ak70-10-kv100-robotic-actuator.html"),
+    "AK80-8 KV60": (430.0, 0.30, "https://www.cubemars.com/product/ak80-8-kv60-robotic-actuator.html"),
+    "AK10-9 V3.0 KV60": (248.0, 0.32, "https://www.cubemars.com/product/ak10-9-v3-0-kv60-robotic-actuator.html"),
+    "AK80-64 KV80": (220.0, 0.29, "https://www.cubemars.com/product/ak80-64-kv80-robotic-actuator.html"),
+}
+
 # Actionneurs robotiques à quasi prise directe (moteur sans balais + réducteur planétaire + contrôleur, bus CAN).
 ACTIONNEURS_ROBOTIQUES: list[dict[str, Any]] = [
     {"ref": f"CubeMars {n}", "couple_nominal_Nm": cn, "couple_crete_Nm": cc, "vitesse_vide_tr_min": vv, "vitesse_nominale_tr_min": vn,
      "courant_nominal_A": i_n, "courant_crete_A": i_c, "tension_V": [24.0, 52.0], "tension_nominale_V": 48.0, "rapport": r,
-     "masse_g": m, "enveloppe_mm": e, "signal": "can", "source": src, "verifie": v}
+     "masse_g": m, "enveloppe_mm": e, "signal": "can", "source": src, "verifie": v,
+     "resistance_phase_phase_mohm": RESISTANCE_KM[n][0], "km_Nm_racine_W": RESISTANCE_KM[n][1],
+     "source_electrique": RESISTANCE_KM[n][2]}
     for n, cn, cc, vv, vn, i_n, i_c, r, m, e, src, v in [
         ("AK60-6 V3.0 KV140", 3.0, 9.0, 600, 490, 3.8, 11.2, 6, 380, [79.0, 43.0], "https://www.cubemars.com/images/file/20230703/1688352405877552.pdf", True),
         ("AK80-9 KV100", 9.0, 18.0, 533, 390, 10.3, 22.3, 9, 485, [98.0, 38.5], "https://www.cubemars.com/es/product/ak80-9-kv100-robotic-actuator.html", True),
@@ -237,7 +251,9 @@ ACTIONNEURS_ROBOTIQUES: list[dict[str, Any]] = [
 ]
 # AK60-6 V3 : vitesse à vide non publiée, prise à 1,22 × la vitesse nominale (rapport des autres AK relus).
 # Étages de réduction externes (bielle ou courroie crantée) ajoutables à un actionneur : (rapport, rendement).
-ETAGES_EXTERNES = [(1.0, 1.0), (2.0, 0.95), (3.0, 0.95)]
+# 4:1 en un étage : courroie crantée 15/60 dents ou bielle de genou, courant sur les humanoïdes (rendement de
+# courroie crantée ≈ 0,95) ; au-delà, un deuxième étage coûte plus de masse et de jeu qu'un actionneur plus gros.
+ETAGES_EXTERNES = [(1.0, 1.0), (2.0, 0.95), (3.0, 0.95), (4.0, 0.95)]
 
 # --------------------------------------------------------------------------- transmissions linéaires
 TRANSMISSIONS_LINEAIRES: list[dict[str, Any]] = [

@@ -322,6 +322,30 @@ class carte_reservee:
 EXIGENCE_TOUJOURS_MESUREE = "fidelite_reference"
 
 
+class _etape:
+    """Étape de la porte relevée en mémoire (`memoire_etapes.releve`) : le pic de l'arbre de processus (Blender et
+    ses enfants compris) est rangé dans `releves` et dit au journal, même quand l'étape lève. Pourquoi : la porte du
+    personnage du banc 20261128_nuit a été tuée par le noyau le 06/12/2026 sans que rien ne dise quelle étape tenait
+    la mémoire."""
+
+    def __init__(self, releves: list[dict[str, Any]], nom: str, apres: Callable[[], Any] | None = None):
+        import memoire_etapes
+
+        self.releves, self.r, self.apres = releves, memoire_etapes.releve(nom), apres
+
+    def __enter__(self):
+        self.r.__enter__()
+        return self.r
+
+    def __exit__(self, *exc):
+        self.r.__exit__(*exc)
+        self.releves.append(self.r.rapport())
+        print(self.r.ligne(), flush=True)
+        if self.apres is not None:
+            self.apres()
+        return False
+
+
 def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], contexte: dict[str, Any],
           dossier: str | Path, *, moteurs: tuple[str, ...] | None = None,
           raffineurs: dict[str, Callable[..., dict[str, Any]]] | None = None,
@@ -337,12 +361,16 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
     rapport: dict[str, Any] = {"schema": SCHEMA, "adopte": False, "maillage": str(maillage), "moteur": None,
                                "candidats": [], "original": str(maillage)}
 
-    def fin(motif: str | None = None) -> dict[str, Any]:
-        if motif:
-            rapport["motif"] = motif
+    def ecrire() -> None:
+        # Écrit aussi après chaque étape relevée : si le noyau tue la porte, porte.json garde les étapes finies.
         dossier.mkdir(parents=True, exist_ok=True)
         (dossier / "porte.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1, default=str),
                                             encoding="utf-8")
+
+    def fin(motif: str | None = None) -> dict[str, Any]:
+        if motif:
+            rapport["motif"] = motif
+        ecrire()
         return rapport
 
     if not active():
@@ -374,8 +402,9 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
             ligne["motif"] = "moteur inconnu"
             continue
         ici = dossier / nom
+        memoire = ligne["memoire"] = []
         try:
-            with carte_reservee() as attente:
+            with carte_reservee() as attente, _etape(memoire, nom + ":moteur", ecrire):
                 r = raffineurs[nom](maillage, image, ici / "moteur")
         except TimeoutError as exc:
             ligne["motif"] = str(exc)
@@ -386,8 +415,9 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
             ligne["motif"] = r.get("motif") or "moteur en échec"
             continue
         try:
-            b = ramener(r["candidat"], budget, ici / "budget.glb",
-                        materiau=None if texture else ru.materiau_sans_texture(maillage))
+            with _etape(memoire, nom + ":budget", ecrire):
+                b = ramener(r["candidat"], budget, ici / "budget.glb",
+                            materiau=None if texture else ru.materiau_sans_texture(maillage))
         except Exception as exc:  # noqa: BLE001 — rendue, jamais avalée
             b = {"ok": False, "motif": repr(exc)}
         ligne["budget"] = b
@@ -396,12 +426,14 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
             continue
         candidat = ici / "budget.glb"
         try:
-            ligne["recalage"] = recaler_sur(maillage, candidat)
+            with _etape(memoire, nom + ":recalage", ecrire):
+                ligne["recalage"] = recaler_sur(maillage, candidat)
         except Exception as exc:  # noqa: BLE001
             ligne["motif"] = "recalage sur l'original en échec : %r" % (exc,)
             continue
         if texture:
-            t = transferer(maillage, candidat, ici / "candidat.glb")
+            with _etape(memoire, nom + ":transfert_texture", ecrire):
+                t = transferer(maillage, candidat, ici / "candidat.glb")
             ligne["transfert_texture"] = {k: v for k, v in t.items() if k != "motif"} | (
                 {"motif": t.get("motif")} if not t.get("ok") else {})
             if not t.get("ok"):
@@ -409,7 +441,8 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
                 continue
             candidat = ici / "candidat.glb"
         try:
-            e = juger(maillage, candidat, list(exigences), dict(contexte), ici / "epreuve")
+            with _etape(memoire, nom + ":juge", ecrire):
+                e = juger(maillage, candidat, list(exigences), dict(contexte), ici / "epreuve")
         except Exception as exc:  # noqa: BLE001
             ligne["motif"] = "panne du juge : %r" % (exc,)
             continue
@@ -427,14 +460,51 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
     return fin()
 
 
-def porte_sur_un_run_du_banc(run: str | Path, sortie: str | Path) -> dict[str, Any]:
+def raffineurs_rejoues(ancienne_sortie: str | Path) -> dict[str, Callable[..., dict[str, Any]]]:
+    """Raffineurs qui reprennent la surface déjà produite par chaque moteur dans une porte antérieure
+    (`ancienne_sortie/<moteur>/moteur/raffine.glb` et `moteur.json`), recopiée dans le nouveau dossier : les étapes
+    qui suivent (budget, recalage, report de texture, juge) se rejouent sur la même entrée, sans repasser une heure
+    sur la carte. L'ancienne sortie n'est jamais modifiée ; un moteur sans surface antérieure rend son motif."""
+    import shutil
+
+    ancienne_sortie = Path(ancienne_sortie)
+
+    def rejouer(nom: str) -> Callable[..., dict[str, Any]]:
+        def raffiner(maillage, image, dossier, **_):
+            source = ancienne_sortie / nom / "moteur"
+            json_moteur = source / "moteur.json"
+            moteur = json.loads(json_moteur.read_text(encoding="utf-8")) if json_moteur.is_file() else None
+            if not (moteur or {}).get("ok") or not (source / "raffine.glb").is_file():
+                return {"ok": False, "candidat": None, "moteur_nom": nom,
+                        "motif": "aucune surface antérieure réussie dans %s" % source}
+            dossier = Path(dossier)
+            dossier.mkdir(parents=True, exist_ok=True)
+            for f in ("raffine.glb", "moteur.json", "moteur.log"):
+                if (source / f).is_file():
+                    (dossier / f).unlink(missing_ok=True)
+                    try:
+                        # Lien dur : la surface (155 Mo sur le personnage) n'est pas dupliquée sur le disque, et
+                        # aucune étape de la porte ne réécrit raffine.glb.
+                        os.link(source / f, dossier / f)
+                    except OSError:
+                        shutil.copy2(source / f, dossier / f)
+            return {"ok": True, "candidat": str(dossier / "raffine.glb"), "moteur_nom": nom, "moteur": moteur,
+                    "duree_s": moteur.get("duree_s"), "rejoue_depuis": str(source)}
+        return raffiner
+
+    return {nom: rejouer(nom) for nom in RAFFINEURS}
+
+
+def porte_sur_un_run_du_banc(run: str | Path, sortie: str | Path, *, depuis: str | Path | None = None
+                             ) -> dict[str, Any]:
     """La porte rejouée sur un run livré du banc (`application/output/3d/banc/<vague>/<cas>`), comme le pipeline la
     pose (`aurora_3d_pipeline._raffiner_la_forme`) : maillage `modele/modele_couleurs.glb`, référence
     `reference/face.png` détourée dans `sortie` si elle ne l'est pas (`juge_livraison.reference_detouree`),
     exigences du juge de livraison sur le fichier statique. Écrit `sortie/porte.json` et les planches f3d
     `sortie/apercus/` du fichier d'origine (« avant ») et du fichier rendu (« apres »). Le run n'est jamais modifié.
     Sous le verrou des calculs lourds (`scripts/verrou_lourd.sh`), laisser `AURORA_VERROU_CARTE` vide : le verrou est
-    déjà tenu pour toute la porte."""
+    déjà tenu pour toute la porte. `depuis` : dossier d'une porte antérieure sur le même run dont la surface de chaque
+    moteur est reprise (`raffineurs_rejoues`)."""
     import juge_livraison
     from monde.rendu import rendre_vues
 
@@ -448,15 +518,25 @@ def porte_sur_un_run_du_banc(run: str | Path, sortie: str | Path) -> dict[str, A
         detouree, motif = juge_livraison.reference_detouree(
             str(run / "reference" / "face.png") if (run / "reference" / "face.png").is_file() else None,
             sortie / "reference_detouree.png")
-    avant = rendre_vues(maillage, sortie / "apercus", prefixe="avant", vues=("face", "gauche", "dos", "droite"))
+    planches: list[dict[str, Any]] = []
+    with _etape(planches, "planche_avant"):
+        avant = rendre_vues(maillage, sortie / "apercus", prefixe="avant", vues=("face", "gauche", "dos", "droite"))
     print("avant", json.dumps({k: avant.get(k) for k in ("ok", "planche")}, ensure_ascii=False), flush=True)
     from aurora_3d_pipeline import _a_de_la_couleur
     exigences, contexte = juge_livraison.exigences_de_la_demande(
         sujet_unique=True, forme_attendue="volume", texture=_a_de_la_couleur(str(maillage)), reference=detouree,
         fichier_anime=False)
-    r = porte(maillage, detouree, exigences, contexte, sortie) if not motif else {
+    raffineurs = raffineurs_rejoues(depuis) if depuis else None
+    r = porte(maillage, detouree, exigences, contexte, sortie, raffineurs=raffineurs) if not motif else {
         "adopte": False, "maillage": str(maillage), "moteur": None, "motif": motif, "candidats": []}
-    apres = rendre_vues(r["maillage"], sortie / "apercus", prefixe="apres", vues=("face", "gauche", "dos", "droite"))
+    with _etape(planches, "planche_apres"):
+        apres = rendre_vues(r["maillage"], sortie / "apercus", prefixe="apres", vues=("face", "gauche", "dos",
+                                                                                        "droite"))
+    if (sortie / "porte.json").is_file():
+        rapport_ecrit = json.loads((sortie / "porte.json").read_text(encoding="utf-8"))
+        rapport_ecrit["memoire_planches"] = planches
+        (sortie / "porte.json").write_text(json.dumps(rapport_ecrit, ensure_ascii=False, indent=1, default=str),
+                                           encoding="utf-8")
     print("apres", json.dumps({k: apres.get(k) for k in ("ok", "planche")}, ensure_ascii=False), flush=True)
     print(json.dumps({k: r.get(k) for k in ("adopte", "moteur", "maillage", "motif")}, ensure_ascii=False), flush=True)
     return r
@@ -468,5 +548,6 @@ if __name__ == "__main__":
     _a = argparse.ArgumentParser(description="Porte de raffinage de forme rejouée sur un run du banc")
     _a.add_argument("run")
     _a.add_argument("sortie")
+    _a.add_argument("--depuis", default=None, help="porte antérieure dont la surface de chaque moteur est reprise")
     _r = _a.parse_args()
-    porte_sur_un_run_du_banc(_r.run, _r.sortie)
+    porte_sur_un_run_du_banc(_r.run, _r.sortie, depuis=_r.depuis)

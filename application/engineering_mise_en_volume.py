@@ -1,0 +1,1318 @@
+"""Mise en volume d'un robot articulé depuis son dossier de conception (couche d'ingénieur, §1.56).
+
+Le dossier calculé (`engineering_conception.concevoir_projet`) fixe déjà tout ce qui fait la machine : géométrie des
+pattes retenue par le dimensionnement (hauteur, longueur de segment, genou fléchi au repos, écart des hanches, pied),
+actionneurs choisis articulation par articulation avec leur enveloppe du catalogue, tubes dimensionnés en flexion,
+longueurs des segments de bras, batterie, cartes, capteurs. Ce module les met en volume SANS redeviner une seule cote :
+
+- chaîne de chaque patte : actionneurs aux articulations du calcul, flasques boulonnées sur leurs faces, tubes du
+  diamètre et de la paroi dimensionnés ; le moteur de tangage de cheville d'un bipède est remonté sur le tibia et
+  attaque le pied par une biellette de même rayon aux deux bouts (rapport 1:1 : le couple dimensionné reste valable,
+  la masse distale baisse) ;
+- bras série et pinces aux longueurs et actionneurs du calcul ;
+- corps : enveloppe dont l'intérieur loge la batterie et les cartes (rangement en étagères vérifié), têtes et capteurs ;
+  pour un bipède, hauteurs d'épaule, de menton et d'œil tirées des mêmes tables anthropométriques (Winter) que le
+  dimensionnement des jambes.
+
+Puis il VÉRIFIE la machine construite, comme un ingénieur relit sa maquette : aucune interpénétration entre corps
+distincts (booléens exacts OpenCascade), débattements réels du genou et de la hanche balayés pas à pas jusqu'aux
+angles du calcul (marche, montée de marche), pieds au sol, centre de gravité (masses du catalogue + volumes × masse
+volumique) dans le polygone d'appui avec sa marge, hauteur totale égale à celle du cahier, masse de structure mesurée
+comparée à l'estimation du dimensionnement.
+
+Sorties : STEP AP214 nommé et coloré (B-rep exacts), STL, 3MF, OBJ, glTF binaire, USD, rendus f3d, rapport JSON.
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+# Main : longueur 0,108 H (Winter), largeur 0,051 H (ANSUR II) ; mêmes valeurs que le dimensionnement de la pince
+from application.engineering_dimensionnement import LARGEUR_MAIN, LONGUEUR_MAIN, bras_levier_main_humaine
+
+# Masses volumiques (g/mm³) des matières fabriquées
+MASSE_VOLUMIQUE = {"aluminium 6061-T6": 2.70e-3, "PETG": 1.27e-3, "caoutchouc": 1.15e-3, "acier": 7.85e-3}
+
+# Teintes (sRGB 0-1) : structure anodisée sombre, carters clairs, actionneurs noirs à flasque usinée
+TEINTES = {"structure": (0.20, 0.21, 0.24), "carter": (0.90, 0.91, 0.92), "actionneur": (0.09, 0.09, 0.10),
+           "sortie": (0.72, 0.73, 0.76), "semelle": (0.08, 0.08, 0.08), "visiere": (0.06, 0.07, 0.09),
+           "accent": (0.85, 0.36, 0.10)}
+
+# Tables anthropométriques (Winter, Biomechanics and Motor Control of Human Movement) : hauteurs des repères en
+# fraction de la stature. Le dimensionnement des jambes en tire déjà la hanche (0,530) et la malléole (0,039).
+WINTER = {"malleole": 0.039, "hanche": 0.530, "epaule": 0.818, "menton": 0.870, "oeil": 0.936, "largeur_epaules": 0.259,
+          "largeur_hanches": 0.191}
+# Tête : largeur ≈ 0,65 × hauteur menton-vertex (anthropométrie adulte : 15 cm pour 23 cm)
+RAPPORT_TETE = 0.65
+# Profondeur de poitrine ≈ 0,14 × stature (ANSUR II : 24 à 25 cm pour 1,75 m)
+PROFONDEUR_POITRINE = 0.14
+# Diamètre du cou ≈ 0,07 × stature (ANSUR II : tour de cou de 39 cm pour 1,76 m, soit 12,4 cm de diamètre)
+DIAMETRE_COU = 0.07
+R_COQUE_CORPS = 25.0   # rayon des congés de la coque d'un corps de quadrupède
+
+JEU_MM = 4.0           # jeu de montage entre deux pièces de corps différents
+EPAISSEUR_CARTER_MM = 3.0
+
+
+# --------------------------------------------------------------------------- primitives B-rep (build123d, mm)
+
+def _v(p) -> Any:
+    from build123d import Vector
+    return Vector(*[float(x) for x in p])
+
+
+def cylindre(d: float, longueur: float, centre, axe) -> Any:
+    from build123d import Plane, Solid
+    a = np.asarray(axe, float) / np.linalg.norm(axe)
+    o = np.asarray(centre, float) - a * longueur / 2.0
+    return Solid.make_cylinder(d / 2.0, longueur, Plane(origin=_v(o), z_dir=_v(a)))
+
+
+def tube(d: float, paroi: float, p0, p1) -> Any:
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    L = float(np.linalg.norm(p1 - p0))
+    c = (p0 + p1) / 2.0
+    ext = cylindre(d, L, c, p1 - p0)
+    return ext - cylindre(d - 2 * paroi, L + 1.0, c, p1 - p0)
+
+
+def pave(dims, centre, x_dir=(1, 0, 0), z_dir=(0, 0, 1), rayon: float = 0.0) -> Any:
+    from build123d import Plane, Solid
+    x = np.asarray(x_dir, float) / np.linalg.norm(x_dir)
+    z = np.asarray(z_dir, float) / np.linalg.norm(z_dir)
+    y = np.cross(z, x)
+    dx, dy, dz = (float(v) for v in dims)
+    o = np.asarray(centre, float) - x * dx / 2 - y * dy / 2 - z * dz / 2
+    b = Solid.make_box(dx, dy, dz, Plane(origin=_v(o), x_dir=_v(x), z_dir=_v(z)))
+    r = min(rayon, 0.45 * min(dx, dy, dz))
+    if r > 0.2:
+        try:
+            b = b.fillet(r, b.edges())
+        except Exception:  # noqa: BLE001 — un congé refusé par le noyau laisse l'arête vive
+            pass
+    return b
+
+
+def flasque(p0, p1, largeur: float, epaisseur: float, normale) -> Any:
+    """Plaque oblongue (deux demi-disques reliés) entre p0 et p1, d'épaisseur portée par `normale`."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    n = np.asarray(normale, float) / np.linalg.norm(normale)
+    L = float(np.linalg.norm(p1 - p0))
+    s = cylindre(largeur, epaisseur, p0, n).fuse(cylindre(largeur, epaisseur, p1, n))
+    if L > 1e-6:
+        u = (p1 - p0) / L
+        s = s.fuse(pave((L, largeur, epaisseur), (p0 + p1) / 2.0, x_dir=u, z_dir=n))
+    return s.clean()
+
+
+def volume_commun(a, b) -> float:
+    try:
+        r = a.intersect(b)
+    except Exception:  # noqa: BLE001
+        return 0.0
+    if r is None:
+        return 0.0
+    if hasattr(r, "volume"):
+        return float(r.volume)
+    return float(sum(getattr(x, "volume", 0.0) for x in r))
+
+
+def _boites_se_touchent(a, b, marge: float = 0.0) -> bool:
+    ba, bb = a.bounding_box(), b.bounding_box()
+    return not (ba.max.X + marge < bb.min.X or bb.max.X + marge < ba.min.X or ba.max.Y + marge < bb.min.Y
+                or bb.max.Y + marge < ba.min.Y or ba.max.Z + marge < bb.min.Z or bb.max.Z + marge < ba.min.Z)
+
+
+# --------------------------------------------------------------------------- modèle : pièces, corps, liaisons
+
+@dataclass
+class Piece:
+    nom: str
+    forme: Any                     # solide B-rep (build123d)
+    corps: str                     # corps rigide qui la porte
+    matiere: str
+    teinte: str
+    origine: str = "fabrique"      # fabrique | achete
+    reference: str = ""
+    masse_g: float | None = None   # masse du catalogue (pièce achetée) ; sinon volume × masse volumique
+    categorie: str | None = None   # modèle détaillé de rendu (engineering_composants) pour une pièce achetée
+    dims_catalogue: list[float] | None = None
+    repere: tuple | None = None    # (centre, x_dir, z_dir) du modèle détaillé
+
+    def masse(self) -> float:
+        if self.masse_g is not None:
+            return float(self.masse_g)
+        return float(self.forme.volume) * MASSE_VOLUMIQUE.get(self.matiere, 2.7e-3)
+
+
+@dataclass
+class Liaison:
+    nom: str
+    parent: str
+    enfant: str
+    point: np.ndarray
+    axe: np.ndarray
+    plage_deg: tuple[float, float] | None = None     # débattement à balayer depuis le repos (min, max)
+    source: str = ""
+
+
+@dataclass
+class Maquette:
+    titre: str
+    pieces: list[Piece] = field(default_factory=list)
+    liaisons: list[Liaison] = field(default_factory=list)
+    hypotheses: list[str] = field(default_factory=list)
+    appuis: list[Any] = field(default_factory=list)     # polygones des semelles (x, y) au sol
+    hauteur_attendue_mm: float | None = None
+
+    def ajouter(self, *pieces: Piece) -> None:
+        self.pieces.extend(pieces)
+
+    def descendants(self, corps: str) -> set[str]:
+        out, pile = {corps}, [corps]
+        while pile:
+            c = pile.pop()
+            for li in self.liaisons:
+                if li.parent == c and li.enfant not in out:
+                    out.add(li.enfant)
+                    pile.append(li.enfant)
+        return out
+
+    def voisins(self, a: str, b: str) -> bool:
+        return any({li.parent, li.enfant} == {a, b} for li in self.liaisons)
+
+
+# --------------------------------------------------------------------------- lecture du dossier
+
+def _sous_systeme(d: dict[str, Any], fonction: str) -> dict[str, Any] | None:
+    return next((s for s in d.get("sous_systemes") or [] if s.get("fonction") == fonction), None)
+
+
+def _actionneurs_de_patte(ss: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out = {}
+    for c in ss.get("composants") or []:
+        if c.get("articulation"):
+            out[c["articulation"]] = c
+    return out
+
+
+def _env_cyl(c: dict[str, Any]) -> tuple[float, float]:
+    """Enveloppe cylindrique d'un actionneur du catalogue : (diamètre, longueur axiale)."""
+    e = [float(x) for x in c.get("enveloppe_mm") or []]
+    if len(e) >= 3 and abs(e[0] - e[1]) < 1e-6:
+        return e[0], e[2]
+    if len(e) >= 3:          # servo ou pas à pas parallélépipédique : cylindre circonscrit à sa section
+        return math.hypot(e[0], e[1]), e[2]
+    return e[0], e[-1]
+
+
+def actionneur(nom: str, c: dict[str, Any], centre, axe, sortie: int, corps: str) -> list[Piece]:
+    """Actionneur plat du commerce : carter (stator) et flasque de sortie usinée côté `sortie` (+1 ou −1 le long de
+    l'axe). L'ensemble tient exactement dans l'enveloppe du catalogue."""
+    D, L = _env_cyl(c)
+    a = np.asarray(axe, float) / np.linalg.norm(axe)
+    centre = np.asarray(centre, float)
+    e_s = 0.14 * L
+    carter = cylindre(D, L - e_s, centre - sortie * a * e_s / 2.0, a)
+    try:
+        carter = carter.chamfer(min(0.06 * D, 0.2 * (L - e_s)), None, carter.edges().filter_by(
+            lambda e: True))  # chanfrein de toutes les arêtes circulaires
+    except Exception:  # noqa: BLE001
+        pass
+    sortie_f = cylindre(0.62 * D, e_s, centre + sortie * a * (L / 2.0 - e_s / 2.0), a)
+    masse = float(c.get("masse_g") or 0.0)
+    return [Piece(f"{nom}_carter", carter, corps, "aluminium 6061-T6", "actionneur", "achete", c.get("ref", ""),
+                  masse_g=0.85 * masse),
+            Piece(f"{nom}_sortie", sortie_f, corps, "aluminium 6061-T6", "sortie", "achete", c.get("ref", ""),
+                  masse_g=0.15 * masse)]
+
+
+# --------------------------------------------------------------------------- jambes
+
+# Acier S355 des biellettes : module d'Young 200 GPa, limite élastique 355 MPa
+E_ACIER_MPA, RE_ACIER_MPA = 200e3, 355.0
+PAROI_BIELLETTE = 0.15          # paroi du tube de biellette, en fraction du diamètre
+
+
+def dimensionner_biellette(effort_N: float, longueur_mm: float) -> tuple[float, float]:
+    """Diamètre d'un tube de biellette bi-articulée (paroi 0,15 Ø) et rayon de ses axes : flambage d'Euler (coefficient 3),
+    traction (2), axes en double cisaillement (2, τ = 0,577 Re) ; l'alésage des œils (Ø 2 d) laisse au moins 0,6 d."""
+    F, L = max(effort_N, 1.0), max(longueur_mm, 1.0)
+    k_i = math.pi / 64 * (1 - (1 - 2 * PAROI_BIELLETTE) ** 4)        # I = k_i d⁴
+    k_a = math.pi / 4 * (1 - (1 - 2 * PAROI_BIELLETTE) ** 2)         # A = k_a d²
+    d_flambage = (3.0 * F * L ** 2 / (math.pi ** 2 * E_ACIER_MPA * k_i)) ** 0.25
+    d_traction = math.sqrt(2.0 * F / (RE_ACIER_MPA * k_a))
+    d_axe = math.sqrt(2.0 * 2.0 * F / (math.pi * 0.577 * RE_ACIER_MPA))   # deux sections cisaillées, coefficient 2
+    d = max(d_flambage, d_traction, d_axe / 0.8, 6.0)
+    return d, max(0.3 * d, d_axe / 2.0)
+
+
+_FICHES: dict[str, dict[str, Any]] = {}
+
+
+def _couple_crete(c: dict[str, Any]) -> float:
+    """Couple de crête que l'actionneur peut donner (fiche du catalogue), à défaut celui que le calcul lui demande."""
+    if not _FICHES:
+        from application.engineering_dimensionnement import candidats_actionneurs
+        _FICHES.update({a.get("ref"): a for a in candidats_actionneurs()})
+    fiche = _FICHES.get(c.get("ref"))
+    return float((fiche or {}).get("couple_crete_Nm") or c.get("couple_crete_requis_Nm") or 0.0)
+
+
+def _carter_roulis(nom: str, c_r, d_r, Dr: float, Lr: float, contenu: list[Piece], corps: str) -> Piece:
+    """Coque du roulis de hanche, portée par le lacet : elle coiffe le carter du roulis et l'équerre qui le tient (dos,
+    flancs, dessus et dessous), à un jeu partout, et reste ouverte vers la hanche, où sortent l'arbre et l'équerre. Ses
+    bornes sont celles des pièces contenues (boîtes englobantes), plus le jeu et le retrait de ses congés intérieurs.
+    Elle tourne avec le lacet ; le tangage de la cuisse, devant elle, ne la croise pas."""
+    e_c = EPAISSEUR_CARTER_MM
+    c_r, d_r = np.asarray(c_r, float), np.asarray(d_r, float)
+    i_ax = int(np.argmax(np.abs(d_r)))                   # repère du robot : d_r est un axe de coordonnées
+    sg = float(np.sign(d_r[i_ax]))
+    bbs = [p.forme.bounding_box() for p in contenu]
+    lo = np.min([[b.min.X, b.min.Y, b.min.Z] for b in bbs], axis=0)
+    hi = np.max([[b.max.X, b.max.Y, b.max.Z] for b in bbs], axis=0)
+    e_s = 0.14 * Lr
+    avant_stator = float(c_r[i_ax] - sg * (Lr / 2.0 - e_s))   # face du stator côté hanche : la coque s'ouvre là
+    fond = hi[i_ax] if sg > 0 else lo[i_ax]
+    r_i = 0.12 * min(Dr, float(np.min(np.delete(hi - lo, i_ax))))
+    marge = JEU_MM + r_i * (1 - 1 / math.sqrt(3))
+    lo_i, hi_i = lo - marge, hi + marge
+    lo_i[i_ax], hi_i[i_ax] = sorted([avant_stator, fond + sg * marge])
+    # le creux déborde de 2 mm par la face ouverte ; l'extérieur s'arrête à la face du stator
+    lo_o, hi_o = lo_i - e_c, hi_i + e_c
+    if sg > 0:
+        lo_o[i_ax], lo_i[i_ax] = avant_stator, avant_stator - 2.0
+    else:
+        hi_o[i_ax], hi_i[i_ax] = avant_stator, avant_stator + 2.0
+    ext = pave(hi_o - lo_o, (hi_o + lo_o) / 2.0, rayon=r_i + e_c)
+    intr = pave(hi_i - lo_i, (hi_i + lo_i) / 2.0, rayon=r_i)
+    return Piece(nom, ext - intr, corps, "PETG", "carter")
+
+
+def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: list[tuple[np.ndarray, int]],
+                  avant: np.ndarray) -> dict[str, Any]:
+    """Construit chaque patte depuis son point de hanche (axe de tangage) ; rend les sommets fixés au corps.
+
+    Hanche : le tangage est au point de hanche du calcul ; le roulis (axe x) est placé derrière lui sur le même axe
+    (vers le centre du corps pour un quadrupède), le lacet (axe z) au-dessus, son axe passant par la hanche. Chaque
+    étage est relié au suivant par une équerre boulonnée sur la sortie de l'un et sur le carter de l'autre ; tout
+    l'empilement est espacé de l'épaisseur de tôle plus un jeu de chaque côté."""
+    g = ss["geometrie"]
+    acts = _actionneurs_de_patte(ss)
+    seg = ss["segments"]
+    bip = bool(g["bipede"])
+    l = float(g["longueur_segment_mm"])
+    th0 = math.radians(float(g["genou_repos_deg"]))
+    e = float(g["epaisseur_semelle_mm"])           # même tôle que la semelle du calcul de masse
+    D_t, p_t = float(seg["cuisse"]["diametre_mm"]), float(seg["cuisse"]["paroi_mm"])
+    D_tb, p_tb = float(seg["tibia"]["diametre_mm"]), float(seg["tibia"]["paroi_mm"])
+    noms = list(g["articulations"])
+    sommets: list[tuple] = []
+    z_ = np.array([0.0, 0.0, 1.0])
+    y_ax = np.array([0.0, 1.0, 0.0])
+    pas_empil = e + 2 * JEU_MM                      # écart entre deux étages : une tôle et un jeu de chaque côté
+    alu = "aluminium 6061-T6"
+    for k, (Hp, s) in enumerate(hanches):
+        cote = ("G" if s > 0 else "D") if bip else f"{k + 1}"
+        lat = np.array([0.0, float(s), 0.0])
+        Dp, Lp = _env_cyl(acts["hanche_tangage"])
+        y_in_p = Hp[1] - s * Lp / 2.0               # face intérieure (carter) du tangage
+        # le roulis se place du côté opposé au genou (derrière la hanche d'un bipède, devant celle d'un coude arrière) :
+        # la cuisse balaie l'autre côté sans jamais le croiser
+        d_r = -avant if bip else avant
+        cuisse = f"cuisse_{cote}"
+        corps_tangage = corps_racine                # corps qui porte le carter de tangage
+        if "hanche_roulis" in noms:
+            Dr, Lr = _env_cyl(acts["hanche_roulis"])
+            c_r = Hp + d_r * (Dp / 2.0 + pas_empil + Lr / 2.0)
+            rl = f"hanche_roulis_{cote}"
+            parent_r = corps_racine
+            lacet = "hanche_lacet" in noms
+            if lacet:
+                Dl, Ll = _env_cyl(acts["hanche_lacet"])
+                z_bas_l = Hp[2] + max(Dp, Dr) / 2.0 + pas_empil
+                c_l = np.array([Hp[0], Hp[1], z_bas_l + Ll / 2.0])
+                lc = f"hanche_lacet_{cote}"
+                pcs = actionneur(f"hanche_lacet_{cote}", acts["hanche_lacet"], c_l, -z_, 1, corps_racine)
+                pcs[1].corps = lc
+                mq.ajouter(*pcs)
+                mq.liaisons.append(Liaison("hanche_lacet", corps_racine, lc, c_l, z_))
+                sommets.append((c_l, z_, Dl, Ll))
+                # équerre du lacet : plaque sous la sortie, jusqu'à l'arrière du roulis, puis plaque sur son carter
+                x_dos = c_r + d_r * (Lr / 2.0 + e / 2.0)
+                zp = z_bas_l - e / 2.0
+                p0 = np.array([c_l[0], c_l[1], zp])
+                p1 = np.array([x_dos[0], c_l[1], zp])
+                larg = 0.62 * min(Dl, Dr)
+                hz = flasque(p0, p1, larg, e, z_)
+                vt = pave((e, larg, zp - (c_r[2] - 0.31 * Dr) + e / 2.0),
+                          np.array([x_dos[0], c_r[1], (zp + e / 2.0 + c_r[2] - 0.31 * Dr) / 2.0]), rayon=1.0)
+                mq.ajouter(Piece(f"equerre_lacet_{cote}", hz.fuse(vt).clean(), lc, alu, "structure"))
+                parent_r = lc
+            pcs = actionneur(f"hanche_roulis_{cote}", acts["hanche_roulis"], c_r, -d_r, 1, parent_r)
+            pcs[1].corps = rl
+            mq.ajouter(*pcs)
+            if lacet:
+                eq = next(p for p in mq.pieces if p.nom == f"equerre_lacet_{cote}")
+                mq.ajouter(_carter_roulis(f"carter_roulis_{cote}", c_r, d_r, Dr, Lr, [pcs[0], eq], lc))
+            mq.liaisons.append(Liaison("hanche_roulis", parent_r, rl, c_r, avant))
+            if not lacet:
+                sommets.append((c_r, avant, Dr, Lr))
+                # support du roulis : plaque sur le dos du carter, jusqu'au flanc du corps
+                x_dos = c_r + d_r * (Lr / 2.0 + e / 2.0)
+                y_flanc = Hp[1] - s * (max(Dr, Lp) / 2.0 + JEU_MM)
+                y_lo, y_hi = sorted([y_flanc, Hp[1] + s * 0.31 * Dr])
+                sup = pave((e, y_hi - y_lo, 0.62 * Dr), np.array([x_dos[0], (y_lo + y_hi) / 2.0, c_r[2]]), rayon=1.0)
+                mq.ajouter(Piece(f"support_roulis_{cote}", sup, corps_racine, alu, "structure"))
+            # équerre du roulis : plaque sur la sortie (vers la hanche), plaque sur la face intérieure du tangage
+            x_sortie = c_r - d_r * (Lr / 2.0 + e / 2.0)
+            hz_y = abs((Hp[1] + s * 0.31 * Dr) - (y_in_p - s * e)) 
+            y_c = ((Hp[1] + s * 0.31 * Dr) + (y_in_p - s * e)) / 2.0
+            pl1 = pave((e, hz_y, 0.62 * min(Dr, Dp)), np.array([x_sortie[0], y_c, Hp[2]]), rayon=1.0)
+            l2 = abs(x_sortie[0] - Hp[0]) + e / 2.0
+            pl2 = pave((l2 + 0.31 * Dp, e, 0.62 * min(Dr, Dp)),
+                       np.array([(x_sortie[0] + Hp[0] + d_r[0] * -0.31 * Dp) / 2.0 + d_r[0] * e / 4.0, y_in_p - s * e / 2.0, Hp[2]]),
+                       rayon=1.0)
+            mq.ajouter(Piece(f"equerre_roulis_{cote}", pl1.fuse(pl2).clean(), rl, alu, "structure"))
+            corps_tangage = rl
+        else:
+            sommets.append((Hp, y_ax, Dp, Lp))
+        pcs = actionneur(f"hanche_tangage_{cote}", acts["hanche_tangage"], Hp, lat, 1, corps_tangage)
+        pcs[1].corps = cuisse
+        mq.ajouter(*pcs)
+        mq.liaisons.append(Liaison("hanche_tangage", corps_tangage, cuisse, Hp, y_ax,
+                                   (-float(g["debattement_hanche_deg"]) / 2.0, float(g["debattement_hanche_deg"]) / 2.0),
+                                   "débattement de hanche en appui (dimensionnement)"))
+        # ----- cuisse : flasque sur la sortie du tangage (côté extérieur) et sur le carter du genou, tube dimensionné
+        recul = 1.0 if bip else -1.0              # genou en avant (bipède) ; en arrière (quadrupède, coude arrière)
+        K = Hp + recul * avant * l * math.sin(th0 / 2) - z_ * l * math.cos(th0 / 2)
+        A = Hp - z_ * float(g["hanche_cheville_mm"])
+        Dk, Lk = _env_cyl(acts["genou"])
+        pl_h = Hp + lat * (Lp / 2.0 + e / 2.0)
+        pl_k = K + lat * (Lk / 2.0 + e / 2.0)
+        mq.ajouter(Piece(f"flasque_cuisse_{cote}", flasque(pl_h, pl_k, 0.62 * min(Dp, Dk), e, lat), cuisse, alu, "structure"))
+        mq.ajouter(Piece(f"tube_cuisse_{cote}", tube(D_t, p_t, pl_h + lat * (e / 2.0 + D_t / 2.0), pl_k + lat * (e / 2.0 + D_t / 2.0)),
+                         cuisse, alu, "structure"))
+        tib = f"tibia_{cote}"
+        pcs = actionneur(f"genou_{cote}", acts["genou"], K, lat, -1, cuisse)
+        pcs[1].corps = tib
+        mq.ajouter(*pcs)
+        flex = float(g["genou_max_deg"]) - float(g["genou_repos_deg"])
+        # flexion : le tibia tourne vers l'arrière d'un genou en avant (rotation −y), vers l'avant d'un coude arrière
+        mq.liaisons.append(Liaison("genou", cuisse, tib, K, y_ax, (-flex, 0.0) if bip else (0.0, flex),
+                                   "flexion maximale du genou (phase aérienne, montée de marche)"))
+        y_fl = K[1] - s * (Lk / 2.0 + e / 2.0)     # plan de la flasque du tibia (côté intérieur, sur la sortie du genou)
+        pk_in = np.array([K[0], y_fl, K[2]])
+        if bip:
+            u_t = (A - K) / np.linalg.norm(A - K)
+            # cardan de cheville au point de cheville : croisillon de côté c, chape du tibia (axe x) et joues du pied
+            Wp = float(g["pied_mm"][1])
+            c = 0.25 * Wp
+            dj = c / 2.0 + JEU_MM + e / 2.0
+            card = f"cardan_{cote}"
+            pied = f"pied_{cote}"
+            mq.ajouter(Piece(f"croisillon_{cote}", pave((c, c, c), A, rayon=0.12 * c), card, "acier", "sortie"))
+            mq.ajouter(Piece(f"axe_roulis_cheville_{cote}", cylindre(0.4 * c, 2 * dj + e, A, avant), card, "acier", "sortie"))
+            mq.ajouter(Piece(f"axe_tangage_cheville_{cote}", cylindre(0.4 * c, 2 * dj + e, A, y_ax), card, "acier", "sortie"))
+            mq.liaisons.append(Liaison("cheville_roulis", tib, card, A, avant))
+            mq.liaisons.append(Liaison("cheville_tangage", card, pied, A, y_ax))
+            # chape du tibia : deux joues (plans yz) et un pont au-dessus de la course des joues du pied
+            z_pont = A[2] + c / 2.0 + JEU_MM + c / 2.0 + e / 2.0
+            joues_t = None
+            for sg in (-1, 1):
+                xj = A[0] + sg * dj
+                j = flasque(np.array([xj, A[1], A[2]]), np.array([xj, A[1], z_pont]), c, e, avant)
+                joues_t = j if joues_t is None else joues_t.fuse(j)
+            y_lo, y_hi = sorted([y_fl - s * e / 2.0, A[1] + s * c / 2.0])
+            pont = pave((2 * dj + e, y_hi - y_lo, e), np.array([A[0], (y_lo + y_hi) / 2.0, z_pont]), rayon=1.0)
+            # alésages : les axes du croisillon traversent les joues (ajustement glissant, diamètre de l'axe)
+            joues_t = joues_t - cylindre(0.4 * c, 2 * dj + 2 * e, A, avant)
+            mq.ajouter(Piece(f"chape_cheville_{cote}", joues_t.fuse(pont).clean(), tib, alu, "structure"))
+            E = np.array([A[0], y_fl, z_pont])
+            mq.ajouter(Piece(f"flasque_tibia_{cote}", flasque(pk_in, E, 0.62 * Dk * 0.8, e, lat), tib, alu, "structure"))
+            mq.ajouter(Piece(f"tube_tibia_{cote}", tube(D_tb, p_tb, pk_in - lat * (e / 2.0 + D_tb / 2.0), E - lat * (e / 2.0 + D_tb / 2.0)),
+                             tib, alu, "structure"))
+            # pied : patin caoutchouc au sol, semelle, joues du pied (plans xz) autour du croisillon
+            Lp_ = float(g["pied_mm"][0])
+            xc = A[0] + Lp_ * (0.5 - float(g["cheville_dans_pied"]))
+            e_patin = 4.0
+            mq.ajouter(Piece(f"patin_{cote}", pave((Lp_, Wp, e_patin), np.array([xc, A[1], e_patin / 2.0]), rayon=1.5), pied,
+                             "caoutchouc", "semelle"))
+            z_sem = e_patin + e / 2.0
+            mq.ajouter(Piece(f"semelle_{cote}", pave((Lp_, Wp, e), np.array([xc, A[1], z_sem]), rayon=min(0.18 * Wp, 12.0)), pied,
+                             alu, "structure"))
+            for sg in (-1, 1):
+                yj = A[1] + sg * dj
+                jo = flasque(np.array([A[0], yj, A[2]]), np.array([A[0], yj, z_sem + e / 2.0 + c / 2.0]), c, e, y_ax)
+                jo = jo - cylindre(0.4 * c, 2 * dj + 2 * e, A, y_ax)
+                mq.ajouter(Piece(f"joue_pied_{cote}{'ab'[sg > 0]}", jo, pied, alu, "structure"))
+            # moteurs de cheville remontés sur le tibia (contre la flasque, sous le genou) ; chacun attaque le pied par
+            # une manivelle et une biellette, le bras de levier au pied égal au rayon de manivelle (rapport 1:1)
+            pos = Dk / 2.0 + JEU_MM
+            y_rod_prec = A[1]
+            y_rod_min = A[1] + s * (dj + e / 2.0 + JEU_MM)
+            for nom_a, levier in (("cheville_tangage", "arriere"), ("cheville_roulis", "lateral")):
+                Da, La = _env_cyl(acts[nom_a])
+                pos += Da / 2.0
+                cm = K + u_t * pos
+                cm = np.array([cm[0], y_fl + s * (e / 2.0 + La / 2.0), cm[2]])
+                pos += Da / 2.0 + JEU_MM
+                mq.ajouter(*actionneur(f"{nom_a}_{cote}", acts[nom_a], cm, lat, 1, tib))
+                y_man = cm[1] + s * (La / 2.0 + e / 2.0)
+                # biellette dimensionnée (flambage, traction, axes en double cisaillement) sous l'effort de crête de
+                # l'actionneur ramené au rayon de manivelle ; deux passes, le rayon latéral dépendant du diamètre
+                d_rod = 0.6 * D_tb
+                for _ in range(2):
+                    r_ax = 0.3 * d_rod
+                    y_rod = y_man + s * (e / 2.0 + JEU_MM + d_rod / 2.0)
+                    if levier == "arriere":
+                        r_c = 0.5 * Da
+                        y_rod = s * max(s * y_rod, s * (y_rod_min + s * d_rod / 2.0))
+                        haut_b = np.array([cm[0] - r_c, y_rod, cm[2]])
+                        bas_b = np.array([A[0] - r_c, y_rod, A[2]])
+                    else:
+                        y_rod = s * max(s * y_rod, s * (y_rod_min + s * d_rod / 2.0), s * (y_rod_prec + s * (d_rod + JEU_MM)))
+                        r_c = abs(y_rod - A[1])
+                        haut_b = np.array([cm[0] + r_c, y_rod, cm[2]])
+                        bas_b = np.array([haut_b[0], y_rod, A[2]])
+                    effort = _couple_crete(acts[nom_a]) * 1000.0 / r_c
+                    d_rod, r_ax = dimensionner_biellette(effort, float(np.linalg.norm(bas_b - haut_b)))
+                if k == 0:
+                    mq.hypotheses.append(f"biellette de {nom_a} : tube d'acier Ø{d_rod:.1f} mm (paroi 0,15 Ø), axes Ø{2 * r_ax:.1f} mm, "
+                                         f"pour {effort:.0f} N (crête de l'actionneur au rayon de manivelle {r_c:.0f} mm) ; "
+                                         "flambage d'Euler × 3, traction et cisaillement des axes × 2, acier S355")
+                y_rod_prec = y_rod
+                man = flasque(np.array([cm[0], y_man, cm[2]]), np.array([haut_b[0], y_man, haut_b[2]]), 0.5 * D_tb + 6.0, e, lat)
+                # axe de la manivelle jusqu'à l'œil de la biellette
+                l_ax = abs(y_rod - y_man) + d_rod / 2.0
+                man = man.fuse(cylindre(2 * r_ax, l_ax, np.array([haut_b[0], (y_man + y_rod + s * d_rod / 2.0) / 2.0, haut_b[2]]), y_ax))
+                mq.ajouter(Piece(f"manivelle_{nom_a}_{cote}", man.clean(), tib, alu, "structure"))
+                # biellette : tube entre deux œils (bague d'épaisseur d_rod alésée au diamètre de l'axe)
+                bl = f"biellette_{nom_a}_{cote}"
+                v_b = (bas_b - haut_b) / np.linalg.norm(bas_b - haut_b)
+                corps_b = tube(d_rod, PAROI_BIELLETTE * d_rod, haut_b + v_b * 0.9 * d_rod, bas_b - v_b * 0.9 * d_rod)
+                for pt in (haut_b, bas_b):
+                    corps_b = corps_b.fuse(cylindre(2.0 * d_rod, d_rod, pt, y_ax) - cylindre(2 * r_ax, d_rod + 2, pt, y_ax))
+                mq.ajouter(Piece(f"biellette_{nom_a}_{cote}", corps_b.clean(), bl, "acier", "sortie"))
+                mq.liaisons.append(Liaison("rotule", tib, bl, haut_b, y_ax))
+                mq.liaisons.append(Liaison("rotule", bl, pied, bas_b, y_ax))
+                # levier du pied : montant de la semelle à l'œil bas, avec son axe
+                yl = y_rod + s * (d_rod / 2.0 + JEU_MM / 2.0 + e / 2.0)
+                lev = flasque(np.array([bas_b[0], yl, bas_b[2]]), np.array([bas_b[0], yl, z_sem + e / 2.0 + d_rod]),
+                              2.0 * d_rod, e, lat)
+                lev = lev.fuse(cylindre(2 * r_ax, abs(yl - y_rod) + d_rod / 2.0,
+                                        np.array([bas_b[0], (yl + y_rod - s * d_rod / 2.0) / 2.0, bas_b[2]]), y_ax))
+                # pied du levier : patte sur la semelle
+                lev = lev.fuse(pave((2.0 * d_rod, abs(yl - A[1]) + e / 2.0, e),
+                                    np.array([bas_b[0], (yl + A[1]) / 2.0, z_sem + e]), rayon=0.8))
+                mq.ajouter(Piece(f"levier_{nom_a}_{cote}", lev.clean(), pied, alu, "structure"))
+            x0, x1 = xc - Lp_ / 2.0, xc + Lp_ / 2.0
+            mq.appuis.append([(x0, A[1] - Wp / 2.0), (x1, A[1] - Wp / 2.0), (x1, A[1] + Wp / 2.0), (x0, A[1] + Wp / 2.0)])
+        else:
+            r_pied = 0.8 * D_tb
+            pa = np.array([A[0], y_fl, A[2]]) + z_ * r_pied
+            mq.ajouter(Piece(f"flasque_tibia_{cote}", flasque(pk_in, pk_in + (pa - pk_in) * 0.35, 0.62 * Dk * 0.8, e, lat),
+                             tib, alu, "structure"))
+            t0 = pk_in - lat * (e / 2.0 + D_tb / 2.0)
+            t1 = pa - lat * (e / 2.0 + D_tb / 2.0)
+            mq.ajouter(Piece(f"tube_tibia_{cote}", tube(D_tb, p_tb, t0, t1), tib, alu, "structure"))
+            from build123d import Location, Solid
+            mq.ajouter(Piece(f"pied_{cote}", Solid.make_sphere(r_pied).moved(Location(_v(t1))), tib, "caoutchouc", "semelle"))
+            ang = np.linspace(0, 2 * math.pi, 12, endpoint=False)
+            mq.appuis.append([(t1[0] + 0.3 * r_pied * math.cos(a), t1[1] + 0.3 * r_pied * math.sin(a)) for a in ang])
+    return {"sommets": sommets}
+
+
+# --------------------------------------------------------------------------- bras et pinces
+
+def _poser_bras(mq: Maquette, bras: dict[str, Any], mains: dict[str, Any] | None, racine: str,
+                epaules: list[tuple[np.ndarray, int]], vers_bout: np.ndarray, avant: np.ndarray) -> None:
+    """Bras série du calcul : axe 1 (lacet) au-dessus de l'épaule, axes de tangage aux longueurs de segment ; les
+    sorties alternent de côté pour qu'un segment se boulonne sur la sortie d'un axe et le carter du suivant."""
+    acts = sorted([c for c in bras.get("composants") or [] if c.get("axe")], key=lambda c: c["axe"])
+    longs = [float(x) for x in bras.get("longueurs_segments_mm") or []]
+    lacet = len(acts) == len(longs) + 1
+    pince = next((c for c in (mains or {}).get("composants") or []), None)
+    lin = 0.25
+    for h in bras.get("hypotheses") or []:
+        if "g/mm" in h:
+            try:
+                lin = float(h.split(" g/mm")[0].split()[-1].replace(",", "."))
+            except ValueError:
+                pass
+    # profilé carré d'aluminium de la masse linéique du calcul : côté c, paroi c/15
+    aire = lin / MASSE_VOLUMIQUE["aluminium 6061-T6"]
+    c_prof = math.sqrt(aire / (4 / 15 - 4 / 225))
+    mq.hypotheses.append(f"segments de bras : profilé carré aluminium {c_prof:.1f} mm, paroi {c_prof / 15:.1f} mm "
+                         f"(masse linéique {lin:g} g/mm du dimensionnement)")
+    z_ = np.array([0.0, 0.0, 1.0])
+    u = np.asarray(vers_bout, float) / np.linalg.norm(vers_bout)
+    e = 6.0
+    alu = "aluminium 6061-T6"
+    for k, (S, s) in enumerate(epaules):
+        cote = "G" if s > 0 else "D"
+        lat = np.array([0.0, float(s), 0.0])
+        corps_prec = racine
+        idx = 0
+        cote_carter = 1.0                       # côté (le long de lat) du carter de l'axe courant
+        if lacet:
+            D1, L1 = _env_cyl(acts[0])
+            D2, L2 = _env_cyl(acts[1])
+            c1 = S - u * (D2 / 2 + 2 * JEU_MM + e + L1 / 2)
+            enf = f"bras_lacet_{cote}"
+            pcs = actionneur(f"bras_axe1_{cote}", acts[0], c1, u, 1, corps_prec)
+            pcs[1].corps = enf
+            mq.ajouter(*pcs)
+            mq.liaisons.append(Liaison("bras_axe1", corps_prec, enf, c1, u))
+            # étrier : disque sous la sortie de l'axe 1, montant extérieur jusqu'au carter de l'axe 2
+            p_out = c1 + u * (L1 / 2 + e / 2)
+            y_m = S + lat * (L2 / 2 + e / 2)
+            disque = flasque(p_out, np.array([p_out[0], y_m[1], p_out[2]]), 0.62 * D1, e, u)
+            mont = flasque(np.array([S[0], y_m[1], p_out[2] + u[2] * (0.25 * D2 - e / 2)]), y_m, 0.5 * D2, e, lat)
+            mq.ajouter(Piece(f"etrier_epaule_{cote}", disque.fuse(mont).clean(), enf, alu, "structure"))
+            corps_prec = enf
+            idx = 1
+        P = S.copy()
+        for j, L in enumerate(longs):
+            a = acts[idx + j]
+            D, La = _env_cyl(a)
+            enf = f"bras_seg{j + 1}_{cote}"
+            sortie = -cote_carter                 # sortie du côté opposé au carter tenu par le segment précédent
+            pcs = actionneur(f"bras_axe{idx + j + 1}_{cote}", a, P, lat, int(sortie), corps_prec)
+            pcs[1].corps = enf
+            mq.ajouter(*pcs)
+            mq.liaisons.append(Liaison(f"bras_axe{idx + j + 1}", corps_prec, enf, P.copy(), lat))
+            Q = P + u * L
+            # segment : flasques sur la sortie de cet axe et sur le carter du suivant, profilé dimensionné
+            nxt = acts[idx + j + 1] if idx + j + 1 < len(acts) else pince
+            Ln = _env_cyl(nxt)[1] if nxt is not None else La
+            yP = P + lat * sortie * (La / 2 + e / 2)
+            yQ = Q + lat * sortie * (Ln / 2 + e / 2)
+            yQ = np.array([yQ[0], yP[1], yQ[2]])
+            fl = flasque(yP, yQ, 0.5 * min(D, _env_cyl(nxt)[0] if nxt else D), e, lat)
+            p0 = yP + lat * sortie * (e / 2 + c_prof / 2) + u * (D / 2 * 0.0)
+            p1 = yQ + lat * sortie * (e / 2 + c_prof / 2)
+            prof = pave((L, c_prof, c_prof), (p0 + p1) / 2, x_dir=u, z_dir=avant)
+            prof = prof - pave((L + 2, c_prof - 2 * c_prof / 15, c_prof - 2 * c_prof / 15), (p0 + p1) / 2, x_dir=u, z_dir=avant)
+            mq.ajouter(Piece(f"segment_bras{j + 1}_{cote}", fl.fuse(prof).clean(), enf, alu, "structure"))
+            corps_prec = enf
+            cote_carter = sortie
+            P = Q
+        # main au bout du dernier segment
+        if pince is not None:
+            _poser_main(mq, pince, mains, P, lat, u, avant, corps_prec, cote, cote_carter, c_prof, e)
+
+
+def _poser_main(mq: Maquette, pince: dict[str, Any], mains: dict[str, Any] | None, P: np.ndarray, lat: np.ndarray,
+                u: np.ndarray, avant: np.ndarray, corps_prec: str, cote: str, sigma: float, c_prof: float, e: float) -> None:
+    """Main à l'échelle de la stature, au point de serrage du dimensionnement.
+
+    L'actionneur de pince est l'articulation des doigts (axe latéral). La paume est une coque portée par l'avant-bras :
+    coaxiale à l'actionneur en bas (les doigts tournent autour sans jamais la toucher), ouverte en haut où entre
+    l'avant-bras, large au moins comme une main humaine (0,051 H) ; le pouce, fixe, en fait partie. Les doigts (une
+    palette) sont tenus par un moyeu sur la sortie de l'actionneur, qui traverse la joue de la paume ; leur pulpe est
+    au bras de levier du dimensionnement. Fermeture balayée jusqu'à un jeu du pouce."""
+    H = float(mq.hauteur_attendue_mm or 0.0)
+    Dg, Lg = _env_cyl(pince)
+    geo = (mains or {}).get("geometrie") or {}
+    r = float(geo.get("bras_levier_mm") or (bras_levier_main_humaine(H) if H else 30.0))
+    e_c = EPAISSEUR_CARTER_MM
+    alu = "aluminium 6061-T6"
+    main = f"main_{cote}"
+    sortie = -sigma
+    pcs = actionneur(f"pince_{cote}", pince, P, lat, int(sortie), corps_prec)
+    pcs[1].corps = main
+    mq.ajouter(*pcs)
+    R_i = Dg / 2.0 + JEU_MM
+    R_o = R_i + e_c
+    # creux : côté carter, la flasque et le profilé de l'avant-bras entrent par le haut ; côté sortie, l'actionneur
+    t_a = -sigma * (Lg / 2.0 + JEU_MM)
+    t_b = sigma * (Lg / 2.0 + e + c_prof + JEU_MM)
+    larg_main = max(abs(t_b - t_a) + 2 * e_c, LARGEUR_MAIN * H)
+    t_c = (t_a + t_b) / 2.0
+    t_a, t_b = t_c - sigma * (larg_main / 2.0 - e_c), t_c + sigma * (larg_main / 2.0 - e_c)
+    r_doigt = R_o + JEU_MM                                   # rayon de la racine des doigts
+    L_doigt = max(2.0 * (r - r_doigt), 0.25 * LONGUEUR_MAIN * H, 20.0)   # pulpe au milieu du doigt
+    # la pulpe reste sur le doigt : si l'actionneur est trop gros pour serrer au rayon du calcul, le serrage se fait
+    # au milieu du doigt, plus loin, et le dit (le couple de serrage disponible baisse dans le même rapport)
+    r_calc = r
+    r = min(max(r, r_doigt + 0.3 * L_doigt), r_doigt + 0.7 * L_doigt)
+    if abs(r - r_calc) > 0.5:
+        mq.hypotheses.append(f"main {cote} : actionneur de {Dg:.0f} mm, serrage à {r:.0f} mm de l'articulation au lieu de "
+                             f"{r_calc:.0f} mm (force de serrage × {r_calc / r:.2f})")
+    h_haut = max(R_o, LONGUEUR_MAIN * H - (r_doigt + L_doigt))
+    C = P + lat * t_c
+    ext = cylindre(2 * R_o, larg_main, C, lat).fuse(pave((h_haut, 2 * R_o, larg_main), C - u * h_haut / 2.0, x_dir=u, z_dir=lat))
+    intr = cylindre(2 * R_i, larg_main - 2 * e_c, C, lat).fuse(
+        pave((h_haut + 2.0, 2 * R_i, larg_main - 2 * e_c), C - u * (h_haut + 2.0) / 2.0, x_dir=u, z_dir=lat))
+    paume = ext - intr
+    # passage du moyeu dans la joue côté sortie
+    d_moyeu = 0.62 * Dg
+    t_joue = t_a - sigma * e_c / 2.0
+    paume = paume - cylindre(d_moyeu + 2 * JEU_MM, 3 * e_c, P + lat * t_joue, lat)
+    # pouce fixe en face de la pulpe, au jeu d'ouverture ; pont depuis la face avant de la paume
+    e_f = max(e, 0.12 * LARGEUR_MAIN * H)
+    e_p = 3.0                                                # pulpe en caoutchouc
+    ouv = float(geo.get("ouverture_mm") or 0.5 * LARGEUR_MAIN * H)
+    x_pouce = e_f / 2.0 + e_p + ouv                          # face arrière du pouce (le long de avant)
+    l_pouce = 0.4 * larg_main
+    bas_pouce = r + 0.25 * L_doigt
+    pouce = pave((bas_pouce + h_haut / 2.0, e_f, l_pouce), C + u * (bas_pouce - h_haut / 2.0) / 2.0 + avant * (x_pouce + e_f / 2.0),
+                 x_dir=u, z_dir=lat, rayon=2.0)
+    x0 = R_o - 1.0
+    pont = pave((h_haut / 2.0, x_pouce + e_f - x0, l_pouce), C - u * h_haut / 4.0 + avant * (x0 + x_pouce + e_f) / 2.0,
+                x_dir=u, z_dir=lat, rayon=2.0)
+    mq.ajouter(Piece(f"carter_main_{cote}", paume.fuse(pouce).fuse(pont).clean(), corps_prec, "PETG", "carter"))
+    mq.ajouter(Piece(f"pulpe_pouce_{cote}", pave((0.6 * L_doigt, e_p, 0.9 * l_pouce), C + u * r + avant * (x_pouce - e_p / 2.0),
+                                                 x_dir=u, z_dir=lat, rayon=1.0), corps_prec, "caoutchouc", "semelle"))
+    # doigts : moyeu sur la sortie, joue extérieure, palette sous la paume
+    t_s = sigma * -1.0
+    t_moy0, t_moy1 = t_s * Lg / 2.0, t_a + t_s * (e_c + JEU_MM)
+    moyeu = cylindre(d_moyeu, abs(t_moy1 - t_moy0), P + lat * (t_moy0 + t_moy1) / 2.0, lat)
+    t_j = t_moy1 + t_s * e / 2.0
+    joue = flasque(P + lat * t_j, P + lat * t_j + u * (r_doigt + e_f), d_moyeu, e, lat)
+    t_lo, t_hi = sorted([t_b + sigma * e_c, t_j + t_s * e / 2.0])
+    palette = pave((L_doigt, e_f, t_hi - t_lo), P + u * (r_doigt + L_doigt / 2.0) + lat * (t_lo + t_hi) / 2.0,
+                   x_dir=u, z_dir=lat, rayon=2.0)
+    # moyeu et joue usinés (ils transmettent le couple) ; doigts imprimés, comme les coques (la masse au bout du bras
+    # se paie dans tous les actionneurs en amont, jusqu'aux genoux)
+    mq.ajouter(Piece(f"moyeu_doigts_{cote}", moyeu.fuse(joue).clean(), main, alu, "structure"))
+    pulpe = pave((0.6 * L_doigt, e_p, 0.9 * (t_hi - t_lo)), P + u * r + lat * (t_lo + t_hi) / 2.0 + avant * (e_f / 2.0 + e_p / 2.0),
+                 x_dir=u, z_dir=lat, rayon=1.0)
+    # quatre doigts : la palette est fendue depuis le bout sur les trois quarts de sa longueur (phalanges solidaires,
+    # même serrage) ; la pulpe suit les fentes
+    n_d = 4
+    fente = 0.08 * (t_hi - t_lo)
+    pas_d = (t_hi - t_lo) / n_d
+    for i in range(1, n_d):
+        t_f = t_lo + i * pas_d
+        cen_f = P + u * (r_doigt + L_doigt - 0.75 * L_doigt / 2.0 + 1.0) + lat * t_f
+        coupe = pave((0.75 * L_doigt + 2.0, e_f + 2 * e_p + 4.0, fente), cen_f, x_dir=u, z_dir=lat)
+        palette, pulpe = palette - coupe, pulpe - coupe
+    mq.ajouter(Piece(f"doigts_{cote}", palette, main, "PETG", "structure"))
+    mq.ajouter(Piece(f"pulpe_doigts_{cote}", pulpe, main, "caoutchouc", "semelle"))
+    # fermeture : le bout des doigts avance jusqu'à un jeu du pouce
+    rho = math.hypot(r_doigt + L_doigt, e_f / 2.0 + e_p)
+    theta = math.degrees(math.asin(min(1.0, max(0.0, ouv - JEU_MM) / rho)))
+    sens = float(np.sign(np.dot(np.cross(lat, u), avant))) or 1.0
+    mq.liaisons.append(Liaison("pince", corps_prec, main, P.copy(), lat, tuple(sorted([0.0, sens * theta])),
+                               "fermeture des doigts jusqu'au pouce (ouverture du cahier ou ½ largeur de main)"))
+    mq.hypotheses.append(f"main {cote} : {LONGUEUR_MAIN * H:.0f} × {larg_main:.0f} mm, doigts de {L_doigt:.0f} mm, serrage à "
+                         f"{r:.0f} mm de leur articulation, ouverture {ouv:.0f} mm")
+
+
+# --------------------------------------------------------------------------- rangement de l'électronique
+
+def ranger_en_etageres(articles: list[tuple[str, list[float]]], largeur: float, profondeur: float,
+                       jeu: float = JEU_MM) -> tuple[list[tuple[str, np.ndarray, list[float]]], float]:
+    """Range des pavés (posés à plat, plus grande face en bas) en rangées sur des étagères de largeur × profondeur.
+    Rend [(nom, centre local (x, y, z au-dessus du fond), dims posées)] et la hauteur totale occupée."""
+    poses = []
+    z = 0.0
+    restants = sorted(articles, key=lambda a: -sorted(a[1])[2] * sorted(a[1])[1])
+    while restants:
+        x = -profondeur / 2.0
+        y = -largeur / 2.0
+        h_et = 0.0
+        prof_rangee = 0.0
+        pris = []
+        for nom, dims in restants:
+            a, b, c = sorted(dims, reverse=True)       # c : épaisseur (posé à plat)
+            for (dx, dy) in ((b, a), (a, b)):
+                if y + dy <= largeur / 2.0 + 1e-6 and x + dx <= profondeur / 2.0 + 1e-6:
+                    poses.append((nom, np.array([x + dx / 2.0, y + dy / 2.0, z + c / 2.0]), [dx, dy, c]))
+                    y += dy + jeu
+                    prof_rangee = max(prof_rangee, dx)
+                    h_et = max(h_et, c)
+                    pris.append((nom, dims))
+                    break
+            else:
+                # rangée suivante sur la même étagère
+                x2 = x + prof_rangee + jeu
+                for (dx, dy) in ((b, a), (a, b)):
+                    if dy <= largeur + 1e-6 and x2 + dx <= profondeur / 2.0 + 1e-6:
+                        x, y, prof_rangee = x2, -largeur / 2.0, 0.0
+                        poses.append((nom, np.array([x + dx / 2.0, y + dy / 2.0, z + c / 2.0]), [dx, dy, c]))
+                        y += dy + jeu
+                        prof_rangee = dx
+                        h_et = max(h_et, c)
+                        pris.append((nom, dims))
+                        break
+        if not pris:
+            raise ValueError(f"{restants[0][0]} ({restants[0][1]}) ne tient pas dans {largeur:.0f} × {profondeur:.0f} mm")
+        restants = [r for r in restants if r not in pris]
+        z += h_et + jeu
+    return poses, z
+
+
+# --------------------------------------------------------------------------- humanoïde et robots à pattes
+
+def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
+    pattes = _sous_systeme(d, "locomotion_pattes")
+    if pattes is None or not pattes.get("geometrie"):
+        raise ValueError("mise en volume : le dossier n'a pas de locomotion sur pattes dimensionnée (les autres "
+                         "machines passent par le moteur d'assemblages)")
+    bras = _sous_systeme(d, "articulation")
+    mains = _sous_systeme(d, "prehension")
+    g = pattes["geometrie"]
+    H = float(g["hauteur_mm"])
+    bip = bool(g["bipede"])
+    mq = Maquette(d.get("titre") or "robot")
+    mq.hauteur_attendue_mm = H
+    avant = np.array([1.0, 0.0, 0.0])
+    z_ = np.array([0.0, 0.0, 1.0])
+    acts = _actionneurs_de_patte(pattes)
+    Dp, Lp = _env_cyl(acts["hanche_tangage"])
+    # électronique et énergie à loger dans le corps
+    loges: list[tuple[str, dict[str, Any]]] = []
+    for ss in d.get("sous_systemes") or []:
+        if ss.get("fonction") in ("energie_electricite", "commande", "perception"):
+            for c in ss.get("composants") or []:
+                if c.get("enveloppe_mm"):
+                    for q in range(int(c.get("quantite") or 1)):
+                        loges.append((f"{c['role']}#{q + 1}", c))
+    if bip:
+        z_a = WINTER["malleole"] * H
+        z_h = z_a + float(g["hanche_cheville_mm"])
+        e = float(g["ecart_hanches_mm"]) / 2.0
+        hanches = [(np.array([0.0, s * e, z_h]), s) for s in (1, -1)]
+        mq.hypotheses.append("hauteurs d'épaule (0,818 H), de menton (0,870 H) et d'œil (0,936 H), largeur d'épaules "
+                             "(0,259 H) : mêmes tables anthropométriques (Winter) que le dimensionnement des jambes ; "
+                             "tronc au moins aussi profond qu'une poitrine humaine (0,14 H)")
+        haut = _poser_jambes(mq, pattes, "tronc", hanches, avant)
+        # bassin : sous les carters de lacet (ou de roulis) des deux hanches
+        z_bassin = max(c[2] + (L / 2 if abs(a[2]) > 0.5 else D / 2) for c, a, D, L, *_ in haut["sommets"])
+        z_epaule = WINTER["epaule"] * H
+        y_epaule = WINTER["largeur_epaules"] * H / 2.0
+        larg_hanches = max(abs(c[1]) + (D / 2 if abs(a[2]) > 0.5 else L / 2) for c, a, D, L, *_ in haut["sommets"])
+        # bras d'abord : le tronc s'arrête à un jeu de leur pièce la plus intérieure (aucune largeur supposée)
+        acts_b = sorted([c for c in (bras or {}).get("composants") or [] if c.get("axe")], key=lambda c: c["axe"])
+        D1, L1 = _env_cyl(acts_b[0]) if acts_b else (0.0, 0.0)
+        D2, L2 = _env_cyl(acts_b[1]) if len(acts_b) > 1 else (D1, L1)
+        epaules = [(np.array([0.0, s * y_epaule, z_epaule]), s) for s in (1, -1)]
+        n_avant = len(mq.pieces)
+        if bras:
+            _poser_bras(mq, bras, mains, "tronc", epaules, -z_, avant)
+            demi_tronc = min(min(abs(p.forme.bounding_box().min.Y), abs(p.forme.bounding_box().max.Y))
+                             for p in mq.pieces[n_avant:] if p.forme.bounding_box().min.Y > 0) - JEU_MM
+        else:
+            demi_tronc = y_epaule
+        # capteurs tournés vers l'extérieur : caméra derrière la visière, capteurs de distance en façade ; le reste
+        # (batterie, cartes) est rangé en étagères dans le tronc
+        a_loger = [(n, c) for n, c in loges if c.get("categorie") != "camera" and "distance" not in (c.get("role") or "")]
+        cameras = [(n, c) for n, c in loges if c.get("categorie") == "camera"]
+        facade = [(n, c) for n, c in loges if "distance" in (c.get("role") or "") and c.get("categorie") != "camera"]
+        e_c = EPAISSEUR_CARTER_MM
+        largeur_int = 2 * demi_tronc - 2 * e_c - 2 * JEU_MM
+        art = [(n, [float(x) for x in c["enveloppe_mm"]]) for n, c in a_loger]
+        # coins arrondis de la coque : un pavé rangé doit rester à l'intérieur du congé (retrait r (1 − 1/√3) par face)
+        # profondeur : ce que demandent les articles, et au moins la profondeur de poitrine humaine (0,14 H, ANSUR II)
+        prof_int = max(Dp + 2 * JEU_MM, max(sorted(a[1], reverse=True)[1] for a in art) + 2 * JEU_MM,
+                       PROFONDEUR_POITRINE * H - 2 * EPAISSEUR_CARTER_MM)
+        r_t = min(0.18 * (prof_int + 2 * e_c), 30.0)
+        retrait = (r_t - e_c) * (1 - 1 / math.sqrt(3)) + JEU_MM / 2
+        for _ in range(12):
+            try:
+                poses, h_occ = ranger_en_etageres(art, largeur_int - 2 * retrait, prof_int - 2 * retrait)
+                break
+            except ValueError:
+                prof_int *= 1.15
+                r_t = min(0.18 * (prof_int + 2 * e_c), 30.0)
+                retrait = (r_t - e_c) * (1 - 1 / math.sqrt(3)) + JEU_MM / 2
+        # le tronc couvre l'axe de tangage d'épaule ; l'axe 1 au-dessus est coiffé par une épaulière
+        z_haut_tronc = z_epaule + D2 / 2 + JEU_MM + e_c
+        z_menton_ = WINTER["menton"] * H
+        if z_haut_tronc > z_menton_:
+            raise ValueError(f"épaules ({z_haut_tronc:.0f} mm) au-dessus du menton ({z_menton_:.0f} mm) : actionneurs d'épaule trop gros pour la stature")
+        z_bas_tronc = z_bassin + 6.0
+        h_int = z_haut_tronc - z_bas_tronc - 2 * e_c - 2 * retrait
+        if h_occ > h_int:
+            raise ValueError(f"électronique ({h_occ:.0f} mm de haut) plus haute que le tronc ({h_int:.0f} mm)")
+        prof_ext = prof_int + 2 * e_c
+        larg_ext = 2 * demi_tronc
+        h_tronc = z_haut_tronc - z_bas_tronc
+        c_tronc = np.array([0.0, 0.0, z_bas_tronc + h_tronc / 2])
+        ext = pave((prof_ext, larg_ext, h_tronc), c_tronc, rayon=r_t)
+        intr = pave((prof_ext - 2 * e_c, larg_ext - 2 * e_c, h_tronc - 2 * e_c), c_tronc, rayon=r_t - e_c)
+        coque = ext - intr
+        # plaque de bassin (6 mm) : reçoit les étages de hanche ; le tronc pose dessus
+        # (dans la ceinture de bassin, qui la cache et rejoint le tronc)
+        dims_b = (max(prof_ext - 2 * (e_c + JEU_MM), Dp + 20), 2 * larg_hanches + 20, 6.0)
+        bassin = pave(dims_b, np.array([0, 0, z_bassin + 3.0]), rayon=2.0)
+        # allégée : un cadre de 20 mm (appui du tronc), une semelle autour de chaque lacet (vissée sur son carter) et
+        # une traverse au milieu ; le reste est évidé
+        lacets_b = [p for p in mq.pieces if p.nom.startswith("hanche_lacet_") and p.nom.endswith("_carter")]
+        if lacets_b:
+            cadre = 20.0
+            poche = pave((dims_b[0] - 2 * cadre, dims_b[1] - 2 * cadre, 10.0), np.array([0, 0, z_bassin + 3.0]), rayon=8.0)
+            for pl in lacets_b:
+                bb = pl.forme.bounding_box()
+                c_l = np.array([(bb.min.X + bb.max.X) / 2, (bb.min.Y + bb.max.Y) / 2, z_bassin + 3.0])
+                poche = poche - cylindre(max(bb.max.X - bb.min.X, bb.max.Y - bb.min.Y) + 2 * cadre, 12.0, c_l, z_)
+            poche = poche - pave((dims_b[0], cadre, 12.0), np.array([0, 0, z_bassin + 3.0]))
+            bassin = bassin - poche
+        mq.ajouter(Piece("plaque_bassin", bassin, "tronc", "aluminium 6061-T6", "structure"))
+        # ceinture de bassin : coque fixe autour des lacets de hanche, de la plaque jusqu'au-dessus des coques de roulis
+        # (qui tournent avec le lacet) ; largeur au moins celle d'un bassin humain (0,191 H), profondeur du tronc
+        lacets = [p for p in mq.pieces if p.nom.startswith("hanche_lacet_") and p.nom.endswith("_carter")]
+        coques_r = [p for p in mq.pieces if p.nom.startswith("carter_roulis_")]
+        if lacets:
+            z_bas_b = max(min(p.forme.bounding_box().min.Z for p in lacets),
+                          max((p.forme.bounding_box().max.Z for p in coques_r), default=-1e9) + JEU_MM)
+            if z_bas_tronc - z_bas_b > 2 * e_c:
+                larg_b = max(2 * (larg_hanches + 10 + JEU_MM + e_c), WINTER["largeur_hanches"] * H)
+                h_b = z_bas_tronc - z_bas_b
+                cen_b = np.array([0.0, 0.0, (z_bas_b + z_bas_tronc) / 2.0])
+                r_b = min(r_t, 0.45 * h_b)
+                ceinture = (pave((prof_ext, larg_b, h_b), cen_b, rayon=r_b)
+                            - pave((prof_ext - 2 * e_c, larg_b - 2 * e_c, h_b + 2.0), cen_b, rayon=max(0.5, r_b - e_c)))
+                mq.ajouter(Piece("carter_bassin", ceinture, "tronc", "PETG", "carter"))
+        # électronique rangée dans le tronc, batterie la plus basse (centre de gravité bas)
+        z0 = z_bas_tronc + e_c + retrait
+        etg_z = sorted({round(float(p[1][2] - p[2][2] / 2), 3) for p in poses})
+        for z_et in etg_z[1:]:
+            mq.ajouter(Piece(f"etagere_{z_et:.0f}", pave((prof_int - 2 * retrait, largeur_int - 2 * retrait, 2.0), np.array([0, 0, z0 + z_et - JEU_MM / 2]),
+                                                         rayon=0.8), "tronc", "aluminium 6061-T6", "structure"))
+        for nom, cl, dims in poses:
+            c = dict(loges)[nom]
+            cen = np.array([cl[0], cl[1], z0 + cl[2]])
+            mq.ajouter(Piece(_nom_sur(nom), pave(dims, cen), "tronc", "PETG", "visiere", "achete", c.get("ref", ""),
+                             masse_g=float(c.get("masse_g") or 0.0), categorie=c.get("categorie"), dims_catalogue=dims,
+                             repere=(cen, (1, 0, 0), (0, 0, 1))))
+        # capteurs de distance : contre la face avant du tronc, en bas, répartis symétriquement ; fenêtre dans la coque
+        for i, (nom, c) in enumerate(facade):
+            dims = sorted([float(x) for x in c["enveloppe_mm"]], reverse=True)
+            y_c = (i - (len(facade) - 1) / 2) * (largeur_int / max(len(facade), 1))
+            # sur la partie plane de la face avant (hors congés de la coque)
+            cen = np.array([prof_ext / 2 - e_c - dims[2] / 2 - 0.5, y_c, z_bas_tronc + r_t + JEU_MM + dims[0] / 2])
+            mq.ajouter(Piece(_nom_sur(nom), pave((dims[2], dims[1], dims[0]), cen), "tronc", "PETG", "visiere", "achete",
+                             c.get("ref", ""), masse_g=float(c.get("masse_g") or 0.0)))
+            coque = coque - pave((3 * e_c, 0.6 * dims[1], 0.6 * dims[0]), cen + avant * (dims[2] / 2 + e_c))
+        # épaulières : montant posé sur le haut du tronc (dans son emprise), coiffe sur le carter de l'axe 1 ; elles
+        # portent le bras et font partie de la coque
+        if bras:
+            for S, s in epaules:
+                c1 = S + z_ * (D2 / 2 + 2 * JEU_MM + 6.0 + L1 / 2)
+                z1 = c1[2] + L1 / 2
+                h_c = 0.35 * D1
+                y_in = demi_tronc - 0.12 * larg_ext
+                y_out = abs(S[1]) + D1 / 2 + e_c
+                # coiffe bombée : congés au plus grand rayon que permet son épaisseur
+                coiffe = pave((D1 + 2 * e_c, y_out - y_in, h_c), np.array([0, s * (y_in + y_out) / 2, z1 + h_c / 2]),
+                              rayon=0.45 * h_c)
+                mont = pave((D1 + 2 * e_c, demi_tronc - y_in, z1 + h_c - z_haut_tronc + e_c),
+                            np.array([0, s * (y_in + demi_tronc) / 2, (z_haut_tronc - e_c + z1 + h_c) / 2]), rayon=0.3 * h_c)
+                coque = coque.fuse(coiffe.fuse(mont)).clean()
+        mq.ajouter(Piece("carter_tronc", coque, "tronc", "PETG", "carter"))
+        # cou et tête : menton à 0,870 H, sommet à H ; caméra à hauteur d'œil, haut-parleur à la bouche
+        z_menton = WINTER["menton"] * H
+        h_tete = H - z_menton
+        l_tete = RAPPORT_TETE * h_tete
+        cou = tube(0.3 * l_tete, 3.0, np.array([0, 0, z_haut_tronc]), np.array([0, 0, z_menton]))
+        mq.ajouter(Piece("cou", cou, "tronc", "aluminium 6061-T6", "structure"))
+        # gaine du cou au diamètre d'un cou humain (borné par la tête qu'il porte), autour du tube porteur
+        d_cou = min(DIAMETRE_COU * H, 0.8 * l_tete, 0.8 * prof_ext)
+        if d_cou > 0.3 * l_tete + 2 * (JEU_MM + e_c):
+            mq.ajouter(Piece("carter_cou", tube(d_cou, e_c, np.array([0, 0, z_haut_tronc]), np.array([0, 0, z_menton])),
+                             "tronc", "PETG", "carter"))
+        c_tete = np.array([0.0, 0.0, z_menton + h_tete / 2])
+        tete_ext = pave((0.85 * h_tete, l_tete, h_tete), c_tete, rayon=0.3 * l_tete)
+        tete_int = pave((0.85 * h_tete - 2 * e_c, l_tete - 2 * e_c, h_tete - 2 * e_c), c_tete, rayon=0.3 * l_tete - e_c)
+        visiere = pave((4.0, 0.8 * l_tete, 0.28 * h_tete), np.array([0.85 * h_tete / 2 - 1.0, 0, WINTER["oeil"] * H]),
+                       rayon=1.5)
+        mq.ajouter(Piece("carter_tete", (tete_ext - tete_int) - visiere, "tronc", "PETG", "carter"))
+        mq.ajouter(Piece("visiere", visiere, "tronc", "PETG", "visiere"))
+        for i, (nom, c) in enumerate(cameras):
+            dims = [float(x) for x in c["enveloppe_mm"]]
+            fx, fy, fz = sorted(dims)[0], sorted(dims)[2], sorted(dims)[1]
+            y_c = (i - (len(cameras) - 1) / 2) * (0.6 * l_tete / max(len(cameras), 1))
+            cen = np.array([0.85 * h_tete / 2 - 4.0 - JEU_MM - fx / 2, y_c, WINTER["oeil"] * H])
+            # le modèle détaillé de caméra regarde vers −Y : repère tourné pour qu'il regarde vers l'avant (+x)
+            mq.ajouter(Piece(_nom_sur(nom), pave((fx, fy, fz), cen), "tronc", "PETG", "visiere", "achete", c.get("ref", ""),
+                             masse_g=float(c.get("masse_g") or 0.0)))
+        mq.hypotheses.append("caméra derrière la visière à hauteur d'œil ; capteurs de distance en façade basse du tronc")
+        return mq
+    # ----- quadrupède / hexapode : corps au niveau des hanches, pattes aux coins
+    n = int(g["nombre_pattes"])
+    paires = n // 2
+    h = float(g["hanche_cheville_mm"])
+    r_pied = 0.8 * float(pattes["segments"]["tibia"]["diametre_mm"])
+    z_h = h + r_pied
+    l = float(g["longueur_segment_mm"])
+    # écartement longitudinal : deux pattes voisines ne se touchent pas au débattement de hanche (foulée projetée)
+    acts_r0 = _env_cyl(acts["hanche_roulis"]) if "hanche_roulis" in acts else (0.0, 0.0)
+    pas_long = (2 * l * math.sin(math.radians(float(g["debattement_hanche_deg"]) / 2)) * 2 + Dp + 2 * JEU_MM
+                + (Dp / 2 + float(g["epaisseur_semelle_mm"]) + 2 * JEU_MM + acts_r0[1] if acts_r0[1] else 0.0))
+    art = [(nm, [float(x) for x in c["enveloppe_mm"]]) for nm, c in loges]
+    acts_r = _env_cyl(acts["hanche_roulis"]) if "hanche_roulis" in acts else (0.0, 0.0)
+    larg_int = max(sorted(a[1], reverse=True)[1] for a in art) + 2 * JEU_MM
+    long_int = max((paires - 1) * pas_long, max(sorted(a[1], reverse=True)[0] for a in art) + 2 * JEU_MM)
+    # retrait des coins arrondis de la coque (rayon au plus R_COQUE_CORPS) : un pavé rangé reste dans le congé
+    ret = (R_COQUE_CORPS - EPAISSEUR_CARTER_MM) * (1 - 1 / math.sqrt(3)) + JEU_MM / 2
+    for _ in range(20):
+        try:
+            poses, h_occ = ranger_en_etageres(art, larg_int - 2 * ret, long_int - 2 * ret)
+            break
+        except ValueError:
+            larg_int *= 1.1
+    e_c = EPAISSEUR_CARTER_MM
+    h_corps = max(h_occ + 2 * e_c + 2 * ret, acts_r[0] + 2 * JEU_MM + 2 * e_c)
+    demi_l = larg_int / 2 + e_c
+    xs = [(-(paires - 1) / 2 + i) * pas_long for i in range(paires)]
+    hanches = []
+    for x in xs:
+        for s in (1, -1):
+            y = demi_l + JEU_MM + acts_r[1] + JEU_MM + Lp / 2 if acts_r[1] else demi_l + JEU_MM + Lp / 2
+            hanches.append((np.array([x, s * (y + 0.0), z_h]), s))
+    # hanche (et roulis, sur le même axe y) entièrement dehors du corps : rien de mobile ne frôle la coque
+    y_h = demi_l + JEU_MM + max(acts_r[0] / 2, Lp / 2)
+    hanches = [(np.array([p[0], s * y_h, p[2]]), s) for p, s in hanches]
+    _poser_jambes(mq, pattes, "corps", hanches, avant)
+    c_corps = np.array([0.0, 0.0, z_h])
+    long_ext = long_int + 2 * e_c + acts_r[0]
+    ext = pave((long_ext, 2 * demi_l, h_corps), c_corps, rayon=min(0.15 * h_corps, R_COQUE_CORPS))
+    intr = pave((long_ext - 2 * e_c, 2 * demi_l - 2 * e_c, h_corps - 2 * e_c), c_corps,
+                rayon=max(0.5, min(0.15 * h_corps, R_COQUE_CORPS) - e_c))
+    coque = ext - intr
+    for pc in [p for p in mq.pieces if p.corps == "corps"]:
+        coque = coque - pc.forme
+    mq.ajouter(Piece("carter_corps", coque, "corps", "PETG", "carter"))
+    z0 = z_h - h_corps / 2 + e_c + ret
+    for nom, cl, dims in poses:
+        c = dict(loges)[nom]
+        cen = np.array([cl[0], cl[1], z0 + cl[2]])
+        mq.ajouter(Piece(_nom_sur(nom), pave(dims, cen), "corps", "PETG", "visiere", "achete", c.get("ref", ""),
+                         masse_g=float(c.get("masse_g") or 0.0), categorie=c.get("categorie"), dims_catalogue=dims,
+                         repere=(cen, (1, 0, 0), (0, 0, 1))))
+    mq.hauteur_attendue_mm = H
+    mq.hypotheses.append("pattes espacées de 2 × la course du pied au débattement de hanche + Ø de l'actionneur")
+    return mq
+
+
+def _nom_sur(nom: str) -> str:
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9_]+", "_", t).strip("_")[:60]
+
+
+# --------------------------------------------------------------------------- contrôles
+
+def verifier(mq: Maquette, pas_deg: float = 5.0) -> dict[str, Any]:
+    from shapely.geometry import MultiPoint, Point
+    out: dict[str, Any] = {"controles": []}
+
+    def ctrl(nom, ok, valeur=None, seuil=None, detail=""):
+        out["controles"].append({"controle": nom, "ok": bool(ok), "valeur": valeur, "seuil": seuil, "detail": detail})
+
+    # 1. interpénétrations entre corps distincts (repos) ; deux corps liés peuvent se toucher sans se pénétrer
+    conflits = []
+    P = mq.pieces
+    for i in range(len(P)):
+        for j in range(i + 1, len(P)):
+            a, b = P[i], P[j]
+            if a.corps == b.corps or not _boites_se_touchent(a.forme, b.forme):
+                continue
+            v = volume_commun(a.forme, b.forme)
+            if v > 1.0:
+                conflits.append({"a": a.nom, "b": b.nom, "volume_mm3": round(v, 1)})
+    # une coque (carter) contient : rien ne la traverse, pas même une pièce du même corps
+    for i in range(len(P)):
+        for j in range(len(P)):
+            a, b = P[i], P[j]
+            if i == j or a.corps != b.corps or a.teinte != "carter" or b.teinte == "carter":
+                continue
+            if not _boites_se_touchent(a.forme, b.forme):
+                continue
+            v = volume_commun(a.forme, b.forme)
+            if v > 1.0:
+                conflits.append({"a": a.nom, "b": b.nom, "volume_mm3": round(v, 1)})
+    ctrl("aucune interpénétration entre corps distincts au repos, rien ne traverse une coque", not conflits, len(conflits), 0,
+         "; ".join(f"{c['a']} × {c['b']} ({c['volume_mm3']} mm³)" for c in conflits[:8]))
+    out["interferences"] = conflits
+    # 2. débattements : chaque liaison balayée sur sa plage ; le sous-arbre mobile ne touche que son parent direct
+    for li in mq.liaisons:
+        if not li.plage_deg:
+            continue
+        mobiles_c = mq.descendants(li.enfant)
+        mobiles = [p for p in P if p.corps in mobiles_c]
+        fixes = [p for p in P if p.corps not in mobiles_c and p.corps != li.parent]
+        from build123d import Axis
+        ax = Axis(tuple(map(float, li.point)), tuple(map(float, li.axe)))
+        pire = None
+        lo, hi = li.plage_deg
+        angles = sorted(set([*np.arange(0.0, hi + 1e-9, pas_deg), hi, *np.arange(0.0, lo - 1e-9, -pas_deg), lo]))
+        for ang in angles:
+            if abs(ang) < 1e-9:
+                continue
+            for m in mobiles:
+                fm = m.forme.rotate(ax, float(ang))
+                for f in fixes:
+                    if not _boites_se_touchent(fm, f.forme):
+                        continue
+                    v = volume_commun(fm, f.forme)
+                    if v > 1.0:
+                        pire = pire or {"angle_deg": round(float(ang), 1), "mobile": m.nom, "fixe": f.nom, "volume_mm3": round(v, 1)}
+            if pire:
+                break
+        ctrl(f"débattement {li.nom} ({li.enfant}) de {lo:+.0f}° à {hi:+.0f}° sans collision", pire is None,
+             None if pire is None else pire["angle_deg"], [lo, hi], li.source + ("" if pire is None else
+                                                                                  f" ; collision {pire}"))
+    # 3. appuis au sol, centre de gravité, hauteur
+    zmin = min(p.forme.bounding_box().min.Z for p in P)
+    zmax = max(p.forme.bounding_box().max.Z for p in P)
+    masses = [(p, p.masse()) for p in P]
+    M = sum(m for _, m in masses)
+    G = sum(np.array(tuple(p.forme.center())) * m for p, m in masses) / M
+    out["masse_maquette_g"] = round(M, 1)
+    out["centre_de_gravite_mm"] = [round(float(x), 1) for x in G]
+    plus_bas = [p.nom for p in P if p.forme.bounding_box().min.Z < zmin + 0.5]
+    ctrl("le robot repose sur ses pieds (plus bas point sous une semelle)", all("patin" in n or "pied" in n for n in plus_bas),
+         round(zmin, 2), None, ", ".join(plus_bas[:6]))
+    if mq.appuis:
+        poly = MultiPoint([pt for a in mq.appuis for pt in a]).convex_hull
+        marge = poly.exterior.distance(Point(G[0], G[1])) * (1 if poly.contains(Point(G[0], G[1])) else -1)
+        ctrl("centre de gravité dans le polygone d'appui (marge, mm)", marge > 0, round(float(marge), 1), 0.0,
+             f"CdG à ({G[0]:.0f}, {G[1]:.0f}, {G[2]:.0f}) mm")
+    if mq.hauteur_attendue_mm:
+        ecart = (zmax - zmin) - mq.hauteur_attendue_mm
+        ctrl("hauteur totale = hauteur du cahier (écart ≤ 2 %, mm)", abs(ecart) <= 0.02 * mq.hauteur_attendue_mm,
+             round(zmax - zmin, 1), mq.hauteur_attendue_mm)
+    out["masse_fabriquee_g"] = round(sum(m for p, m in masses if p.origine == "fabrique"), 1)
+    out["ok"] = all(c["ok"] for c in out["controles"])
+    return out
+
+
+# --------------------------------------------------------------------------- export et rendus
+
+def _maillage(forme, tol: float = 0.08):
+    import trimesh
+    v, t = forme.tessellate(tol, 0.25)
+    m = trimesh.Trimesh(np.array([tuple(p) for p in v]), np.array(t), process=True)
+    m.merge_vertices()
+    return m
+
+
+def _maillage_detaille(p: Piece):
+    """Modèle détaillé de la catégorie (batterie souple, carte avec composants, caméra) posé dans l'enveloppe."""
+    if not p.categorie or p.dims_catalogue is None:
+        return None
+    try:
+        from application import engineering_composants as comp
+        from application.engineering_assembly import vers_trimesh
+        if p.categorie not in comp.CATEGORIES:
+            return None
+        parties = comp.CATEGORIES[p.categorie][1](list(p.dims_catalogue))
+    except Exception:  # noqa: BLE001
+        return None
+    import trimesh
+    c = np.asarray(p.repere[0], float)
+    ms = []
+    for s, mat in parties:
+        if s is None or s.is_empty():
+            continue
+        m = vers_trimesh(s)
+        m.apply_translation(c)
+        col = np.array([*comp.MATIERES_RENDU[mat]["couleur"], 255], dtype=np.uint8)
+        m.visual = trimesh.visual.ColorVisuals(m, face_colors=np.tile(col, (len(m.faces), 1)))
+        ms.append(m)
+    return ms or None
+
+
+def exporter_maquette(mq: Maquette, dossier: Path, nom: str = "robot") -> dict[str, Any]:
+    from application import engineering_formats as fm
+    dossier = Path(dossier)
+    dossier.mkdir(parents=True, exist_ok=True)
+    objets, formes = [], {}
+    for p in mq.pieces:
+        objets.append(fm.objet(p.nom, _maillage(p.forme), TEINTES[p.teinte], p.matiere, origine=p.origine,
+                               reference=p.reference, corps=p.corps))
+        formes[p.nom] = p.forme.wrapped
+    res = fm.exporter(objets, dossier, nom=nom, formes_exactes=formes,
+                      formats=("step", "stl", "3mf", "obj", "glb", "usda"))
+    # glTF de présentation : composants du commerce détaillés (matières multiples)
+    import trimesh
+    sc = trimesh.Scene()
+    for p, o in zip(mq.pieces, objets):
+        det = _maillage_detaille(p)
+        if det:
+            for k, m in enumerate(det):
+                m = m.copy()
+                m.apply_transform(fm._Z_VERS_Y)
+                m.apply_scale(0.001)
+                sc.add_geometry(m, node_name=f"{p.nom}_{k}")
+            continue
+        m = o["maillage"].copy()
+        rgba = (np.array([*o["couleur"], 1.0]) * 255).astype(np.uint8)
+        m.visual = trimesh.visual.ColorVisuals(m, face_colors=np.tile(rgba, (len(m.faces), 1)))
+        m.apply_transform(fm._Z_VERS_Y)
+        m.apply_scale(0.001)
+        sc.add_geometry(m, node_name=p.nom)
+    pres = dossier / f"{nom}_presentation.glb"
+    pres.write_bytes(sc.export(file_type="glb"))
+    res["fichiers"]["glb_presentation"] = str(pres)
+    return res
+
+
+VUES_RENDU = {"face_trois_quarts": (-1.0, -0.35, -0.8), "profil": (0.0, -0.05, -1.0), "dos_trois_quarts": (1.0, -0.3, 0.8),
+              "face": (-1.0, -0.05, 0.0)}
+
+
+def _binaire_f3d() -> str | None:
+    import shutil
+    from application.engineering_assembly_export import F3D
+    return str(F3D) if F3D.is_file() else shutil.which("f3d")
+
+
+def rendre(glb: Path, dossier: Path, resolution=(1200, 1500)) -> dict[str, str]:
+    """Rendus de contrôle f3d : le binaire du poste s'il existe (celui qui fait foi, AGENTS.md), sinon la
+    bibliothèque Python (contexte OSMesa hors écran). Un échec est rendu dans `erreur`, jamais tu."""
+    import subprocess
+    out: dict[str, str] = {}
+    dossier = Path(dossier)
+    exe = _binaire_f3d()
+    if exe:
+        for nom, direc in VUES_RENDU.items():
+            ch = dossier / f"rendu_{nom}.png"
+            cmd = [exe, str(glb), f"--output={ch}", f"--camera-direction={','.join(str(x) for x in direc)}",
+                   f"--resolution={resolution[0]},{resolution[1]}", "--up=+Y", "--ambient-occlusion=true",
+                   "--anti-aliasing=true", "--tone-mapping=true", "--grid=false", "--axis=false", "--filename=false",
+                   "--bg-color=0.86,0.88,0.91", "--progress=false"]
+            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300, check=False)
+            if ch.is_file():
+                out[nom] = str(ch)
+            else:
+                out[f"{nom}_erreur"] = (r.stderr or b"").decode(errors="replace")[-300:] or f"code {r.returncode}"
+        if any(not k.endswith("_erreur") for k in out):
+            return out
+    try:
+        import f3d
+    except Exception as e:  # noqa: BLE001 — ImportError ou bibliothèque partagée incompatible
+        out["erreur"] = f"aucun rendu : binaire f3d absent ou en échec, module Python f3d indisponible ({e})"[:400]
+        return out
+    try:
+        f3d.Log.set_verbose_level(f3d.Log.VerboseLevel.QUIET)
+    except Exception:  # noqa: BLE001
+        pass
+    for nom, direc in VUES_RENDU.items():
+        try:
+            try:
+                eng = f3d.Engine.create(True)
+            except Exception:  # noqa: BLE001
+                eng = f3d.Engine.create_osmesa()
+            for k, v in (("render.background.color", [0.86, 0.88, 0.91]), ("render.effect.antialiasing.enable", True),
+                         ("render.effect.antialiasing.mode", "ssaa"), ("render.effect.ambient_occlusion", True),
+                         ("render.effect.tone_mapping", True), ("scene.up_direction", "+Y"), ("ui.filename", False),
+                         ("ui.loader_progress", False), ("render.grid.enable", False), ("render.hdri.ambient", True)):
+                try:               # options selon la version de libf3d : une option absente est ignorée
+                    eng.options[k] = v
+                except Exception:  # noqa: BLE001
+                    pass
+            eng.scene.add(str(glb))
+            cam = eng.window.camera
+            cam.reset_to_bounds()
+            pos, foc = np.array(cam.position), np.array(cam.focal_point)
+            dist = float(np.linalg.norm(pos - foc))
+            v = np.array(direc, float)
+            v /= np.linalg.norm(v)
+            cam.position = tuple(foc - v * dist)
+            cam.view_up = (0.0, 1.0, 0.0)
+            cam.reset_to_bounds()
+            eng.window.size = resolution
+            ch = dossier / f"rendu_{nom}.png"
+            eng.window.render_to_image().save(str(ch))
+            out[nom] = str(ch)
+        except Exception as e:  # noqa: BLE001 — un rendu raté n'empêche pas la livraison des fichiers
+            out[f"{nom}_erreur"] = str(e)[:200]
+    return out
+
+
+def reboucler_sur_maquette(d: dict[str, Any], tours: int = 5, tolerance: float = 0.01) -> tuple[dict[str, Any], Maquette, list]:
+    """Boucle d'ingénieur : la maquette donne la masse réelle de la structure (pièces fabriquées), qui remplace
+    l'estimation du dimensionnement ; on redimensionne, on reconstruit, jusqu'à ce que la masse ne bouge plus (écart
+    ≤ `tolerance` de la masse totale). Les segments déjà comptés par le dimensionnement ne le sont pas deux fois."""
+    from application import engineering_conception as ec
+    historique = []
+    mq = maquette_depuis_dossier(d)
+    for _ in range(tours):
+        fab = sum(p.masse() for p in mq.pieces if p.origine == "fabrique")
+        seg = sum(float(ss.get("masse_segments_g") or 0.0) for ss in d.get("sous_systemes") or [])
+        m_struct = max(0.0, fab - seg)
+        historique.append({"masse_structure_dossier_g": round(float(d.get("masse_structure_g") or 0.0), 1),
+                           "masse_structure_maquette_g": round(m_struct, 1), "masse_totale_g": d.get("masse_totale_g"),
+                           "conforme": d.get("conforme")})
+        if abs(m_struct - float(d.get("masse_structure_g") or 0.0)) <= tolerance * float(d.get("masse_totale_g") or 1.0):
+            break
+        d2 = ec.concevoir_projet(d["cahier_des_charges"], masse_structure_mesuree_g=m_struct)
+        if not d2.get("faisable"):
+            historique.append({"arret": "redimensionné sur la masse mesurée, le projet n'est plus faisable",
+                               "ecarts": d2.get("ecarts")})
+            d = d2
+            break
+        d = d2
+        mq = maquette_depuis_dossier(d)
+    return d, mq, historique
+
+
+def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = True, nom: str | None = None,
+                     reboucler: bool = True) -> dict[str, Any]:
+    historique = []
+    if reboucler:
+        d, mq, historique = reboucler_sur_maquette(d)
+    else:
+        mq = maquette_depuis_dossier(d)
+    nom = nom or _nom_sur((d.get("titre") or "robot").lower())
+    dossier = Path(dossier)
+    exp = exporter_maquette(mq, dossier, nom)
+    ver = verifier(mq)
+    # la maquette rend sa masse au dimensionnement : maquette + charge utile ≈ masse bouclée du dossier
+    charge = float((d.get("cahier_des_charges") or {}).get("charge_utile_kg") or 0.0) * 1000.0
+    if d.get("masse_totale_g"):
+        m_d = float(d["masse_totale_g"])
+        m_m = ver["masse_maquette_g"] + charge
+        ecart = (m_m - m_d) / m_d
+        ver["controles"].append({"controle": "masse de la maquette + charge utile = masse bouclée du dossier (écart ≤ 10 %)",
+                                 "ok": abs(ecart) <= 0.10, "valeur": round(m_m, 1), "seuil": round(m_d, 1),
+                                 "detail": f"écart {100 * ecart:+.1f} % (fils et visserie non modélisés)"})
+    ver["controles"].append({"controle": "dossier toujours conforme une fois redimensionné sur la masse de la maquette",
+                             "ok": bool(d.get("conforme")), "valeur": len(historique), "seuil": None,
+                             "detail": "; ".join(d.get("ecarts") or [])[:300]})
+    ver["ok"] = all(c["ok"] for c in ver["controles"])
+    rapport = {"schema": "aurora.mise_en_volume.v1", "titre": mq.titre, "pieces": len(mq.pieces),
+               "corps": sorted({p.corps for p in mq.pieces}), "liaisons": [li.nom + " → " + li.enfant for li in mq.liaisons],
+               "hypotheses": mq.hypotheses, "verification": ver, "fichiers": exp["fichiers"],
+               "masse_structure_dossier_g": d.get("masse_structure_g"), "rebouclage": historique,
+               "conception_conforme": d.get("conforme"), "resume_conception": d.get("resume"),
+               "nomenclature_3d": [{"piece": p.nom, "corps": p.corps, "origine": p.origine, "matiere": p.matiere,
+                                    "reference": p.reference, "masse_g": round(p.masse(), 1)} for p in mq.pieces]}
+    if rendre_f3d:
+        rapport["rendus"] = rendre(Path(exp["fichiers"]["glb_presentation"]), dossier)
+    rapport["conception"] = d
+    from application import engineering_conception as ec
+    rapport["fichiers"]["dossier_reboucle"] = ec.ecrire_dossier(d, dossier / "dossier_reboucle")
+    (dossier / "mise_en_volume.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    rapport["fichiers"]["rapport"] = str(dossier / "mise_en_volume.json")
+    return rapport
+
+
+def main() -> int:
+    import argparse
+    a = argparse.ArgumentParser(description="Mettre en volume un robot à pattes depuis son dossier de conception")
+    a.add_argument("conception", help="conception.json écrit par engineering_conception")
+    a.add_argument("--sortie", required=True)
+    a.add_argument("--sans-rendu", action="store_true")
+    args = a.parse_args()
+    d = json.loads(Path(args.conception).read_text(encoding="utf-8"))
+    r = mettre_en_volume(d, Path(args.sortie), rendre_f3d=not args.sans_rendu)
+    print(json.dumps({"ok": r["verification"]["ok"], "controles": r["verification"]["controles"], "fichiers": r["fichiers"]},
+                     ensure_ascii=False, indent=2, default=str))
+    return 0 if r["verification"]["ok"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -70,6 +70,9 @@ class Vue:
     # Témoin : vue dont le contenu n'est pas reporté (écartée par le juge ou par le hasard), mais qui reste la
     # mieux placée pour la surface qu'elle regarde de face — aucune autre vue ne vient y peindre en rasant.
     temoin: bool = False
+    # Image d'origine contre laquelle juger la vue quand `image` en est une version agrandie (super-résolution) :
+    # le juge mesure l'accord avec ce qui a été vu, pas avec le détail que l'agrandissement a pu inventer.
+    juge: np.ndarray | None = None
 
 
 # ----------------------------------------------------------------------------------------------- outils
@@ -863,7 +866,10 @@ def projeter_controle(entree: str | Path, vues: list[Vue], sortie: str | Path,
         return (m.get("structure") or {}).get("correlation_gradients")
 
     images = {v.nom: _lire_rgba(v.image) for v in vues}
-    avant = {nom: accord(mesurer(entree, img)) for nom, img in images.items()}
+    # Le 06/12/2026, des vues agrandies par SeedVR2 jugées contre elles-mêmes gardaient le 90° et le 270°, qui
+    # baissaient contre leurs images d'origine (0,178 → 0,175 ; 0,069 → 0,064) : le juge suit l'image d'origine.
+    jugees = {v.nom: (_lire_rgba(v.juge) if v.juge is not None else images[v.nom]) for v in vues}
+    avant = {nom: accord(mesurer(entree, img)) for nom, img in jugees.items()}
     gardees = list(vues)
     temoins: list[Vue] = []
     tours: list[dict[str, Any]] = []
@@ -879,7 +885,7 @@ def projeter_controle(entree: str | Path, vues: list[Vue], sortie: str | Path,
             break
         # Toutes les vues sont rejugées, témoins compris : une vue écartée peut encore baisser si les autres
         # repeignent en rasant la surface qu'elle regarde de face (06/12/2026 : côté 90° écarté, 0,178 → 0,115).
-        apres = {nom: accord(mesurer(sortie, img)) for nom, img in images.items()}
+        apres = {nom: accord(mesurer(sortie, img)) for nom, img in jugees.items()}
         baisses = [v.nom for v in gardees if avant[v.nom] is not None and apres[v.nom] is not None
                    and apres[v.nom] < avant[v.nom]]
         tours.append({"vues": [v.nom for v in gardees], "temoins": [t.nom for t in temoins],
@@ -903,6 +909,83 @@ def projeter_controle(entree: str | Path, vues: list[Vue], sortie: str | Path,
     return rapport
 
 
+COMPRESSIONS_NON_RECOPIEES = {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression"}
+
+
+def affiner_depuis_reference(glb: str | Path, reference: str | Path, sortie: str | Path,
+                             super_resolue: str | Path | None = None, mesurer: Any = None) -> dict[str, Any]:
+    """Étape du pipeline : projette la vue de référence (ou sa version super-résolue, jugée contre l'original) sur
+    la couleur de base de `glb`, en boucle fermée, et n'ADOPTE le résultat que si le juge de fidélité monte sans
+    qu'aucune vue ne baisse. Rend {"adopte", "glb" (le fichier à livrer), "motif", "controle"}.
+
+    Mesuré le 06/12/2026 sur le personnage du banc 20261128_nuit : structure de la face 0,636 → 0,648 (vue de face
+    et témoins), 0,655 avec la vue de face agrandie par SeedVR2 7B, juge contre la référence d'origine."""
+    glb, reference = Path(glb), Path(reference)
+    r: dict[str, Any] = {"adopte": False, "glb": str(glb)}
+    if not glb.is_file() or not reference.is_file():
+        r["motif"] = "fichier ou référence absent"
+        return r
+    from monde import glb_lecture
+
+    gltf, _ = glb_lecture.lire(glb)
+    compresse = COMPRESSIONS_NON_RECOPIEES & set(gltf.get("extensionsUsed", []))
+    if compresse:
+        r["motif"] = "maillage compressé (%s) : la réécriture ne le recopierait pas" % ", ".join(sorted(compresse))
+        return r
+    origine = _lire_rgba(reference)
+    image = _lire_rgba(super_resolue) if super_resolue and Path(super_resolue).is_file() else origine
+    vue = Vue(image, None, "reference", juge=origine if image is not origine else None)
+    rapport = projeter_controle(glb, [vue], sortie, mesurer=mesurer)
+    c = rapport.get("controle") or {}
+    r["controle"] = c
+    r["pannes"] = rapport.get("pannes")
+    final = (c.get("tours") or [{}])[-1].get("accord_apres") or {}
+    avant = c.get("accord_avant") or {}
+    gain = any(final.get(n) is not None and avant.get(n) is not None and final[n] > avant[n]
+               for n in c.get("vues_gardees", []))
+    if c.get("sans_degradation") and gain and Path(sortie).is_file():
+        r.update(adopte=True, glb=str(sortie), motif="accord de structure en hausse, aucune vue en baisse")
+    else:
+        r["motif"] = ("aucune vue n'a gagné en accord" if c.get("sans_degradation") else
+                      "une vue baisse ou aucune n'est gardée : texture d'origine conservée")
+        Path(sortie).unlink(missing_ok=True)
+    return r
+
+
+def _accord_final(r: dict[str, Any]) -> float:
+    c = r.get("controle") or {}
+    final = (c.get("tours") or [{}])[-1].get("accord_apres") or {}
+    valeurs = [final[n] for n in c.get("vues_gardees", []) if final.get(n) is not None]
+    return max(valeurs) if valeurs else float("-inf")
+
+
+def affiner_meilleur(glb: str | Path, reference: str | Path, sortie: str | Path,
+                     super_resolue: str | Path | None = None, mesurer: Any = None) -> dict[str, Any]:
+    """Projection de la référence telle quelle ET de sa version super-résolue (si fournie), chacune en boucle fermée
+    jugée contre la référence d'origine ; la livraison prend celle que le juge place le plus haut parmi les adoptées,
+    sinon le fichier d'origine. Un agrandissement qui invente du détail que la référence n'a pas ne passe donc que
+    s'il fait MIEUX que la référence seule."""
+    sortie = Path(sortie)
+    essais = {"reference": affiner_depuis_reference(glb, reference, sortie, mesurer=mesurer)}
+    if super_resolue and Path(super_resolue).is_file():
+        sortie_sr = sortie.with_name(sortie.stem + "_sr" + sortie.suffix)
+        essais["super_resolue"] = affiner_depuis_reference(glb, reference, sortie_sr, super_resolue=super_resolue,
+                                                           mesurer=mesurer)
+    adoptes = {k: v for k, v in essais.items() if v.get("adopte")}
+    if not adoptes:
+        return {"adopte": False, "glb": str(glb), "motif": "; ".join("%s : %s" % (k, v.get("motif"))
+                                                                    for k, v in essais.items()), "essais": essais}
+    choix = max(adoptes, key=lambda k: _accord_final(adoptes[k]))
+    for k, v in adoptes.items():
+        if k != choix:
+            Path(v["glb"]).unlink(missing_ok=True)
+    if Path(adoptes[choix]["glb"]) != sortie:
+        Path(adoptes[choix]["glb"]).replace(sortie)
+    return {"adopte": True, "glb": str(sortie), "source": choix, "motif": adoptes[choix]["motif"],
+            "controle": adoptes[choix].get("controle"),
+            "accords": {k: _accord_final(v) for k, v in essais.items()}, "essais": essais}
+
+
 def main(arguments: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(prog="python -m texture_reference_hd", description=__doc__.split("\n")[0])
     a.add_argument("entree")
@@ -917,6 +1000,9 @@ def main(arguments: list[str] | None = None) -> int:
                    help="caméras des vues supplémentaires prises telles quelles (sinon cherchées par le juge autour)")
     a.add_argument("--camera", default=None, help="caméra de la référence (JSON du rapport précédent) : évite de la "
                    "chercher à nouveau")
+    a.add_argument("--juge", action="append", default=[], metavar="NOM=IMAGE",
+                   help="image d'origine d'une vue agrandie (NOM : « reference » ou le nom de fichier de la vue sans "
+                   "extension) ; la boucle fermée juge la vue contre elle")
     o = a.parse_args(sys.argv[1:] if arguments is None else arguments)
     camera = json.loads(Path(o.camera).read_text()) if o.camera else None
     if camera and "vues" in camera:
@@ -929,6 +1015,10 @@ def main(arguments: list[str] | None = None) -> int:
         vues.append(Vue(_lire_rgba(morceaux[0]), {"depuis": depuis, "verticale": vert, "roulis_deg": 0.0,
                                                   "distance_relative": None, "chercher": not o.sans_recherche},
                         Path(morceaux[0]).stem))
+    origines = dict(spec.split("=", 1) for spec in o.juge)
+    for v in vues:
+        if v.nom in origines:
+            v.juge = _lire_rgba(origines[v.nom])
     rapport = projeter_controle(o.entree, vues, o.sortie) if o.controle else projeter(o.entree, vues, o.sortie)
     texte = json.dumps(rapport, ensure_ascii=False, indent=1, default=float)
     if o.rapport:

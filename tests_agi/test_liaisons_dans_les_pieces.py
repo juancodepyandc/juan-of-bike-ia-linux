@@ -81,14 +81,20 @@ def test_ecart_normal_garde_sans_liaison_rigide():
     assert pos["decalage_mm"] == [0.0, -10.0, 0.0]
 
 
-def test_vis_retournee_quand_le_moteur_recouvre_les_tetes():
+def test_vis_retournee_quand_le_moteur_recouvre_les_tetes(monkeypatch):
     """Run réel du 06/12 (drone) : support 30 × 30 sous un moteur Ø22 et ses 4 vis ; la vis support–bras était posée au
-    centre du support, sous le moteur (trajet et outil barrés). Elle vient maintenant par-dessous le bras."""
+    centre du support, sous le moteur (trajet et outil barrés). Elle vient maintenant par-dessous le bras.
+
+    Cette lecture est géométriquement fidèle, mais physiquement refusée (corpus : cliquet physique « PHY ») : des
+    moteurs Ø22 × 25 (≈ 16 g, classe 1806) sous des hélices de 10 pouces et quatre bras pleins en aluminium de 180 g
+    donnent une poussée/poids de 1,98 < 2. Le refus physique est vérifié à part, avec son remède."""
     from application.engineering_assembly_pipeline import calculer
     s = _sujet("drone_quadrirotor")
     c = calculer(dict(_lecture("drone_quadrirotor"), _demande=s["demande"]))
     assert not c["controles"]["montage"]["blocages"]
     assert any("vis retournée" in str(d.get("decision")) for d in c["decisions"])
+    assert not c["controles"]["vol"]["ok"] and c["controles"]["vol"]["defauts"] == ["poussee_poids"]
+    monkeypatch.setenv("AURORA_SANS_PHYSIQUE", "1")
     assert verifier_fidele(s["demande"])(_lecture("drone_quadrirotor")) is None
 
 

@@ -4117,6 +4117,8 @@ export default function ModelView() {
         engine: localStorage.getItem('aurora3d_engine'),
         raffinageForme: localStorage.getItem('aurora3d_raffinage_forme'),
         raffinageMoteurs: localStorage.getItem('aurora3d_raffinage_moteurs'),
+        // export imprimable (solide fermé à côté du GLB d'affichage) : seulement sur demande, ~650 s de plus
+        imprimable: localStorage.getItem('aurora3d_imprimable'),
       })
     } catch { return [] as string[] }
   })()

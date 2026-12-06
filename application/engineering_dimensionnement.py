@@ -656,6 +656,17 @@ def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
     return ss
 
 
+# Main humaine (Winter : longueur 0,108 H ; ANSUR II : largeur 8,9 cm pour 1,76 m, soit 0,051 H). Doigt ≈ la moitié de
+# la longueur de la main ; la pulpe qui serre est au milieu du doigt.
+LONGUEUR_MAIN = 0.108
+LARGEUR_MAIN = 0.051
+
+
+def bras_levier_main_humaine(hauteur_mm: float) -> float:
+    """Distance de l'articulation des doigts au point de serrage d'une main à l'échelle d'une stature (mm)."""
+    return 0.5 * LONGUEUR_MAIN * hauteur_mm
+
+
 def dimensionner_prehension(p: dict[str, Any]) -> dict[str, Any]:
     """Pince : couple = F r / η × 1,5 (η 0,7 pour une transmission à biellette). Servo d'abord (tenu à 50 % du blocage) ;
     au-delà, l'actionneur le plus léger de la liste commune (pas à pas réduit ou robotique) qui tient ce couple."""
@@ -678,6 +689,7 @@ def dimensionner_prehension(p: dict[str, Any]) -> dict[str, Any]:
                                       {"servo": "servomoteur", "pas_a_pas": "moteur_pas_a_pas"}.get(a["famille"], "moteur_brushless")))
     ss["calculs"].append(calcul("couple de serrage requis", tau, "N·m", "F r / η × 1,5"))
     ss["verifications"].append(verif("couple de crête disponible ≥ couple requis (N·m)", a["couple_crete_Nm"], tau))
+    ss["geometrie"] = {"bras_levier_mm": r * 1000.0, "force_N": f, "ouverture_mm": p.get("ouverture_mm")}
     ss["consommateurs"].append(consommateur_actionneur("actionneur de pince", a, q, tau, 1.0))
     return ss
 
@@ -777,7 +789,9 @@ def candidats_actionneurs(tension_bus: float | None = None) -> list[dict[str, An
                         "enveloppe_mm": [a["enveloppe_mm"][0], a["enveloppe_mm"][0], a["enveloppe_mm"][1]],
                         "tension_V": a["tension_V"], "tension_nominale_V": a["tension_nominale_V"], "signal": "can",
                         "courant_crete_A": a["courant_crete_A"], "courant_nominal_A": a["courant_nominal_A"],
-                        "rapport_externe": r, "source": a["source"], "verifie": a["verifie"] and r == 1, "article": a})
+                        "rapport_externe": r, "rendement_externe": eta, "rapport_interne": a["rapport"],
+                        "km_Nm_racine_W": a.get("km_Nm_racine_W"),
+                        "source": a["source"], "verifie": a["verifie"] and r == 1, "article": a})
     for mot in cat.PAS_A_PAS:
         for red in cat.REDUCTEURS_PLANETAIRES:
             if ("NEMA 17" in mot["ref"]) != (red["pour"] == "NEMA 17"):
@@ -859,6 +873,9 @@ ARTICULATIONS_DE_PATTE = {
     3: ["hanche_roulis", "hanche_tangage", "genou"],
     2: ["hanche_tangage", "genou"],
 }
+
+
+MARGE_THERMIQUE_MESURE = 1.0              # couple continu ≥ couple efficace mesuré en marche simulée (même critère que la vérification)
 
 
 def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, tension_bus: float = 48.0) -> dict[str, Any]:
@@ -945,6 +962,7 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
         cas_genou["relevé d'accroupi (genoux à 90°, deux pattes)"] = 1.2 * M * G / 2 * l * math.sin(math.radians(45))
     else:
         cas_genou["relevé depuis le sol (genoux à 120°, toutes les pattes)"] = 1.2 * M * G / n_p * l * math.sin(math.radians(60))
+    genou_max = theta_k
     if p.get("hauteur_marche_mm"):
         hm = float(p["hauteur_marche_mm"]) / 1000.0
         ck = math.cos(theta0 / 2) - hm / (2 * l)
@@ -953,6 +971,7 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
             ss["ecart"] = f"marche de {hm * 1000:.0f} mm plus haute que ce que la patte ({2 * l * 1000:.0f} mm) peut franchir"
             return ss
         th = 2 * math.acos(ck)
+        genou_max = max(genou_max, th)
         cas_genou[f"montée d'une marche de {hm * 1000:.0f} mm (genou à {math.degrees(th):.0f}°)"] = 1.2 * M * G * l * math.sin(th / 2)
     tau_genou = max(cas_genou.values())
     for k, t in cas_genou.items():
@@ -970,7 +989,26 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
                    "frottement 0,6 au rayon équivalent L/3")
     else:
         hyp.append("abduction de hanche : pied placé à ±0,25 × longueur de patte de la verticale de la hanche")
-    cands = candidats_actionneurs(tension_bus)
+    # mesures de la marche simulée (engineering_dynamique) d'une conception précédente : chaque besoin articulaire
+    # devient au moins ce que le robot a réellement demandé (crête utile, couple efficace pour la thermique,
+    # vitesse), et le coût de transport mesuré remplace l'hypothèse
+    mes = p.get("mesures_dynamiques") or {}
+    couples_mes = mes.get("articulations") or {}
+    if couples_mes:
+        hyp.append("besoins articulaires relevés au moins aux couples et vitesses mesurés en marche simulée (MuJoCo) "
+                   "sur la conception précédente")
+
+    def avec_mesure(nom, b):
+        cm = couples_mes.get(nom)
+        if not cm:
+            return b
+        return (max(b[0], float(cm.get("couple_crete_utile_Nm") or 0.0)),
+                max(b[1], MARGE_THERMIQUE_MESURE * float(cm.get("couple_efficace_Nm") or 0.0)),
+                max(b[2], float(cm.get("vitesse_max_deg_s") or 0.0)), b[3])
+    besoins = {k: avec_mesure(k, b) for k, b in besoins.items()}
+    # le bus de la conception mesurée : les premiers tours de la boucle du projet (bus provisoire bas) ne doivent pas
+    # écarter les actionneurs que la mesure exige
+    cands = candidats_actionneurs(max(tension_bus, float(mes.get("tension_bus_V") or 0.0)))
     choix: dict[str, dict[str, Any]] = {}
     masse_jambe = 0.0
     tubes = []
@@ -981,7 +1019,7 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
             alpha = d_hanche / 2 * (math.pi / t_vol) ** 2
             I = masse_jambe / 1000.0 * l ** 2
             balancement = masse_jambe / 1000.0 * G * l * math.sin(d_hanche / 2) + I * alpha
-            besoins[nom] = (max(cas_genou["appui en marche"], balancement), cont_genou, w_hanche, w_appui)
+            besoins[nom] = avec_mesure(nom, (max(cas_genou["appui en marche"], balancement), cont_genou, w_hanche, w_appui))
             ss["calculs"].append(calcul("couple de hanche — balancement de la jambe libre", balancement, "N·m", "m g l sin(Δ/2) + I α"))
         tc, tn, w, wa = besoins[nom]
         a = choisir_actionneur(tc, tn, w, wa, cands, ecartes=ss["ecartes"], nom=nom)
@@ -997,16 +1035,28 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
     t_cuisse = tube_flexion(max(choix["genou"]["crete"], choix.get("hanche_tangage", choix["genou"])["crete"]), l)
     t_tibia = tube_flexion(max(choix["genou"]["crete"], choix.get("cheville_tangage", {"crete": 0})["crete"]), l)
     m_seg = (t_cuisse["masse_g"] + t_tibia["masse_g"]) * 1.4         # tubes + flasques et chapes d'articulation (× 1,4)
-    m_pied = ALU_6061["rho_kg_m3"] * pied_l * pied_w * 0.006 * 1000.0 if bipede else 30.0
+    m_pied = ALU_6061["rho_kg_m3"] * pied_l * pied_w * 0.006 * 1000.0 if bipede else 30.0   # semelle de 6 mm
     ss["masse_segments_g"] = round(n_p * (m_seg + m_pied), 1)
+    # géométrie retenue par le calcul : la mise en volume la reprend telle quelle (aucune cote redevinée)
+    ss["geometrie"] = {"nombre_pattes": n_p, "bipede": bipede, "hauteur_mm": round(H * 1000, 1), "articulations": list(noms),
+                       "genou_repos_deg": round(math.degrees(theta0), 3), "hanche_cheville_mm": round(h * 1000, 1),
+                       "ecart_hanches_mm": round(2 * demi_hanches * 1000, 1), "longueur_segment_mm": round(l * 1000, 1),
+                       "pied_mm": [round(pied_l * 1000, 1), round(pied_w * 1000, 1)], "cheville_dans_pied": 0.25,
+                       "epaisseur_semelle_mm": 6.0, "debattement_hanche_deg": round(math.degrees(d_hanche), 2),
+                       "genou_max_deg": round(math.degrees(genou_max), 2)}
     ss["segments"] = {"cuisse": t_cuisse, "tibia": t_tibia, "longueur_mm": round(l * 1000, 1), "matiere": ALU_6061["nom"],
                       "pied_mm": [round(pied_l * 1000), round(pied_w * 1000)] if bipede else None}
     ss["calculs"].append(calcul("tube de cuisse (Ø extérieur)", t_cuisse["diametre_mm"], "mm", "W = M s / Re, s = 2,5"))
     ss["verifications"].append(verif("contrainte de flexion de la cuisse ≤ Re / 2,5 (MPa)", t_cuisse["contrainte_MPa"],
                                      ALU_6061["limite_MPa"] / 2.5, "<="))
     # énergie : coût de transport électrique (hypothèse) + veille de chaque actionneur
-    cot = 1.0
-    hyp.append("coût de transport électrique 1,0 (robots marcheurs électriques publiés : 0,2 à 3) et 2 W de veille par actionneur")
+    if mes.get("cout_de_transport_actionneurs"):
+        cot = float(mes["cout_de_transport_actionneurs"])
+        hyp.append(f"coût de transport électrique {cot:.2f} mesuré en marche simulée (puissance mécanique + pertes Joule) "
+                   "et 2 W de veille par actionneur")
+    else:
+        cot = 1.0
+        hyp.append("coût de transport électrique 1,0 (robots marcheurs électriques publiés : 0,2 à 3) et 2 W de veille par actionneur")
     p_marche = cot * M * G * v
     n_act = n_p * len(noms)
     ss["calculs"].append(calcul("puissance de marche", p_marche, "W", "CoT × m g v"))

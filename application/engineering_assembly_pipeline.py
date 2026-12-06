@@ -229,6 +229,8 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     for p in pieces.values():
         f = habillage.finition(p, style)
         p.parametres = {**(p.parametres or {}), "livree": style["livree"], **({"finition": f} if f else {})}
+    from application.engineering_fabrication import tronconner
+    troncons = tronconner(pieces, decisions)
     solides = controle_solides(pieces)
     reg = registre(resultats)
     interferences = controle_interferences(pieces, reg)
@@ -256,16 +258,39 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         "montage": {"ok": gamme["ok"], "blocages": gamme["blocages"], "etapes": len(gamme["etapes"])},
         "stabilite": {"ok": True, **{k: v for k, v in masse.items() if k != "masses_g"}},
         "volumes_balayes": controle_volumes_balayes(pieces, resultats),
+        "propulsion": habillage.controle_propulsion(pieces, demande, exigences, masse.get("masse_totale_g")),
     }
     calcul = {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
               "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "galbe": galbe,
-              "demande": demande, "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse,
+              "troncons": troncons, "demande": demande, "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse,
               "controles": controles, "registre": reg}
     valider_physique(calcul)
     return calcul
 
 
 CONTROLES_PHYSIQUES = ("resistance", "vol", "imprimabilite", "roulage")
+
+
+def pieces_mobiles(calcul: dict[str, Any]) -> set[str]:
+    """Pièces qui bougent par rapport à la racine : au-delà d'une liaison de mouvement (pivot, glissière, hélicoïdale,
+    charnière) en partant de la racine par les liaisons fixes."""
+    from application.engineering_assembly import TYPES_MOUVEMENT
+    racine = calcul.get("racine")
+    liaisons = [l for l in calcul["graphe"].get("liaisons", []) if isinstance(l, dict) and len(l.get("entre") or []) == 2]
+    if racine is None:
+        return set()
+    fixes = {racine}
+    pile = [racine]
+    while pile:
+        x = pile.pop()
+        for l in liaisons:
+            if x in l["entre"] and l.get("type") not in (*TYPES_MOUVEMENT, "charniere"):
+                y = l["entre"][1] if l["entre"][0] == x else l["entre"][0]
+                if y not in fixes:
+                    fixes.add(y)
+                    pile.append(y)
+    relies = {x for l in liaisons for x in l["entre"]}
+    return {k for k in calcul["pieces"] if k in relies and k not in fixes}
 
 
 def valider_physique(calcul: dict[str, Any]) -> None:
@@ -290,8 +315,13 @@ def valider_physique(calcul: dict[str, Any]) -> None:
                        "provenance_masses": phys["provenance_masses"]}
     # un objet PASSIF posé (meuble, rangement, support) doit tenir debout seul : la stabilité devient exigée. Un engin
     # volant ou un objet fixé ne pose pas ; un appareil actif (télécommande, robot) relève de son équilibre dynamique
-    reelle = masse_et_stabilite(calcul["pieces"], phys["masses_g"])
+    reelle = masse_et_stabilite(calcul["pieces"], phys["masses_g"], pieces_mobiles(calcul))
     controles["stabilite"].update({k: v for k, v in reelle.items() if k != "masses_g"})
+    if (controles.get("propulsion") or {}).get("flottaison") is not None:
+        # flottaison refaite avec les masses de la validation physique (composants du commerce, matières réelles)
+        from application import engineering_style as habillage
+        controles["propulsion"] = habillage.controle_propulsion(calcul["pieces"], calcul.get("demande") or "",
+                                                                calcul["graphe"], reelle["masse_totale_g"])
     if phys["contexte"]["type"] == "sol" and not phys["contexte"].get("actif"):
         stab = controles["stabilite"]
         stab["exigee"] = True
@@ -746,6 +776,9 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
             ajouter(f"la taille « {fixee} » de {d['id']} annonce un diamètre de "
                     f"{' ou '.join(f'{x:.0f}' for x in annonces)} mm mais dimensions_mm en donne {p.dims[0]:g} : accorde "
                     "le diamètre à la taille (ou la taille au diamètre), puis place les supports en conséquence")
+    propulsion = controles.get("propulsion") or {}
+    if not propulsion.get("ok", True):
+        ajouter(propulsion["remede"])
     balayes = controles.get("volumes_balayes") or {}
     for c in balayes.get("paires", []):
         a, b = c["pieces"]

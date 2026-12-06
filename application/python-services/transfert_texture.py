@@ -52,9 +52,26 @@ src, tgt, out, res, cage_rel, portee_rel, venv_py, journal_path, mode_alpha, app
 res, cage_rel, portee_rel = int(res), float(cage_rel), float(portee_rel)
 journal = {"etapes": []}
 
+def _memoire():
+    """Mémoire résidente de Blender (Mio) : actuelle et pic depuis l'étape précédente (VmHWM, remis à zéro par
+    /proc/self/clear_refs). Pourquoi : la porte du 06/12/2026 a été tuée par le noyau avec Blender à 16 Gio sans
+    que le journal dise quelle étape de ce script les tenait."""
+    m = {}
+    try:
+        for l in open("/proc/self/status"):
+            if l.startswith(("VmRSS:", "VmHWM:")):
+                m[l.split(":")[0]] = round(int(l.split()[1]) / 1024, 1)
+        with open("/proc/self/clear_refs", "w") as f:
+            f.write("5")
+    except OSError:
+        pass
+    return {"rss_mo": m.get("VmRSS"), "pic_etape_mo": m.get("VmHWM")}
+
 def dire(**k):
+    k["memoire_blender"] = _memoire()
     journal["etapes"].append(k)
     print("TRANSFERT_INFO: " + json.dumps(k), flush=True)
+    json.dump(journal, open(journal_path, "w"))  # tenu à jour : un Blender tué laisse ses étapes finies
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=src)
@@ -100,6 +117,8 @@ code = ("import sys, json, numpy as np; sys.path.insert(0, %r); import atlas_8k;
         "np.savez(%r, faces=s[0]['faces'], uv=s[0]['uv']); print('ATLAS_RAPPORT=' + json.dumps("
         "{k: v for k, v in r.items() if k != 'essais'}))") % (services, f_in, res, f_out)
 r = sp.run([venv_py, "-c", code], capture_output=True, text=True)
+import resource
+pic_depliage_mo = round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024, 1)
 if r.returncode != 0 or not os.path.isfile(f_out):
     dire(panne="atlas_8k : " + (r.stderr or "")[-300:]); json.dump(journal, open(journal_path, "w")); sys.exit(4)
 d = np.load(f_out)
@@ -111,7 +130,7 @@ for nom in [l.name for l in me.uv_layers]:
     me.uv_layers.remove(me.uv_layers[nom])
 couche = me.uv_layers.new(name="UVMap")
 couche.data.foreach_set("uv", uv.reshape(-1))
-dire(depliage="atlas_8k", faces=n, atlas=rapport_atlas)
+dire(depliage="atlas_8k", faces=n, atlas=rapport_atlas, pic_processus_depliage_mo=pic_depliage_mo)
 
 # Matériau de la cible : une image par canal, nœud actif = l'image en cours de cuisson.
 mat_c = bpy.data.materials.new("matiere_raffinee"); mat_c.use_nodes = True
@@ -245,10 +264,12 @@ for img in bpy.data.images:
     if img.name.startswith("aurora_"):
         img.pack()
 
+dire(etape="assemblage_et_emballage")
 bpy.ops.object.select_all(action="DESELECT")
 cible.select_set(True); bpy.context.view_layer.objects.active = cible
 bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=True, export_yup=True,
                           export_normals=True, export_tangents=False)
+dire(etape="export_glb")
 journal["opaque"] = opaque; journal["emission"] = emet; journal["ok"] = True
 json.dump(journal, open(journal_path, "w"))
 print("TRANSFERT_OK", flush=True)
@@ -274,7 +295,11 @@ def transferer(source: str | Path, cible: str | Path, sortie: str | Path, *, res
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "transfert.py"
         script.write_text(BLENDER_SCRIPT, encoding="utf-8")
-        journal = Path(tmp) / "journal.json"
+        # Journal à côté de la sortie, pas dans le dossier temporaire : tenu à jour étape par étape, il reste lisible
+        # quand le noyau tue Blender (ou toute la porte) en pleine cuisson.
+        journal = Path(sortie).with_name(Path(sortie).stem + ".transfert.json")
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.unlink(missing_ok=True)
         try:
             p = subprocess.run([blender, "--background", "--factory-startup", "--python", str(script), "--",
                                 str(source), str(cible), str(sortie), str(res), str(CAGE), str(PORTEE),
