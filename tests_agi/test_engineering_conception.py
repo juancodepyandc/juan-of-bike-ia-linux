@@ -457,3 +457,17 @@ def test_rail_bas_tire_en_cascade_quand_le_bus_est_trop_haut():
     assert "rail 5V" in r33["source"]
     r5 = next(r for r in arch["rails"] if r["tension_V"] == 5.0)
     assert any("rail 3.3V" in c for c in r5["charges"]) and r5["courant_A"] > 2.0
+
+
+def test_spi_des_mcp2515_sur_les_broches_materielles():
+    """Le MCP2515 se branche sur le SPI matériel de la carte (SCK, MOSI, MISO), jamais sur des GPIO quelconques."""
+    assert sum(1 for m in cat.MICROCONTROLEURS if m.get("spi")) >= 5
+    for mcu in cat.MICROCONTROLEURS:
+        if not mcu.get("spi"):
+            continue
+        conso = [{"nom": "servo CAN", "quantite": 4, "signaux": {"can": 1}}]
+        b = ec.attribuer_broches(mcu, conso, ["can_spi"])
+        spi = [t for t in b["table"] if t["usage"].startswith("SPI")]
+        assert spi and spi[0]["broches"] == list(mcu["spi"]), mcu["ref"]
+        autres = [x for t in b["table"] if not t["usage"].startswith("SPI") for x in t["broches"]]
+        assert not set(autres) & set(mcu["spi"]), mcu["ref"]

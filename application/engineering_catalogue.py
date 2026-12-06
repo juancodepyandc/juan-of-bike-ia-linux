@@ -316,31 +316,32 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      "masse_g": 7, "enveloppe_mm": [45, 18, 7], "calcul": 1,
      "broches": _broches(["D3", "D5", "D6", "D9", "D10", "D11"], "gpio", "pwm") + _broches(["D2", "D4", "D7", "D8", "D12", "D13"], "gpio")
      + _broches(["A0", "A1", "A2", "A3"], "gpio", "adc") + _broches(["A6", "A7"], "adc"),
-     "i2c": ["A4", "A5"], "uart": [["D0", "D1"]], "source": "docs.arduino.cc Nano", "verifie": False},
+     "i2c": ["A4", "A5"], "uart": [["D0", "D1"]], "spi": ["D13", "D11", "D12"], "source": "docs.arduino.cc Nano", "verifie": False},
     {"ref": "Raspberry Pi Pico W (RP2040)", "logique_V": 3.3, "alim_V": [1.8, 5.5], "courant_A": 0.1, "sans_fil": ["wifi", "ble"],
      "masse_g": 4, "enveloppe_mm": [51, 21, 4], "calcul": 2,
      "trous": {"vis": "M2", "entraxe_mm": [47.0, 11.4], "nombre": 4},
      "broches": _broches([f"GP{i}" for i in [2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]], "gpio", "pwm")
      + _broches(["GP26", "GP27", "GP28"], "gpio", "pwm", "adc"),
-     "i2c": ["GP4", "GP5"], "uart": [["GP0", "GP1"]], "source": "datasheet Raspberry Pi Pico W", "verifie": False},
+     "i2c": ["GP4", "GP5"], "uart": [["GP0", "GP1"]], "spi": ["GP18", "GP19", "GP16"], "source": "datasheet Raspberry Pi Pico W", "verifie": False},
     {"ref": "Espressif ESP32-DevKitC V4 (WROOM-32E)", "logique_V": 3.3, "alim_V": [5.0, 5.0], "courant_A": 0.25, "sans_fil": ["wifi", "ble"],
      "masse_g": 9, "enveloppe_mm": [55, 28, 13], "calcul": 3, "can": 1,
      "broches": _broches([f"GPIO{i}" for i in [4, 13, 14, 16, 17, 18, 19, 23, 25, 26, 27, 32, 33]], "gpio", "pwm")
      + _broches([f"GPIO{i}" for i in [32, 33]], "adc") + _broches([f"GPIO{i}" for i in [34, 35, 36, 39]], "adc"),
-     "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO1", "GPIO3"]], "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
+     "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO1", "GPIO3"]], "spi": ["GPIO18", "GPIO23", "GPIO19"], "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
     {"ref": "Arduino Mega 2560 Rev3", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.08, "sans_fil": [],
      "masse_g": 37, "enveloppe_mm": [101.5, 53.3, 15], "calcul": 1,
      "trous": {"vis": "M3", "entraxe_mm": [82.5, 48.3], "nombre": 4},
      "broches": _broches([f"D{i}" for i in list(range(2, 14)) + [44, 45, 46]], "gpio", "pwm")
      + _broches([f"D{i}" for i in range(22, 44)], "gpio") + _broches([f"A{i}" for i in range(16)], "gpio", "adc"),
-     "i2c": ["D20", "D21"], "uart": [["D18", "D19"], ["D16", "D17"], ["D14", "D15"]], "source": "docs.arduino.cc Mega 2560",
+     "i2c": ["D20", "D21"], "uart": [["D18", "D19"], ["D16", "D17"], ["D14", "D15"]], "spi": ["D52", "D51", "D50"],
+     "source": "docs.arduino.cc Mega 2560",
      "verifie": False},
     {"ref": "PJRC Teensy 4.1 (i.MX RT1062, 600 MHz)", "logique_V": 3.3, "alim_V": [3.6, 5.5], "courant_A": 0.1, "sans_fil": [],
      "masse_g": 11, "enveloppe_mm": [61, 18, 5], "calcul": 4, "can": 3,
      "broches": _broches([f"D{i}" for i in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 24, 25, 28, 29, 33, 36, 37]], "gpio", "pwm")
      + _broches([f"A{i}" for i in range(10, 18)], "gpio", "adc"),
      "i2c": ["D18", "D19"], "uart": [["D0", "D1"], ["D7", "D8"], ["D15", "D14"], ["D16", "D17"], ["D21", "D20"], ["D25", "D24"]],
-     "bus_can": [["D22", "D23"], ["D0", "D1"], ["D30", "D31"]], "source": "pjrc.com/store/teensy41.html", "verifie": False},
+     "bus_can": [["D22", "D23"], ["D0", "D1"], ["D30", "D31"]], "spi": ["D13", "D11", "D12"], "source": "pjrc.com/store/teensy41.html", "verifie": False},
     {"ref": "NVIDIA Jetson Orin Nano Super (kit de développement)", "logique_V": 3.3, "alim_V": [9.0, 20.0], "courant_A": 2.1,
      "sans_fil": ["wifi", "ble"], "masse_g": 176, "enveloppe_mm": [103, 90, 35], "calcul": 20, "vision": True,
      "broches": _broches([f"GPIO{i}" for i in [7, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24, 26, 29, 31, 32, 33, 35, 36, 37, 38, 40]], "gpio")
