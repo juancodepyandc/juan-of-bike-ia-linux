@@ -1023,12 +1023,22 @@ def verdict_3d(result):
 
     Un seul contrat pour le pont, la ligne de commande et l'interface (`pipeline_delivery.verdict_de_livraison`). Le
     module est lu à côté de ce fichier, pas sous WORKSPACE : il n'importe rien de lourd."""
+    return _pipeline_delivery().verdict_de_livraison(result)
+
+
+def _pipeline_delivery():
     import importlib.util as _ilu
     chemin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "python-services", "pipeline_delivery.py")
     spec = _ilu.spec_from_file_location("_aurora_pipeline_delivery", chemin)
     module = _ilu.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.verdict_de_livraison(result)
+    return module
+
+
+def imprimable_3d(valeur):
+    """L'export imprimable relu dans son journal : « en_cours » tant que la tâche de suite tourne, puis « present »
+    ou « absent » avec son motif (`pipeline_delivery.imprimable_a_jour`)."""
+    return _pipeline_delivery().imprimable_a_jour(valeur)
 
 
 # Options du pipeline 3D qu'une requête HTTP peut poser, avec leur drapeau de `aurora_3d_pipeline.py`. Les valeurs
@@ -1232,7 +1242,7 @@ def ext_3d_status(job_id):
         "score": (round(job["score"]) if isinstance(job.get("score"), (int, float)) else None),
         # Le verdict du juge mesuré et la porte de forme, inchangés, dès qu'un essai a rendu son résultat.
         "juge": job.get("juge"), "raffinage_forme": job.get("raffinage_forme"),
-        "imprimable": job.get("imprimable"),
+        "imprimable": imprimable_3d(job.get("imprimable")),
     }
     if job["state"] == "done":
         out["glb_url"] = job["glb_url"]

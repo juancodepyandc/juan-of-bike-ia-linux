@@ -4968,39 +4968,39 @@ def _vues_des_images_fournies(images: list[str], classement: dict | None) -> dic
 
 
 def _exporter_l_imprimable(result: dict, images: list) -> dict:
-    """Écrit `<modèle>.imprimable.stl/.glb` à côté du fichier statique livré (`export_imprimable`) et ajoute l'étape
-    `imprimable` à l'audit. Rend le résumé (`export_imprimable.resume`). Une livraison refusée n'est pas exportée."""
+    """Lance la tâche de suite qui écrira `<modèle>.imprimable.stl/.glb` à côté du fichier statique livré
+    (`export_imprimable.lancer_la_suite`) et ajoute l'étape `imprimable` (« en_cours », chemins attendus) à l'audit.
+    Rend le résumé (`export_imprimable.resume`). Une livraison refusée n'est pas exportée (« absent »)."""
     import export_imprimable
 
     audit = result.setdefault("audit_trail", [])
     livraison = result.get("livraison") if isinstance(result.get("livraison"), dict) else {}
     affichage = livraison.get("modele_couleurs") or (result.get("final_mesh") if not result.get("rigged_mesh") else None)
     if not result.get("ok"):
-        rapport = {"present": False, "motif": "livraison refusée : rien à exporter"}
+        rapport = {"etat": "absent", "present": False, "motif": "livraison refusée : rien à exporter"}
     elif not affichage or not Path(str(affichage)).is_file():
-        rapport = {"present": False, "motif": "aucun fichier statique livré à solidifier"}
+        rapport = {"etat": "absent", "present": False, "motif": "aucun fichier statique livré à solidifier"}
     else:
         affichage = Path(str(affichage))
         racine = affichage.parent.parent
-        reference = None
-        try:
-            import juge_livraison
-            candidates = [livraison.get("reference_face"), racine / "reference" / "face.png",
-                          result.get("front_reference")] + list(images)
-            brute = next((str(c) for c in candidates if c and Path(str(c)).is_file()), None)
-            reference, _motif = juge_livraison.reference_detouree(brute, racine / "reference" / "face_detouree.png")
-        except Exception:  # noqa: BLE001 — sans référence, la fidélité est dite non mesurée
-            reference = None
-        rapport = export_imprimable.exporter(affichage, reference=reference,
-                                             journal=racine / "journal" / "imprimable.json",
-                                             dire=lambda m: print("PROGRESS:imprimable:%s" % m, flush=True))
-        if rapport.get("present"):
-            livraison["imprimable_stl"], livraison["imprimable_glb"] = rapport["stl"], rapport["glb"]
+        # La référence est détourée par la suite (le détourage peut charger un modèle) ; sans elle, la fidélité y
+        # est dite non mesurée.
+        candidates = [racine / "reference" / "face_detouree.png", livraison.get("reference_face"),
+                      racine / "reference" / "face.png", result.get("front_reference")] + list(images)
+        # TÂCHE DE SUITE (06/12/2026) : l'export (~650 s) ne retarde pas la livraison du fichier d'affichage. Le
+        # journal dit « en_cours » avec les chemins attendus ; la suite (ce script, `--suite-imprimable`, détaché)
+        # écrit ensuite « present » ou « absent » et son motif, dans le journal et dans journal/audit.json.
+        rapport = export_imprimable.lancer_la_suite(
+            affichage, racine / "journal" / "imprimable.json",
+            [sys.executable, str(Path(__file__).resolve()), export_imprimable.OPTION_SUITE],
+            references=[str(c) for c in candidates if c], cwd=Path(__file__).resolve().parent)
+        livraison["imprimable_stl_attendu"] = rapport.get("stl_attendu")
+        livraison["imprimable_glb_attendu"] = rapport.get("glb_attendu")
     resume = export_imprimable.resume(rapport)
-    audit.append({"stage": "imprimable", "ok": bool(resume["present"]), **resume,
-                  "journal": rapport.get("journal")})
-    print("PROGRESS:imprimable:%s" % ("présent — %s" % resume["stl"] if resume["present"]
-                                      else "absent — %s" % resume["motif"]), flush=True)
+    audit.append({"stage": "imprimable", "ok": resume["etat"] != "absent", **resume})
+    print("PROGRESS:imprimable:%s" % (
+        "en cours — %s et %s à la fin de l'export" % (resume["stl_attendu"], resume["glb_attendu"])
+        if resume["etat"] == "en_cours" else "absent — %s" % resume["motif"]), flush=True)
     return resume
 
 
@@ -10139,8 +10139,16 @@ def main() -> int:
                         help="Export imprimable : on écrit, à côté du GLB d'affichage, un solide fermé coloré "
                              "(<modèle>.imprimable.stl/.glb) s'il est accepté par juge_3d.impression "
                              "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off ou absent : rien.")
+    parser.add_argument("--suite-imprimable", default=None, dest="suite_imprimable", metavar="JOURNAL",
+                        help="Tâche de suite (lancée par le pipeline lui-même) : exporte le solide imprimable décrit "
+                             "par le journal « en_cours » et y écrit l'état final.")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
+    if args.suite_imprimable:
+        import export_imprimable
+        final = export_imprimable.suite(args.suite_imprimable)
+        sys.stdout.write(json.dumps(final.get("resume"), ensure_ascii=False) + "\n")
+        return 0 if final.get("present") else 2
     # Mêmes réglages que les interrupteurs d'environnement de raffinage_geometrie : l'option explicite l'emporte.
     if args.raffinage_forme:
         os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"

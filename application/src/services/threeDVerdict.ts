@@ -26,7 +26,11 @@ export type ShapeRefinement = { ok?: boolean; adopte?: boolean; moteur?: string 
 
 // Résumé de l'export imprimable (`export_imprimable.resume`), présent seulement quand il a été demandé.
 export type PrintableExport = {
+  etat?: 'en_cours' | 'present' | 'absent' | string
   present?: boolean
+  stl_attendu?: string | null
+  glb_attendu?: string | null
+  journal?: string | null
   motif?: string | null
   stl?: string | null
   glb?: string | null
@@ -100,9 +104,14 @@ export function summarizeThreeDVerdict(result: PipelineVerdictSource, maxManques
   const printableExport = result?.imprimable
   let printable: string | null = null
   if (printableExport && typeof printableExport === 'object') {
-    printable = printableExport.present
-      ? `Solide imprimable écrit à côté du modèle : ${printableExport.stl || printableExport.glb || 'chemin non dit'}.`
-      : `Solide imprimable absent : ${printableExport.motif || 'motif non dit'}.`
+    if (printableExport.etat === 'en_cours') {
+      const files = [printableExport.stl_attendu, printableExport.glb_attendu].filter(Boolean).join(' et ')
+      printable = `Imprimable en cours : ${files || 'chemins non dits'} à la fin de l’export.`
+    } else {
+      printable = printableExport.present
+        ? `Solide imprimable écrit à côté du modèle : ${printableExport.stl || printableExport.glb || 'chemin non dit'}.`
+        : `Solide imprimable absent : ${printableExport.motif || 'motif non dit'}.`
+    }
   }
   return { verdict, motive, shapeRefinement, printable }
 }
