@@ -150,7 +150,7 @@ def test_la_pose_de_l_action_est_demandee_jugee_et_le_vrai_verdict_ecrit(identit
     # le VRAI nombre d'essais (3, lu au journal) et le statut, pas « 1 » ni « accepte » d'office
     ri = next(e for e in audit if e.get("stage") == "reference_identite")
     assert ri["essais"] == 3 and ri["statut"] == "accepte"
-    verdicts = json.loads((identite["run_dir"] / "journal" / "identite_verdicts.json").read_text())
+    verdicts = json.loads((identite["run_dir"] / "journal" / "identite_verdicts.json").read_text(encoding="utf-8"))
     assert verdicts[0]["essai"] == 3 and len(verdicts[0]["journal_essais"][0]["essais"]) == 3
     assert (identite["run_dir"] / "journal" / "anatomie_vues_3d_essais.json").is_file()
 

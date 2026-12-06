@@ -430,7 +430,7 @@ class Cliquet(Atelier):
         requis = [ji.votes_requis(f, 3) for f in fractions]
         self.assertEqual((requis[0], requis[-1]), (2, 3))     # 2/3 → 3/3
         self.assertEqual(requis, sorted(requis))
-        self.assertEqual(json.loads(self.cliquet.read_text())["ratchet_level"], niveaux[-1])
+        self.assertEqual(json.loads(self.cliquet.read_text(encoding="utf-8"))["ratchet_level"], niveaux[-1])
 
     def test_ne_lit_jamais_l_etat_global_sature(self):
         globale = self.dossier_tmp / "judge_ratchet_state.json"
@@ -442,7 +442,7 @@ class Cliquet(Atelier):
             self.assertEqual((etat["pas"], etat["seuils"]["marge_attribution_min"]), (0, 0.02))
             with self.assertRaises(ValueError):
                 ji.cliquet_identite(chemin=globale)
-        self.assertEqual(json.loads(globale.read_text())["ratchet_level"], 878)
+        self.assertEqual(json.loads(globale.read_text(encoding="utf-8"))["ratchet_level"], 878)
 
     def test_seul_un_tour_accepte_fait_avancer(self):
         depart = ji.cliquet_identite(chemin=self.cliquet)["ratchet_level"]
@@ -491,7 +491,7 @@ class Cliquet(Atelier):
         resultat = self.juger([("orange", "disque", False), ("bleu", "baton", False)], FauxJuge())
         self.assertTrue(resultat["seuils"]["source"].startswith("plafond"))
         self.assertEqual((resultat["seuils"]["votes_requis"], resultat["seuils"]["marge_attribution_min"]), (3, 0.08))
-        self.assertEqual(self.cliquet.read_text(), "{casse")   # conservé pour inspection, jamais remis à zéro
+        self.assertEqual(self.cliquet.read_text(encoding="utf-8"), "{casse")   # conservé pour inspection, jamais remis à zéro
 
 
 # ── Attribution et modèle livré ────────────────────────────────────────────────────────────────────
@@ -599,7 +599,7 @@ class Branchements(Atelier):
         self.assertEqual(ligne["verdict"], "indisponible")
         self.assertIn("vision désactivée", ligne["raison"])
         self.assertEqual(ligne["seuils"]["chemin_cliquet"], str(self.cliquet))
-        self.assertEqual(json.loads(chemins["sortie"].read_text())["verdict"], "indisponible")
+        self.assertEqual(json.loads(chemins["sortie"].read_text(encoding="utf-8"))["verdict"], "indisponible")
 
 
 class ModificationsEtCadrageEntier(Atelier):

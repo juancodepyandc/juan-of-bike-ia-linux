@@ -27,7 +27,7 @@ from application.engineering_assembly import (ErreurConception, boite_englobante
                                               developper_motifs, normaliser, placer, vers_trimesh)
 from application.engineering_assembly_pipeline import concevoir, verifier_fidele  # noqa: E402
 
-DONNEES = json.loads((Path(__file__).parent / "fixtures" / "lecture_drone_run3_paires_de_bras.json").read_text())
+DONNEES = json.loads((Path(__file__).parent / "fixtures" / "lecture_drone_run3_paires_de_bras.json").read_text(encoding="utf-8"))
 DEMANDE, LECTURE = DONNEES["demande"], DONNEES["lecture"]
 
 

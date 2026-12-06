@@ -20,7 +20,7 @@ pytest.importorskip("shapely")
 from application.engineering_assembly import demi_etendue, rotation_z  # noqa: E402
 from application.engineering_assembly_pipeline import calculer  # noqa: E402
 
-TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text())["tours"]
+TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text(encoding="utf-8"))["tours"]
 
 
 def _bout(c, bras: str, porte: str) -> float:

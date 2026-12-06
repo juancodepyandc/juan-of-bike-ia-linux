@@ -301,7 +301,7 @@ def test_lecture_stl_binaire_et_texte_identiques(tmp_path):
     binaire, texte = tmp_path / "t_binaire.stl", tmp_path / "t_texte.stl"
     binaire.write_bytes(maillage.export(file_type="stl"))
     texte.write_text(maillage.export(file_type="stl_ascii"))
-    assert texte.read_text().startswith("solid")
+    assert texte.read_text(encoding="utf-8").startswith("solid")
     rb, rt = impression.mesurer(binaire), impression.mesurer(texte)
     assert rb["mesurable"] and rt["mesurable"]
     for r in (rb, rt):

@@ -77,7 +77,7 @@ def test_cli_compares_actual_paths_and_writes_reusable_proof(tmp_path):
     script=Path(__file__).resolve().parents[1]/'application/python-services/engineering_insertion_path.py'
     completed=subprocess.run([sys.executable,str(script),'--manifest',str(manifest),'--part','moving','--output',str(output)],capture_output=True,text=True,timeout=30)
     assert completed.returncode==0,completed.stderr
-    proof=json.loads(output.read_text())
+    proof=json.loads(output.read_text(encoding="utf-8"))
     assert proof['selected']['continuous_collision_validated']
     assert any(c['status']=='blocked' for c in proof['candidates'])
     clear=[c for c in proof['candidates'] if c['status']=='clear']

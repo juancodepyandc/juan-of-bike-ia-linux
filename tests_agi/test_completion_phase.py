@@ -53,7 +53,7 @@ class CompletionPhase(unittest.IsolatedAsyncioTestCase):
                     persisted.append(store.checkpoint(item['id'])['completion_review_gap'])
                 yield json.dumps(next(replies))
             async def review(message):
-                correct=(root/'answer.txt').read_text()=='25'
+                correct=(root/'answer.txt').read_text(encoding="utf-8")=='25'
                 return {'approved':correct,'unmet':[] if correct else ['Saved value is 15, requested 25'],
                         'reason':'Actual saved content checked by test fixture'}
             with patch.object(agent.gateway,'chat_chunks',chat),patch.object(agent,'_review_completion',review):
@@ -66,4 +66,4 @@ class CompletionPhase(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(persisted and all(persisted))
             self.assertEqual(agent.state['status'],'completed')
             self.assertNotIn('completion_review_gap',store.checkpoint(item['id']))
-            self.assertEqual((root/'answer.txt').read_text(),'25')
+            self.assertEqual((root/'answer.txt').read_text(encoding="utf-8"),'25')

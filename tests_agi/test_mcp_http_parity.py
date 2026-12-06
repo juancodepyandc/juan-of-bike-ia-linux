@@ -21,7 +21,7 @@ class MCPHttpParity(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "application/routes/cli_bp_routes.py"
         names = {"_cli_auth_required", "_cli_discover_mcp", "_cli_mcp_rpc", "cli_mcp_list", "cli_mcp_tools",
                  "cli_mcp_call", "_cli_mcp_read_operation", "cli_mcp_catalog", "cli_mcp_context_operation"}
-        functions = [node for node in ast.parse(source.read_text()).body if isinstance(node, ast.FunctionDef) and node.name in names]
+        functions = [node for node in ast.parse(source.read_text(encoding="utf-8")).body if isinstance(node, ast.FunctionDef) and node.name in names]
         self.assertEqual(len(functions), len(names))
         def authenticate():
             token = request.headers.get("Authorization")

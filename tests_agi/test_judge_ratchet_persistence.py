@@ -29,7 +29,7 @@ class RatchetPersistence(unittest.TestCase):
                 path.write_text(invalid)
                 with self.assertRaises(ValueError):
                     judge_ratchet(advance=True, path=path)
-                self.assertEqual(path.read_text(), invalid)
+                self.assertEqual(path.read_text(encoding="utf-8"), invalid)
 
     def _assert_growing_evidence_floor(self, judge_independent_holdout_evidence):
         ratchet = {"ratchet_level": 76, "required_holdout_cases": 2}

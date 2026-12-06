@@ -408,7 +408,7 @@ class Curriculum(unittest.TestCase):
                     patch.object(run_module.Library, "exam_family", lambda self, skill, catalogue: []), \
                     patch.object(train_module, "train", fake_train):
                 run_module.train_role(config, work, diagnosis, student=Student(), library=run_module.Library())
-                plan = json.loads((Path(work) / "curriculum.json").read_text())
+                plan = json.loads((Path(work) / "curriculum.json").read_text(encoding="utf-8"))
             replayed = {name for name, entry in plan["plan"]["skills"].items() if entry.get("replay")}
             self.assertEqual(replayed, expected_replay)
             self.assertEqual(set(plan["choices"]["replay"]) & {"business.advice", "conversation.instruct_fr"}, expected_replay)
@@ -1054,7 +1054,7 @@ class ReviewedCoverage(unittest.TestCase):
             (adapter / "adapter_model.safetensors").write_bytes(b"candidate")
             atomic_json(Path(folder) / "train_receipt.json", {"steps": 1})
             verdict = run_module.verify(config, Path(folder) / "work", adapter, student=Student(), library=run_module.Library())
-            following = json.loads((Path(folder) / "work" / "diagnosis_next_1.json").read_text())
+            following = json.loads((Path(folder) / "work" / "diagnosis_next_1.json").read_text(encoding="utf-8"))
         self.assertTrue({"media.prompt_spec", "media.prompt_translate", "mission.evidence", "mission.grounded_report"}
                         <= set(verdict["skills"]))
         self.assertTrue(verdict["promotable"], verdict["not_installable"])

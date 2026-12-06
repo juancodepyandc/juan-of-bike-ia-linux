@@ -16,7 +16,7 @@ class RemoteLab(unittest.TestCase):
     def test_notebook_cells_compile_without_embedded_trainer_or_implicit_training(self):
         root = Path(__file__).resolve().parents[1]
         for name in ("Aurora_Verification_Kaggle.ipynb", "Aurora_Training_Colab.ipynb"):
-            notebook = json.loads((root / "notebooks" / name).read_text())
+            notebook = json.loads((root / "notebooks" / name).read_text(encoding="utf-8"))
             for cell in notebook["cells"]:
                 if cell["cell_type"] == "code":
                     compile("".join(cell["source"]), name, "exec")
@@ -36,7 +36,7 @@ class RemoteLab(unittest.TestCase):
             torch = SimpleNamespace(__version__="fixture", cuda=SimpleNamespace(is_available=lambda: True, get_device_name=lambda _: "fixture"))
             with patch.dict("sys.modules", {"torch": torch}), contextlib.redirect_stdout(io.StringIO()):
                 cloud_worker.main("probe-run", digest, work=root / "export", root=root / "unpacked", search_roots=[inputs])
-            receipt = json.loads((root / "export/aurora_export/result.json").read_text())
+            receipt = json.loads((root / "export/aurora_export/result.json").read_text(encoding="utf-8"))
             self.assertIsNone(receipt["error"])
             self.assertIn("probe.json", receipt["files"])
             self.assertTrue((root / "export/aurora_result.zip").is_file())

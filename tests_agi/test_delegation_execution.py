@@ -91,7 +91,7 @@ class DelegationExecution(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_acceptance_is_not_replayed_by_proof_or_checkpoint_reload(self):
         command={'kind':'command','argv':[sys.executable,'-c',
-            'from pathlib import Path; p=Path("counter.txt");p.write_text(str(int(p.read_text())+1) if p.exists() else "1")']}
+            'from pathlib import Path; p=Path("counter.txt");p.write_text(str(int(p.read_text(encoding="utf-8"))+1) if p.exists() else "1")']}
         worker=AsyncMock(return_value={'status':'completed','report':'Substituted worker','goal':'Inspect'})
         with patch.object(self.agent,'_spawn_task',worker):
             result=await self.agent._execute('spawn_agent',{'agent':'NamedRole','task':'Inspect','checks':[command]})
@@ -104,7 +104,7 @@ class DelegationExecution(unittest.IsolatedAsyncioTestCase):
             self.agent.state=MissionStore(self.root/'missions.sqlite3').checkpoint(item['id'])
             self.assertTrue((await self.prove(agent='NamedRole'))['passed'])
         self.assertEqual(worker.await_count,1)
-        self.assertEqual((self.root/'counter.txt').read_text(),'1')
+        self.assertEqual((self.root/'counter.txt').read_text(encoding="utf-8"),'1')
 
     async def test_unknown_role_and_circular_delegation_check_are_rejected_without_launch(self):
         before=(self.root/'input.csv').read_bytes()
@@ -164,7 +164,7 @@ class DelegationExecution(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p['delegations'][-1]['agent'] for p in payloads],['','NamedRole'])
         outcomes=[e.args[1]['passed'] for e in self.agent._emit.call_args_list if e.args[0]=='request_audit_result' and not e.args[1].get('worker')]
         self.assertEqual(outcomes,[False,True])
-        self.assertEqual(json.loads((self.root/'summary.json').read_text()),{'rows':3,'sum':25})
+        self.assertEqual(json.loads((self.root/'summary.json').read_text(encoding="utf-8")),{'rows':3,'sum':25})
 
     def test_decoding_offers_execution_proof_only_after_delegation(self):
         schema=tool_response_schema(['Actual execution'])

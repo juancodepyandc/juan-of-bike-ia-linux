@@ -25,7 +25,7 @@ from application.engineering_assembly import ErreurConception, boite_englobante,
 from application.engineering_assembly_pipeline import calculer  # noqa: E402
 from application.engineering_composants import arbre_de_rotation  # noqa: E402
 
-VOITURE = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+VOITURE = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text(encoding="utf-8"))
 
 
 def _porteur(piece_ronde: dict, liaison: dict | None = None) -> dict:

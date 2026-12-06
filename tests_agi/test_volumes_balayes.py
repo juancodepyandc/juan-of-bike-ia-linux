@@ -26,7 +26,7 @@ from application.engineering_assembly import conflits_de_rotors  # noqa: E402
 from application.engineering_assembly_pipeline import calculer, verifier_constructible  # noqa: E402
 from application.engineering_composants import jeu_rotor, taille_imposee  # noqa: E402
 
-TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text())["tours"]
+TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text(encoding="utf-8"))["tours"]
 
 
 def _avec_helices(ex: dict, diametre: float) -> dict:

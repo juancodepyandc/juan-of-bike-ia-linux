@@ -54,4 +54,4 @@ def test_failed_push_is_retried_even_when_files_unchanged(tmp_path, concurrent_u
     if not concurrent_update:
         assert head == committed
     assert git(remote, 'rev-parse', 'main').stdout == head
-    assert (live / 'README.md').read_text() == '<!--STATUS-->offline<!--/STATUS-->'
+    assert (live / 'README.md').read_text(encoding="utf-8") == '<!--STATUS-->offline<!--/STATUS-->'

@@ -32,13 +32,13 @@ def composite(nonmanifold, boundary, fragment, degenerate, inter_bvh, face_count
 
 class TestCompositeInchange(unittest.TestCase):
     def test_formule_du_score_intacte(self):
-        src = JUGES.read_text()
+        src = JUGES.read_text(encoding="utf-8")
         self.assertIn("topology = max(0, 1 - 5 * nonmanifold - boundary - fragment - 5 * degenerate)", src)
         self.assertIn("topology *= 1 / (1 + inter / max(1, face_count) * 20)", src)
         self.assertIn("return result(0.45 * topology + 0.35 * np.mean(scores) + 0.2 * min(scores)", src)
 
     def test_metrique_exacte_absente_de_la_formule(self):
-        src = JUGES.read_text()
+        src = JUGES.read_text(encoding="utf-8")
         # toute ligne participant au composite ne doit pas citer la metrique exacte
         for ligne in src.splitlines():
             if "0.45 * topology" in ligne or "topology *=" in ligne or "topology = max" in ligne:
@@ -57,7 +57,7 @@ class TestCompositeInchange(unittest.TestCase):
                                    msg=f"le composite bouge avec exact={exact}")
 
     def test_metrique_exacte_signalee(self):
-        src = JUGES.read_text()
+        src = JUGES.read_text(encoding="utf-8")
         self.assertIn('"self_intersections_exactes": exact', src)
         self.assertIn('"taux_faces_auto_intersectees"', src)
 
