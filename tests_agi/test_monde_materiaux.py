@@ -32,11 +32,11 @@ def _tableau(img) -> np.ndarray:
 REFERENCE_ETALON = 0.155
 
 
-def _noyau_de_reference() -> float:
+def _noyau_de_reference(repetitions: int = 3) -> float:
     """Meilleur de trois d'un calcul numpy fixe (FFT, tri, écrêtage sur 512 × 512 × 3) : la vitesse brute
     de la machine, au moment de la mesure."""
     meilleur = float("inf")
-    for _ in range(3):
+    for _ in range(repetitions):
         debut = time.perf_counter()
         a = np.random.default_rng(0).random((512, 512, 3), dtype=np.float32)
         for _ in range(4):
@@ -118,24 +118,24 @@ class Textures(unittest.TestCase):
         b = np.asarray(materiaux.textures("parquet_chene", RES)["couleur"])
         self.assertTrue(np.array_equal(a, b))
         materiaux._calculer.cache_clear()
-        # Le budget de 0,6 s vaut pour une machine où le noyau numpy de référence ci-dessous prend
-        # REFERENCE_ETALON s (mesuré le 06/12 : 0,155 s, matériaux les plus lents à 0,47 s). Une machine plus
-        # lente (exécuteur Windows de la CI…) a un budget agrandi du même facteur, mesuré ici, au même moment :
-        # un matériau devenu plus lent PAR RAPPORT au calcul brut de la machine reste refusé.
-        budget = 0.6 * max(1.0, _noyau_de_reference() / REFERENCE_ETALON)
-        lent = []
+        # Le budget de 0,6 s vaut pour une machine où le noyau numpy de référence prend REFERENCE_ETALON s (mesuré le
+        # 06/12 : 0,155 s, matériaux les plus lents à 0,47 s). Chaque matériau est mesuré contre ce noyau, l'un juste
+        # après l'autre (meilleur de trois de chacun) : une machine plus lente ou plus chargée À CE MOMENT agrandit le
+        # budget du même facteur ; un matériau devenu plus lent PAR RAPPORT au calcul brut reste refusé.
+        lent, budget = [], 0.6
         for cle in CLES:
-            # Meilleur de trois calculs à froid : une machine partagée (CI, autres tests en parallèle) ajoute des
-            # attentes qui ne sont pas le coût du calcul ; le minimum les écarte sans relâcher le seuil.
-            essais = []
+            essais, reference = [], []
             for _ in range(3):
                 materiaux._calculer.cache_clear()
                 debut = time.perf_counter()
                 materiaux.textures(cle, 512)
                 essais.append(time.perf_counter() - debut)
+                reference.append(_noyau_de_reference(1))
             duree = min(essais)
-            if duree > budget:
-                lent.append((cle, round(duree, 2)))
+            budget_ici = 0.6 * max(1.0, min(reference) / REFERENCE_ETALON)
+            budget = max(budget, budget_ici)
+            if duree > budget_ici:
+                lent.append((cle, round(duree, 2), round(budget_ici, 2)))
         if not sys.platform.startswith("linux"):
             # Le budget est celui du poste (Linux). Sous Windows, ces calculs numpy/PIL sont ~1,5× plus lents à
             # vitesse brute égale (le noyau de référence ne le voit pas) : la mesure n'y dit rien du poste.
