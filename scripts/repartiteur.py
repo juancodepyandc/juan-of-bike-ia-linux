@@ -466,14 +466,25 @@ REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session cou
 ESSAIS_MAX = int(os.environ.get("AURORA_REPARTITEUR_ESSAIS_MAX", "8"))
 REPOS_REFUS_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_REFUS_MIN", "15"))
 REPOS = BASE / "repos.json"
+REPOS_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_MAX_MIN", "120"))
 
 
 def mettre_au_repos(cible, gpu, raison):
     repos = lire_json(REPOS, {}) or {}
     cle = f"{cible}-{'gpu' if gpu else 'cpu'}"
-    repos[cle] = {"jusqua": (dt.datetime.now() + dt.timedelta(minutes=REPOS_REFUS_MIN)).isoformat(timespec="seconds"),
-                  "raison": raison}
+    # Refus répétés (06/12/2026 : T4 du compte gratuit refusée en boucle, quota du jour épuisé) : le repos double à
+    # chaque refus consécutif, jusqu'à REPOS_MAX_MIN ; une réussite sur cette machine remet la série à zéro.
+    serie = int((repos.get(cle) or {}).get("serie", 0)) + 1
+    duree = min(REPOS_MAX_MIN, REPOS_REFUS_MIN * 2 ** (serie - 1))
+    repos[cle] = {"jusqua": (dt.datetime.now() + dt.timedelta(minutes=duree)).isoformat(timespec="seconds"),
+                  "raison": raison, "serie": serie, "duree_min": duree}
     ecrire_json(REPOS, repos)
+
+
+def repos_fini(cible, gpu):
+    repos = lire_json(REPOS, {}) or {}
+    if repos.pop(f"{cible}-{'gpu' if gpu else 'cpu'}", None) is not None:
+        ecrire_json(REPOS, repos)
 
 
 def au_repos():
@@ -515,6 +526,8 @@ def clore():
                         f"retour en file (essai {meta['essais']}/{ESSAIS_MAX})")
             continue
         res["machine"] = machine.get("cible")
+        if res.get("ok") or res.get("statut") in ("complete", "error"):   # la machine a été obtenue
+            repos_fini(machine.get("cible"), machine.get("gpu"))
         # Un banc de réserve qui échoue deux fois de suite n'est plus relancé (il brûlerait la machine pour rien) ;
         # une réussite remet son compteur à zéro. Le fil le ré-inscrit une fois corrigé.
         banc = RESERVE / (meta.get("job") or {}).get("nom", "~")
