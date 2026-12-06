@@ -76,9 +76,7 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - Coques de roulis de hanche raccordées au dos (elles dépassent d'environ 6 cm vers l'arrière).
    - Jour entre bras et tronc.
 4. **Débattements non balayés.** Bras (axes 1 à 5), cheville (tangage et roulis à travers la biellette), lacet et roulis de hanche. Ajouter les plages dans `Liaison` et vérifier avec `verifier`.
-5. **Vitesse.**
-   - `verifier` prend environ 6 min par humanoïde au pas de 10° dans le nuage, car les booléens OpenCascade sont lents.
-   - Pré-filtrer avec manifold3d (déjà installé) sur des maillages, et ne garder OCC que pour confirmer.
+5. **Vitesse.** Fait (06/12) : `verifier` passe de 470 s à 3 s sur l'humanoïde. Les intersections OCC ne prenaient qu'1 s : le temps partait dans les boîtes englobantes optimales recalculées à chaque paire et dans la rotation du B-rep à chaque angle. Boîtes mémorisées sur la forme (`_boite`) et pré-filtre par la boîte tournée (huit coins, `_boite_tournee`) : le B-rep n'est tourné que si une pièce fixe est proche. Tests de la mise en volume : 5 min → 18 s.
 6. **Catalogue.** Pas de motoréducteur 24 V ; régulateurs 3,3 V à large entrée ; plus de capteurs (couple, force au pied).
 7. **CAO par code et rétro-conception.**
    - Brancher `engineering_reconstruction` sur la sortie image vers 3D.
@@ -89,7 +87,7 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
 Nuage, ou tout poste Linux avec venv (`numpy scipy shapely trimesh manifold3d rtree build123d usd-core pillow pytest`) :
 
 ```bash
-PYTHONPATH=. python -m pytest -q tests_agi/test_engineering_conception.py tests_agi/test_lecture_demande_conception.py tests_agi/test_engineering_mise_en_volume.py   # ~7 min
+PYTHONPATH=. python -m pytest -q tests_agi/test_engineering_conception.py tests_agi/test_lecture_demande_conception.py tests_agi/test_engineering_mise_en_volume.py   # ~1 min
 PYTHONPATH=. python scripts/evaluation/banc_conception.py --mode cahiers --sortie <dossier>     # 110/110 attendu
 PYTHONPATH=. python -m application.engineering_mise_en_volume conception.json --sortie <dossier> [--sans-rendu]
 python3 scripts/documentation/doc_master.py --write && python3 scripts/documentation/doc_master.py   # après toute modification de ARCHITECTURE_MAITRE.md
