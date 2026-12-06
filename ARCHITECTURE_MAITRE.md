@@ -1980,8 +1980,15 @@ remède. Corpus (`scripts/evaluation/corpus_fidelite_assemblage.py`) : deux cliq
 non une régression. Tests existants revus : les refus restants sont de vrais défauts (lamages d'un support Ø 30 mm à
 0,5 mm du bord, coque de 40 cm et aile d'un mètre d'un seul tenant plus grandes que le plateau).
 
-Limites : liaisons collées dans le modèle (une liaison vissée réelle est semi-rigide : flèche sous-estimée près des
-liaisons). La dynamique d'un robot bipède, la thermique de ses actionneurs et son bilan d'énergie sont au §1.58.
+Liaisons vissées semi-rigides (6 décembre, après-midi) : entre deux pièces fabriquées reliées par des vis, les nœuds
+communs sont dédoublés (`_dedoubler_liaisons_vissees`) et reliés par des ressorts. Dans le cône de pression de chaque
+vis (VDI 2230 : Ø 1,8 d + 2 L_k tan 30° à l'interface), la vis tient avec SA raideur (bois : K_ser = ρm^1,5 d / 23,
+EN 1995-1-1 tableau 7.1 ; métal : tige E A_s / L_k, frottement rigide en latéral) ; partout, les faces s'appuient
+(pénalité 10 E h) mais peuvent se séparer (contact unilatéral sans frottement, ensemble actif résolu par cas, ≤ 12
+itérations). La traction des vis est lue sur leurs ressorts (effet de levier compris). Interface non plane : collée.
+Étagère, tablette de 6 mm : flèche 13,1 mm collée → 23,7 mm vissée (entre l'encastrement, 13,2, et l'appui simple, 66) ;
+le remède en tient compte. `LIAISONS_SEMI_RIGIDES = False` rend l'ancien modèle collé.
+La dynamique d'un robot bipède, la thermique de ses actionneurs et son bilan d'énergie sont au §1.58.
 
 ### 1.58 Conception d'ingénieur : marche simulée d'un robot bipède (MuJoCo), thermique des actionneurs, énergie — 6 décembre 2026
 
