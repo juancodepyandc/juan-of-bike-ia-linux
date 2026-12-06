@@ -1,6 +1,7 @@
 """Porte de raffinage de forme : un candidat ne remplace le maillage que si le juge l'adopte, chaque échec est dit."""
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -192,7 +193,7 @@ def test_hi3d_ligne_de_commande_et_candidat(tmp_path, monkeypatch):
         vu.update(commande=commande, cwd=cwd, env=env, timeout=timeout)
         a = dict(zip(commande[3::2], commande[4::2]))
         shutil.copy(a["--mesh"], a["--sortie"])
-        Path(a["--rapport"]).write_text('{"ok": true, "sortie": "%s"}' % a["--sortie"], encoding="utf-8")
+        Path(a["--rapport"]).write_text(json.dumps({"ok": True, "sortie": a["--sortie"]}), encoding="utf-8")
         return subprocess.CompletedProcess(commande, 0)
 
     r = rg.raffiner_hi3d(maillage, image, tmp_path / "o", lanceur=lanceur, delai_s=12.0, attente_carte_s=34.0)

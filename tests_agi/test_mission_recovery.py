@@ -88,7 +88,7 @@ class MissionRecovery(unittest.IsolatedAsyncioTestCase):
     async def test_new_measured_criterion_progress_renews_diagnosis_and_keeps_previous_results(self):
         second='Additional result exists and is measured'
         check={'kind':'command','criterion':second,'argv':[sys.executable,'-c',
-            'from pathlib import Path; assert Path("result.txt").read_text()=="verified"']}
+            'from pathlib import Path; assert Path("result.txt").read_text(encoding="utf-8")=="verified"']}
         self.agent.policy=replace(self.agent.policy,recovery_attempts=1)
         calls=[]
         async def generate(system,payload,model,**kwargs):
@@ -108,7 +108,7 @@ class MissionRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result,'Two failures repaired and measured')
         self.assertEqual(len(calls),2)
         self.assertEqual(self.agent.state['recovery_attempts_used'],2)
-        self.assertEqual((self.root/'result.txt').read_text(),'verified')
+        self.assertEqual((self.root/'result.txt').read_text(encoding="utf-8"),'verified')
 
     async def test_repair_hypothesis_alone_never_verifies_a_criterion_or_completes(self):
         async def generate(system, payload, model, **kwargs):
@@ -118,7 +118,7 @@ class MissionRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.agent.state['status'], 'completed')
         self.assertFalse(self.agent.state['verified'])
         self.agent._review_completion.assert_not_awaited()
-        self.assertIn('a >= b', (self.root / 'length.py').read_text())
+        self.assertIn('a >= b', (self.root / 'length.py').read_text(encoding="utf-8"))
 
     async def test_invalid_proposals_have_no_effect_and_consume_explicit_budget(self):
         counter = self.root / 'counter.txt'

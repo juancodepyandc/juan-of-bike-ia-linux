@@ -411,11 +411,11 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
         path.write_text('a concurrent edit')
         with self.assertRaisesRegex(ValueError,'measured sha256'):
             await self.agent.tools.execute('write_file',{'path':'observed.txt','content':'replacement','expected_sha256':observed['sha256']})
-        self.assertEqual(path.read_text(),'a concurrent edit')
+        self.assertEqual(path.read_text(encoding="utf-8"),'a concurrent edit')
         with self.assertRaisesRegex(ValueError,'omit it'):
             await self.agent.tools.execute('write_file',{'path':'new.txt','content':'new','expected_sha256':observed['sha256']})
         await self.agent.tools.execute('write_file',{'path':'new.txt','content':'new'})
-        self.assertEqual((self.root/'new.txt').read_text(),'new')
+        self.assertEqual((self.root/'new.txt').read_text(encoding="utf-8"),'new')
 
     async def test_unknown_expected_fields_cannot_silently_pass_a_verification(self):
         (self.root/'actual.txt').write_text('wrong content')
@@ -620,22 +620,22 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
         replies = [call('set_plan',steps=['Write the file'],criteria=['Exact file content']),
                    call('write_file',path='result.txt',content='real result'),
                    call('finish',message='premature success'),
-                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('result.txt').read_text() == 'real result'"],
+                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('result.txt').read_text(encoding='utf-8') == 'real result'"],
                                          'criterion':'Exact file content'}]),call('finish',message='Verified result')]
         with scripted(self.agent,replies):
             self.assertEqual(await self.agent.run(),'Verified result')
         complete = [e for _,e in self.store.events(self.item['id']) if e['type']=='mission_complete']
         self.assertEqual(len(complete),1)
         self.assertEqual(complete[0]['result'],'Verified result')
-        self.assertEqual((self.root/'result.txt').read_text(),'real result')
+        self.assertEqual((self.root/'result.txt').read_text(encoding="utf-8"),'real result')
 
     async def test_failed_verification_is_not_a_success_and_can_be_repaired(self):
         replies = [call('set_plan',steps=['Write','Test'],criteria=['Exact file content']),
                    call('write_file',path='result.txt',content='wrong'),
-                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('result.txt').read_text() == 'correct'"],
+                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('result.txt').read_text(encoding='utf-8') == 'correct'"],
                                          'criterion':'Exact file content'}]),
                    call('write_file',path='result.txt',content='correct'),
-                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('result.txt').read_text() == 'correct'"],
+                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('result.txt').read_text(encoding='utf-8') == 'correct'"],
                                          'criterion':'Exact file content'}]),call('finish',message='Corrected and tested')]
         with scripted(self.agent,replies):
             self.assertEqual(await self.agent.run(),'Corrected and tested')
@@ -661,11 +661,11 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
         with scripted(restarted,replies):
             self.assertEqual(await restarted.run(),'Existing write inspected and verified')
         self.assertEqual(written,['result.txt'])
-        self.assertEqual((self.root/'result.txt').read_text(),'preserved')
+        self.assertEqual((self.root/'result.txt').read_text(encoding="utf-8"),'preserved')
 
     async def test_interrupted_process_cannot_be_replayed_after_restart_under_an_alias(self):
         script = self.root/'operation.py'
-        script.write_text("from pathlib import Path\nimport time\np=Path('counter.txt')\np.write_text(str(int(p.read_text())+1) if p.exists() else '1')\nprint('incremented',flush=True)\ntime.sleep(60)\n")
+        script.write_text("from pathlib import Path\nimport time\np=Path('counter.txt')\np.write_text(str(int(p.read_text(encoding='utf-8'))+1) if p.exists() else '1')\nprint('incremented',flush=True)\ntime.sleep(60)\n")
         self.agent.state.update(plan=['Execute once'],criteria=['Counter equals one'],
                                 messages=[{'role':'system','content':'Tool protocol'}, {'role':'user','content':self.agent.request_text}],
                                 pending={'tool':'run_command','args':{'argv':[sys.executable,'operation.py']}})
@@ -673,7 +673,7 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
         async def started():
             while True:
                 try:
-                    if ((self.root/'counter.txt').read_text()=='1' and
+                    if ((self.root/'counter.txt').read_text(encoding="utf-8")=='1' and
                             any('incremented' in e['result']['output'] for e in self.agent.state.get('process_observations',[]))):
                         return
                 except OSError:
@@ -698,14 +698,14 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
             if shutil.which('timeout'):
                 additional_replays.append(call('run_command',command='timeout 0.1 python3 operation.py'))
         replies = [call('read_file',path='counter.txt'),replay,*additional_replays,
-                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('counter.txt').read_text()=='1'"],
+                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('counter.txt').read_text(encoding='utf-8')=='1'"],
                                          'criterion':'Counter equals one'}]),call('finish',message='Existing effect verified without replay')]
         with scripted(restarted,replies):
             self.assertEqual(await restarted.run(),'Existing effect verified without replay')
         failures = [e for e in restarted.state['evidence'] if e['tool']=='run_command' and not e['ok']]
         self.assertEqual(len(failures),1+len(additional_replays))
         self.assertTrue(all('automatic replay is disabled' in e['result']['error'] for e in failures))
-        self.assertEqual((self.root/'counter.txt').read_text(),'1')
+        self.assertEqual((self.root/'counter.txt').read_text(encoding="utf-8"),'1')
         self.assertEqual(len(self.store.checkpoint(self.item['id'])['interrupted_processes']),1)
         proof = self.store.checkpoint(self.item['id'])['process_observations'][0]
         self.assertTrue(proof['result']['process_started'])
@@ -715,7 +715,7 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_pending_command_is_fenced_without_new_checkpoint_fields(self):
         (self.root/'counter.txt').write_text('1')
         script = self.root/'operation.py'
-        script.write_text("from pathlib import Path\np=Path('counter.txt')\np.write_text(str(int(p.read_text())+1))\n")
+        script.write_text("from pathlib import Path\np=Path('counter.txt')\np.write_text(str(int(p.read_text(encoding='utf-8'))+1))\n")
         self.agent.state.update(plan=['Execute once'],criteria=['Counter equals one'],
                                 messages=[{'role':'system','content':'Tool protocol'},{'role':'user','content':self.agent.request_text}],
                                 pending={'tool':'run_command','args':{'argv':[sys.executable,'operation.py']}})
@@ -723,11 +723,11 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
         restarted = AutonomousMissionAgent(self.item['id'],self.agent.request_text,str(self.root),'test:local',store=MissionStore(self.store.path))
         restarted._review_completion = self.agent._review_completion
         replies = [call('run_command',argv=[sys.executable,str(script)]),
-                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('counter.txt').read_text()=='1'"],
+                   call('verify',checks=[{'kind':'command','argv':[sys.executable,'-c',"from pathlib import Path; assert Path('counter.txt').read_text(encoding='utf-8')=='1'"],
                                          'criterion':'Counter equals one'}]),call('finish',message='Legacy effect preserved')]
         with scripted(restarted,replies):
             self.assertEqual(await restarted.run(),'Legacy effect preserved')
-        self.assertEqual((self.root/'counter.txt').read_text(),'1')
+        self.assertEqual((self.root/'counter.txt').read_text(encoding="utf-8"),'1')
         failure = next(e for e in restarted.state['evidence'] if e['tool']=='run_command')
         self.assertIn('automatic replay is disabled',failure['result']['error'])
 
@@ -802,7 +802,7 @@ class VerifiedExecutionTests(unittest.IsolatedAsyncioTestCase):
         path.write_text('user change')
         with self.assertRaises(ValueError):
             await self.agent.tools.execute('write_file',{'path':'result.txt','content':'overwrite','expected_sha256':'previous-file-digest'})
-        self.assertEqual(path.read_text(),'user change')
+        self.assertEqual(path.read_text(encoding="utf-8"),'user change')
 
     async def test_old_executor_keeps_its_own_token_and_cannot_write_after_replacement(self):
         mid = self.item['id']

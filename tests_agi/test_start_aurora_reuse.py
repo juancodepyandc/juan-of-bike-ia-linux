@@ -36,7 +36,7 @@ class Response(io.StringIO):
 urllib.request.urlopen = lambda *args, **kwargs: Response(payload)
 def probe_sync(**kwargs):
     state_path = pathlib.Path(os.environ['FIXTURE_BUS_COUNTER'])
-    count = int(state_path.read_text()) if state_path.exists() else 0
+    count = int(state_path.read_text(encoding="utf-8")) if state_path.exists() else 0
     state_path.write_text(str(count + 1))
     states = json.loads(os.environ.get('FIXTURE_BUS_STATES', '[false]'))
     return {'ok': states[min(count, len(states) - 1)]}
@@ -78,7 +78,7 @@ class LauncherReuseTests(unittest.TestCase):
                               text=True, timeout=10)
 
     def launches(self):
-        return self.launch_log.read_text().splitlines() if self.launch_log.exists() else []
+        return self.launch_log.read_text(encoding="utf-8").splitlines() if self.launch_log.exists() else []
 
     def test_bridge_requires_aurora_protocol_json(self):
         for payload, expected in (({"ok": True, "service": "aurora-bridge"}, True),
@@ -109,13 +109,13 @@ class LauncherReuseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.launches(), ["aurora_agi_daemon.py"])
         self.assertFalse(self.sleep_log.exists())
-        self.assertIn("aucun redémarrage", (self.directory / "agi_daemon.log").read_text())
+        self.assertIn("aucun redémarrage", (self.directory / "agi_daemon.log").read_text(encoding="utf-8"))
 
     def test_daemon_arriving_during_backoff_prevents_next_launch(self):
         result = self.run_functions("run_agi_supervisor", bus=[False, False, True])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.launches(), ["aurora_agi_daemon.py"])
-        self.assertEqual(self.sleep_log.read_text().splitlines(), ["sleep"])
+        self.assertEqual(self.sleep_log.read_text(encoding="utf-8").splitlines(), ["sleep"])
 
     def test_clean_child_exit_does_not_restart(self):
         result = self.run_functions("run_agi_supervisor", bus=[False], child_exit=0)
@@ -138,7 +138,7 @@ class LauncherReuseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.launches(), [])
         self.assertIn("protocole vérifié", result.stdout)
-        self.assertEqual(self.sleep_log.read_text().splitlines(), ["sleep"])
+        self.assertEqual(self.sleep_log.read_text(encoding="utf-8").splitlines(), ["sleep"])
 
 
 if __name__ == "__main__":

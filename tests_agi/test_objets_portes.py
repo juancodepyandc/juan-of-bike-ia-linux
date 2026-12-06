@@ -29,7 +29,7 @@ from application.engineering_assembly import (decomposer_contenants, developper_
 from application.engineering_assembly_pipeline import verifier_fidele  # noqa: E402
 from application.engineering_objets_portes import enveloppe_hypothese, objets_portes  # noqa: E402
 
-CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text())
+CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text(encoding="utf-8"))
 DEMANDE_SUPPORT = "un support mural en acier pour une enceinte de 4 kg, fixé au mur par deux vis"
 
 

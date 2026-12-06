@@ -102,7 +102,7 @@ class Launcher(unittest.TestCase):
             colab = kaggle_runner.write_kernel(Path(folder) / "c", "owner", "verify", student="qwen2.5:7b",
                                                dataset_sources=["owner/aurora-professeur-adaptateurs"])
             other = kaggle_runner.write_kernel(Path(folder) / "o", "owner", "diagnose", student="qwen2.5-coder:7b")
-            launch = json.loads((Path(folder) / "v" / "launch.json").read_text())
+            launch = json.loads((Path(folder) / "v" / "launch.json").read_text(encoding="utf-8"))
         for metadata in (diagnose, train, verify, colab, other):
             self.assertIs(metadata["is_private"], True)
             self.assertIs(metadata["enable_gpu"], True)
@@ -191,17 +191,17 @@ class Launcher(unittest.TestCase):
             continued = kaggle_runner.write_kernel(Path(folder) / "k", "owner", "train", student="qwen2.5:7b", cycle=1,
                                                    continue_adapter=True, dataset_sources=["owner/aurora-professeur-adaptateurs-qwen25-7b"])
             self.assertEqual(continued["kernel_sources"], [])      # one source of truth for the starting adapter
-            self.assertIs(json.loads((Path(folder) / "k" / "launch.json").read_text())["options"]["continue"], True)
+            self.assertIs(json.loads((Path(folder) / "k" / "launch.json").read_text(encoding="utf-8"))["options"]["continue"], True)
             # A later cycle that trains a new adapter from the base carries the base diagnosis itself.
             (Path(folder) / "base_diagnosis.json").write_text('{"kind": "aurora_professor_diagnosis", "n": 1}')
             fresh = kaggle_runner.write_kernel(Path(folder) / "n", "owner", "train", student="qwen2.5:7b", cycle=1,
                                                diagnosis=Path(folder) / "base_diagnosis.json")
             self.assertEqual((fresh["kernel_sources"], fresh["dataset_sources"]), ([], []))
-            self.assertNotIn("diagnosis_gz_b64", json.loads((Path(folder) / "n" / "launch.json").read_text())["options"])
-            text = (Path(folder) / "n" / "kernel.py").read_text()
+            self.assertNotIn("diagnosis_gz_b64", json.loads((Path(folder) / "n" / "launch.json").read_text(encoding="utf-8"))["options"])
+            text = (Path(folder) / "n" / "kernel.py").read_text(encoding="utf-8")
             options = json.loads(eval(text[text.index("OPTIONS = json.loads(") + len("OPTIONS = json.loads("):text.index(")\nSOURCE_SHA256")]))
             argv = self.run_bootstrap(Path(folder) / "nb", options, [])
-            self.assertEqual(json.loads(Path(argv[argv.index("--diagnosis") + 1]).read_text())["n"], 1)
+            self.assertEqual(json.loads(Path(argv[argv.index("--diagnosis") + 1]).read_text(encoding="utf-8"))["n"], 1)
             self.assertNotIn("--init-adapter", argv)
             # Each cycle has its own pair of kernels, so an earlier verdict and its files stay downloadable.
             first = kaggle_runner.write_kernel(Path(folder) / "v0", "owner", "verify", student="qwen2.5:7b")
@@ -227,8 +227,8 @@ class Launcher(unittest.TestCase):
                 return "ready"
 
             def dataset_create_new(self, folder, public, quiet):
-                self.created.add(json.loads((Path(folder) / "dataset-metadata.json").read_text())["id"])
-                seen.append((json.loads((Path(folder) / "dataset-metadata.json").read_text()), public, sorted(p.name for p in Path(folder).iterdir())))
+                self.created.add(json.loads((Path(folder) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"])
+                seen.append((json.loads((Path(folder) / "dataset-metadata.json").read_text(encoding="utf-8")), public, sorted(p.name for p in Path(folder).iterdir())))
                 return Accepted()
         with tempfile.TemporaryDirectory() as folder, patch.object(kaggle_runner, "_api", return_value=Api()):
             for name in ("verdict_0.json", "adapter_config.json", "export_receipt.json"):
@@ -285,8 +285,8 @@ class Launcher(unittest.TestCase):
                 return "ready"
 
             def dataset_create_new(self, folder, public, quiet):
-                self.created.add(json.loads((Path(folder) / "dataset-metadata.json").read_text())["id"])
-                seen.append((json.loads((Path(folder) / "dataset-metadata.json").read_text())["id"], public,
+                self.created.add(json.loads((Path(folder) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"])
+                seen.append((json.loads((Path(folder) / "dataset-metadata.json").read_text(encoding="utf-8"))["id"], public,
                              sorted(p.name for p in Path(folder).iterdir())))
                 return Accepted()
         with tempfile.TemporaryDirectory() as folder, patch.object(kaggle_runner, "_api", return_value=Api()):
@@ -376,7 +376,7 @@ class Installation(unittest.TestCase):
             (before / "adapter_model.safetensors").write_bytes(b"previous-weights")
             self.assertEqual(install.check_delivery(delivery)["problems"], [])       # the starting adapter is not the delivery
             path = delivery / "aurora_professor" / "verdict_0.json"
-            verdict = json.loads(path.read_text())
+            verdict = json.loads(path.read_text(encoding="utf-8"))
             continued = {**verdict, "training": {"continued_from": {"adapter_sha256": file_hash(before / "adapter_model.safetensors")}}}
             versus = {"verdict": "inconclusive", "complete": True, "adapter_sha256": file_hash(before / "adapter_model.safetensors"),
                       "regressions": []}
@@ -480,7 +480,7 @@ class Installation(unittest.TestCase):
                 self.assertEqual(tags["qwen2.5:7b-aurora-base"], "base-digest")
                 install.rollback("qwen2.5:7b")
                 self.assertEqual(tags["qwen2.5:7b"], "base-digest")
-                self.assertFalse(json.loads((Path(state) / "installed.json").read_text())["qwen2.5:7b"]["active"])
+                self.assertFalse(json.loads((Path(state) / "installed.json").read_text(encoding="utf-8"))["qwen2.5:7b"]["active"])
             finally:
                 for item in patches:
                     item.stop()
@@ -527,7 +527,7 @@ class ReviewedInstallation(Installation):
             delivery = self.delivery(folder)
             self.assertEqual(install.check_delivery(delivery)["problems"], [])
             path = delivery / "aurora_professor" / "verdict_0.json"
-            verdict = json.loads(path.read_text())
+            verdict = json.loads(path.read_text(encoding="utf-8"))
             atomic_json(path, {**verdict, "skills": served_skills("qwen2.5:7b", leave_out=("conversation",))})
             problems = install.check_delivery(delivery)["problems"]
             self.assertTrue(any("modules servis" in p and "conversation.format_fr" in p for p in problems), problems)
@@ -542,7 +542,7 @@ class ReviewedInstallation(Installation):
                 install.activate("qwen2.5:7b")
                 later = self.delivery(second)
                 path = later / "aurora_professor" / "verdict_0.json"
-                atomic_json(later / "aurora_professor" / "verdict_1.json", {**json.loads(path.read_text()), "cycle": 1})
+                atomic_json(later / "aurora_professor" / "verdict_1.json", {**json.loads(path.read_text(encoding="utf-8")), "cycle": 1})
                 path.unlink()
                 with patch.object(install, "deployment_exam", return_value={"verdict": "reject", "reasons": ["simulated"], "regressions": [],
                                                                                 "overall": {"macro_gain": -0.1, "macro_gain_ci": [-0.2, -0.02], "items": 240},

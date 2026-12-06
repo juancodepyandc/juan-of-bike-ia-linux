@@ -79,7 +79,7 @@ class JSONPredicates(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(result['passed'])
                 record = result['checks'][0]
                 self.assertTrue('error' in record or any('error' in e for e in record.get('expression_results',[])))
-        self.assertEqual(marker.read_text(),'preserve')
+        self.assertEqual(marker.read_text(encoding="utf-8"),'preserve')
         self.assertFalse(self.agent.state['process_observations'])
 
     async def test_len_measures_saved_collection_sizes_without_executing_functions(self):

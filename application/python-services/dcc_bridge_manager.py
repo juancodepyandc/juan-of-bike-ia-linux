@@ -1104,6 +1104,9 @@ DCC_CATALOG: dict[str, dict[str, Any]] = {
         "license_type": "proprietary_vendor_hub",
         "requires_vendor_hub": True,
         "binaries": ["Unity", "unityhub", "Unity.exe", "Unity Hub.exe"],
+        # Unity Hub only installs and opens editors: it ignores -batchmode/-executeMethod and stays open
+        # (a task run through it hangs until the timeout). It proves the vendor hub is there, not the engine.
+        "launcher_binaries": ["unityhub", "Unity Hub.exe", "Unity Hub", "UnityHub*.AppImage"],
         "version_flag": "-version",
         "default_port": 30112,
         "port_env": "AURORA_UNITY_BRIDGE_PORT",
@@ -1715,7 +1718,39 @@ class DCCBridgeManager:
             pass
         return None
 
+    @staticmethod
+    def _is_launcher_binary(path: str | Path, spec: dict[str, Any]) -> bool:
+        """True when `path` is a vendor launcher (e.g. Unity Hub) listed in `launcher_binaries`: it is found
+        like the engine but cannot run the engine's batch command line."""
+        import fnmatch
+
+        name = Path(path).name.lower()
+        return any(fnmatch.fnmatch(name, str(p).lower()) for p in spec.get("launcher_binaries", []))
+
+    def _locate_vendor_launcher(self, app_id: str, spec: dict[str, Any]) -> str | None:
+        """Path of the vendor launcher (Unity Hub…) when one is installed, for reporting only."""
+        if not spec.get("launcher_binaries"):
+            return None
+        only_launchers = {**spec, "launcher_binaries": []}
+        only_launchers["binaries"] = [b for b in spec.get("binaries", []) if self._is_launcher_binary(b, spec)]
+        only_launchers["search_globs"] = {
+            k: [g for g in v if self._is_launcher_binary(g, spec)] for k, v in spec.get("search_globs", {}).items()
+        }
+        found, _ = self._locate_app_binary(app_id, only_launchers)
+        return found
+
     def _locate_app_binary(self, app_id: str, spec: dict[str, Any]) -> tuple[str | None, str]:
+        """Engine binary able to run the spec's command line. Vendor launchers (`launcher_binaries`) are
+        never returned: with them excluded, an editor further down the search order is still found."""
+        if spec.get("launcher_binaries"):
+            engine_only = {**spec, "launcher_binaries": [],
+                           "binaries": [b for b in spec.get("binaries", []) if not self._is_launcher_binary(b, spec)],
+                           "search_globs": {k: [g for g in v if not self._is_launcher_binary(g, spec)]
+                                            for k, v in spec.get("search_globs", {}).items()}}
+            found, origin = self._locate_app_binary(app_id, engine_only)
+            if found and self._is_launcher_binary(found, spec):  # e.g. a manifest pointing at the hub
+                return None, "vendor_launcher_only"
+            return found, origin
         binaries = [str(b) for b in spec.get("binaries", []) if str(b).strip()]
         manifest = self.read_install_manifest(app_id)
 
@@ -1846,10 +1881,13 @@ class DCCBridgeManager:
             else ("not_installed_requires_vendor_hub" if spec.get("requires_vendor_hub") else "not_installed")
         )
 
+        vendor_launcher = None if binary_path else self._locate_vendor_launcher(app_id, spec)
+
         return {
             "app_id": app_id,
             "label": spec["label"],
             "category": spec.get("category", "3d_dcc"),
+            "vendor_launcher_path": vendor_launcher,
             "description": spec.get("description", ""),
             "protocol": spec.get("protocol", "cli"),
             "capabilities": list(spec.get("capabilities", [])),

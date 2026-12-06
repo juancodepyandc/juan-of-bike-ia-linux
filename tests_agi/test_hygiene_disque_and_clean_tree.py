@@ -248,7 +248,7 @@ class TestHygieneDisque(unittest.TestCase):
             self._set_old(old_blender, 3600)
 
             old_py = tmp_dir / "aurora_old_script.py"
-            old_py.write_text("print(1)\n", encoding="utf-8")
+            old_py.write_text("print(1)\n", encoding="utf-8", newline="\n")   # 9 octets sur tout système
             self._set_old(old_py, 3600)
 
             recent_aurora = tmp_dir / "aurora_active_job"

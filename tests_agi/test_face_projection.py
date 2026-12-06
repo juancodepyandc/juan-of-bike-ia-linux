@@ -6,7 +6,7 @@ import numpy as np
 
 def decoder():
     source=Path(__file__).resolve().parents[1]/'application/python-services/face_refine.py'
-    module=ast.parse(source.read_text())
+    module=ast.parse(source.read_text(encoding="utf-8"))
     script=next(node.value.value for node in module.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='_BPY_PROJECT' for t in node.targets))
     function=next(node for node in ast.parse(script).body if isinstance(node,ast.FunctionDef) and node.name=='decode_weighted_delta')
     scope={'np':np}

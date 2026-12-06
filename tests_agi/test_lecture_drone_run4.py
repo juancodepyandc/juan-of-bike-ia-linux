@@ -34,7 +34,7 @@ from application import engineering_requirements as exigences  # noqa: E402
 from application.engineering_assembly_pipeline import calculer, verifier_fidele  # noqa: E402
 from application.engineering_composants import jeu_rotor  # noqa: E402
 
-FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "lecture_drone_run4_bras_lateraux.json").read_text())
+FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "lecture_drone_run4_bras_lateraux.json").read_text(encoding="utf-8"))
 
 
 def _sans_radial(lecture: dict) -> dict:

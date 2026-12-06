@@ -26,7 +26,7 @@ from application.engineering_assembly_pipeline import concevoir, verifier_fidele
 
 DEMANDE = ("un châssis de drone quadrirotor avec quatre supports moteur, quatre moteurs brushless, leurs hélices "
            "et une batterie LiPo")
-TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text())["tours"]
+TOURS = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_drone_qwen27b.json").read_text(encoding="utf-8"))["tours"]
 
 
 def _sans_reference(ex: dict) -> dict:

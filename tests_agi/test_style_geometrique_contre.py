@@ -977,6 +977,12 @@ def _lancer_borne(code, cpu_s, memoire_mo, delai_s):
     de test, pas une machine figée. Rend (processus, dernière ligne JSON de la sortie, ou None)."""
     import subprocess
 
+    # La borne mémoire qui fait de ce test une mesure sûre passe par setrlimit : Windows n'a pas de module
+    # `resource`, et macOS refuse de plafonner l'espace d'adressage (« current limit exceeds maximum limit »).
+    if sys.platform == "darwin":
+        pytest.skip("macOS n'applique pas RLIMIT_AS : borne mémoire impossible à poser")
+    pytest.importorskip("resource", reason="pas de setrlimit sur ce système : borne mémoire impossible à poser")
+
     prologue = ("import resource,sys,json\n"
                 "resource.setrlimit(resource.RLIMIT_CPU,(%d,%d))\n"
                 "resource.setrlimit(resource.RLIMIT_AS,(%d,%d))\n" % (cpu_s, cpu_s + 5, memoire_mo << 20, memoire_mo << 20))
@@ -1002,7 +1008,10 @@ def test_grande_valeur_de_cellules_est_refusee_ou_bornee_en_temps_et_en_memoire(
             "t=time.process_time()\n"
             "r=G.en_blocs(%r,%r,cellules=260)\n"
             "print(json.dumps({'ecrit':r['ecrit'],'motif':r.get('motif'),'cpu_s':time.process_time()-t,"
-            "'pic_mo':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024.0}))\n" % (str(src), str(tmp_path / "o.glb")))
+            # VmHWM : pic de CE processus. ru_maxrss garde, sous Linux, le pic du processus qui l'a lancé (6,8 Go
+            # relevés en CI le 06/12/2026 sous un ouvrier pytest chargé, au-dessus même du plafond de 6 Gio).
+            "'pic_mo':[int(l.split()[1])/1024.0 for l in open('/proc/self/status') if l.startswith('VmHWM')][0]}))\n"
+            % (str(src), str(tmp_path / "o.glb")))
     p, rapport = _lancer_borne(code, cpu_s=120, memoire_mo=6144, delai_s=280)
     assert p is not None, "temps non borné : plus de 280 s de délai à 260 cellules"
     cause = {-24: "temps de calcul au-delà de 120 s de processeur (SIGXCPU)", -9: "tué (mémoire ?)",

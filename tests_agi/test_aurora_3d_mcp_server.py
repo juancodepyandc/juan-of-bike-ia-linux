@@ -80,6 +80,22 @@ def _make_sample_character_glb(dest: Path) -> Path:
     return dest
 
 
+def _python_du_studio_sur_le_poste() -> Path | None:
+    """L'interpréteur que `.mcp.json` déclare pour aurora-3d-studio, s'il existe sur cette machine."""
+    try:
+        commande = json.loads((REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["aurora-3d-studio"]["command"]
+    except (OSError, ValueError, KeyError):
+        return None
+    return Path(commande) if Path(commande).is_file() else None
+
+
+# Ces tests lancent le serveur tel que le poste le déclare (interpréteur du venv de /home/juan/AuroraIA,
+# configuration .aurora/ hors dépôt) : sur une autre machine, ils ne mesurent que l'absence de cette installation.
+SUR_LE_POSTE = unittest.skipUnless(
+    _python_du_studio_sur_le_poste() is not None and (REPO_ROOT / ".aurora" / "mcp_config.json").is_file(),
+    "installation du poste absente : l'interpréteur déclaré par .mcp.json ou .aurora/mcp_config.json manque")
+
+
 class Aurora3DMCPServerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -90,6 +106,7 @@ class Aurora3DMCPServerTests(unittest.TestCase):
         close_mcp_sessions()
         self.temp.cleanup()
 
+    @SUR_LE_POSTE
     def test_mcp_configs_preserve_existing_servers_and_declare_studio_tools(self) -> None:
         for rel in (".mcp.json", ".aurora/mcp_config.json"):
             cfg_path = REPO_ROOT / rel
@@ -110,6 +127,7 @@ class Aurora3DMCPServerTests(unittest.TestCase):
             declared = {t["name"] for t in studio.get("tools", [])}
             self.assertEqual(declared, EXPECTED_TOOLS)
 
+    @SUR_LE_POSTE
     def test_live_stdio_probe_discovers_all_9_tools_and_resources(self) -> None:
         discovered = {s["name"] for s in discover_mcp(str(REPO_ROOT))}
         self.assertTrue({"aurora-mcp-hub", "aurora-3d-audit", "aurora-native", "aurora-3d-studio"} <= discovered)
@@ -149,6 +167,7 @@ class Aurora3DMCPServerTests(unittest.TestCase):
         )
         self.assertIn("plan_3d_strategy", prompt_res["result"]["messages"][0]["content"]["text"])
 
+    @SUR_LE_POSTE
     def test_live_stdio_invoke_dcc_rig_f3d_and_audit(self) -> None:
         # 1. dcc_discover_and_manage
         dcc_res = invoke_mcp_tool(
@@ -309,9 +328,10 @@ class Aurora3DMCPServerTests(unittest.TestCase):
         })
         # Unity binary is absent on host so connector_staged reports structured isError=True cleanly
         exec_sc = r_exec["result"]["structuredContent"]
-        self.assertEqual(exec_sc["app_id"], "unity")
+        self.assertEqual(exec_sc.get("app_id"), "unity", r_exec["result"])
         self.assertEqual(exec_sc["mode"], "connector_staged")
 
+    @SUR_LE_POSTE
     def test_real_unmocked_stdio_strategy_cad_animate_and_compose(self) -> None:
         # 1. Real plan_3d_strategy over stdio MCP with explicit mode="off" & style="cartoon_2d_flat"
         plan_res = invoke_mcp_tool(
@@ -445,10 +465,12 @@ class Aurora3DMCPServerTests(unittest.TestCase):
         })
         self.assertEqual(r_call.status_code, 200)
         call_res = r_call.get_json()["result"]
-        self.assertFalse(call_res["isError"])
+        self.assertFalse(call_res["isError"], call_res)
         self.assertTrue(call_res["structuredContent"]["ok"])
 
-        # Explicit ?transport=stdio path roundtrip through call_mcp_stdio
+        # Explicit ?transport=stdio path roundtrip through call_mcp_stdio : lance l'interpréteur du poste.
+        if _python_du_studio_sur_le_poste() is None:
+            self.skipTest("aller-retour stdio : interpréteur du poste déclaré par .mcp.json absent")
         r_stdio = client.post(
             "/api/mcp?server=aurora-3d-studio&transport=stdio",
             json={"jsonrpc": "2.0", "id": 13, "method": "tools/list", "params": {}},

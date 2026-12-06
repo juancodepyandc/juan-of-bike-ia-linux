@@ -24,7 +24,7 @@ pytest.importorskip("shapely")
 from application.engineering_assembly import _liaisons_declarees, normaliser  # noqa: E402
 from application.engineering_assembly_pipeline import verifier_fidele  # noqa: E402
 
-CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text())
+CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text(encoding="utf-8"))
 
 
 def _sujet(sid: str) -> dict:

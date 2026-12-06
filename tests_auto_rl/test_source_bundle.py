@@ -53,4 +53,4 @@ class NativeSourceBundle(unittest.TestCase):
             target.write_text("existing user work")
             with self.assertRaises(ValueError):
                 extract_bundle(raw, destination, hashlib.sha256(raw).hexdigest())
-            self.assertEqual(target.read_text(), "existing user work")
+            self.assertEqual(target.read_text(encoding="utf-8"), "existing user work")

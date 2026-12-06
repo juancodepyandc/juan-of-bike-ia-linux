@@ -42,7 +42,9 @@ playwright>=1.44.0
 psutil>=5.9.0
 
 # 3D generation
-trimesh>=4.3.0
+# trimesh 5 tessèle ses primitives autrement : mesuré le 06/12/2026, la détection de cape du rigger change de
+# verdict sur la même forme. Le poste tourne en 4.11 : rester en 4.x tant que ce n'est pas réétalonné.
+trimesh>=4.3.0,<5
 manifold3d>=3.5.4,<4
 # Échange de formats CAO (engineering_formats) : B-rep STEP/IGES par OpenCascade, OpenUSD, 3MF
 build123d>=0.14.0

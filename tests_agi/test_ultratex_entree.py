@@ -59,7 +59,7 @@ def test_g_buffer_d_une_sphere(tmp_path):
     r = ue.preparer(glb, _reference(tmp_path / "ref.png"), tmp_path / "entree", resolution=256,
                     avec_pose_reference=False)
     dossier = Path(r["dossier"])
-    assert json.loads((tmp_path / "entree" / "eval.json").read_text())[0]["image_dir"] == str(dossier)
+    assert json.loads((tmp_path / "entree" / "eval.json").read_text(encoding="utf-8"))[0]["image_dir"] == str(dossier)
     distance = r["normalisation"]["distance_camera"]
     for v, pose in enumerate(ue.poses_canoniques(distance)):
         nom = "%03d.webp" % v

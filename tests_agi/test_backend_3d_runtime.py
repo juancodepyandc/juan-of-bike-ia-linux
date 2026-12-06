@@ -124,7 +124,7 @@ print(json.dumps({"schema":"aurora.motion-intent.v1","category":"mechanical_simp
         self.script('motion_intent_baker.py', '''import json, sys
 from pathlib import Path
 args = sys.argv
-intent = json.loads(Path(args[args.index('--intent')+1]).read_text())
+intent = json.loads(Path(args[args.index('--intent')+1]).read_text(encoding="utf-8"))
 assert intent['category'] == 'mechanical_simple'
 source = Path(args[args.index('--input')+1])
 output = Path(args[args.index('--output')+1])

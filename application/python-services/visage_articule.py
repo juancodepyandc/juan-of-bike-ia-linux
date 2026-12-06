@@ -65,7 +65,10 @@ import argparse
 import copy
 import json
 import os
-import resource
+try:
+    import resource
+except ImportError:          # Windows : pas de module resource
+    from ressource_portable import resource
 import time
 from dataclasses import dataclass, field
 from pathlib import Path

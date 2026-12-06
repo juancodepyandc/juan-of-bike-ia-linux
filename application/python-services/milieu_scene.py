@@ -99,7 +99,11 @@ SEUILS_BUTEE = {"tau_imm": 0.99, "tau_x": 0.005}
 CRANS_CLIQUET = 8
 
 # ── f3d ────────────────────────────────────────────────────────────────────────────────────────
+# Le poste l'a dans ~/.local/bin ; ailleurs, celui du PATH s'il existe (sinon le chemin du poste, dont l'absence est dite).
 F3D = Path("/home/juan/.local/bin/f3d")
+if not F3D.is_file():
+    import shutil as _shutil
+    F3D = Path(_shutil.which("f3d") or F3D)
 # 15/11/2026 : 15,6 Go sur 16,3 Go de mémoire vidéo étaient pris par d'autres travaux pendant le
 # contrôle, et les gels du poste ont été requalifiés en panne GPU/pilote (Xid 109 + 31). Les rendus
 # de contrôle passent donc par défaut par Mesa en logiciel (llvmpipe), qui ne touche pas au GPU.

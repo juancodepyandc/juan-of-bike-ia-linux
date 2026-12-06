@@ -115,7 +115,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import resource
+try:
+    import resource
+except ImportError:          # Windows : pas de module resource
+    from ressource_portable import resource
 import tempfile
 import time
 from pathlib import Path
@@ -1890,8 +1893,15 @@ def _appuis(m: dict[str, Any], deformants: np.ndarray, segments: dict[int, list[
     appuis = {}
     for b in os_:
         points = np.array([a + f * (c - a) for a, c in segments[int(b)] for f in rig.FRACTIONS_DU_SEGMENT])
-        _, proches = arbre.query(points)
-        appuis[int(b)] = np.unique(proches[etiquette[proches] == rang[int(b)]])
+        distances, _ = arbre.query(points)
+        # Ex aequo compris : sur une section symétrique (anneau autour de l'os), tous les sommets de l'anneau sont
+        # « le plus proche ». N'en garder qu'un laissait l'arrondi de la machine choisir lequel, et la borne Φ qui
+        # en découle variait d'une machine à l'autre (2,095 attendu, 2,424 mesuré sur macOS arm64 le 06/12/2026).
+        tolerance = 1e-9 * float(m.get("diagonale") or 1.0) + 1e-12
+        proches = np.unique(np.concatenate([np.asarray(arbre.query_ball_point(p, d * (1.0 + 1e-9) + tolerance),
+                                                       dtype=np.int64)
+                                            for p, d in zip(points, distances)]))
+        appuis[int(b)] = proches[etiquette[proches] == rang[int(b)]]
     return appuis
 
 

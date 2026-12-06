@@ -28,7 +28,7 @@ from application import engineering_standards as normes  # noqa: E402
 from application.engineering_fem import Modele, element, modes_rigides, resoudre, voxeliser  # noqa: E402
 from application.engineering_physique import _resume_effort, arrachement_filet  # noqa: E402
 
-CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text())
+CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------- éléments finis

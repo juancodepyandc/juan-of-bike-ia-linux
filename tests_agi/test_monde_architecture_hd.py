@@ -427,6 +427,7 @@ class TestHuisseriesPlanHD(unittest.TestCase):
 
 
 class TestLivrableArchitectureHD(unittest.TestCase):
+    @unittest.skipUnless(Path(milieu_scene.F3D).is_file(), "f3d absent de cette machine : rendu réel impossible")
     def test_livrable_glb_et_trois_rendus_f3d_valides(self):
         manquant = (not CHEMIN_GLB_LIVRABLE.is_file()) or any(
             not (DOSSIER_RENDUS_LIVRABLE / nom).is_file() for nom in NOMS_RENDUS_LIVRABLE

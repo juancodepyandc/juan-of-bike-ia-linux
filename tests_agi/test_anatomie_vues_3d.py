@@ -473,6 +473,8 @@ def test_pipeline_multi_character_routes_anatomie_and_passes_extra_views(tmp_pat
     monkeypatch.setattr(pipe, "_assurer_comfyui", lambda **k: True)
     monkeypatch.setattr(pipe, "_free_gpu_before_shape", lambda *a, **k: None)
     monkeypatch.setattr(pipe, "trellis_is_available", lambda: True)
+    # Sonde de disponibilité du moteur (torch, CUDA dans son interpréteur) simulée comme le moteur lui-même.
+    monkeypatch.setattr(pipe, "neural_engine_readiness", lambda engine: {"available": True, "engine": engine, "error": None})
     monkeypatch.setattr(pipe, "route_pipeline", lambda *a, **k: {"pipeline": "ai_generation"})
     monkeypatch.setattr(pipe, "_record_pipeline_dispatch", lambda *a, **k: None)
     monkeypatch.setenv("AURORA_LOG_DISQUE", "0")
@@ -522,8 +524,10 @@ def test_pipeline_multi_character_routes_anatomie_and_passes_extra_views(tmp_pat
         out_glb = Path(cmd[3])
         out_glb.parent.mkdir(parents=True, exist_ok=True)
         m = trimesh.creation.box(extents=[0.4, 0.8, 0.35])
+        # UV projetées, non dégénérées : des UV toutes nulles font rendre les vues de contrôle de texture à 8192 px.
+        xy = m.vertices[:, :2]
         m.visual = trimesh.visual.TextureVisuals(
-            uv=np.zeros((len(m.vertices), 2), dtype=np.float32),
+            uv=((xy - xy.min(axis=0)) / np.ptp(xy, axis=0)).astype(np.float32),
             material=trimesh.visual.material.PBRMaterial(baseColorTexture=Image.new("RGB", (64, 64), (80, 130, 200))),
         )
         m.export(str(out_glb))

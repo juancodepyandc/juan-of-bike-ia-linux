@@ -38,9 +38,9 @@ class TransportSessions(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn("inspect", error)
         self.assertLess(time.monotonic() - started, 4)
-        self.assertEqual((self.root / "effect.txt").read_text(), "1")
+        self.assertEqual((self.root / "effect.txt").read_text(encoding="utf-8"), "1")
         self.assertIsNone(self.call()[0])
-        self.assertEqual((self.root / "effect.txt").read_text(), "1")
+        self.assertEqual((self.root / "effect.txt").read_text(encoding="utf-8"), "1")
 
     def test_message_bound(self):
         self.assertIsNone(self.call("flood", timeout=2)[0])

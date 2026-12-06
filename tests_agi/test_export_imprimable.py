@@ -85,7 +85,7 @@ def test_solid_is_written_beside_and_display_glb_is_byte_identical(tmp_path):
     assert glb == affichage.with_name("modele_couleurs.imprimable.glb") and glb.is_file()
     assert rapport["impression"]["solide_ferme_oriente"] is True
     assert rapport["fidelite"]["ecarts"] == {"recouvrement": pytest.approx(0.01), "relief": pytest.approx(1.0)}
-    journal = json.loads((tmp_path / "journal" / "imprimable.json").read_text())
+    journal = json.loads((tmp_path / "journal" / "imprimable.json").read_text(encoding="utf-8"))
     assert journal["present"] is True and not any(k.startswith("_") for k in journal["fabrication"])
 
 
@@ -144,11 +144,11 @@ def test_display_result_is_returned_before_the_follow_up_export_ends(tmp_path, m
     assert not stl.exists(), "le solide existe déjà : l'export n'est pas une suite"
     assert rendu_en < 10.0, rendu_en
     assert result["audit_trail"][-1]["etat"] == "en_cours"
-    assert json.loads((run / "journal" / "imprimable.json").read_text())["etat"] == "en_cours"
+    assert json.loads((run / "journal" / "imprimable.json").read_text(encoding="utf-8"))["etat"] == "en_cours"
     fini = _attendre_la_fin(resume)
     assert fini["etat"] == "present", fini
     assert stl.is_file() and glb.is_file() and _sha(affichage) == sha and fini["affichage_inchange"] is True
-    audit = json.loads((run / "journal" / "audit.json").read_text())
+    audit = json.loads((run / "journal" / "audit.json").read_text(encoding="utf-8"))
     assert audit[-1]["stage"] == "imprimable" and audit[-1]["etat"] == "present"
     refuse = {"ok": False, "final_mesh": str(affichage), "audit_trail": []}
     assert P._exporter_l_imprimable(refuse, [])["motif"] == "livraison refusée : rien à exporter"
@@ -195,14 +195,14 @@ def test_a_crash_of_the_follow_up_is_recorded_and_leaves_the_display_glb_intact(
     final = export_imprimable.suite(journal, fabriquer=panne, juger=_faux_juge)
     assert final["etat"] == "absent" and "grille impossible" in final["motif"]
     assert pipeline_delivery.imprimable_a_jour(en_cours)["motif"] == final["motif"]
-    assert json.loads((tmp_path / "journal" / "audit.json").read_text())[-1]["etat"] == "absent"
+    assert json.loads((tmp_path / "journal" / "audit.json").read_text(encoding="utf-8"))[-1]["etat"] == "absent"
     # tuée sans rapport : le lecteur le constate et l'écrit
     mort = subprocess.Popen([sys.executable, "-c", "pass"])
     mort.wait()
     journal2, en_cours2 = _journal_en_cours(tmp_path / "b", affichage, mort.pid)
     lu = pipeline_delivery.imprimable_a_jour(en_cours2)
     assert lu["etat"] == "absent" and "interrompue" in lu["motif"]
-    assert json.loads(journal2.read_text())["etat"] == "absent"
+    assert json.loads(journal2.read_text(encoding="utf-8"))["etat"] == "absent"
     assert _sha(affichage) == sha
 
 
@@ -220,7 +220,7 @@ def test_follow_up_goes_through_the_heavy_lock_without_the_card(tmp_path, monkey
     monkeypatch.setattr(export_imprimable, "lancer_la_suite", faux_lancement)
     P._exporter_l_imprimable({"ok": True, "livraison": {"modele_couleurs": str(affichage)}, "audit_trail": []}, [])
     c = vu["commande"]
-    assert c[0].endswith("scripts/verrou_lourd.sh") and c[c.index("--carte") + 1] == "0"
+    assert Path(c[0]).as_posix().endswith("scripts/verrou_lourd.sh") and c[c.index("--carte") + 1] == "0"
     assert c[c.index("--") + 1:][-1] == export_imprimable.OPTION_SUITE
 
 

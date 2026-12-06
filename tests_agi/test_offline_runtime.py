@@ -39,10 +39,10 @@ class ContextContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", {"XDG_DATA_HOME": root}):
             saved = create_agent("reviewer", "Check delivery evidence", "model:local", "AUTONOMOUS", "mis_test")
             store = Path(root) / "aurora/dynamic_agents.json"
-            self.assertEqual(json.loads(store.read_text())["agents"][0], saved)
+            self.assertEqual(json.loads(store.read_text(encoding="utf-8"))["agents"][0], saved)
             with self.assertRaises(ValueError):
                 create_agent("reviewer", "Replace", "model:local", "FULL", "other")
-            self.assertEqual(len(json.loads(store.read_text())["agents"]), 1)
+            self.assertEqual(len(json.loads(store.read_text(encoding="utf-8"))["agents"]), 1)
 
     def test_direct_tools_apply_scope_to_workers(self):
         with tempfile.TemporaryDirectory() as root:
@@ -65,7 +65,7 @@ class ContextContracts(unittest.TestCase):
             store.write_text("broken-data")
             with self.assertRaises(ValueError):
                 create_agent("reviewer", "Inspect", "model:local", "AUTONOMOUS", "mis_test")
-            self.assertEqual(store.read_text(), "broken-data")
+            self.assertEqual(store.read_text(encoding="utf-8"), "broken-data")
 
 
 class AsyncContracts(unittest.IsolatedAsyncioTestCase):
@@ -143,7 +143,7 @@ class AsyncContracts(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", {"XDG_DATA_HOME": root}):
             await asyncio.gather(*(asyncio.to_thread(create_agent, name, "Inspect", "model:local", "AUTONOMOUS", "mis_test")
                                    for name in ("first", "second")))
-            store = json.loads((Path(root) / "aurora/dynamic_agents.json").read_text())
+            store = json.loads((Path(root) / "aurora/dynamic_agents.json").read_text(encoding="utf-8"))
             self.assertEqual({a["name"] for a in store["agents"]}, {"first", "second"})
 
     async def test_bus_health_requires_an_actual_mission_subscriber(self):
