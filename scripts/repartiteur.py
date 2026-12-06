@@ -68,7 +68,8 @@ VERROU_RONDE = BASE / "ronde.verrou"
 VERROU_JOURNAL = RACINE / "application" / "output" / "3d" / "juge" / "verrou_lourd" / "journal.log"
 FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
 KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "3"))
-KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "1"))
+# Kaggle refuse un troisième noyau GPU : « Maximum batch GPU session count of 2 reached » (06/12/2026).
+KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "2"))
 # Colab : le compte gratuit ne prête qu'une carte à la fois ; le second compte (1 480 unités) a tenu une A100 et une
 # L4 en même temps qu'une G4 occupée (06/12/2026) : kaggle_lourd y essaie G4, puis A100, puis L4.
 COLAB_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_GPU_MAX", "1"))
