@@ -66,7 +66,8 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
 2. **Lois physiques partout.**
    - Le dimensionnement couvre les couples, le flambage des biellettes, la flexion des tubes, la batterie (crête réelle) et le vol.
    - Fait : thermique des actionneurs du bipède (couple efficace de la marche simulée, `engineering_dynamique`) ; fatigue (Goodman, Marin) et raideur (flèche ≤ 1 % L) des tubes de patte (06/12, `tube_flexion`).
-   - À ajouter : fatigue des pièces imprimées (carters PETG, S-N du PETG) et des plaques, tubes des bras, modes propres (FEM dans `engineering_fem.py`, fil simulation) et l'impact (chute).
+   - Fait (06/12) : segments de bras (`profile_de_bras`) : profilé carré 6061 vérifié en contrainte, fatigue (Goodman, Marin) et flèche au bout ≤ précision (ou 1 % de la portée), masse linéique relevée et bras redimensionné si besoin (humanoïde 0,25 → 0,26 g/mm, 19,5 mm).
+   - À ajouter : fatigue des pièces imprimées (carters PETG, S-N du PETG) et des plaques, modes propres (FEM dans `engineering_fem.py`, fil simulation) et l'impact (chute).
    - Chaque loi doit écrire une vérification dans le dossier.
 3. **Mise en volume, aspect.**
    - Fait (06/12, v10) : épaulière en demi-ellipsoïde (dôme sur l'axe 1, sans socle) ; patin et semelle oblongs (talon et pointe arrondis), polygone d'appui = contour échantillonné.

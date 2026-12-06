@@ -557,6 +557,8 @@ def _poser_bras(mq: Maquette, bras: dict[str, Any], mains: dict[str, Any] | None
                 lin = float(h.split(" g/mm")[0].split()[-1].replace(",", "."))
             except ValueError:
                 pass
+    if bras.get("masse_lineique_g_mm"):
+        lin = float(bras["masse_lineique_g_mm"])       # relevée au besoin par la vérification du profilé
     # profilé carré d'aluminium de la masse linéique du calcul : côté c, paroi c/15
     aire = lin / MASSE_VOLUMIQUE["aluminium 6061-T6"]
     c_prof = math.sqrt(aire / (4 / 15 - 4 / 225))
