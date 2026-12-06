@@ -106,7 +106,9 @@ def lire_job(dossier):
     if not chemin.is_file():
         raise SystemExit(f"kaggle_lourd: {chemin} absent")
     job = dict(JOB_DEFAUT, **json.loads(chemin.read_text(encoding="utf-8")))
-    job["nom"] = slug(job["nom"] or dossier.name)
+    # Borné avec empreinte, pas tronqué : deux noms qui ne différaient qu'après le 36e caractère devenaient le même job
+    # et s'écrasaient en file sans erreur (06/12/2026 : 4 jobs du lot 5 de mouvements perdus sur 5).
+    job["nom"] = slug_borne(job["nom"] or dossier.name, 36)
     if not (dossier / job["entree"]).is_file():
         raise SystemExit(f"kaggle_lourd: point d'entrée {job['entree']} absent de {dossier}")
     if job["accelerateur"] in ACCELERATEURS:
