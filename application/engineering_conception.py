@@ -454,6 +454,16 @@ def choisir_capteurs(cdc: dict[str, Any]) -> dict[str, Any]:
                                                     k["courant_A"] * 1.5, k["signaux"], rail=f"{k['tension_V']:g}V"))
         if portee:
             ss["verifications"].append(dim.verif(f"portée de {k['ref']} (m)", k.get("portee_m", 0), portee))
+    if cdc.get("vision") and not any(c.get("mesure") == "image" for c in cdc.get("capteurs") or []):
+        # reconnaître des images exige une caméra, même si le cahier ne l'a pas listée parmi les capteurs
+        cam = min((k for k in cat.CAPTEURS if k["mesure"] == "image"), key=lambda k: (k["masse_g"], k.get("courant_A", 0)), default=None)
+        if cam is not None:
+            ss["hypotheses"].append(f"vision demandée sans capteur d'image au cahier : {cam['ref']} ajoutée")
+            ss["composants"].append(dim.composant("capteur de image", cam, 1, cam.get("categorie") or "carte_electronique",
+                                                  raison="vision demandée"))
+            ss["consommateurs"].append(dim.consommateur(cam["ref"], 1, (cam["tension_V"] * 0.95, cam["tension_V"] * 1.05),
+                                                        cam["courant_A"], cam["courant_A"] * 1.5, cam["signaux"],
+                                                        rail=f"{cam['tension_V']:g}V"))
     for role in cdc.get("interfaces") or []:
         it = next((i for i in cat.INTERFACES if i["role"] == role), None)
         if it is None:
@@ -1763,7 +1773,16 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
     res: dict[str, Any] = {"ok": d["conforme"], "dossier": str(sortie), "conception": d, "tours_cahier": lec["tours"],
                            "concepts": None if concepts is None else {k: concepts[k] for k in
                                                                       ("recommandee", "front_pareto", "propositions_innovantes", "justification")}}
-    if assembler and d["faisable"]:
+    if assembler and d["faisable"] and any(ss.get("geometrie") for ss in d.get("sous_systemes") or []):
+        # robot à pattes : mis en volume directement depuis le dossier calculé (géométrie, actionneurs, tubes), puis
+        # vérifié en 3D (chocs, débattements, appuis, centre de gravité, masse rendue au bouclage)
+        from application import engineering_mise_en_volume as mv
+        rv = mv.mettre_en_volume(d, sortie / "maquette_3d", rendre_f3d=rendre_f3d)
+        res.update({"assemblage": {"verdict": "conforme" if rv["verification"]["ok"] else "non conforme",
+                                   "controles": {c["controle"]: c["ok"] for c in rv["verification"]["controles"]},
+                                   "fichiers": rv["fichiers"], "rebouclage": rv["rebouclage"]},
+                    "conception": rv["conception"], "ok": rv["conception"]["conforme"] and rv["verification"]["ok"]})
+    elif assembler and d["faisable"]:
         from application.engineering_requirements import lire_exigences
         demande_meca = demande + "\n\n" + consigne_pour_lecture(d)
         verif_base = pipe.verifier_fidele(demande)

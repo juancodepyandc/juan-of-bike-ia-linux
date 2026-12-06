@@ -1,0 +1,91 @@
+"""Mise en volume des robots à pattes depuis le dossier calculé : maquette sans choc, débattements, appuis, formats."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("build123d")
+pytest.importorskip("shapely")
+
+from application import engineering_conception as ec  # noqa: E402
+from application import engineering_mise_en_volume as mv  # noqa: E402
+
+BANC = Path(__file__).resolve().parent / "fixtures" / "banc_conception.json"
+
+
+def _dossier(cas_id: str) -> dict:
+    banc = json.loads(BANC.read_text(encoding="utf-8"))
+    cas = next(c for c in banc["demandes"] if c["id"] == cas_id)
+    return ec.concevoir_projet(cas["cahier"])
+
+
+@pytest.fixture(scope="module")
+def humanoide():
+    d = _dossier("humanoide")
+    return d, mv.maquette_depuis_dossier(d)
+
+
+def test_geometrie_du_calcul_reprise_telle_quelle(humanoide):
+    d, mq = humanoide
+    g = next(s for s in d["sous_systemes"] if s.get("geometrie"))["geometrie"]
+    # genou au repos fléchi de l'angle du calcul : distance hanche-cheville = celle du dimensionnement
+    hanches = [li for li in mq.liaisons if li.nom == "hanche_tangage"]
+    genoux = [li for li in mq.liaisons if li.nom == "genou"]
+    assert len(hanches) == 2 and len(genoux) == 2
+    for h, k in zip(hanches, genoux):
+        assert abs(float(((h.point - k.point) ** 2).sum() ** 0.5) - g["longueur_segment_mm"]) < 0.01
+    # chaque actionneur du calcul est présent, avec son enveloppe
+    refs = {p.reference for p in mq.pieces if p.origine == "achete"}
+    for s in d["sous_systemes"]:
+        for c in s["composants"]:
+            if c.get("articulation") or c.get("axe"):
+                assert c["ref"] in refs
+
+
+def test_vision_ajoute_une_camera_logee_dans_la_tete(humanoide):
+    d, mq = humanoide
+    assert any("Camera" in (c.get("ref") or "") for s in d["sous_systemes"] for c in s["composants"])
+    cam = next(p for p in mq.pieces if "Camera" in p.reference)
+    assert cam.forme.center().Z > mv.WINTER["menton"] * mq.hauteur_attendue_mm
+
+
+def test_maquette_humanoide_verifiee(humanoide):
+    _, mq = humanoide
+    r = mv.verifier(mq, pas_deg=10.0)
+    echecs = [c for c in r["controles"] if not c["ok"]]
+    assert not echecs, echecs
+    noms = " ".join(c["controle"] for c in r["controles"])
+    assert "débattement genou" in noms and "débattement hanche_tangage" in noms
+    assert "centre de gravité" in noms
+
+
+def test_rangement_refuse_ce_qui_ne_tient_pas():
+    with pytest.raises(ValueError):
+        mv.ranger_en_etageres([("batterie", [200.0, 100.0, 90.0])], 80.0, 80.0)
+    poses, h = mv.ranger_en_etageres([("a", [60.0, 40.0, 10.0]), ("b", [60.0, 40.0, 12.0])], 100.0, 70.0)
+    assert len(poses) == 2 and h > 0
+
+
+def test_un_dossier_sans_pattes_est_renvoye_au_moteur_d_assemblages():
+    with pytest.raises(ValueError):
+        mv.maquette_depuis_dossier(_dossier("drone_photo"))
+
+
+def test_quadrupede_verifie():
+    d = _dossier("quadrupede")
+    mq = mv.maquette_depuis_dossier(d)
+    r = mv.verifier(mq, pas_deg=15.0)
+    echecs = [c for c in r["controles"] if not c["ok"]]
+    assert not echecs, echecs
+
+
+def test_rebouclage_masse_maquette_converge_et_reste_conforme():
+    for cas in ("humanoide", "quadrupede"):
+        d = _dossier(cas)
+        d2, mq, hist = mv.reboucler_sur_maquette(d)
+        assert d2["conforme"], (cas, d2.get("ecarts"))
+        dernier = hist[-1]
+        # point fixe : la structure du dossier est celle de la maquette (à 1 % de la masse totale)
+        assert abs(dernier["masse_structure_maquette_g"] - dernier["masse_structure_dossier_g"]) <= 0.01 * d2["masse_totale_g"]
