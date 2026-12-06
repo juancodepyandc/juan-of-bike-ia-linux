@@ -94,3 +94,22 @@ def test_l_anneau_d_attache_garde_ses_distances_et_suit_le_mouvement_rigide():
     attendu = np.einsum("tij,ej->tei", r, p) + k[:, 0, None, :3, 3]
     assert np.allclose(pos, attendu, atol=1e-9)
     assert np.allclose(rot, r[:, None], atol=1e-9)
+
+
+def test_une_attache_sur_plusieurs_branches_est_portee_par_le_tronc():
+    """Squelette : 0 bassin → 1 dos → {2 cou → 3 tête, 4 épaule G → 5 bras G, 6 épaule D → 7 bras D}."""
+    parent = np.array([-1, 0, 1, 2, 1, 4, 1, 6])
+    def peau_de(os_):
+        n = len(os_)
+        return {"parent": parent, "j": np.stack([os_, np.zeros(n, int), np.zeros(n, int), np.zeros(n, int)], 1),
+                "w": np.tile([1.0, 0.0, 0.0, 0.0], (n, 1))}
+    aire = np.ones(16)
+    # Cape : dos + deux bras → seul le dos porte.
+    os_ = np.array([1, 1, 1, 5, 5, 5, 5, 7, 7, 7])
+    assert set(pn._support_sur_le_tronc(peau_de(os_), np.arange(10), aire)) == {0, 1, 2}
+    # Mèche tête + épaule droite (deux branches, rien sur le tronc) → la branche la plus étendue.
+    os_ = np.array([3, 3, 3, 3, 6, 6])
+    assert set(pn._support_sur_le_tronc(peau_de(os_), np.arange(6), aire)) == {0, 1, 2, 3}
+    # Une seule chaîne (cou et tête) : rien n'est retiré.
+    os_ = np.array([2, 2, 3, 3])
+    assert set(pn._support_sur_le_tronc(peau_de(os_), np.arange(4), aire)) == {0, 1, 2, 3}

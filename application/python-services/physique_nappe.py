@@ -58,6 +58,8 @@ FLEXION_EN_PAS = 4.0              # longueur de flexion du treillis bornée en d
 #   Banc distant du 06/12/2026 (cape de l'escrimeuse, Δp = Δ/4 = 4,5 cm, quatre itérations) : étirement p99 de la
 #   cape 0,95 sans plancher, 0,81 à 1·Δp, 0,72 à 2·Δp, 0,54 à 3·Δp, 0,48 à 4·Δp (avant : 1,06) ; pénétration 0,27 → 0,02 ;
 #   à 4·Δp la seconde pièce de tissu est aussi adoptée (0,94 → 0,85) ; aucun tremblement.
+#   Au-delà, 6·Δp (0,47) et 8·Δp (0,40) étirent moins mais font revenir un tremblement sur la seconde pièce
+#   (excédent d'inversions d'accélération 0,004 et 0,009 ; 0 à 4·Δp) : 4·Δp est le plus haut plancher sans tremblement.
 LISSAGE_ROTATION = 1              # passes de moyenne des rotations sur les voisines (champ de rotations lisse)
 REGULARISATION_ROTATION = 0.05    # part de Σ|d₀|² ajoutée vers la rotation précédente (torsion indéterminée)
 CONTACTS_DANS_LA_BOUCLE = False   # contacts projetés à chaque itération, avant les distances
@@ -67,6 +69,7 @@ CAPSULE_SOUS_L_ATTACHE = False    # rayon de capsule plafonné à sa distance au
 #   les contacts dans la boucle étirent moins (0,67 → 0,60) mais laissent passer le corps (pénétration 1,1 → 2,4 %),
 #   et la capsule bornée par l'attache rétrécit les épaules qui portent la cape (0,72 ; pénétration 2,6 %).
 #   Désactivées tant qu'aucune livraison n'y gagne ; l'anneau rigide est neutre sur la cape (mesures identiques).
+EPINGLES_SUR_LE_TRONC = True      # attache sur plusieurs branches : support réduit au tronc commun
 ANNEAU_RIGIDE = True              # épingles portées par le mouvement rigide le plus proche de leurs peaux
 
 
@@ -83,6 +86,48 @@ def _tirage_le_plus_eloigne(points: np.ndarray, pas: float, nombre_max: int,
         tires.append(i)
         d = np.minimum(d, np.linalg.norm(points - points[i], axis=1))
     return tires
+
+
+def _support_sur_le_tronc(peau: dict[str, Any], support: np.ndarray, aire: np.ndarray) -> np.ndarray:
+    """Attache réduite à ce qui peut la porter sans se déchirer.
+
+    Une attache qui touche plusieurs branches cinématiques sous leur ancêtre commun A (le dos et les deux bras) ne
+    peut pas y être cousue partout : ces branches bougent l'une par rapport à l'autre. Le support est alors le tronc,
+    c'est-à-dire A et ses ancêtres. Les contacts avec les membres deviennent des collisions. Sans sommet sur le
+    tronc, la branche qui porte le plus d'aire d'attache est retenue.
+    Mesuré le 06/12/2026 sur le personnage du banc : sa cape touche les deux bras, 20 épingles sur 29 y tombent, à
+    0,2 à 0,3 m de tout mouvement rigide commun, et elle est refusée (« suivi rigide d'un membre éloigné accru »).
+    """
+    from juge_3d import secondaire
+
+    parent = peau["parent"]
+    dom = peau["j"][support, np.argmax(peau["w"][support], axis=1)]
+    os_ = sorted({int(b) for b in dom})
+    if len(os_) < 2:
+        return support
+    a = int(secondaire.ancetre_commun(os_, parent))
+    if a < 0:
+        return support
+    tronc = set()
+    b = a
+    while b >= 0:
+        tronc.add(b)
+        b = int(parent[b])
+
+    def branche(b: int) -> int:
+        if b in tronc:
+            return -1
+        while int(parent[b]) != a and int(parent[b]) >= 0:
+            b = int(parent[b])
+        return b
+
+    br = np.array([branche(int(b)) for b in dom])
+    if len(set(br.tolist()) - {-1}) < 2:
+        return support                    # une seule branche (et le tronc) : une même chaîne, rien ne se déchire
+    if (br == -1).any():
+        return support[br == -1]
+    poids = {int(c): float(aire[support[br == c]].sum()) for c in set(br.tolist())}
+    return support[br == max(poids, key=poids.get)]
 
 
 def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, matiere: dict[str, Any]
@@ -107,6 +152,8 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
     support = pied[s[pied, 1] >= centre_y]
     if not len(support):
         support = pied[[int(np.argmax(s[pied, 1]))]]
+    if EPINGLES_SUR_LE_TRONC and partie.get("part_membres_eloignes", 0.0) <= MELANGE_SUSPECT:
+        support = _support_sur_le_tronc(peau, support, aire)
     # Épingles : attache qui supporte, au pas Δp ; puis la partie, au même pas, loin des épingles.
     i_ep = _tirage_le_plus_eloigne(s[support], pas, NAPPE_MAX, premier=int(np.argmax(s[support, 1])))
     epingles = support[i_ep]
