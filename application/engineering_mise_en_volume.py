@@ -45,6 +45,8 @@ TEINTES = {"structure": (0.20, 0.21, 0.24), "carter": (0.90, 0.91, 0.92), "actio
 WINTER = {"malleole": 0.039, "hanche": 0.530, "epaule": 0.818, "menton": 0.870, "oeil": 0.936, "largeur_epaules": 0.259}
 # Tête : largeur ≈ 0,65 × hauteur menton-vertex (anthropométrie adulte : 15 cm pour 23 cm)
 RAPPORT_TETE = 0.65
+# Profondeur de poitrine ≈ 0,14 × stature (ANSUR II : 24 à 25 cm pour 1,75 m)
+PROFONDEUR_POITRINE = 0.14
 
 JEU_MM = 4.0           # jeu de montage entre deux pièces de corps différents
 EPAISSEUR_CARTER_MM = 3.0
@@ -627,7 +629,8 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         e = float(g["ecart_hanches_mm"]) / 2.0
         hanches = [(np.array([0.0, s * e, z_h]), s) for s in (1, -1)]
         mq.hypotheses.append("hauteurs d'épaule (0,818 H), de menton (0,870 H) et d'œil (0,936 H), largeur d'épaules "
-                             "(0,259 H) : mêmes tables anthropométriques (Winter) que le dimensionnement des jambes")
+                             "(0,259 H) : mêmes tables anthropométriques (Winter) que le dimensionnement des jambes ; "
+                             "tronc au moins aussi profond qu'une poitrine humaine (0,14 H)")
         haut = _poser_jambes(mq, pattes, "tronc", hanches, avant)
         # bassin : sous les carters de lacet (ou de roulis) des deux hanches
         z_bassin = max(c[2] + (L / 2 if abs(a[2]) > 0.5 else D / 2) for c, a, D, L, *_ in haut["sommets"])
@@ -654,7 +657,9 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         e_c = EPAISSEUR_CARTER_MM
         largeur_int = 2 * demi_tronc - 2 * e_c - 2 * JEU_MM
         art = [(n, [float(x) for x in c["enveloppe_mm"]]) for n, c in a_loger]
-        prof_int = max(Dp + 2 * JEU_MM, max(sorted(a[1], reverse=True)[1] for a in art) + 2 * JEU_MM)
+        # profondeur : ce que demandent les articles, et au moins la profondeur de poitrine humaine (0,14 H, ANSUR II)
+        prof_int = max(Dp + 2 * JEU_MM, max(sorted(a[1], reverse=True)[1] for a in art) + 2 * JEU_MM,
+                       PROFONDEUR_POITRINE * H - 2 * EPAISSEUR_CARTER_MM)
         for _ in range(12):
             try:
                 poses, h_occ = ranger_en_etageres(art, largeur_int, prof_int)
@@ -937,19 +942,47 @@ def exporter_maquette(mq: Maquette, dossier: Path, nom: str = "robot") -> dict[s
     return res
 
 
+VUES_RENDU = {"face_trois_quarts": (-1.0, -0.35, -0.8), "profil": (0.0, -0.05, -1.0), "dos_trois_quarts": (1.0, -0.3, 0.8),
+              "face": (-1.0, -0.05, 0.0)}
+
+
+def _binaire_f3d() -> str | None:
+    import shutil
+    from application.engineering_assembly_export import F3D
+    return str(F3D) if F3D.is_file() else shutil.which("f3d")
+
+
 def rendre(glb: Path, dossier: Path, resolution=(1200, 1500)) -> dict[str, str]:
-    """Rendus de contrôle f3d (bibliothèque Python ; contexte OSMesa hors écran si aucun affichage)."""
+    """Rendus de contrôle f3d : le binaire du poste s'il existe (celui qui fait foi, AGENTS.md), sinon la
+    bibliothèque Python (contexte OSMesa hors écran). Un échec est rendu dans `erreur`, jamais tu."""
+    import subprocess
     out: dict[str, str] = {}
+    dossier = Path(dossier)
+    exe = _binaire_f3d()
+    if exe:
+        for nom, direc in VUES_RENDU.items():
+            ch = dossier / f"rendu_{nom}.png"
+            cmd = [exe, str(glb), f"--output={ch}", f"--camera-direction={','.join(str(x) for x in direc)}",
+                   f"--resolution={resolution[0]},{resolution[1]}", "--up=+Y", "--ambient-occlusion=true",
+                   "--anti-aliasing=true", "--tone-mapping=true", "--grid=false", "--axis=false", "--filename=false",
+                   "--bg-color=0.86,0.88,0.91", "--progress=false"]
+            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300, check=False)
+            if ch.is_file():
+                out[nom] = str(ch)
+            else:
+                out[f"{nom}_erreur"] = (r.stderr or b"").decode(errors="replace")[-300:] or f"code {r.returncode}"
+        if any(not k.endswith("_erreur") for k in out):
+            return out
     try:
         import f3d
-    except ImportError:
+    except Exception as e:  # noqa: BLE001 — ImportError ou bibliothèque partagée incompatible
+        out["erreur"] = f"aucun rendu : binaire f3d absent ou en échec, module Python f3d indisponible ({e})"[:400]
         return out
     try:
         f3d.Log.set_verbose_level(f3d.Log.VerboseLevel.QUIET)
     except Exception:  # noqa: BLE001
         pass
-    vues = {"face_trois_quarts": (-1.0, -0.35, -0.8), "profil": (0.0, -0.05, -1.0), "dos_trois_quarts": (1.0, -0.3, 0.8)}
-    for nom, direc in vues.items():
+    for nom, direc in VUES_RENDU.items():
         try:
             try:
                 eng = f3d.Engine.create(True)
@@ -957,8 +990,8 @@ def rendre(glb: Path, dossier: Path, resolution=(1200, 1500)) -> dict[str, str]:
                 eng = f3d.Engine.create_osmesa()
             for k, v in (("render.background.color", [0.86, 0.88, 0.91]), ("render.effect.antialiasing.enable", True),
                          ("render.effect.antialiasing.mode", "ssaa"), ("render.effect.ambient_occlusion", True),
-                         ("render.effect.tone_mapping", True), ("scene.up_direction", "+Y"), ("ui.filename", False), ("ui.loader_progress", False),
-                         ("render.grid.enable", False), ("render.hdri.ambient", True)):
+                         ("render.effect.tone_mapping", True), ("scene.up_direction", "+Y"), ("ui.filename", False),
+                         ("ui.loader_progress", False), ("render.grid.enable", False), ("render.hdri.ambient", True)):
                 try:               # options selon la version de libf3d : une option absente est ignorée
                     eng.options[k] = v
                 except Exception:  # noqa: BLE001
@@ -974,9 +1007,8 @@ def rendre(glb: Path, dossier: Path, resolution=(1200, 1500)) -> dict[str, str]:
             cam.view_up = (0.0, 1.0, 0.0)
             cam.reset_to_bounds()
             eng.window.size = resolution
-            img = eng.window.render_to_image()
-            ch = Path(dossier) / f"rendu_{nom}.png"
-            img.save(str(ch))
+            ch = dossier / f"rendu_{nom}.png"
+            eng.window.render_to_image().save(str(ch))
             out[nom] = str(ch)
         except Exception as e:  # noqa: BLE001 — un rendu raté n'empêche pas la livraison des fichiers
             out[f"{nom}_erreur"] = str(e)[:200]
