@@ -228,3 +228,72 @@ def test_decalage_sur_un_bras_compte_depuis_le_centre_de_rayonnement():
     sujet = _sujet("drone_quadrirotor")
     lecture = copy.deepcopy(next(l["lecture"] for l in sujet["lectures"] if l["id"] == "p6e0_t2_tour1"))
     assert verifier_fidele(sujet["demande"])(lecture) is None
+
+
+def test_quatre_entretoises_hors_diagonale_dans_un_bac_vont_aux_coins():
+    """Passe réelle du 06/12 (main 6e0cdf0, boîtier, tirage 1) : 4 entretoises « dedans » le bac, motif polaire à 45°,
+    premier exemplaire écrit en [30, 20]. Un quart de tour de (30, 20) n'est pas une symétrie d'un bac rectangulaire :
+    les entretoises vont aux images par ses plans médians, (±30, ±20), décision tracée comme hypothèse. Avant, elles
+    étaient toutes au centre du bac et se pénétraient."""
+    pieces, d = _placer("boitier_electronique", "p6e0_t1_tour1")
+    centres = sorted((round(float(p.centre[0])), round(float(p.centre[1])))
+                     for p in pieces.values() if p.base_id == "entretoise_1")
+    assert centres == [(-30, -20), (-30, 20), (30, -20), (30, 20)]
+    assert any("hors diagonale" in x.get("raison", "") and x.get("hypothese") for x in d)
+
+
+def test_motif_polaire_dedans_un_bac_tourne_autour_du_centre():
+    """Un motif polaire posé « dedans » un bac, de rayon écrit par un décalage, tourne autour du centre de la cavité
+    comme sur une face : trois plots à 120°, à 30 mm du centre (avant : tous au centre)."""
+    from application.engineering_assembly import decomposer_contenants, developper_motifs, normaliser, placer
+    lecture = {"assemblage": True, "pieces": [
+        {"nom": "bac", "forme": "bac", "dimensions_mm": [100, 100, 30], "paroi_mm": 3, "ouverture": "dessus",
+         "matiere": "ABS", "procede": "impression_3d", "origine": "fabrique"},
+        {"nom": "plot", "forme": "cylindre", "dimensions_mm": [6, 5], "matiere": "ABS", "procede": "impression_3d",
+         "origine": "fabrique", "quantite": 3, "motif": {"type": "polaire", "nombre": 3, "angle_depart_deg": 90},
+         "position": {"cote": "dedans", "par_rapport_a": "bac", "decalage_mm": [0, 30]}}],
+        "liaisons": [{"pieces": ["plot", "bac"], "type": "colle"}]}
+    d: list = []
+    pieces = placer(decomposer_contenants(developper_motifs(normaliser(lecture), d), d), d)
+    plots = [p for p in pieces.values() if p.base_id == "plot"]
+    assert len(plots) == 3
+    for p in plots:
+        assert math.hypot(float(p.centre[0]), float(p.centre[1])) == pytest.approx(30.0, abs=0.5)
+    angles = sorted(round(math.degrees(math.atan2(float(p.centre[1]), float(p.centre[0]))) % 360) for p in plots)
+    assert angles == [90, 210, 330]
+
+
+_DEMANDE_SUPPORT = "un support mural en acier pour une enceinte de 4 kg, fixé au mur par deux vis"
+
+
+def _support_pose(avec_appui: bool) -> dict:
+    lecture = {"assemblage": True, "pieces": [
+        {"nom": "plaque_murale", "forme": "plaque", "dimensions_mm": [180, 120, 4], "matiere": "acier S235",
+         "procede": "decoupe_laser", "origine": "fabrique", "trous_existants": {"vis": "M5", "nombre": 2}},
+        {"nom": "tablette", "forme": "plaque", "dimensions_mm": [180, 170, 4], "matiere": "acier S235",
+         "procede": "decoupe_laser", "origine": "fabrique", "position": {"cote": "dessus", "par_rapport_a": "plaque_murale"}},
+        {"nom": "enceinte", "forme": "bloc", "dimensions_mm": [150, 150, 150], "matiere": "MDF", "origine": "achete",
+         "masse_kg": 4, "position": {"cote": "dessus", "par_rapport_a": "tablette"}}],
+        "liaisons": [{"pieces": ["plaque_murale", "tablette"], "type": "soudure"}],
+        "charges": [{"objet": "enceinte", "dimensions_mm": [150, 150, 150], "masse_kg": 4, "interface": "tablette"}]}
+    if avec_appui:
+        lecture["liaisons"].append({"pieces": ["tablette", "enceinte"], "type": "appui"})
+    return lecture
+
+
+@pytest.mark.parametrize("avec_appui", [True, False])
+def test_objet_porte_pose_par_gravite_sans_fixation(avec_appui):
+    """Passe réelle du 06/12 (support mural, tirage 3) : l'enceinte « repose par gravité » sur son support, liaison de
+    type « appui ». Ce n'est pas une fixation : la liaison est retirée (hypothèse tracée), l'objet porté nommé par la
+    demande n'a besoin d'aucune liaison, il se monte en s'appuyant sur ce qu'il touche, et son appui est mesuré."""
+    from application.engineering_assembly_pipeline import verifier_fidele
+    assert verifier_fidele(_DEMANDE_SUPPORT)(_support_pose(avec_appui)) is None
+
+
+def test_objet_porte_pose_sans_appui_reel_reste_refuse():
+    """La même lecture réelle, avec son bras en lame verticale de 4 mm : l'enceinte posée dessus n'a presque pas
+    d'appui. Retirer la liaison « appui » ne la rend pas conforme : le refus chiffré revient au modèle."""
+    from application.engineering_assembly_pipeline import verifier_fidele
+    lecture = copy.deepcopy(next(l["lecture"] for l in _sujet("support_mural")["lectures"] if l["id"] == "p6e0_t3_tour1"))
+    ecart = verifier_fidele(_sujet("support_mural")["demande"])(lecture)
+    assert ecart and "n'a pas d'appui" in ecart and "inconnu" not in ecart

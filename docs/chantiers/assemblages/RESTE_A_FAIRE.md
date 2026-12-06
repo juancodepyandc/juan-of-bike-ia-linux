@@ -5,7 +5,7 @@ Le mettre à jour à chaque lot (un lot = une passe mesurée, une loi fusionnée
 La source documentaire reste [ARCHITECTURE_MAITRE.md](../../../ARCHITECTURE_MAITRE.md) (§ 1.41, puis § 1.51 à 1.58).
 Ce fichier dit seulement où on en est et quoi faire ensuite.
 
-Dernière mise à jour : 06/12/2026, 21 h 10 (main `6d43f54`, PR #48 fusionnée).
+Dernière mise à jour : 06/12/2026, 22 h 15 (main `efc8040`, passes A/B déposées).
 
 ## 1. Où on en est
 
@@ -72,17 +72,27 @@ rayonnant se lit comme une distance au centre de rayonnement. Elle n'est pas enc
   `assemblages-integration` (branche de la PR #48), `assemblages-run` (ancien run),
   `assemblages-run-sorties` (rendus f3d et GLB des runs du drone, de la boîte et de la voiture).
 
-### Passes en file au répartiteur (déposées le 06/12 à 15 h 15, pas encore parties)
+### Passes en file au répartiteur
 
-Cibles `kaggle,colab-g4` depuis 20 h 20 (la G4 est la plus disponible). Elles attendaient la fin des sessions GPU de
-Kaggle. Chaque passe dure environ 1 h, sur 2 sujets × 3 tirages :
+**A/B à machine égale** (déposées le 06/12 à 22 h 13, cibles `colab-g4,kaggle`). Chaque job compare, dans la même
+session et sur la même machine, `8e7c294` (main sans la consigne de la PR #48) et `efc8040` (main avec la consigne et
+les lois du soir), 3 tirages entrelacés par commit :
 
-| Id | Commit | Sujets |
-|---|---|---|
-| `20261206-151611-asm-main-ae13e3b-g2` / `-g3` / `-g4` | main `ae13e3b` | par paires de sujets |
-| `20261206-151555-asm-consigne-63b2bfb-g1` / `-g2` / `-g3` | consigne PR #48 | par paires de sujets |
-| `20261206-151610-corpus-assemblages-main-ae13e3b`, `20261206-151539-corpus-assemblages-consigne-63b2bfb` | idem | passes entières (8 sujets) |
-| `20261206-160246-asm-main-b390a50-g2` | main `b390a50` (loi du bras) | drone, boîte |
+| Id | Sujets |
+|---|---|
+| `20261206-221340-asm-ab-8e7c294-efc8040-g1` | voiture, pince |
+| `20261206-221340-asm-ab-8e7c294-efc8040-g2` | support mural, boîtier |
+| `20261206-221340-asm-ab-8e7c294-efc8040-g3` | drone, boîte |
+| `20261206-221340-asm-ab-8e7c294-efc8040-g4` | table, étagère |
+
+Lire `sorties/comparaison.json` : `par_sujet` de chaque commit (tirages, premier tour, final). Le détail est dans
+`sorties/<commit>/t<k>/resultats.json` et `lectures/`. Règle : si un sujet baisse au premier tour avec `efc8040`,
+revenir en arrière sur la partie fautive de la consigne.
+
+Les 8 anciennes passes (ae13e3b, 63b2bfb, b390a50, sans garantie de machine égale) ont été retirées sans tourner.
+Elles sont rangées dans `application/output/calcul_distant/repartiteur/retires/`, avec une ligne RETIRE au journal.
+Seule `20261206-151539-corpus-assemblages-consigne-63b2bfb` reste en cours sur Kaggle : un noyau Kaggle en file ne
+s'annule pas. Son résultat vaudra pour la consigne seule, sans comparaison.
 
 **Demi-passe locale** (déposée le 06/12 à 20 h 20) : commit `8e7c294`, PC (RTX 5070 Ti 16 Go, modèle complété par le
 processeur), sujets voiture, pince, support et boîtier × 3 tirages. Ticket sous `verrou_lourd.sh` (attente jusqu'à
@@ -103,6 +113,12 @@ Tests du chantier : `tests_agi/test_engineering_*.py`, `test_assemblage_*.py`, `
 
 ## 2. Reste à faire, par priorité
 
+Lot du 06/12 au soir, fait : motif polaire « dedans » un bac, quatre exemplaires hors diagonale aux coins, pose par
+gravité d'un objet porté (liaison « appui » retirée, ni « sans liaison » ni « flottant »). Corpus 28/53 inchangé, 109
+tests verts (ARCHITECTURE_MAITRE, § 1.53, « Lot du 06/12, soir »). Ces lois agissent sur les prochaines lectures, pas
+sur les anciennes : le boîtier p6e0_t1 bute ensuite sur des entretoises Ø4 trop fines pour une vis, et le support
+p6e0_t3 sur un bras en lame verticale.
+
 1. **Lire les passes en file** dès qu'elles sont faites (section 3.4). Comparer le premier tour par sujet **à
    machine égale** (Kaggle 2×T4) avec la passe `6e0cdf0`. Faire entrer chaque premier tour réel au corpus (sujet,
    commit, machine, tirage), puis rejouer le corpus. Monter la référence seulement sans régression.
@@ -114,15 +130,18 @@ Tests du chantier : `tests_agi/test_engineering_*.py`, `test_assemblage_*.py`, `
    - **voiture** (0/3) : tête bombée sous la batterie, dans un fond de 3 mm trop mince pour une tête fraisée ; carte
      posée sur le bac ; charnière de roue sur un bord hors de l'interface. Piste : choisir la fixation selon
      l'épaisseur réelle sous la tête, et poser une pièce qui porte sur sa face d'appui, pas sur la boîte englobante.
-   - **support mural** (0/3) : type de liaison « appui » inventé par le modèle (refusé comme inconnu : à lire
-     comme une pose sans fixation, ou à décrire dans la consigne) ; boulon qui traverse l'enceinte portée ; tablette de 150 × 4 pour une enceinte de
+   - **support mural** (0/3) : « appui » est maintenant accepté comme pose par gravité ; reste le bras écrit en lame
+     verticale (150 × 4 × 100) au lieu d'une tablette horizontale. Piste : dans la consigne, une pièce qui porte un
+     objet a sa plus petite cote selon z ; boulon qui traverse l'enceinte portée ; tablette de 150 × 4 pour une enceinte de
      140 × 140. Pistes : un passage de fixation ne traverse jamais un objet porté (`engineering_objets_portes.py`) ;
      dimensionner la tablette d'après l'enveloppe de l'objet porté, plus une marge, comme une hypothèse tracée.
    - **pince** (0/3) : sortie d'axe écrite « gauche » ou « droite » pour un axe y (le moteur exige « avant » ou
      « arrière ») ; ressort « dedans » une pièce pleine ; ressort lié à une mâchoire qu'il ne touche pas (3 mm) ; ligament de 3,5 mm autour de l'axe. Pistes : nommer la sortie d'une
      tige par son axe (déjà dans la consigne `63b2bfb`) ; un remède chiffré qui donne l'épaisseur de bossage exigée.
    - **boîtier** (0/3, mais 2 lectures `p6e0` passent maintenant au rejeu) : emmanchement carte/entretoise sans
-     réalisation possible ; exemplaires d'entretoise tous posés au même centre (motif oublié) ; entretoises chant contre chant ; carte à 36 mm de son entretoise. Pistes : collage sur plots
+     réalisation possible ; entretoises Ø4 trop fines pour une vis M2 ou M3 (les positions sont corrigées). Pistes :
+     remède chiffré « entretoise Ø ≥ 2 × (r_passage + ligament) » ; réparation déterministe si c'est le seul remède ;
+     trous usuels d'une carte (essayés, à reprendre avec des entretoises au droit des trous) ; entretoises chant contre chant ; carte à 36 mm de son entretoise. Pistes : collage sur plots
      (`_plots_de_collage`) ou vis sur bossage, et un remède de contact qui donne la position à écrire.
 4. **Réparation déterministe** (dans main depuis `6d43f54`). Neutre sur le corpus (28/53 avec et sans). L'étendre
    seulement à des remèdes uniques mesurés : compter, sur le corpus, les écarts qui n'ont qu'un seul remède, et ce
@@ -188,6 +207,9 @@ python3 scripts/repartiteur.py etat
 - Un sujet × 3 tirages prend environ 18 min ; 8 sujets × 3 tirages font environ 2 h 20. Il faut donc découper par
   paires de sujets pour tenir en 1 h. Identifiants des sujets : champ `id` de `tests_agi/fixtures/corpus_fidelite.json`.
 - Le répartiteur refuse un doublon (même empreinte de code) et répond le dossier du résultat existant.
+
+Comparaison A/B sur la même machine : `"arguments": ["--commits", "<A>,<B>", "--tirages", "3", "--sujets", "<2 sujets>"]`.
+Deux commits × 2 sujets × 3 tirages prennent environ 70 min sur 2×T4, moins sur G4 ; `duree_max_min` 110.
 
 Sur le poste, le même job tourne en local (Ollama du poste, code de l'arbre au commit voulu), détaché de la session :
 

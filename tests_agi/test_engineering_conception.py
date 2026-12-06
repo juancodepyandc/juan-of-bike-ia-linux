@@ -457,3 +457,30 @@ def test_rail_bas_tire_en_cascade_quand_le_bus_est_trop_haut():
     assert "rail 5V" in r33["source"]
     r5 = next(r for r in arch["rails"] if r["tension_V"] == 5.0)
     assert any("rail 3.3V" in c for c in r5["charges"]) and r5["courant_A"] > 2.0
+
+
+def test_spi_des_mcp2515_sur_les_broches_materielles():
+    """Le MCP2515 se branche sur le SPI matériel de la carte (SCK, MOSI, MISO), jamais sur des GPIO quelconques."""
+    assert sum(1 for m in cat.MICROCONTROLEURS if m.get("spi")) >= 5
+    for mcu in cat.MICROCONTROLEURS:
+        if not mcu.get("spi"):
+            continue
+        conso = [{"nom": "servo CAN", "quantite": 4, "signaux": {"can": 1}}]
+        b = ec.attribuer_broches(mcu, conso, ["can_spi"])
+        spi = [t for t in b["table"] if t["usage"].startswith("SPI")]
+        assert spi and spi[0]["broches"] == list(mcu["spi"]), mcu["ref"]
+        autres = [x for t in b["table"] if not t["usage"].startswith("SPI") for x in t["broches"]]
+        assert not set(autres) & set(mcu["spi"]), mcu["ref"]
+
+
+def test_tube_de_patte_statique_fatigue_et_raideur():
+    """Le tube tient les trois critères : Re/2,5 en statique, Goodman ≥ 1,5 (0 → crête à chaque pas), flèche ≤ 1 % L."""
+    for M, L in ((20.0, 0.15), (60.0, 0.40), (150.0, 0.43), (400.0, 0.5)):
+        t = dim.tube_flexion(M, L)
+        assert t["contrainte_MPa"] <= dim.ALU_6061["limite_MPa"] / 2.5 + 1e-6
+        assert t["coef_fatigue"] >= dim.COEF_FATIGUE - 1e-6
+        assert t["fleche_mm"] <= dim.FLECHE_MAX * L * 1000 + 1e-6
+        assert t["critere"] in ("statique", "fatigue", "raideur", "minimum")
+    # un segment long et peu chargé est dimensionné par sa raideur, un segment court et très chargé par la fatigue
+    assert dim.tube_flexion(60.0, 0.40)["critere"] == "raideur"
+    assert dim.tube_flexion(400.0, 0.15)["critere"] in ("fatigue", "statique")

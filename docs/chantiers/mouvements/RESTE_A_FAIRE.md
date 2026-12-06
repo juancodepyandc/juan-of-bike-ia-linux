@@ -48,28 +48,34 @@ Pour la cape des pompes à 16 projections, la pénétration tombe à 0 et la ten
 
 **FlowHMR** : `application/python-services/flowhmr_espace.py`. Il est bloqué (voir §3.1).
 
-## 2. Lot en cours (lot 6, déposé le 06/12 à 20 h 53) — meilleure hypothèse, gain absolu
+## 2. Lot en cours (06/12, 21 h 50) — lot 6 adopté (demandes 2, 3, 4), livraison régénérée, banc de vision distant
 
-- **Lot 5 lu (demandes 1, 2, 4)** : comparaison partie par partie au lot 4 dans
-  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/comparaison_lot5.json`
-  (outil `comparer.py` du même dossier). Demande 1 : identique. Demande 4 : identique. Demande 2 : **refusé** — la cape
-  a pris « tronc, 4 » (étirement 0,481 contre 0,401 au lot 4) parce que le gain RELATIF comptait une pénétration
-  0,01 → 0 pour 100 %. Mèche (partie 8) d2 meilleure : 0,471 → 0,457. Lot 5 non adopté.
-- **Correctif** (commit 76c0585) : `_gain` somme des baisses ABSOLUES (toutes les grandeurs jugées sont des
-  proportions sans unité), écarts sous la tolérance du juge ignorés. Rejoué sur les mesures du lot 5 : cape d2 →
-  « tronc, 16 » 0,391 (< 0,401), mèche d4 → « attache, 4 » 0,097 (contre 0,222 au lot 4). Test :
-  `test_une_grandeur_proche_de_zero_ne_l_emporte_pas_sur_l_etirement`.
-- **Lot 6** (code 76c0585) : `repartiteur/faits/20261206-205310-mvt-lot6-d{2,3,4,5}` ; dossiers des jobs
-  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot6_gain_absolu/demande_{2..5}/`. La demande 1
-  ne change pas de choix : son lot 4 reste. Les jobs lot 5 d3 et d5 (ancien score) peuvent finir : ne pas les adopter.
-- À l'arrivée : `python3 …/lot5_meilleure_hypothese/comparer.py "*mvt-lot6-d*"` → `comparaison_mvt_lot6_d.json`.
-  Adopter une demande si `adoptable` (aucune partie pire, aucune perdue) ET au moins une partie `meilleure` ; puis
-  régénérer la livraison (`livraisons/mouvement_final_20261205/outils/tout_v2.sh`, en remplaçant le dossier de sorties
-  physique de la demande par celui du lot 6), `bilan.json` et `LISEZMOI.md`.
-- **Toujours en attente au verrou local** (depuis 18 h 18, derrière des travaux GPU d'autres chantiers ; il ne demande
-  pas de carte) : retransfert natif macarena et tennis (`…/20261206/transfert_video/lancer_v2.sh` →
-  `{macarena,tennis}_personnage_banc_v2/`). À l'arrivée : planches f3d (la cape ne doit plus partir en pointe à 9,7 s),
-  puis demandes 6 et 7 de la livraison.
+- **Lot 6** (code 76c0585, meilleure hypothèse par partie au gain absolu) : comparaison
+  `python3 /home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/comparer.py "*mvt-lot6-d*"`
+  → `…/lot5_meilleure_hypothese/comparaison_mvt_lot6_d.json`.
+  - Demande 2 ADOPTÉE : cape 0,401 → 0,391 (« tronc, 16 »), mèche 8 0,471 → 0,457 (« attache, 4 »), rien de pire.
+  - Demande 4 ADOPTÉE : mèche 8 0,222 → 0,097 (« attache, 4 »), rien de pire.
+  - Demande 3 ADOPTÉE : mèche 8 0,300 → 0,269 (« attache, 4 »), rien de pire.
+  - Demande 5 : job `…/faits/20261206-205310-mvt-lot6-d5` pas encore fini. À l'arrivée : même
+    comparaison, et si `adoptable` avec au moins une partie `meilleure`, remplacer leur dossier de sorties dans
+    `livraisons/mouvement_final_20261205/outils/tout_v3.sh`, relancer `bash tout_v3.sh`.
+  - Demande 1 : aucune hypothèse ne change (lot 5 identique au lot 4) : elle reste au lot 4.
+  - Lot 5 (ancien score relatif) : NON adopté, voir `comparaison_lot5.json` ; ses jobs d3 et d5 sont à ignorer.
+- **Livraison régénérée** (`livraisons/mouvement_final_20261205/outils/tout_v3.sh` ; lot 6 pour 2, 3, 4 ; lot 4 pour
+  1 et 5) : planches f3d avec la vraie première pose, `bilan.json`, `LISEZMOI.md` à jour. Attention : `tout_v3.sh`
+  attend `O` exporté s'il est rejoué ligne à ligne (`export O=$PWD` dans `outils/`).
+- `outils/assembler.py` accepte maintenant une demande vidéo : `assembler.py 6 macarena - DOSSIER_TRANSFERT -`
+  (`-` pour SANS_PHYSIQUE et pour DOSSIER_CHOIX ; la physique native du transfert et son rapport
+  `personnage.glb.secondaire.json` sont repris).
+- **Banc du juge de vision** (Kaggle 2 × T4, `…/faits/20261206-213543-mvt-vision-planches`, job
+  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/vision_planches_job/`) : planche d'avant contre
+  planche nouvelle (commit e469f95 : cadrage sur le volume balayé, tête marquée), pour `qwen3-vl:8b-instruct` et
+  `qwen3-vl:30b-a3b-instruct`. Résultat : `sorties/bilan.json` (exactitude par variante et modèle). Critère 10/10 ;
+  si la nouvelle planche gagne sans l'atteindre, la garder et poursuivre (suite d'images, squelette seul de profil).
+- **En attente au verrou local** (depuis 18 h 18, derrière des travaux GPU d'autres chantiers ; il ne demande pas de
+  carte) : `…/20261206/transfert_video/lancer_v2.sh` → `{macarena,tennis,saltos}_personnage_banc_v2/`. À l'arrivée :
+  planches f3d, puis demandes 6, 7 et 8 de la livraison (assembler.py avec le dossier du transfert comme
+  `SANS_PHYSIQUE`/`DOSSIER_TRANSFERT` ; la physique y est déjà appliquée nativement par le transfert).
 
 ## 3. Reste à faire, par priorité
 
@@ -94,18 +100,16 @@ L'Espace public `fafsaf1/FlowHMR` (gradio 6.31) demande toujours 180 s de ZeroGP
 - Comparer sur les 3 vidéos avec le même juge (`juge_3d/source_mouvement.py` et la distance texte↔mouvement).
 - **Critère** : FlowHMR remplace GVHMR seulement s'il ne régresse sur aucune des trois mesures (francs, glissement, distance à la phrase).
 
-### 3.2 Saltos refusés par le palier de vitesse angulaire
+### 3.2 Saltos — RÉSOLU au juge (commit d260246), transfert en file
 
-Le saut du bassin vaut 60,8° par image à 20 images/s, soit 1216°/s. C'est la **vraie** vitesse d'un salto : GVHMR culmine lui-même à environ 1380°/s à 30 images/s.
-
-Le palier `PALIER_VITESSE_ANGULAIRE = 1200` (`juge_3d/source_mouvement.py`, ligne 77) a été étalonné le 28/11 sur 49 BVH non acrobatiques. **Ne jamais le relâcher sans preuve.**
-
-Piste :
-1. Étalonner une seconde population acrobatique sur des fichiers réels, par exemple des saltos captés de qualité connue (AMASS/CMU, si un jeu est disponible sous licence).
-2. Faire dépendre le palier de la population détectée par la phrase demandée. Un `if "salto"` est interdit : c'est la mesure qui doit décider, par exemple la rotation cumulée du bassin supérieure à 270° sur le clip.
-3. Sinon, monter la cadence (30 images/s au lieu de 20) pour que le saut par image tombe sous la barrière de Tukey.
-
-**Critère** : les saltos passent, et aucun des 49 BVH d'étalonnage ne change de verdict.
+Loi `juge_3d/source_mouvement._rotation_soutenue` : un pas rapide (au-dessus de la barrière de Tukey et du palier
+1200 °/s, inchangé) n'est pas un saut si ses deux voisins valent au moins la moitié de lui (`SOUTIEN_VOISINS = 0,5`)
+et si la composée des trois pas garde l'axe (`COHERENCE_ROTATION = 0,95`). Étalonnage sur les 1 264 BVH du disque
+(`/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/saltos_palier/mesurer_sauts.py` → `sauts.json`) :
+seuls `two_backflips_4s_rotations*.bvh` changent de verdict, sur toute la plage 0,9–0,98 × 0,4–0,5. Les saltos de la
+voie « ik » restent refusés (genoux à 2 500 °/s en une image : vrais sauts). Le rapport liste les pas excusés
+(`mesures.sauts.rotations_soutenues`). Reste : le transfert des saltos sur le personnage du banc, ajouté à
+`transfert_video/lancer_v2.sh` → `saltos_personnage_banc_v2/` (en file au verrou), puis demande 8 de la livraison.
 
 ### 3.3 Juge de vision non fiable
 
@@ -129,19 +133,29 @@ est rejugé. Coût mesuré : 27 à 35 min par demande à distance (lot 4 : 22 à
 
 ### 3.4 Mèches de l'escrimeuse (parties 2 à 5) toujours refusées
 
-Cause mesurée : la capsule d'épaule (10 cm) avale la racine épinglée sur la tête. Les deux lois `CONTACTS_DANS_LA_BOUCLE` et `CAPSULE_SOUS_L_ATTACHE` (`physique_nappe.py`) corrigent la mèche mais dégradent la cape.
+Cause mesurée : la capsule d'épaule (10 cm) avale la racine épinglée sur la tête. Les deux lois `CONTACTS_DANS_LA_BOUCLE`
+et `CAPSULE_SOUS_L_ATTACHE` (`physique_nappe.py`) redressent la mèche (p99 0,33 à 0,97) mais pas assez : la peau
+d'origine s'étire de 0,07 à 0,24 seulement, donc `_meilleur` les refuserait encore. En faire un troisième axe
+d'hypothèses doublerait le coût (8 essais) sans faire adopter une mèche : NON fait (06/12). La vraie piste est
+ailleurs : une mèche courte et fine se simule mal en nappe (trop peu de particules dans la largeur) ; essayer la voie
+« chaines » par partie (une hypothèse de voie, pas un réglage global), ou une contrainte d'étirement plus raide pour
+les formes « mèche ». Critère inchangé : `_meilleur`.
 
-Piste : en faire des **hypothèses par partie**, comme les projections. Ajouter un troisième axe à `HYPOTHESES` et passer la valeur dans `construire_nappe` / `simuler_nappe` au lieu de la constante globale. **Critère** : la règle `_meilleur` de `physique_secondaire.py`.
+### 3.5 Vignette t = 0 en pose de repos — RÉSOLU (commit 3f0f04e)
 
-### 3.5 Vignette t = 0 en pose de repos
+Ce n'était pas le transfert : la clé 0 du GLB est bien le mouvement (écart moyen à la pose de repos 46 à 54°). f3d
+2.5.0 rend la pose de repos à t = 0 (animation non appliquée) et à t = durée (instant « hors plage » par arrondi).
+`milieu_scene.rendre_f3d` décale ces instants d'un millième de la durée (au plus 1 ms) vers l'intérieur
+(`plage_animation`, `instant_dans_la_plage`) ; le rapport donne `instant_rendu_s`. Vérifié sur le tennis : vignette
+t = 0 identique à t = 0,001 s. Toutes les planches (tous chantiers) en profitent ; les planches déjà livrées seront
+refaites à la prochaine régénération de la livraison.
 
-Sur les planches f3d du transfert vidéo, la vignette à t = 0 montre la pose de repos, et c'est aussi le cas pour la dernière vignette du tennis. Il faut vérifier si la première image du clip transféré est la pose de repos : MIA insère peut-être une clé de repos.
-- Fichiers : `rigify_autorig._retarget_bvh_on_mia` et `transfert_mouvement.py` (fidélité par le temps).
-- **Critère** : la vignette t = 0 est identique à la première image du BVH, et la fidélité p95 de direction reste à 0° sur les os à un enfant.
+### 3.6 Fidélité globale de direction à 19° au p95 — CLOS (ce n'est pas une erreur de mouvement)
 
-### 3.6 Fidélité globale de direction à 19° au p95 sur le transfert vidéo
-
-Les os à un enfant sont à 0°. L'écart vient des os à plusieurs enfants (bassin, colonne). C'est la limite connue de Kabsch sur trois directions de repos différentes. À examiner si un écart visible apparaît.
+Les 19° viennent uniquement du bassin vers ses deux cuisses et sont CONSTANTS (p50 = p95 = max = 19,8° et 19,1° sur la
+macarena) : c'est la différence de largeur de hanches au repos entre le squelette source et le personnage, pas un
+écart de mouvement. La mesure `direction_os_a_plusieurs_enfants_hors_residu_deg` vaut 0° ; les os à un enfant 0°.
+Piste éventuelle (cosmétique) : faire porter à la conclusion le p95 hors résidu plutôt que le global.
 
 ## 4. Chemins
 
@@ -194,7 +208,7 @@ python3 scripts/repartiteur.py etat
 - Conventions BVH : MoMask écrit en Y vers le haut, avec l'avant en −Z. Les BVH transposés et le sol à −0,22 m ont déjà piégé ce chantier : `appuis_mouvement.nettoyer_appuis` remet le sol à niveau. Vérifier `rapport["appuis"]["sol_m"]`.
 - Les conversions positions → rotations (Joint2BVH) inventent des sauts de torsion. Préférer les rotations de l'extracteur (voie « rotations »).
 - `physique_secondaire.animer` refuse un fichier qui porte déjà des os de physique secondaire : le transfert natif l'applique déjà.
-- **Noms de job du répartiteur coupés à 36 caractères** (`kaggle_lourd.slug`) : deux jobs dont les noms ne diffèrent qu'après le 36e caractère se REMPLACENT en file sans erreur (lot 5, 06/12 : 4 jobs sur 5 perdus). Donner des noms courts et uniques (`mvt-lot5-d1`). Cause signalée au fil calcul distant (`slug_borne` existe déjà, non branché dans `lire_job`).
+- **Noms de job du répartiteur coupés à 36 caractères** : deux jobs aux noms longs se REMPLAÇAIENT en file (lot 5, 06/12 : 4 sur 5 perdus). Corrigé le 06/12 au soir par le fil calcul distant (`lire_job` → `slug_borne`) ; garder quand même des noms courts (`mvt-lot6-d2`).
 - La somme des `du` surestime la place libérée : les livraisons partagent des liens durs.
 
 ## 7. Règles du PC

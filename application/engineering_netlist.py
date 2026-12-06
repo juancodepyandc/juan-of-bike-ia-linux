@@ -98,9 +98,16 @@ def construire(d: dict[str, Any]) -> dict[str, Any]:
         n.relier("LM_CAP", u, "CAP")
         n.relier("LM_CAP", cp, "1")
         n.relier(entree, cp, "2")
+        cv = n.composant("C", "100 nF 100 V X7R", "découplage de VS du contrôleur (VS ↔ GND)", ["1", "2"])
+        cv["empreinte"] = "Capacitor_SMD:C_0603_1608Metric"
+        cv["decouple"] = [u["ref"]]
+        n.relier(entree, cv, "1")
+        n.relier(GND, cv, "2")
         n.relier(GND, u, "OV")                 # seuil de surtension non utilisé : la diode d'écrêtage protège le bus
-        # mesure de la batterie par le contrôleur non utilisée (le pont diviseur des organes d'usage la fait)
-        u["non_connectees"] = ["VSNS", "SW"]
+        # interrupteur interne VSNS–SW non utilisé (le pont diviseur des organes d'usage mesure la batterie) : la fiche
+        # TI (tableau 6-1) demande alors de relier VSNS et SW ensemble à VS, jamais de les laisser en l'air
+        n.relier(entree, u, "VSNS")
+        n.relier(entree, u, "SW")
         n.relier("Q_MID", u, "C")
         n.relier(BUS, u, "OUT")
         n.relier(GND, u, "GND")
@@ -284,6 +291,24 @@ def construire(d: dict[str, Any]) -> dict[str, Any]:
                 for sig in ("CANH", "CANL"):
                     n.relier(f"CAN{k}_{sig[3:]}", act, sig)
             can_libres = can_libres[cap:]
+        elif ligne.get("roles") == ["VBAT"]:
+            # pont diviseur des organes d'usage, pris sur le bus (après la coupure : aucun courant tiré batterie au repos),
+            # filtré par 100 nF pour l'échantillonneur de l'ADC
+            pont = next((o for o in d.get("organes_usage") or [] if o["organe"] == "mesure de la tension batterie"), None)
+            if pont is None:
+                ecarts.append(f"{usage} : pas de pont diviseur dans les organes d'usage")
+                continue
+            for role, val, a_, b_ in (("haut", f"{pont['r1_kohm']:g} kΩ", BUS, "VBAT_MES"),
+                                      ("bas", f"{pont['r2_kohm']:g} kΩ", "VBAT_MES", GND)):
+                r = n.composant("R", val, f"pont de mesure de la batterie ({role})", ["1", "2"])
+                r["empreinte"] = "Resistor_SMD:R_0603_1608Metric"
+                n.relier(a_, r, "1")
+                n.relier(b_, r, "2")
+            cf = n.composant("C", "100 nF 16 V X7R", "filtre de la mesure de la batterie", ["1", "2"])
+            cf["empreinte"] = "Capacitor_SMD:C_0603_1608Metric"
+            n.relier("VBAT_MES", cf, "1")
+            n.relier(GND, cf, "2")
+            n.relier("VBAT_MES", mcu, broches[0])
         elif "bus série" in usage:
             if not adaptateurs:
                 ecarts.append(f"{usage} : aucun adaptateur de bus série au dossier")
