@@ -880,6 +880,137 @@ def choisir_pilotes(consommateurs: list[dict[str, Any]], v_bus: tuple[float, flo
     return composants, verifs, ecarts
 
 
+# Ondulation admise sur le bus des pilotes et fréquence de découpage retenue pour dimensionner leur découplage
+ONDULATION_BUS = 0.01          # 1 % de la tension nominale
+F_DECOUPAGE_HZ = 20_000.0      # au-dessus de la bande audible ; un pilote plus rapide demande moins de capacité
+ECHAUFFEMENT_MAX_K = 50.0      # jonction d'un MOSFET au-dessus de l'ambiante, en continu
+LONGUEUR_TRONC_M = 0.15       # batterie → distribution
+PUISSANCE_ARRET_URGENCE_W = 80.0   # ISO 10218-1 (5.10.5) : au-delà de 80 W, un robot n'est plus « limité en puissance »
+
+
+def _proteger_bus(arch: dict[str, Any], source: dict[str, Any], bus: list[dict[str, Any]], v_nom: float,
+                  v_rng: tuple[float, float], i_moy: float, i_crete: float, vol: bool) -> None:
+    """Fusible (calibre et tension assignée), anti-inversion et coupure électroniques, écrêtage, découplage, appel de
+    courant et arrêt d'urgence, chacun dimensionné par sa loi (aucune valeur propre à un sujet)."""
+    secteur = source.get("type") == "secteur"
+    v_max = v_rng[1]
+    prot: list[dict[str, Any]] = []
+    # 1. fusible : ≥ 1,25 × moyen et ≥ 0,7 × crête (tolère les démarrages), tension assignée ≥ tension max du bus
+    besoin = max(1.25 * i_moy, 0.7 * i_crete)
+    fus = next(((fam, cal) for fam in cat.FUSIBLES if fam["tension_V"] >= v_max
+                for cal in fam["calibres_A"] if cal >= besoin), None)
+    if fus is not None:
+        fam, cal = fus
+        arch["protection"] = {"fusible_A": cal, "famille": fam["famille"], "tension_assignee_V": fam["tension_V"],
+                              "type": f"{fam['famille']} temporisé au plus près de la batterie",
+                              "regle": "≥ 1,25 × courant moyen et ≥ 0,7 × crête (tolère les démarrages), "
+                                       "tension assignée ≥ tension max du bus"}
+        arch["composants"].append(dim.composant("fusible général", {"ref": f"{fam['famille']} {cal:g} A", "masse_g": fam["masse_g"],
+                                                                    "source": fam["source"]}, 1, "carte_electronique"))
+        arch["verifications"].append(dim.verif("fusible : tension assignée ≥ tension max du bus (V)", fam["tension_V"], v_max))
+    else:
+        arch["protection"] = {"fusible_A": None, "type": f"aucun fusible du catalogue ne coupe {besoin:.0f} A sous {v_max:g} V",
+                              "regle": "fusible ≥ 1,25 × moyen et ≥ 0,7 × crête, tension assignée ≥ tension max du bus"}
+        arch["ecarts"].append(f"energie_electricite : {arch['protection']['type']}")
+    # 2. écrêtage des surtensions (coupure de courant dans l'inductance des fils, régénération brève)
+    tvs = next((t for t in cat.TVS_SMBJ if t["vwm_V"] >= v_max), None)
+    if tvs is None:
+        arch["ecarts"].append(f"energie_electricite : aucune diode d'écrêtage de veille ≥ {v_max:g} V au catalogue")
+    else:
+        prot.append({"fonction": "écrêtage du bus", "ref": tvs["ref"], "vwm_V": tvs["vwm_V"], "vc_V": tvs["vc_V"],
+                     "empreinte": tvs.get("empreinte"),
+                     "regle": "tension de veille ≥ tension max du bus (batterie pleine) : ne conduit jamais en service"})
+        arch["composants"].append(dim.composant("écrêtage du bus", tvs, 1, "carte_electronique"))
+        arch["verifications"].append(dim.verif(f"{tvs['ref']} : tension de veille ≥ tension max du bus (V)", tvs["vwm_V"], v_max))
+    # 3. découplage du bus des charges à découpage : C ≥ I·D(1−D) / (f·ΔV), pire cas D = 0,5
+    i_decoupe = sum(b["courant_moyen_A"] for b in arch["bilan"] if not b["charge"].startswith("rail "))
+    c_bus_uF = i_decoupe / (4.0 * F_DECOUPAGE_HZ * ONDULATION_BUS * v_nom) * 1e6
+    tension_c = next((t for t in cat.CONDENSATEURS_TENSIONS_V if t * 0.8 >= v_max), None)
+    if c_bus_uF > 0 and tension_c:
+        val = next((v for v in cat.CONDENSATEURS_VALEURS_UF if v >= c_bus_uF), cat.CONDENSATEURS_VALEURS_UF[-1])
+        n_c = max(1, -(-int(round(c_bus_uF)) // val))
+        prot.append({"fonction": "découplage du bus", "ref": f"{n_c} × {val} µF {tension_c} V faible ESR",
+                     "capacite_uF": n_c * val, "besoin_uF": round(c_bus_uF, 1), "nombre": n_c, "valeur": f"{val} µF {tension_c} V",
+                     "regle": f"C ≥ I/(4·f·ΔV), I = {i_decoupe:.2f} A des charges à découpage, f = {F_DECOUPAGE_HZ / 1000:g} kHz, "
+                              f"ΔV = {ONDULATION_BUS:.0%} du nominal ; tension ≥ max du bus / 0,8 ; au plus près des pilotes"})
+        arch["composants"].append(dim.composant("découplage du bus", {"ref": f"condensateur {val} µF {tension_c} V faible ESR",
+                                                                      "masse_g": 0.002 * val * tension_c ** 0.5 + 1.0,
+                                                                      "source": "électrolytique aluminium faible ESR (Panasonic FR, Nichicon HE…)"},
+                                                n_c, "carte_electronique"))
+        arch["verifications"].append(dim.verif("découplage du bus : capacité ≥ besoin d'ondulation (µF)", n_c * val, c_bus_uF))
+    c_total_F = sum(p.get("capacite_uF", 0) for p in prot) * 1e-6
+    if c_total_F > 0:
+        # surtension quand la crête est coupée net : l'énergie ½·L·I² des fils passe dans le découplage, ΔV = I·√(L/C)
+        # (L ≈ 1 µH par mètre de boucle aller-retour du tronc)
+        l_h = 1e-6 * 2 * LONGUEUR_TRONC_M
+        dv = i_crete * (l_h / c_total_F) ** 0.5
+        prot[-1]["surtension_coupure_V"] = round(v_max + dv, 2)
+        tenue = min((b["tension_V"][1] for b in bus if b.get("tension_V") and not b.get("_rail_derive")), default=None)
+        if tvs and tenue and tvs["vc_V"] > tenue:
+            prot[-1]["remarque"] = (f"l'écrêtage {tvs['ref']} ({tvs['vc_V']:g} V à Ipp) dépasse la plage de service des charges du bus "
+                                    f"({tenue:g} V) : c'est le découplage qui borne la coupure à {v_max + dv:.1f} V ; "
+                                    "vérifier la tenue absolue sur les fiches")
+    # 4. anti-inversion et coupure : diode idéale + deux MOSFET N tête-bêche (le courant ne traverse pas l'interrupteur)
+    if secteur:
+        arch["coupure"] = "interrupteur de l'alimentation secteur"
+        prot.append({"fonction": "anti-inversion", "ref": "sans objet",
+                     "regle": "alimentation secteur à connecteur détrompé : pas d'inversion possible"})
+    else:
+        ctl = next((c for c in cat.CONTROLEURS_DIODE_IDEALE if c["entree_V"][0] <= v_rng[0] and v_max <= c["entree_V"][1]), None)
+        v_tenue = tvs["vc_V"] if tvs else v_max
+        choix = None
+        for q in cat.MOSFETS_PUISSANCE:
+            if q["vds_V"] < v_tenue:
+                continue
+            for n in range(1, 9):
+                # rds_on à chaud (× 1,5 à 100 °C) ; échauffement P·Rth par MOSFET ; crête partagée
+                p_q = (i_moy / n) ** 2 * q["rds_on_ohm"] * 1.5
+                if p_q * q["rth_ja_K_W"] <= ECHAUFFEMENT_MAX_K and i_crete / n <= q["id_A"]:
+                    choix = (q, n, p_q)
+                    break
+            if choix:
+                break
+        if ctl is None or choix is None:
+            arch["ecarts"].append(f"energie_electricite : aucune coupure électronique pour {v_max:g} V / {i_crete:.0f} A au catalogue")
+            arch["coupure"] = "prise d'armement (débrancher le connecteur batterie)"
+        else:
+            q, n, p_q = choix
+            arch["coupure"] = f"interrupteur de commande sur EN de {ctl['ref'].split(' (')[0]} (le courant passe par les MOSFET)"
+            # appel de courant : la rampe de HGATE charge le découplage sous un courant borné (moitié du fusible)
+            i_lim = 0.5 * (arch["protection"].get("fusible_A") or i_crete)
+            t_rampe_ms = c_total_F * v_max / max(i_lim, 1e-6) * 1000.0
+            e_j = 0.5 * c_total_F * v_max ** 2
+            prot.append({"fonction": "anti-inversion et coupure", "ref": ctl["ref"], "mosfet": q["ref"], "mosfets_par_branche": n,
+                         "empreinte_mosfet": q.get("empreinte"),
+                         "pertes_W": round(2 * n * p_q, 3), "echauffement_K": round(p_q * q["rth_ja_K_W"], 1),
+                         "regle": "MOSFET : Vds ≥ écrêtage, (I/n)²·1,5·Rds(on)·Rth ≤ 50 K, crête/n ≤ Id ; "
+                                  "un MOSFET bloque l'inversion, l'autre coupe sur EN"})
+            if c_total_F > 0:
+                prot.append({"fonction": "limitation de l'appel de courant", "ref": f"rampe HGATE de {ctl['ref'].split(' (')[0]}",
+                             "courant_A": round(i_lim, 1), "duree_ms": round(t_rampe_ms, 2), "energie_J": round(e_j, 3),
+                             "regle": "t = C·V/I à la moitié du calibre du fusible ; énergie ½CV² dissipée dans le MOSFET de coupure"})
+            arch["composants"].append(dim.composant("anti-inversion et coupure", ctl, 1, "carte_electronique"))
+            arch["composants"].append(dim.composant("MOSFET d'anti-inversion et de coupure", q, 2 * n, "carte_electronique"))
+            arch["verifications"].append(dim.verif(f"MOSFET {q['ref'].split(' (')[0]} : Vds ≥ écrêtage du bus (V)", q["vds_V"], v_tenue))
+            arch["verifications"].append(dim.verif("MOSFET de coupure : échauffement en continu (K)", p_q * q["rth_ja_K_W"],
+                                                   ECHAUFFEMENT_MAX_K, "<="))
+    # 5. arrêt d'urgence : tout engin au sol dont les actionneurs dépassent la limite d'un robot limité en puissance ;
+    #    un engin volant ne coupe pas en l'air : il se désarme par la radio (et par la sécurité de perte de liaison)
+    p_meca = sum(b["courant_crete_A"] for b in arch["bilan"] if not b["charge"].startswith("rail ")) * v_nom
+    if vol:
+        prot.append({"fonction": "arrêt", "ref": "désarmement radio et sécurité de perte de liaison du récepteur",
+                     "regle": "un engin volant ne coupe pas son bus en vol"})
+    elif p_meca > PUISSANCE_ARRET_URGENCE_W:
+        a_u = cat.ARRET_URGENCE
+        prot.append({"fonction": "arrêt d'urgence", "ref": a_u["ref"], "puissance_W": round(p_meca, 1),
+                     "regle": f"puissance des actionneurs {p_meca:.0f} W > {PUISSANCE_ARRET_URGENCE_W:g} W (ISO 10218-1) ; "
+                              "contact NF en série avec EN : arrêt de catégorie 0 (ISO 13850)" if not secteur else
+                              "contact NF coupant le secteur de l'alimentation : arrêt de catégorie 0 (ISO 13850)"})
+        arch["composants"].append(dim.composant("arrêt d'urgence", a_u, 1, "carte_electronique"))
+    arch["protections"] = prot
+
+
+
 def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], source: dict[str, Any],
                             commande: dict[str, Any], longueur_branche_m: float) -> dict[str, Any]:
     """Rails, régulateurs, protection, fils et connecteurs, bilan de puissance, schéma et câblage."""
@@ -986,17 +1117,8 @@ def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, A
                               "puissance_moyenne_W": round(im * v_nom, 2)})
     arch["courant_moyen_A"], arch["courant_crete_A"], arch["puissance_moyenne_W"] = round(i_moy, 3), round(i_crete, 3), round(p_moy, 2)
     # protection et coupure
-    fus = next((f for f in cat.FUSIBLES_A if f >= max(1.25 * i_moy, 0.7 * i_crete)), None)
-    if fus is not None:
-        arch["protection"] = {"fusible_A": fus, "type": "fusible lame temporisé au plus près de la batterie",
-                              "regle": "≥ 1,25 × courant moyen et ≥ 0,7 × crête (tolère les démarrages)"}
-    else:
-        arch["protection"] = {"fusible_A": None, "type": "pas de fusible : crêtes au-delà des fusibles lame (40 A)",
-                              "regle": "connecteur anti-étincelle et limiteur de courant à la première mise sous tension"}
-    inter = next((i for i in cat.INTERRUPTEURS if i["courant_A"] >= 1.25 * i_moy and i["courant_A"] >= 0.5 * i_crete), None)
-    arch["coupure"] = inter["ref"] if inter and source.get("type") != "secteur" else ("interrupteur de l'alimentation secteur"
-                                                                                       if source.get("type") == "secteur" else
-                                                                                       "prise d'armement (débrancher le connecteur batterie)")
+    vol = any(f.get("type") == "vol_multirotor" for f in cdc.get("fonctions") or [])
+    _proteger_bus(arch, source, bus, v_nom, v_rng, i_moy, i_crete, vol)
     conn = _connecteur(i_moy * 1.25, i_crete)
     arch["connecteur_principal"] = conn["ref"]
     arch["verifications"].append(dim.verif(f"connecteur {conn['ref']} : courant continu ≥ 1,25 × moyen (A)", conn["courant_A"], 1.25 * i_moy))
@@ -1004,9 +1126,9 @@ def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, A
         arch["verifications"].append(dim.verif("crête du bus ≤ débit de la source (A)", i_crete, source["courant_max_A"], "<="))
     # fils : tronc batterie → distribution, puis une branche par charge du bus
     tronc = _awg(i_moy, i_crete)
-    arch["fils"].append({"de": source["ref"], "vers": "distribution", "awg": tronc["awg"], "longueur_m": 0.15,
+    arch["fils"].append({"de": source["ref"], "vers": "distribution", "awg": tronc["awg"], "longueur_m": LONGUEUR_TRONC_M,
                          "courant_A": round(i_moy, 2), "couleurs": "rouge (+), noir (−)"})
-    chute_tronc = 2 * 0.15 * cat.RESISTIVITE_CUIVRE / tronc["section_mm2"] * i_moy
+    chute_tronc = 2 * LONGUEUR_TRONC_M * cat.RESISTIVITE_CUIVRE / tronc["section_mm2"] * i_moy
     for b in arch["bilan"]:
         a = _awg(b["courant_moyen_A"] / max(1, b["quantite"]), b["courant_crete_A"] / max(1, b["quantite"]))
         chute = chute_tronc + 2 * longueur_branche_m * cat.RESISTIVITE_CUIVRE / a["section_mm2"] * b["courant_moyen_A"] / max(1, b["quantite"])
@@ -1284,10 +1406,13 @@ def gamme_electrique(sss: list[dict[str, Any]], arch: dict[str, Any] | None) -> 
                   f"tronc en {arch['fils'][0]['awg']} AWG rouge/noir, gaine thermorétractable.")
     p = arch.get("protection") or {}
     if p.get("fusible_A"):
-        etapes.append(f"Poser le porte-fusible au plus près du + batterie : fusible lame {p['fusible_A']:g} A ({p['regle']}).")
+        etapes.append(f"Poser le porte-fusible au plus près du + batterie : {p.get('famille', 'fusible')} {p['fusible_A']:g} A ({p['regle']}).")
     else:
         etapes.append(f"Protection : {p.get('type')} ; {p.get('regle')}.")
     etapes.append(f"Poser la coupure générale : {arch['coupure']}.")
+    for pr in arch.get("protections") or []:
+        if pr.get("ref") and pr["ref"] != "sans objet":
+            etapes.append(f"Protection, {pr['fonction']} : {pr['ref']}" + (f" ({pr['regle']})" if pr.get("regle") else "") + ".")
     for r in arch.get("rails", []):
         if r["source"].startswith(("régulateur 3,3 V de la carte", "BEC")):
             etapes.append(f"Rail {r['rail']} : pris sur {r['source']} ({r['courant_A']:.2f} A) pour {', '.join(r['charges'])}.")

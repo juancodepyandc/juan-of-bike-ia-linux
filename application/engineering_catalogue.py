@@ -482,6 +482,47 @@ INTERRUPTEURS: list[dict[str, Any]] = [
     {"ref": "Interrupteur à bascule 20 A 12 V", "courant_A": 20.0},
     {"ref": "Interrupteur coupe-batterie 100 A", "courant_A": 100.0},
 ]
+# Fusibles par famille : la tension assignée en courant continu borne la tension du bus (un fusible automobile 32 V
+# ne coupe pas un arc de 42 V). Masses : fusible + porte-fusible.
+FUSIBLES: list[dict[str, Any]] = [
+    {"famille": "fusible lame ATO", "tension_V": 32.0, "masse_g": 6.0,
+     "calibres_A": [1, 2, 3, 5, 7.5, 10, 15, 20, 25, 30, 40], "source": "Littelfuse ATO (32 V CC)"},
+    {"famille": "fusible boulonné MIDI", "tension_V": 32.0, "masse_g": 40.0,
+     "calibres_A": [30, 40, 50, 60, 70, 80, 100, 125, 150, 175, 200], "source": "Littelfuse MIDI (32 V CC)"},
+    {"famille": "fusible classe T Littelfuse JLLN", "tension_V": 125.0, "masse_g": 120.0,
+     "calibres_A": [1, 3, 6, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200, 225, 250,
+                    300, 350, 400], "source": "Littelfuse JLLN (300 V CA / 125-160 V CC)"},
+]
+# Coupure électronique et anti-inversion : contrôleur de diode idéale pilotant deux MOSFET N tête-bêche (le premier
+# bloque l'inversion de polarité, le second coupe sur ordre de EN ; la rampe de HGATE limite l'appel de courant).
+CONTROLEURS_DIODE_IDEALE: list[dict[str, Any]] = [
+    {"ref": "TI LM7480-Q1 (diode idéale, NFET tête-bêche)", "entree_V": (3.0, 65.0), "masse_g": 0.1,
+     "source": "Texas Instruments LM7480-Q1, 3-65 V, EN, contrôle d'appel par HGATE"},
+]
+# MOSFET de puissance : rds_on à 25 °C ; rth_ja = jonction-ambiant sur carte (cuivre 6 cm², 2 oz).
+MOSFETS_PUISSANCE: list[dict[str, Any]] = [
+    {"ref": "Infineon BSC040N10NS5 (100 V, 4 mΩ, SuperSO8)", "vds_V": 100.0, "id_A": 100.0, "rds_on_ohm": 0.004,
+     "rth_ja_K_W": 50.0, "masse_g": 0.2, "source": "Infineon OptiMOS 5 BSC040N10NS5",
+     "empreinte": "Package_TO_SOT_SMD:TDSON-8-1"},
+    {"ref": "Infineon IPT015N10N5 (100 V, 1,5 mΩ, TOLL)", "vds_V": 100.0, "id_A": 300.0, "rds_on_ohm": 0.0015,
+     "rth_ja_K_W": 40.0, "masse_g": 0.6, "source": "Infineon OptiMOS 5 IPT015N10N5",
+     "empreinte": "Package_TO_SOT_SMD:Infineon_PG-HSOF-8-1"},
+]
+# Diodes d'écrêtage (TVS 600 W, 10/1000 µs), valeurs JEDEC de la série SMBJ…A : (tension de veille, claquage mini,
+# écrêtage maxi à Ipp, Ipp).
+TVS_SMBJ: list[dict[str, Any]] = [
+    {"ref": f"SMBJ{vwm:g}A", "vwm_V": vwm, "vbr_V": vbr, "vc_V": vc, "ipp_A": ipp, "masse_g": 0.1,
+     "source": "série SMBJ (JEDEC), Littelfuse / Vishay",
+     "empreinte": "Diode_SMD:D_SMB"}
+    for vwm, vbr, vc, ipp in [(5.0, 6.40, 9.2, 65.2), (12, 13.3, 19.9, 30.2), (15, 16.7, 24.4, 24.6), (18, 20.0, 29.2, 20.5),
+                              (24, 26.7, 38.9, 15.4), (28, 31.1, 45.4, 13.2), (33, 36.7, 53.3, 11.3), (36, 40.0, 58.1, 10.3),
+                              (43, 47.8, 69.4, 8.6), (48, 53.3, 77.4, 7.8), (54, 60.0, 87.1, 6.9), (58, 64.4, 93.6, 6.4)]
+]
+# Condensateurs électrolytiques aluminium faible ESR (découplage du bus des pilotes) : tensions et valeurs normalisées.
+CONDENSATEURS_TENSIONS_V = [16, 25, 35, 50, 63, 80, 100]
+CONDENSATEURS_VALEURS_UF = [100, 220, 330, 470, 680, 1000]
+ARRET_URGENCE: dict[str, Any] = {"ref": "Bouton d'arrêt d'urgence Ø22 à accrochage, contact NF (IEC 60947-5-5)",
+                                 "masse_g": 45.0, "source": "bouton coup de poing normalisé (Schneider XB4/XB5, Eaton M22…)"}
 RESISTIVITE_CUIVRE = 0.0172   # Ω·mm²/m à 20 °C
 
 # Coefficients de résistance au roulement (roue caoutchouc) par sol : valeurs de la littérature (ordre de grandeur).
@@ -499,7 +540,8 @@ def tous_les_articles() -> list[dict[str, Any]]:
     """Tous les articles du catalogue (pour la nomenclature et les tests de cohérence)."""
     listes = [MOTEURS_BRUSHLESS, ESC, CELLULES_LI_ION, LIPO_RELUS, ALIMENTATIONS_SECTEUR, MOTOREDUCTEURS, PAS_A_PAS,
               REDUCTEURS_PLANETAIRES, SERVOS, ACTIONNEURS_ROBOTIQUES, TRANSMISSIONS_LINEAIRES, ROUES, PILOTES_CC, PILOTES_PAS_A_PAS, MICROCONTROLEURS,
-              CONTROLEURS_DE_VOL, list(EXTENSIONS.values()), REGULATEURS, CAPTEURS, INTERFACES, POMPES]
+              CONTROLEURS_DE_VOL, list(EXTENSIONS.values()), REGULATEURS, CAPTEURS, INTERFACES, POMPES,
+              CONTROLEURS_DIODE_IDEALE, MOSFETS_PUISSANCE, TVS_SMBJ, [ARRET_URGENCE]]
     return [a for liste in listes for a in liste]
 
 

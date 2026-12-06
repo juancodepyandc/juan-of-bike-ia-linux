@@ -34,9 +34,11 @@ Modules :
 
 1. **Électronique réelle complète.** Aujourd'hui : rails, régulateurs, fils, brochage et schéma de principe SVG.
    - Fait (06/12) : netlist exportable, `application/engineering_netlist.py` (`construire`, `kicad`, `neutre`), écrite par `ecrire_dossier` en `netlist.net` (KiCad E) et `netlist.json` (`aurora.netlist.v1`, contrat avec le chantier « cartes électroniques pro »). Tests : `tests_agi/test_engineering_netlist.py` (13 cas).
+   - Prochaine étape demandée par le chantier « cartes électroniques pro » : brochage physique (numéro réel et empreinte KiCad) des modules au catalogue (Pico W, Teensy 4.1, Pololu, TB6612…) ; il génère en attendant une empreinte provisoire à 2,54 mm marquée « à relire ».
    - Limites de la netlist : broches logiques (pas de numéro physique de module), drones sans réseaux contrôleur de vol → ESC (DShot/PWM) ni télémétrie, pas de protections.
    - Puis une carte de distribution routée (KiCad 8 et freerouting en local, sans service payant).
-   - Puis les protections : TVS, diode idéale ou anti-inversion, précharge des condensateurs du bus moteur, arrêt d'urgence câblé coupant le bus.
+   - Fait (06/12) : protections (`_proteger_bus` dans engineering_conception, tests `test_protections_*` et `test_un_engin_volant_*`) : fusible par tension assignée, TVS, découplage, LM7480 + MOSFET, rampe d'appel, arrêt d'urgence (> 80 W) ou désarmement radio.
+   - Reste sur les protections : coordination fusible / section du tronc (le fil doit tenir le calibre ; le catalogue AWG s'arrête à 8), capacité d'entrée réelle des pilotes (fiches), écrêtage actif (hacheur de freinage) quand la TVS dépasse la tenue des charges (remarque écrite dans le dossier), arrêt de catégorie 1 pour un bipède (s'accroupir avant de couper).
    - Le faisceau : longueurs tirées de la maquette 3D (points d'attache des pièces), avec la chute de tension par branche.
    - Un firmware de base généré depuis le brochage (Teensy ou ESP32, depuis `netlist.json` : bus CAN des actionneurs, lecture des capteurs, chien de garde).
    - Critères : netlist sans broche flottante, règles DRC de KiCad passées, chute de tension inférieure à 3 % par branche, firmware qui compile (`arduino-cli` ou `pio`).
