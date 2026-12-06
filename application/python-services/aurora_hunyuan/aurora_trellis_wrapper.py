@@ -325,10 +325,13 @@ def _flux_a_la_demande(pipe) -> list:
             continue
         chemin, repli = f"{MODEL_ID}/{chemins[cle]}", chemins[cle]
         try:
-            from huggingface_hub import hf_hub_download
+            if os.path.exists(chemin + ".json"):                # MODEL_ID est un dossier local (même règle que
+                cfg = chemin + ".json"                           # trellis2.models.from_pretrained)
+            else:
+                from huggingface_hub import hf_hub_download
 
-            parts = chemin.split("/")
-            cfg = hf_hub_download(f"{parts[0]}/{parts[1]}", "/".join(parts[2:]) + ".json")
+                parts = chemin.split("/")
+                cfg = hf_hub_download(f"{parts[0]}/{parts[1]}", "/".join(parts[2:]) + ".json")
             args = _json.load(open(cfg, encoding="utf-8"))["args"]
         except Exception:  # noqa: BLE001 - sans configuration lisible, le flux reste résident
             continue
