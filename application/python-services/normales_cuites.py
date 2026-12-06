@@ -43,7 +43,10 @@ import argparse
 import io
 import json
 import math
-import resource
+try:
+    import resource
+except ImportError:          # Windows : pas de module resource
+    from ressource_portable import resource
 import struct
 import sys
 import time

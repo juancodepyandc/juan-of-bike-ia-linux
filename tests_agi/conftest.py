@@ -53,3 +53,32 @@ def aucun_modele_charge_par_accident():
     finally:
         socket.socket.connect = connecter
         socket.socket.connect_ex = connecter_ex
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Dépendances lourdes absentes : module ignoré, pas une erreur de collecte
+# --------------------------------------------------------------------------------------------------------------------
+# Les tests 3D importent au chargement des bibliothèques lourdes (torch, cv2, shapely, numba…) installées sur le poste
+# mais pas sur les machines de la CI. Le 06/12/2026, 31 fichiers refusés à la collecte interrompaient toute la suite,
+# donc toutes les PR étaient rouges sans qu'aucun test n'ait tourné. Un module dont l'import échoue sur UNE DE CES
+# bibliothèques, réellement absente, est marqué « ignoré » avec la raison ; toute autre erreur d'import reste une erreur.
+import importlib.util as _iu
+import re as _re
+
+DEPENDANCES_LOURDES = {"torch", "torchvision", "cv2", "shapely", "numba", "pygltflib", "bpy", "open3d", "pymeshlab",
+                       "xatlas", "kornia", "diffusers", "transformers", "rembg", "onnxruntime", "resource",
+                       "fast_simplification", "rtree", "networkx", "skimage", "sklearn"}
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    resultat = yield
+    rapport = resultat.get_result()
+    if not rapport.failed:
+        return
+    m = _re.search(r"No module named '([A-Za-z0-9_]+)", str(rapport.longrepr))
+    if m and m.group(1) in DEPENDANCES_LOURDES and _iu.find_spec(m.group(1)) is None:
+        rapport.outcome = "skipped"
+        rapport.longrepr = (str(getattr(collector, "path", collector.nodeid)), 0,
+                            f"Skipped: dépendance lourde absente sur cette machine : {m.group(1)}")
+        rapport.result = []

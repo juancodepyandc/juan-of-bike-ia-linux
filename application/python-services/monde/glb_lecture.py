@@ -34,7 +34,17 @@ def accesseur(gltf: dict, binaire: bytes, index: int) -> np.ndarray:
     vue = gltf["bufferViews"][acc["bufferView"]]
     debut = vue.get("byteOffset", 0) + acc.get("byteOffset", 0)
     pas = vue.get("byteStride") or k * dtype.itemsize
-    brut = np.frombuffer(bytes(binaire[debut:debut + pas * (n - 1) + k * dtype.itemsize]), dtype=np.uint8)
+    if n <= 0:
+        return np.zeros((0, k), np.float64)
+    # Un accesseur qui annonce plus d'éléments que son tampon n'en porte doit être refusé AVANT as_strided : la vue à
+    # pas imposés lirait au-delà de la tranche, donc hors de la mémoire allouée (segmentation fault mesurée sous macOS,
+    # CI du 06/12/2026 ; sous Linux la lecture rendait des octets quelconques sans erreur).
+    longueur = pas * (n - 1) + k * dtype.itemsize
+    fin_vue = vue.get("byteOffset", 0) + int(vue.get("byteLength", len(binaire)))
+    if debut < 0 or debut + longueur > min(len(binaire), fin_vue):
+        raise ValueError(f"accesseur {index} : {n} éléments demandent {longueur} octets à partir de {debut}, "
+                         f"le tampon s'arrête à {min(len(binaire), fin_vue)}")
+    brut = np.frombuffer(bytes(binaire[debut:debut + longueur]), dtype=np.uint8)
     lignes = np.lib.stride_tricks.as_strided(brut, shape=(n, k * dtype.itemsize), strides=(pas, 1))
     valeurs = np.ascontiguousarray(lignes).view(dtype).reshape(n, k).astype(np.float64)
     if acc.get("normalized"):

@@ -79,6 +79,10 @@ VERROU_DEFAUT = RACINE / "application" / "output" / "3d" / "juge" / "vague_20261
 ACCELERATEURS = {"t4x2": "NvidiaTeslaT4", "p100": "NvidiaTeslaP100", "l4": "NvidiaL4", "aucun": ""}
 SESSION_MAX_S = 12 * 3600
 SORTIES_MAX_OCTETS = 20 * 1024 ** 3
+# Au-delà, les entrées partent en une seule archive : Kaggle refuse un dataset de plus de 1 000 fichiers, et la création
+# d'un dataset de quelques centaines de fichiers échouait en « 499 Client Error » (06/12/2026, 4 h 31 et 4 h 41) alors
+# que l'archive unique passait (cape-nappe2, extraite et vérifiée sur le noyau).
+DATASET_FICHIERS_MAX = int(os.environ.get("AURORA_KAGGLE_FICHIERS_MAX", "50"))
 CODE_EMBARQUE_MAX = 900 * 1024          # au-delà, le code doit passer par entrees/ (le source d'un noyau reste petit)
 JOB_DEFAUT = {
     "nom": None,                 # identifiant stable du job (le noyau Kaggle est réutilisé et versionné à chaque envoi)
@@ -116,12 +120,21 @@ def lire_job(dossier):
     return dossier, job
 
 
-def slug(texte):
+def slug(texte, longueur=36):
     texte = unicodedata.normalize("NFKD", str(texte)).encode("ascii", "ignore").decode().lower()
     texte = re.sub(r"[^a-z0-9]+", "-", texte).strip("-")
     if not texte:
         raise SystemExit("kaggle_lourd: nom de job vide")
-    return texte[:36].strip("-")
+    return texte[:longueur].strip("-")
+
+
+def slug_borne(base, longueur=50):
+    """Slug Kaggle d'au plus `longueur` caractères ; trop long, il garde son début et une empreinte de l'ensemble
+    pour rester unique (deux noms qui ne diffèrent qu'à la fin ne se heurtent pas)."""
+    complet = slug(base, longueur=10_000)
+    if len(complet) <= longueur:
+        return complet
+    return complet[:longueur - 9].strip("-") + "-" + hashlib.sha256(complet.encode()).hexdigest()[:8]
 
 
 def paquet_code(dossier):
@@ -154,7 +167,7 @@ def sha256(chemin):
 # ----------------------------------------------------------------------------------------------------- noyau distant
 
 AMORCE = r'''# Aurora — exécuteur de calcul lourd, généré, PRIVÉ. Aucun identifiant n'est stocké ici.
-import base64, hashlib, io, json, os, platform, shutil, subprocess, sys, tarfile, time
+import base64, hashlib, io, json, os, platform, shutil, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 JOB = __JOB__
@@ -232,24 +245,57 @@ try:
     entrees = None
     racine_entrees = Path("/kaggle/input")
     if JOB.get("dataset"):
-        marques = sorted(racine_entrees.rglob("_aurora_entrees.json")) if racine_entrees.is_dir() else []
+        marques = sorted(racine_entrees.rglob("_aurora_entrees*.json")) if racine_entrees.is_dir() else []
         marques = [m for m in marques if json.loads(m.read_text()).get("dataset") == JOB["dataset"]]
         if not marques:
             raise RuntimeError(f"dataset d'entrées {JOB['dataset']} non monté sous /kaggle/input")
-        monte = marques[0].parent
-        marque = json.loads(marques[0].read_text())
-        attendu, plat = marque["fichiers"], marque["plat"]
-        manquants = [n for n, s in attendu.items() if not (monte / plat[n]).is_file() or (monte / plat[n]).stat().st_size != s]
-        if manquants:
-            raise RuntimeError(f"{len(manquants)} entrées absentes ou tronquées, ex. {manquants[:3]}")
+        # Un job re-déposé sous le même nom versionne le même dataset, et Kaggle peut monter la version précédente
+        # (mesuré le 06/12/2026 : cape-nappe6 a tourné sur les anciennes entrées, mêmes noms et mêmes tailles).
+        # Seule l'empreinte du contenu, écrite dans l'entête au moment de l'envoi, désigne la bonne version.
+        bonnes = [m for m in marques if json.loads(m.read_text()).get("empreinte") == JOB.get("entrees_sha")]
+        if JOB.get("entrees_sha") and not bonnes:
+            vues = sorted({str(json.loads(m.read_text()).get("empreinte"))[:12] for m in marques})
+            raise RuntimeError(f"version périmée du dataset {JOB['dataset']} montée : empreinte attendue "
+                               f"{JOB['entrees_sha'][:12]}, trouvée {vues} ; aucune exécution sur d'anciennes entrées")
+        marque_choisie = (bonnes or marques)[0]
+        monte = marque_choisie.parent
+        marque = json.loads(marque_choisie.read_text())
+        attendu = marque["fichiers"]
         entrees = TEMP / "entrees"
-        for nom in attendu:
-            lien = entrees / nom
-            lien.parent.mkdir(parents=True, exist_ok=True)
-            lien.symlink_to(monte / plat[nom])
-        etape("entrees", dossier=str(entrees), fichiers=len(attendu))
+        if marque.get("paquet"):                    # plus de 1 000 fichiers : une archive à extraire
+            with tarfile.open(monte / marque["paquet"]) as archive:
+                archive.extractall(entrees, filter="data")
+            manquants = [n for n, s in attendu.items() if not (entrees / n).is_file() or (entrees / n).stat().st_size != s]
+            if manquants:
+                raise RuntimeError(f"{len(manquants)} entrées absentes ou tronquées, ex. {manquants[:3]}")
+        else:
+            plat = marque["plat"]
+            manquants = [n for n, s in attendu.items() if not (monte / plat[n]).is_file() or (monte / plat[n]).stat().st_size != s]
+            if manquants:
+                raise RuntimeError(f"{len(manquants)} entrées absentes ou tronquées, ex. {manquants[:3]}")
+            for nom in attendu:
+                lien = entrees / nom
+                lien.parent.mkdir(parents=True, exist_ok=True)
+                lien.symlink_to(monte / plat[nom])
+        if marque.get("sha"):                       # contenu vérifié octet par octet, pas seulement la taille
+            def _sha(chemin):
+                h = hashlib.sha256()
+                with open(chemin, "rb") as f:
+                    for bloc in iter(lambda: f.read(1 << 22), b""):
+                        h.update(bloc)
+                return h.hexdigest()
+            faux = [n for n, h in marque["sha"].items() if _sha(entrees / n) != h]
+            if faux:
+                raise RuntimeError(f"{len(faux)} entrées au contenu différent de l'envoi, ex. {faux[:3]}")
+        etape("entrees", dossier=str(entrees), fichiers=len(attendu), empreinte=str(marque.get("empreinte"))[:12])
     elif JOB.get("archive_entrees"):                # Colab : archive téléversée par le poste, vérifiée ici
         archive_entrees = Path(JOB["archive_entrees"])
+        if JOB.get("parties_entrees"):              # téléversée en morceaux : recollée dans l'ordre
+            with open(archive_entrees, "wb") as recolle:
+                for morceau in JOB["parties_entrees"]:
+                    with open(morceau, "rb") as m:
+                        shutil.copyfileobj(m, recolle, 1 << 22)
+                    os.remove(morceau)
         if not archive_entrees.is_file():
             raise RuntimeError(f"archive des entrées {archive_entrees} absente")
         entrees = TEMP / "entrees"
@@ -267,11 +313,32 @@ try:
     with open(SORTIES / "_aurora_journal.txt", "w") as journal:
         processus = subprocess.Popen([sys.executable, "-u", JOB["entree"], *JOB.get("arguments", [])], cwd=str(CODE),
                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        # Le job est arrêté ICI, avant la limite de la plateforme : Kaggle tue tout le noyau à son délai, et le poste
+        # tuait seulement sa connexion à Colab pendant que le job continuait (06/12/2026 : rendus 4K, sept objets
+        # rendus, archive des sorties tronquée et rien de rapatrié). Arrêté ici, le job laisse ses sorties partielles
+        # au reçu et à l'archive, comme une fin normale.
+        def arreter_au_delai():
+            recu["arret_duree_max"] = True
+            print(f"AURORA_DELAI durée maximale atteinte ({JOB['duree_max_s']} s) : arrêt du job, sorties conservées",
+                  flush=True)
+            processus.terminate()
+            try:
+                processus.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                processus.kill()
+        garde = None
+        if JOB.get("duree_max_s"):
+            marge = min(900, max(60, JOB["duree_max_s"] // 10))
+            garde = threading.Timer(max(60, JOB["duree_max_s"] - marge - (time.time() - debut)), arreter_au_delai)
+            garde.daemon = True
+            garde.start()
         for ligne in processus.stdout:
             sys.stdout.write(ligne)
             journal.write(ligne)
         code = processus.wait()
-    etape("termine", code=code)
+        if garde:
+            garde.cancel()
+    etape("termine", code=code, arret_duree_max=bool(recu.get("arret_duree_max")))
 except BaseException as exc:
     import traceback
     traceback.print_exc()
@@ -280,18 +347,23 @@ except BaseException as exc:
 finally:
     ecrire_recu(code)
     if PLATEFORME == "colab":                       # une seule archive à rapatrier par le poste
-        with tarfile.open(BASE / "sorties.tar", "w") as archive:
+        # Écrite à côté puis renommée : le poste ne peut jamais télécharger une archive à moitié écrite.
+        with tarfile.open(BASE / "sorties.tar.part", "w") as archive:
             archive.add(SORTIES, arcname="sorties")
+        os.replace(BASE / "sorties.tar.part", BASE / "sorties.tar")
 if code:
     sys.exit(code)
 '''
 
 
-def construire_noyau(dossier_noyau, proprietaire, job, code, empreinte, dataset):
+def construire_noyau(dossier_noyau, proprietaire, job, code, empreinte, dataset, entrees_sha=None):
     titre = "Aurora Lourd " + job["nom"].replace("-", " ").title()
-    slug_noyau = slug(titre)
-    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf")}
+    # Kaggle dérive l'identifiant du noyau de son TITRE entier : un slug tronqué ne désigne pas le noyau créé
+    # (mesuré le 06/12/2026 : « …-flexion-f4f » suivi pendant que Kaggle exécutait « …-flexion-f4f6f8 »).
+    slug_noyau = slug(titre, longueur=10_000)
+    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf", "duree_max_s")}
     entete["dataset"] = dataset
+    entete["entrees_sha"] = entrees_sha
     source = (AMORCE.replace("__JOB__", repr(entete)).replace("__PLATEFORME__", repr("kaggle")).replace("__SHA__", repr(empreinte))
               .replace("__CODE__", repr(base64.b64encode(code).decode())))
     dossier_noyau.mkdir(parents=True, exist_ok=True)
@@ -342,19 +414,42 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
     a = api()
     fichiers = {str(p.relative_to(dossier_entrees)): p.stat().st_size for p in sorted(dossier_entrees.rglob("*")) if p.is_file()}
     if not fichiers:
-        return None
+        return None, None
+    sha = {nom: _sha256_fichier(dossier_entrees / nom) for nom in fichiers}
+    empreinte = hashlib.sha256(json.dumps(sha, sort_keys=True).encode()).hexdigest()
+    # La marque porte l'empreinte dans son NOM : l'attente de publication ne passe que quand Kaggle liste la
+    # nouvelle version (mêmes noms plats et mêmes tailles ne distinguent pas deux versions).
+    nom_marque = f"_aurora_entrees_{empreinte[:16]}.json"
     with tempfile.TemporaryDirectory(prefix="aurora_entrees_") as tmp:
         etage = Path(tmp)
         # Kaggle aplatit ou archive les sous-dossiers d'un dataset : chaque fichier est envoyé à plat sous un nom
         # sans « / », et le noyau reconstruit l'arborescence par liens symboliques d'après la marque.
-        plat = {nom: f"{i:05d}_" + re.sub(r"[^A-Za-z0-9._-]", "_", Path(nom).name) for i, nom in enumerate(fichiers)}
-        for nom in fichiers:
-            cible = etage / plat[nom]
-            try:
-                os.link(dossier_entrees / nom, cible)          # pas de copie des gros fichiers
-            except OSError:
-                shutil.copy2(dossier_entrees / nom, cible)
-        (etage / "_aurora_entrees.json").write_text(json.dumps({"dataset": reference, "fichiers": fichiers, "plat": plat}))
+        # Kaggle DÉCOMPRESSE les archives d'un dataset (mesuré le 06/12/2026 : « depot.tar » est arrivé en dossier
+        # « 00000_depot/ », et le noyau a refusé une entrée absente) : chaque nom plat reçoit un suffixe neutre, le
+        # noyau recrée le nom d'origine par son lien symbolique.
+        if len(fichiers) > DATASET_FICHIERS_MAX:
+            # Kaggle refuse un dataset de plus de 1 000 fichiers (mesuré le 06/12/2026) : les entrées partent en une
+            # archive au suffixe neutre (Kaggle ne la décompresse pas), que le noyau extrait puis vérifie.
+            paquet = "00000_entrees_paquet.aurora"
+            with tarfile.open(etage / paquet, "w") as archive:
+                for nom in fichiers:
+                    archive.add(dossier_entrees / nom, arcname=nom)
+            plat = {}
+            marque = {"dataset": reference, "fichiers": fichiers, "paquet": paquet, "sha": sha, "empreinte": empreinte}
+            attendus_publies = {paquet: (etage / paquet).stat().st_size}
+        else:
+            plat = {nom: f"{i:05d}_" + re.sub(r"[^A-Za-z0-9._-]", "_", Path(nom).name) + ".aurora"
+                    for i, nom in enumerate(fichiers)}
+            for nom in fichiers:
+                cible = etage / plat[nom]
+                try:
+                    os.link(dossier_entrees / nom, cible)          # pas de copie des gros fichiers
+                except OSError:
+                    shutil.copy2(dossier_entrees / nom, cible)
+            marque = {"dataset": reference, "fichiers": fichiers, "plat": plat, "sha": sha, "empreinte": empreinte}
+            attendus_publies = {plat[n]: t for n, t in fichiers.items()}
+        (etage / nom_marque).write_text(json.dumps(marque))
+        attendus_publies[nom_marque] = (etage / nom_marque).stat().st_size
         titre = ("Aurora entrees " + reference.split("/")[1])[:50]
         (etage / "dataset-metadata.json").write_text(json.dumps({"title": titre, "id": reference,
                                                                  "licenses": [{"name": "other"}]}))
@@ -377,12 +472,38 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
             statut = str(a.dataset_status(reference)).lower()
         except Exception as exc:
             statut = f"erreur {exc}"
-        if "ready" in statut:
+        if "ready" in statut and _fichiers_publies(a, reference, attendus_publies):
             break
         if time.monotonic() > limite:
             raise SystemExit(f"kaggle_lourd: dataset {reference} toujours pas prêt après {delai_s} s ({statut[:120]})")
         time.sleep(15)
-    return reference
+    return reference, empreinte
+
+
+def _sha256_fichier(chemin):
+    h = hashlib.sha256()
+    with open(chemin, "rb") as f:
+        for bloc in iter(lambda: f.read(1 << 22), b""):
+            h.update(bloc)
+    return h.hexdigest()
+
+
+def _fichiers_publies(a, reference, attendus):
+    """Vrai si la version publiée du dataset porte exactement les fichiers attendus (nom plat → taille).
+
+    « ready » seul ne suffit pas : après une nouvelle version, le statut peut répondre « ready » pour l'ancienne."""
+    vus, jeton = {}, None
+    try:
+        while True:
+            r = a.dataset_list_files(reference, page_token=jeton, page_size=200)
+            for f in getattr(r, "files", None) or []:
+                vus[f.name] = f.total_bytes
+            jeton = getattr(r, "next_page_token", None) or getattr(r, "nextPageToken", None)
+            if not jeton:
+                break
+    except Exception:
+        return False
+    return all(vus.get(nom) == taille for nom, taille in attendus.items())
 
 
 def etat(reference):
@@ -451,12 +572,12 @@ def envoyer(dossier_job, *, sorties=None, verbeux=print):
                              f"{job['duree_max_s'] / 3600:.1f} h (renouvellement {q['renouvellement']}) : "
                              "réduire duree_max_min ou attendre")
     execution = dossier_execution(job, sorties)
-    dataset = None
+    dataset = entrees_sha = None
     entrees = dossier / "entrees"
     if entrees.is_dir() and any(p.is_file() for p in entrees.rglob("*")):
         verbeux(f"kaggle_lourd: publication des entrées en dataset privé…")
-        dataset = publier_entrees(entrees, f"{proprio}/aurora-lourd-{job['nom']}-entrees")
-    meta = construire_noyau(execution / "noyau", proprio, job, code, empreinte, dataset)
+        dataset, entrees_sha = publier_entrees(entrees, f"{proprio}/" + slug_borne(f"aurora-lourd-{job['nom']}-entrees"))
+    meta = construire_noyau(execution / "noyau", proprio, job, code, empreinte, dataset, entrees_sha)
     reponse = api().kernels_push(str(execution / "noyau"), timeout=str(job["duree_max_s"]), acc=job["machine_shape"] or None)
     erreur = getattr(reponse, "error", None)
     if erreur:
@@ -466,6 +587,11 @@ def envoyer(dossier_job, *, sorties=None, verbeux=print):
              "dataset": dataset, "code_sha256": empreinte, "envoye": dt.datetime.now().isoformat(timespec="seconds")}
     # La référence utilisée ensuite est « proprio/slug » : la version courante est celle qui vient d'être poussée.
     envoi["reference"] = meta["id"]
+    trouve = re.search(r"/code/([^/?#]+/[^/?#]+)", str(reponse.url or ""))
+    if trouve and trouve.group(1).lower() != meta["id"].lower():
+        # L'URL rendue par Kaggle fait foi sur l'identifiant réellement créé.
+        verbeux(f"kaggle_lourd: Kaggle a créé {trouve.group(1)} et non {meta['id']} : suivi de {trouve.group(1)}")
+        envoi["reference"] = trouve.group(1)
     (execution / "envoi.json").write_text(json.dumps(envoi, indent=1, ensure_ascii=False), encoding="utf-8")
     verbeux(f"kaggle_lourd: envoyé {envoi['reference']} v{envoi['version']} ({job['machine_shape'] or 'CPU'}) → {envoi['url']}")
     return execution
@@ -501,6 +627,14 @@ def recuperer(execution, *, statut=None, verbeux=print):
     execution = Path(execution)
     envoi = lire_envoi(execution)
     cible = execution / "sorties"
+    # Déjà rapatrié et vérifié : un second rapatriement (un fil qui relance « recuperer » pendant le suivi du
+    # répartiteur, 06/12/2026) effaçait les bonnes sorties et écrivait « aucun reçu » par-dessus le bon résultat.
+    deja = execution / "resultat.json"
+    if (cible / "_aurora_recu.json").is_file() and deja.is_file():
+        precedent = json.loads(deja.read_text(encoding="utf-8"))
+        if precedent.get("fichiers") is not None:
+            verbeux(f"kaggle_lourd: sorties déjà rapatriées et vérifiées → {cible}")
+            return precedent
     if cible.exists():
         shutil.rmtree(cible)
     brut = execution / "_brut"
@@ -547,6 +681,9 @@ def verifier_sorties(execution, racine, *, statut=None, verbeux=print):
 # l'amorce y tourne dans le noyau, puis la VM est rendue. La connexion Google est faite une fois (jeton au trousseau).
 # Les chemins de upload/download sont relatifs à la RACINE du serveur Jupyter de la VM (« / », mesuré le 06/12/2026),
 # pas à /content ; un dossier parent absent fait échouer le téléversement (erreur 500).
+# Mémoire de chaque carte, lue par nvidia-smi sur les VM obtenues (06/12/2026).
+MEMOIRE_CARTE_MO = {"T4": 15360, "L4": 23034, "A100": 40960, "G4": 97887}
+COLAB_MORCEAU = int(os.environ.get("AURORA_COLAB_MORCEAU_MO", "24")) * 1024 * 1024
 COLAB_GPU = {"t4x2": "T4", "t4": "T4", "p100": "T4", "l4": "L4", "aucun": None}
 
 
@@ -558,8 +695,10 @@ def colab_bin():
 # Deuxième compte Google (05/12/2026) : celui de Juan qui a droit à la G4 est rangé sous un profil à part
 # (scripts/colab_profil.py), pour garder les deux comptes connectés en même temps.
 PROFIL_G4 = os.environ.get("AURORA_COLAB_G4_PROFIL", "g4")
-# Cartes de ce compte, de la plus grosse à la plus petite (H100 refusée au compte le 06/12/2026).
-CARTES_G4 = [c for c in os.environ.get("AURORA_COLAB_G4_CARTES", "G4,A100,L4").split(",") if c]
+# Cartes de ce compte (H100 refusée le 06/12/2026). L'A100 d'abord : une demande de G4 expire souvent au bout de
+# 15 min et, tant qu'elle pèse côté serveur, l'A100 et la L4 sont refusées aussi (06/12/2026, 2 h 14 à 3 h 14 : trois
+# rondes perdues ; A100 accordée aussitôt, demandée seule). La G4 reste tentée en dernier.
+CARTES_G4 = [c for c in os.environ.get("AURORA_COLAB_G4_CARTES", "A100,L4,G4").split(",") if c]
 
 
 def colab(*args, timeout=600, flux=False, profil="defaut"):
@@ -597,7 +736,7 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
     code, empreinte = paquet_code(dossier)
     execution = dossier_execution(job, sorties)
     session = f"aurora-{job['nom']}-{execution.name}"[:60]
-    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf")}
+    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf", "duree_max_s")}
     entrees = dossier / "entrees"
     archive_locale = None
     if entrees.is_dir() and any(p.is_file() for p in entrees.rglob("*")):
@@ -611,6 +750,17 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
             info.size = len(marque)
             archive.addfile(info, io.BytesIO(marque))
         entete["archive_entrees"] = "/content/aurora_entrees.tar"
+        taille = archive_locale.stat().st_size
+        if taille > COLAB_MORCEAU:
+            morceaux_entrees = []
+            with open(archive_locale, "rb") as f:
+                for i in range((taille + COLAB_MORCEAU - 1) // COLAB_MORCEAU):
+                    local = execution / f"entrees.tar.{i:04d}"
+                    local.write_bytes(f.read(COLAB_MORCEAU))
+                    morceaux_entrees.append((local, f"content/aurora_entrees.tar.{i:04d}"))
+            entete["parties_entrees"] = [f"/{d}" for _, d in morceaux_entrees]
+        else:
+            morceaux_entrees = [(archive_locale, "content/aurora_entrees.tar")]
     source = (AMORCE.replace("__JOB__", repr(entete)).replace("__PLATEFORME__", repr("colab"))
               .replace("__SHA__", repr(empreinte)).replace("__CODE__", repr(base64.b64encode(code).decode())))
     amorce = execution / "noyau" / "aurora_lourd_colab.py"
@@ -625,7 +775,14 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
         # Une liste de cartes est essayée dans l'ordre : la G4 du second compte peut être occupée (une seule à la fois,
         # refus « precondition failed » mesuré le 06/12/2026) alors que l'A100 et la L4 du même compte sont libres.
         refus = []
-        for carte in (gpu if isinstance(gpu, (list, tuple)) else [gpu]):
+        cartes = list(gpu) if isinstance(gpu, (list, tuple)) else [gpu]
+        # Une carte trop petite pour la mémoire déclarée du job n'est pas demandée (06/12/2026 : un job qui exige plus
+        # de 23 Go a reçu une L4 et s'est arrêté au bout de 2 s, « VRAM insuffisante »).
+        if job.get("carte_mo"):
+            cartes = [c for c in cartes if not c or MEMOIRE_CARTE_MO.get(c, 10 ** 9) >= int(job["carte_mo"])]
+            if not cartes:
+                raise SystemExit(f"kaggle_lourd: aucune carte de ce compte n'a {job['carte_mo']} Mio")
+        for carte in cartes:
             r = colab("new", "-s", session, *(["--gpu", carte] if carte else []), timeout=900, profil=profil)
             if r.returncode == 0:
                 gpu = carte
@@ -637,17 +794,30 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
         (execution / "envoi.json").write_text(json.dumps(envoi, indent=1, ensure_ascii=False), encoding="utf-8")
         verbeux(f"kaggle_lourd: VM Colab {gpu or 'CPU'} allouée ({session})")
         if archive_locale:
-            r = colab("upload", "-s", session, str(archive_locale), "content/aurora_entrees.tar", timeout=7200, profil=profil)
-            if r.returncode:
-                raise SystemExit(f"kaggle_lourd: téléversement des entrées refusé : {(r.stdout + r.stderr).strip()[-400:]}")
+            # Un seul envoi de 138 Mo vers la T4 a coupé en SSLEOFError (06/12/2026) et deux vers l'A100 ont expiré : les
+            # entrées partent en morceaux de COLAB_MORCEAU octets, chacun réessayé, recollés par l'amorce sur la VM.
+            for i, (local, distant) in enumerate(morceaux_entrees):
+                for essai in range(4):
+                    r = colab("upload", "-s", session, str(local), distant, timeout=1800, profil=profil)
+                    if r.returncode == 0:
+                        break
+                    verbeux(f"kaggle_lourd: morceau {i + 1}/{len(morceaux_entrees)} refusé (essai {essai + 1}), nouvel essai")
+                    time.sleep(10 * (essai + 1))
+                else:
+                    raise SystemExit(f"kaggle_lourd: téléversement des entrées refusé : {(r.stdout + r.stderr).strip()[-400:]}")
+                if local != archive_locale:
+                    local.unlink()
+        t_exec = time.time()       # l'allocation et le téléversement ne mangent pas la durée du job
         processus = colab("exec", "-s", session, "-f", str(amorce), "--timeout", "0", flux=True, profil=profil)
         with open(execution / "journal_distant.txt", "w") as journal_local:
             for ligne in processus.stdout:
                 sys.stdout.write(ligne)
                 journal_local.write(ligne)
-                if time.time() - t0 > job["duree_max_s"]:
+                # L'amorce arrête le job avant duree_max_s et archive ses sorties ; le poste ne coupe qu'en dernier
+                # recours, une fois cette marge passée (VM muette).
+                if time.time() - t_exec > job["duree_max_s"] + 1200:
                     processus.kill()
-                    verbeux("kaggle_lourd: durée maximale dépassée sur Colab, arrêt")
+                    verbeux("kaggle_lourd: VM Colab muette au-delà de la durée maximale, arrêt")
                     break
         code_exec = processus.wait()
         statut = "complete" if code_exec == 0 else "error"
@@ -659,8 +829,16 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
                         + (r.stdout + r.stderr).strip()[-300:], "journal": str(execution / "journal_distant.txt")}
             (execution / "resultat.json").write_text(json.dumps(resultat, indent=1, ensure_ascii=False), encoding="utf-8")
             return execution, resultat
-        with tarfile.open(brut / "sorties.tar") as archive:
-            archive.extractall(brut, filter="data")
+        try:
+            with tarfile.open(brut / "sorties.tar") as archive:
+                archive.extractall(brut, filter="data")
+        except (tarfile.ReadError, EOFError) as exc:
+            # Archive tronquée : ce qui est lisible reste sur le disque, et le résultat le dit au lieu de disparaître
+            # sans resultat.json.
+            resultat = {"ok": False, "ou": "colab", "statut": statut, "erreur": f"archive des sorties tronquée ({exc}) ; "
+                        f"extrait partiel sous {brut / 'sorties'}", "journal": str(execution / "journal_distant.txt")}
+            (execution / "resultat.json").write_text(json.dumps(resultat, indent=1, ensure_ascii=False), encoding="utf-8")
+            return execution, resultat
         (brut / "sorties.tar").unlink()
         resultat = verifier_sorties(execution, brut / "sorties", statut=statut, verbeux=verbeux)
         resultat["ou"] = "colab" if profil == "defaut" else f"colab-{profil}"
