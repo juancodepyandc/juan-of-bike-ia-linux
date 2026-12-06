@@ -53,7 +53,22 @@ PY
   `test_acces_refuse_une_batterie_collee_sous_coque`. Voir ARCHITECTURE_MAITRE §1.53.
 
 ## Reste à faire (par priorité)
-0. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
+0. **Boîtier en coquille (priorité haute, constat du 6/12).** La radiocommande a sa batterie et sa carte à nu sous la platine.
+   La platine fait 3 mm et ne tient pas le filet de deux coques, donc `habiller` se replie sur une seule coque (décision
+   « une seule coque sur platine »). Un vrai boîtier est une coquille : la vis traverse le bossage de la coque du dessous et la
+   platine, puis se visse dans le bossage de la coque du dessus (insert ou vis à plastique). Tête en lamage SOUS l'objet (face
+   cachée), rien de visible dessus. Plan :
+   - (a) `_coque_sur_face(..., bossages_imposes=[(x, y), ...])` : sauter le choix des bossages (l. ~1321-1381 de
+     engineering_style.py) et prendre ceux de la première coque (refuser si un candidat n'est pas libre).
+   - (b) dans `habiller`, branche `len(faces) == 2` en échec : poser la coque du dessus, puis celle du dessous avec ses bossages,
+     platine percée au passage (jeu du procédé).
+   - (c) une liaison par bossage entre [coque_dessous, porteur, coque_dessus], vis depuis le dessous. Il faut une variante de
+     `liaison_vis` à 3 corps (traversée de la platine, filet dans le bossage du dessus) ; `liaison_boulon` empile la tête en haut,
+     ce qui ne convient pas tel quel.
+   - (d) ensuite seulement, une **trappe de batterie** dans la coque du dessous, en face de la batterie : panneau découpé avec
+     lèvre, tenu par un clip (`liaison_clip`) côté opposé à une languette. Le contrôle `acces` l'acceptera comme accès sans outil.
+   Tester avec la radiocommande (`lecture_telecommande_rc.json`) : batterie couverte, accès « trappe », verdict conforme.
+0bis. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
    - **Écoutille ou trappe.** Fait le 6/12 : la carène d'un bateau se dépose (vis dans des puits fermés, au-dessus de la flottaison)
      et son plan de joint porte un cordon EPDM (`joint_de_carene`, exigé par le contrôle `acces`), comme sur un pont amovible réel.
      Reste à faire : une vraie trappe pour éviter de tout démonter. Ce serait une pièce découpée dans une coque ou dans le pont au-dessus de
