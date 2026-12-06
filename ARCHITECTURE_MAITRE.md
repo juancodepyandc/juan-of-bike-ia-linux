@@ -1576,6 +1576,13 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   nez arrondi jusqu'au capot (65 % de la largeur, 60 % du creux, couple moteur et hélice s'y montent) et cône de
   queue effilé sur la moitié arrière. Comme le pont d'un bateau, la poutre porteuse est détourée au bord de la coque,
   sauf sous ce qui s'y appuie (empennage, vis, composants), qui garde son assise.
+- **Tronçons** (`engineering_fabrication.tronconner`, après l'allègement) : une pièce imprimée qui ne tient sur le
+  plateau dans aucune orientation est coupée perpendiculairement à sa plus grande dimension, en aussi peu de tronçons
+  que possible, chaque coupe décalée pour ne traverser ni perçage ni quincaillerie. Chaque joint est collé et centré
+  par deux pions ISO 8734 (le plus gros que la section entoure d'une paroi minimale du procédé, perçages Ø + 0,2 mm),
+  ou collé bout à bout quand la section est une paroi trop mince. Le contrôle d'imprimabilité juge chaque tronçon
+  (`parametres["troncons"]`). Le bord de fuite d'un profil est tronqué à 1,3 fois la paroi minimale du procédé, et la
+  peau intérieure d'une carène ou d'un fuseau est décalée d'une épaisseur constante (paroi uniforme jusqu'à la queue).
 - **Galbe des surfaces portantes** (`galber`, avant le détourage) : une pièce fabriquée dont le nom ou l'identifiant
   la désigne comme aile, empennage, stabilisateur, dérive, gouverne, safran, quille ou foil (la fonction ne compte que
   si elle est la portance elle-même) et dont l'épaisseur est au plus 25 % de la corde prend une section profilée (loi
