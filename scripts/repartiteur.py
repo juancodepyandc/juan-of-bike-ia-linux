@@ -67,7 +67,7 @@ JOURNAL = BASE / "journal.log"
 VERROU_RONDE = BASE / "ronde.verrou"
 VERROU_JOURNAL = RACINE / "application" / "output" / "3d" / "juge" / "verrou_lourd" / "journal.log"
 FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
-# 5 sessions processeur simultanées mesurées le 06/12/2026 (les 4e et 5e passées « running ») ; au-delà, un refus
+# Kaggle : 5 sessions processeur simultanées (06/12/2026 : refus « Maximum batch CPU session count of 5 reached ») ; un refus
 # « session count » remet la machine au repos.
 KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "5"))
 # Kaggle refuse un troisième noyau GPU : « Maximum batch GPU session count of 2 reached » (06/12/2026).
