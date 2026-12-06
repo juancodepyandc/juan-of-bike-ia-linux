@@ -4,3 +4,4 @@ comfy_client.py
 human_prompt_director.py
 image_upscaler.py
 photo_rectifier.py
+image_subject_fidelity.py
