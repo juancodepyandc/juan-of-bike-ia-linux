@@ -153,3 +153,14 @@ def test_densite_uniforme_entre_materiaux(tmp_path):
     assert cotes == [256, 1024], cotes
     d = [g["densite"]["nouvelle_texels_par_unite"] for g in r["groupes"]]
     assert max(d) / min(d) < 1.6, d
+
+
+def test_texture_repetee_laissee_telle_quelle(tmp_path):
+    """Un sol dont la texture se répète (UV jusqu'à 4) n'est pas redéplié : un atlas sans répétition y perdrait
+    de la densité."""
+    pos, uv, faces = _fab._plan(4.0, 4.0, u=(0.0, 4.0), v=(0.0, 4.0), n=4)
+    entree = _fab._glb(tmp_path / "e.glb", [_fab._primitive(pos, uv, faces)],
+                       materiaux=[_fab._couleur(metallicFactor=0.0)], images=[_degrade()])
+    r = atlas_8k.refaire(entree, tmp_path / "s.glb", resolution=256)
+    assert not r["groupes"]
+    assert r["laisses"] and r["laisses"][0]["motif"].startswith("texture répétée"), r
