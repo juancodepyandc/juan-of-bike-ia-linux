@@ -1,0 +1,1 @@
+{"nom": "sonde-carte-l4", "entree": "main.py", "pip": [], "hf": [], "accelerateur": "l4", "internet": true, "duree_max_min": 15, "carte_mo": 0}
