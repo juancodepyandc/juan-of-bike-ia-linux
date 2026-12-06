@@ -861,6 +861,9 @@ ARTICULATIONS_DE_PATTE = {
 }
 
 
+MARGE_THERMIQUE_MESURE = 1.0              # couple continu ≥ couple efficace mesuré en marche simulée (même critère que la vérification)
+
+
 def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, tension_bus: float = 48.0) -> dict[str, Any]:
     """Marche sur pattes (bipède, quadrupède, hexapode) : géométrie anthropométrique (Winter) ou de quadrupède, cas de charge
     par articulation (appui en marche avec facteur dynamique, relevé d'accroupi, montée de marche, poussée de cheville,
@@ -970,7 +973,26 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
                    "frottement 0,6 au rayon équivalent L/3")
     else:
         hyp.append("abduction de hanche : pied placé à ±0,25 × longueur de patte de la verticale de la hanche")
-    cands = candidats_actionneurs(tension_bus)
+    # mesures de la marche simulée (engineering_dynamique) d'une conception précédente : chaque besoin articulaire
+    # devient au moins ce que le robot a réellement demandé (crête utile, couple efficace pour la thermique,
+    # vitesse), et le coût de transport mesuré remplace l'hypothèse
+    mes = p.get("mesures_dynamiques") or {}
+    couples_mes = mes.get("articulations") or {}
+    if couples_mes:
+        hyp.append("besoins articulaires relevés au moins aux couples et vitesses mesurés en marche simulée (MuJoCo) "
+                   "sur la conception précédente")
+
+    def avec_mesure(nom, b):
+        cm = couples_mes.get(nom)
+        if not cm:
+            return b
+        return (max(b[0], float(cm.get("couple_crete_utile_Nm") or 0.0)),
+                max(b[1], MARGE_THERMIQUE_MESURE * float(cm.get("couple_efficace_Nm") or 0.0)),
+                max(b[2], float(cm.get("vitesse_max_deg_s") or 0.0)), b[3])
+    besoins = {k: avec_mesure(k, b) for k, b in besoins.items()}
+    # le bus de la conception mesurée : les premiers tours de la boucle du projet (bus provisoire bas) ne doivent pas
+    # écarter les actionneurs que la mesure exige
+    cands = candidats_actionneurs(max(tension_bus, float(mes.get("tension_bus_V") or 0.0)))
     choix: dict[str, dict[str, Any]] = {}
     masse_jambe = 0.0
     tubes = []
@@ -981,7 +1003,7 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
             alpha = d_hanche / 2 * (math.pi / t_vol) ** 2
             I = masse_jambe / 1000.0 * l ** 2
             balancement = masse_jambe / 1000.0 * G * l * math.sin(d_hanche / 2) + I * alpha
-            besoins[nom] = (max(cas_genou["appui en marche"], balancement), cont_genou, w_hanche, w_appui)
+            besoins[nom] = avec_mesure(nom, (max(cas_genou["appui en marche"], balancement), cont_genou, w_hanche, w_appui))
             ss["calculs"].append(calcul("couple de hanche — balancement de la jambe libre", balancement, "N·m", "m g l sin(Δ/2) + I α"))
         tc, tn, w, wa = besoins[nom]
         a = choisir_actionneur(tc, tn, w, wa, cands, ecartes=ss["ecartes"], nom=nom)
@@ -1005,8 +1027,13 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
     ss["verifications"].append(verif("contrainte de flexion de la cuisse ≤ Re / 2,5 (MPa)", t_cuisse["contrainte_MPa"],
                                      ALU_6061["limite_MPa"] / 2.5, "<="))
     # énergie : coût de transport électrique (hypothèse) + veille de chaque actionneur
-    cot = 1.0
-    hyp.append("coût de transport électrique 1,0 (robots marcheurs électriques publiés : 0,2 à 3) et 2 W de veille par actionneur")
+    if mes.get("cout_de_transport_actionneurs"):
+        cot = float(mes["cout_de_transport_actionneurs"])
+        hyp.append(f"coût de transport électrique {cot:.2f} mesuré en marche simulée (puissance mécanique + pertes Joule) "
+                   "et 2 W de veille par actionneur")
+    else:
+        cot = 1.0
+        hyp.append("coût de transport électrique 1,0 (robots marcheurs électriques publiés : 0,2 à 3) et 2 W de veille par actionneur")
     p_marche = cot * M * G * v
     n_act = n_p * len(noms)
     ss["calculs"].append(calcul("puissance de marche", p_marche, "W", "CoT × m g v"))

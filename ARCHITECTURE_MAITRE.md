@@ -1999,7 +1999,16 @@ stabilisateur d'assiette : chute en roulis vers 3,9 s ; sans filtre dynamique : 
 genou 46,9 N·m efficaces pour 51,3 continus ; 577 W dont 346 W de pertes Joule (majorant), coût de transport 1,52,
 autonomie en marche 54 min pour 60 demandées : écart et remède « batterie d'au moins 722 Wh ». Genou remplacé par un
 AK80-9 + 3:1 (51 N·m) : chute à 2,6 s, marche aux couples illimités, remède chiffré au-dessus de 113 N·m demandés.
-Preuves : `tests_agi/test_engineering_dynamique.py` (6 tests, ≈ 75 s).
+Rebouclage (`reboucler`, appelé à la place d'`appliquer_au_dossier` par `depuis_demande` et `--cahier`) : les mesures de
+la marche (couple efficace par articulation, coût de transport des actionneurs ; crête utile et vitesse seulement si le
+robot est tombé avec ses actionneurs, prises sur la marche aux couples illimités) reviennent au dimensionnement
+(`concevoir_projet(..., mesures_dynamiques=)`, paramètre `mesures_dynamiques` de `dimensionner_locomotion_pattes`, au
+bus de la conception mesurée), jusqu'à 4 tours, mesures croissantes seulement. Humanoïde du banc : batterie LiPo 8S
+22 Ah → pack Li-ion 9S6P Molicel P42A, genou AK10-9 + 3:1 → + 4:1, 34,8 kg, autonomie simulée 75,7 min pour 60 :
+conforme en un tour. La source d'énergie du dossier porte désormais `energie_Wh`.
+Film : `filmer` rend `marche.mp4` et `marche_planche.png` de la marche validée (rendu MuJoCo hors écran s'il existe,
+sinon rendu logiciel des formes du modèle) ; `AURORA_SANS_FILM=1` le saute.
+Preuves : `tests_agi/test_engineering_dynamique.py` (8 tests, ≈ 2 min).
 
 Limites : pieds plats sans déroulé talon-pointe (genou fléchi jusqu'à 68° en double appui à 1 m/s), sol plat, pas de
 virage ni de perturbation extérieure, partie haute rigide (bras immobiles), pertes Joule majorées faute de résistance
