@@ -1814,6 +1814,22 @@ viennent :
   la pièce tenue A (batterie logée à 2 à 5 mm des parois de son bac), la boucle embrasse A et B ensemble. Elle traverse
   la pièce fabriquée C sur laquelle B repose, du côté opposé à A (le châssis). Ni A ni B ne sont entamés, et la
   décision est tracée. Voiture réelle : la sangle est réalisée sur les trois lectures du 06/12.
+- **Décalage depuis le coin d'un bac** (`_decalage_depuis_le_coin`) : une pièce « dedans » un bac, sans motif ni
+  alignement plan, avec un décalage plan positif, qui sortirait de la cavité si on le lit depuis le centre mais y tient
+  entière si on le lit depuis le coin (x min, y min) du bac, est posée par son coin. C'est l'écriture des plans en
+  coordonnées depuis l'angle. La décision est tracée comme hypothèse.
+- **Collage à distance sur plots** (`_plots_de_collage`) : deux faces à coller écartées (carte à 10 mm du fond
+  « sur entretoises ») se collent sur des plots cylindriques venus d'un seul tenant de la pièce fabriquée dont le
+  procédé le permet (impression, moulage, usinage), comme les bossages d'une vis. Il y en a quatre aux coins de
+  l'interface, ou un seul si elle est petite, jamais contre une autre pièce, et pour un écart de 60 mm au plus. La
+  décision est tracée comme hypothèse.
+- **Passe réelle à 3 tirages** (main 6e0cdf0, Kaggle 2×T4, options de production, 06/12) : premier tour drone 2/3,
+  boîte 2/3, table 2/3, étagère 3/3, voiture, support, pince et boîtier 0/3, soit 9/24. Avec les deux lois ci-dessus,
+  les deux boîtiers refusés pour leurs vis de couvercle passent. Corpus : 28 lectures réelles conformes sur 53, aucune
+  régression. Un seul tirage par sujet est trop bruité : les consignes et les lois se jugent sur ces taux.
+- **Réparation déterministe** (branche `claude/project-thread-pguyxl`, PR #48, non fusionnée) : quand un écart n'a
+  qu'un seul remède et que ce remède agrandit seulement une cote non écrite dans la demande, le moteur l'applique comme
+  hypothèse. Mesure : 17/33 avant comme après sur le corpus, donc aucun gain ; elle est mise de côté.
 - Encore refusés, sur les lectures réelles : boîte sans consigne (loquet entre deux organes du loquet), voiture
   (tête bombée sous la batterie dans un fond de 3 mm trop mince pour une tête fraisée ; carte posée sur le bac ;
   charnière de roue sur un bord hors de l'interface), table sans consigne (ceinture-plaque qui

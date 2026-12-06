@@ -92,6 +92,37 @@ MAX_PIECES = 400
 TOL = 1e-4
 
 
+def _decalage_depuis_le_coin(p, ref, c, dv, cote, voulu, decal_motif, angle_motif, decisions) -> np.ndarray:
+    """Pièce posée « dedans » un bac avec un décalage plan positif : lu depuis le centre du bac, il la fait sortir de
+    la cavité ; lu depuis le coin (x min, y min) de la boîte du bac, elle y tient entière. C'est alors la position du
+    coin de la pièce, l'écriture « coordonnées depuis l'angle » des plans (lectures réelles du 06/12 : carte de
+    80 × 50 à « [10, 10] » dans un bac de 100 × 70, centrée une fois lue depuis le coin, dans la paroi sinon).
+    Ni motif, ni alignement plan écrit, ni bac tourné : rien n'est réinterprété hors de ce cas."""
+    if cote != "dedans" or decal_motif or angle_motif is not None or voulu.get("x") or voulu.get("y"):
+        return dv
+    if abs(float(ref.orientation_deg) % 360.0) > 1e-6 or abs(float(p.orientation_deg) % 360.0) > 1e-6:
+        return dv
+    if dv[0] < 0 or dv[1] < 0 or dv[0] + dv[1] <= 0:
+        return dv
+    bb = _englobante(ref)
+    paroi = float(ref.paroi or 0.0)
+    cav0, cav1 = bb[0][:2] + paroi, bb[1][:2] - paroi
+    demi = np.array([demi_etendue(p, np.eye(3)[i]) for i in range(2)])
+    centre_lu = np.asarray(c, dtype=float)[:2] + dv[:2]
+    if np.all(centre_lu - demi >= cav0 - 1e-6) and np.all(centre_lu + demi <= cav1 + 1e-6):
+        return dv                                         # lu depuis le centre, il tient : rien à réinterpréter
+    coin = bb[0][:2] + dv[:2] + demi
+    if not (np.all(coin - demi >= cav0 - 1e-6) and np.all(coin + demi <= cav1 + 1e-6)):
+        return dv                                         # aucune des deux lectures ne tient : l'écart reste au modèle
+    nouveau = dv.copy()
+    nouveau[:2] = coin - np.asarray(c, dtype=float)[:2]
+    decisions.append({"sujet": p.id, "decision": f"décalage {[float(x) for x in dv[:2]]} lu depuis le coin de {ref.id} : "
+                      f"centre en ({coin[0]:.1f}, {coin[1]:.1f})", "hypothese": True,
+                      "raison": f"lu depuis le centre de {ref.id}, {p.id} sortirait de sa cavité ; lu depuis son coin, "
+                                "elle y tient entière"})
+    return nouveau
+
+
 class ErreurConception(ValueError):
     """Exigence inexploitable ou conception impossible : le message dit pourquoi, en français."""
 
@@ -1759,6 +1790,7 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             dv[:len(decalage)] = decalage
             if decalage_polaire:
                 dv[:2] = 0.0                     # déjà porté par le rayon du motif ; seule la hauteur s'ajoute
+            dv = _decalage_depuis_le_coin(p, ref, c, dv, cote, voulu, decal_motif, angle_motif, decisions)
             c = c + Rc @ dv
         if lateral_rayonnant and p.forme in ("bloc", "equerre") and cote != "dedans":
             # pièce rayonnante contre le flanc d'une autre : chant contre chant, rien ne s'y fixe. Elle passe sur la
