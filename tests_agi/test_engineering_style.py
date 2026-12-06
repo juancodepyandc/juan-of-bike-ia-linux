@@ -410,7 +410,7 @@ def test_pilotage_robot_differentiel_et_engins_qui_ne_tournent_pas():
     sans roue directrice ni différentiel ne tourne pas : le contrôle le constate et donne le remède."""
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_style import controle_pilotage
-    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     pil = calc["controles"]["pilotage"]
