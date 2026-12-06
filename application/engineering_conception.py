@@ -2073,6 +2073,7 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
             if masses:
                 d = reboucler_masse(cdc, d, masses, achetes)
             res.update({"assemblage": {"verdict": rapport.get("verdict"), "decisions_composants": decisions,
+                                       "fichiers": rapport.get("fichiers"),
                                        "controles": {k: v.get("ok") for k, v in (rapport.get("controles") or {}).items()}},
                         "conception": d, "ok": d["conforme"] and rapport.get("verdict") == "conforme"})
         else:
@@ -2083,6 +2084,11 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
     if res["conception"].get("dynamique"):
         res["ok"] = bool(res["ok"]) and res["conception"]["conforme"]
     res["fichiers"] = ecrire_dossier(res["conception"], sortie)
+    # recette finale : échelle demandée, fonctionnement vérifié, dossier complet
+    from application import engineering_recette as rc
+    res["recette"] = rc.recette(demande, res)
+    res["fichiers"].update(rc.ecrire_recette(res["recette"], sortie))
+    res["ok"] = bool(res["ok"]) and res["recette"]["verdict"] == "prêt"
     return res
 
 
