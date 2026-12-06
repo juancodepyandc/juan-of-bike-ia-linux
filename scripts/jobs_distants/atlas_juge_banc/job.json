@@ -1,0 +1,2 @@
+{"nom": "atlas-juge-banc", "entree": "main.py", "arguments": ["8192"], "pip": [], "hf": [],
+ "accelerateur": "aucun", "gros": false, "internet": true, "duree_max_min": 600}

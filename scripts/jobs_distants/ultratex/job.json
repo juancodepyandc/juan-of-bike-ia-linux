@@ -1,0 +1,2 @@
+{"nom": "ultratex-personnage", "entree": "main.py", "arguments": ["albedo,mr"], "pip": [], "hf": [],
+ "accelerateur": "t4x2", "gros": false, "internet": true, "duree_max_min": 600}
