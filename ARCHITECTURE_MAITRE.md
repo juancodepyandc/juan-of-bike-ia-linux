@@ -1837,6 +1837,34 @@ viennent :
 
 **Physique secondaire branchée sur le transfert (`rigify_autorig._physique_secondaire_apres_transfert`).** Après chaque transfert réussi (`_retarget_bvh_on_mia`, option `secondaire=True` par défaut), `physique_secondaire.animer` traite les parties que la mesure reconnaît libres (détour géodésique ≥ π/2 entre la partie et les os qui la portent ; aucun nom de pièce). Méthode : racines des chaînes sur les porteurs au-dessus du centre de masse, poids en chapeau, XPBD (gravité, traînée, flexion α = ℓ³/B, inextensibilité, collisions capsules), cuisson par l'arc le plus court. Le fichier n'est remplacé que si le juge `juge_3d/secondaire.py` (résidu d'attache, retard, suivi rigide d'un membre éloigné, pénétration, étirement des arêtes p99, énergie, tremblement) n'est pas pire après qu'avant ; rapport complet `<glb>.secondaire.json`, une ligne `PHYSIQUE_SECONDAIRE:` dans le journal ; un échec du module laisse le transfert livré. Correction de source du 05/12 : le raccord du premier segment va au porteur commun des racines, plus aux bras d'origine (étirement p99 de la cape de l'escrimeuse 1,71 → 1,26). Épreuve escrimeuse (salue puis garde) : candidat REFUSÉ par la porte (cape : pénétration 0,27 → 0,33, étirement p99 1,06 → 1,26 ; mèches 0,07 → 1,4 à 2,2) ; vu par f3d : la cape pend enfin sous la gravité mais le corps la traverse. Causes encore ouvertes : pliage des chaînes au-delà de ce que le skinning linéaire tient (jusqu'à 179°), discontinuité des poids entre chaînes voisines, collisions par capsules trop grossières. Essai d'un cône de pliage (θ ≤ 2·acos(1 − ε)) gardé hors du code : il borne l'étirement de la cape mais monte la pénétration.
 
+**Voie « nappe » de la physique secondaire (`physique_nappe.py`, voie par défaut depuis le 06/12/2026).** La voie « chaînes » étirait toujours plus que la peau d'origine. Mesuré sur l'escrimeuse : cape 1,06 → 2,8, mèches 0,07 → 3,9. Rien ne tenait le tissu entre deux chaînes.
+
+La nappe remplace ce modèle :
+- un treillis de particules tirées au point le plus éloigné, au pas Δp = max(Δ/4, √(aire/1024)) ;
+- l'inextensibilité sur le premier anneau ;
+- la flexion sur le second anneau, de souplesse ℓ³/B, avec une longueur de flexion bornée à 4·Δp (Nyquist) ;
+- la gravité, la traînée normale et les capsules du corps ;
+- un os par particule, avec une rotation de Kabsch régularisée puis lissée, et une peau aux quatre particules les plus proches (Sumner 2007).
+
+Les épingles :
+- elles se posent sur le pied d'attache au-dessus du centre de masse ;
+- elles sont portées en anneau rigide, c'est-à-dire par le mouvement rigide le plus proche de leurs peaux ;
+- si la partie mêle des membres éloignés, elles sont portées par l'ancêtre commun.
+
+Hypothèses d'attache (`SUPPORTS`) : une partie refusée avec son attache entière retente une attache réduite au tronc commun, quand cette attache couvre plusieurs branches du squelette ; le juge garde ce qui passe (`physique_secondaire.animer`, champ `reprises` des essais).
+
+Bancs distants du 06/12 (Kaggle et Colab, rapports sous `output/calcul_distant/repartiteur/faits/*cape*`) :
+- **Escrimeuse** : cape étirée 1,06 → 0,48 et pénétration 27 % → 1,7 % ; seconde pièce adoptée.
+- **Personnage du banc** : cape adoptée sur le saut (0,61 → 0,41) et sur l'au revoir, par le tronc (3,11 → 0,32 ; pénétration 14 % → 0,2 %) ; refusée sur la marche (suivi rigide d'un membre) et sur les pompes (0,83 → 0,92).
+- **Mèches de l'escrimeuse** : toujours refusées. Cause mesurée : la capsule de l'épaule avale la racine épinglée sur la tête.
+
+Deux lois de contact sont écrites mais désactivées, mesures dans le code :
+- les contacts dans la boucle ;
+- le rayon de capsule borné par l'attache.
+Elles divisent par deux l'étirement des mèches mais dégradent la cape.
+
+Limite connue : le juge n'a pas de mesure pour une partie suspendue tenue au-dessus de son attache contre la gravité. Sur les pompes, la cape d'origine forme un drap tendu des mains au-dessus de la tête sans qu'aucune mesure ne le voie. Livraison et planches : `output/3d/livraisons/mouvement_final_20261205/`.
+
 **Limites.** Choix final de la source par le juge de vision et transfert sur un personnage non relancés depuis ces changements (ils demandent la carte graphique et l'accord de l'utilisateur). GVHMR n'a tourné que sur processeur. Le pas de HY-Motion rase le sol (dégagement d'environ 5 cm) : visible, non corrigé.
 
 ### 1.55 Porte de raffinage de forme, tri de visibilité mesuré, pièces et parité — 5 décembre 2026
