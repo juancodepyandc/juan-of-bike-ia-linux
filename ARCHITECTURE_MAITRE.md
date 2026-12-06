@@ -1780,11 +1780,41 @@ viennent :
   appui sur la face de A côté tête (le moteur sur son support). Ni la vis ni l'outil n'y passent une fois cette pièce
   en place, et un sous-ensemble prémonté n'y change rien quand elle est fixée à A. S'il n'y a pas de place sur cette
   face, la vis est retournée : tête du côté de B, filet dans A. Drone réel : conforme au premier tour.
-- Encore refusés après ces lois, sur les premières lectures réelles : table (motif polaire de pieds et de ceintures
-  de 1 080 mm sur un plateau rectangulaire, lecture contradictoire), boîtier (vis du couvercle dans des parois de 3 mm,
-  sans bossage d'angle ; entretoises posées chant contre chant sous la carte), voiture (sangle sans face libre dans un
-  bac de 100 × 60 pour une batterie de 90 × 50), pince (mâchoires bout à bout, ressort de Ø10 dans un jour de 2 mm),
-  support mural (enceinte non déclarée : le refus est voulu, la consigne le demande).
+- **Chaîne de cotes, épaisseur du voisin** : quand une position se chaîne par un voisin plaque, bloc ou barre posé du
+  côté demandé, l'écart restant le long de la normale perd l'épaisseur de ce voisin s'il la contient (une tablette « à
+  droite » d'un montant de 15 mm ne compte pas 15 mm deux fois). La chaîne ne passe jamais par un exemplaire de motif
+  pour une pièce sans motif (la ceinture d'une table ne se chaîne pas sur `pied_1`).
+- **Décalage d'une demi-épaisseur** : sur un côté latéral d'une référence pavé, une composante de décalage normale égale
+  à la demi-dimension de la référence (±0,5 mm) désigne la face elle-même ; elle est remise à zéro, avec une hypothèse.
+- **Motif aux coins** (`_motif_aux_coins`) : un motif polaire ou linéaire sur le dessus ou le dessous d'une référence
+  pavé non tournée, dont le premier exemplaire est aligné sur un bord (ou décalé dans les deux directions du plan),
+  et dont un exemplaire sortirait de la référence, devient le motif symétrique des images du premier exemplaire, si
+  elles sont toutes dedans. La décision est tracée comme hypothèse.
+- **Consigne de cohérence géométrique** (`CONSIGNE`, `application/engineering_requirements.py`) : motif polaire
+  seulement autour d'un centre ; exemplaires aux coins en `quantite` plus décalage vers un coin ; place pour les
+  fixations (5 mm par côté de sangle, tête Ø + 2 mm, jamais une tête sous une pièce) ; une pièce entre deux autres
+  tient dans leur jour ; trous de plaque à ≥ 3 mm des bords ; pièces pivotantes face à face, empilées le long de l'axe.
+  Une relecture de ces points est demandée avant la réponse.
+- **Passes réelles du 06/12** (modèle local 27B, une passe complète, un échantillon par sujet ; matériels différents) :
+
+  | Sujet | Sans la consigne (main 305fa7b, G4) | Avec la consigne (767da22, Kaggle 2×T4) |
+  |---|---|---|
+  | drone | 1er tour ✓ | 1er tour ✓ |
+  | boîte | ✗, refusée après 4 tours | 1er tour ✓ |
+  | voiture | ✗, refusée | ✗, refusée |
+  | table | ✗, refusée | ✗, conforme au 4e tour |
+  | étagère | ✗, conforme au 2e tour | ✗, conforme au 4e tour |
+  | support, pince, boîtier | ✗, refusés | ✗, refusés |
+  | **Total** | 1er tour 1/8, final 2/8 | 1er tour 2/8, final 4/8 |
+
+  La consigne est fusionnée : aucun sujet ne baisse. Les 16 premières lectures de ces passes entrent au corpus. Avec
+  les lois ci-dessus, le moteur actuel rend aussi conformes l'étagère (×2) et la table (consigne) : 17 lectures
+  conformes sur 33, aucune régression.
+- Encore refusés, sur les lectures réelles : boîte sans consigne (loquet entre deux organes du loquet), voiture
+  (sangle sans face libre dans un bac serré ; coque contre porte-moyeux), table sans consigne (ceinture-plaque qui
+  croise les pieds), support mural (boulon à travers l'enceinte ; tablette de 150 × 4 pour une enceinte de 140 × 140),
+  pince (sortie d'axe mal nommée ; ligament de 3,5 mm autour de l'axe), boîtier (entretoises chant contre chant ; carte
+  à 36 mm de son entretoise). Chacun est refusé honnêtement, avec un écart chiffré renvoyé au modèle.
 
 ### 1.54 Mouvement : appuis plantés, juge de phrase, vidéo → mouvement, rotations de HY-Motion et contact redéfini — 5 décembre 2026
 

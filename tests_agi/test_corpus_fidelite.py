@@ -112,3 +112,45 @@ def test_decalage_d_un_motif_polaire_est_son_rayon():
                    for p in pieces.values() if p.base_id == "support_moteur")
     assert coins == [(-100, -100), (-100, 100), (100, -100), (100, 100)]
     assert any("rayon du motif" in x["decision"] for x in d)
+
+
+def _sujet(id_sujet: str) -> dict:
+    return next(s for s in CORPUS["sujets"] if s["id"] == id_sujet)
+
+
+def _placer(id_sujet: str, id_lecture: str):
+    from application.engineering_assembly import decomposer_contenants, developper_motifs, normaliser, placer
+    lecture = copy.deepcopy(next(l["lecture"] for l in _sujet(id_sujet)["lectures"] if l["id"] == id_lecture))
+    d: list = []
+    return placer(decomposer_contenants(developper_motifs(normaliser(lecture), d), d), d), d
+
+
+def test_motif_qui_sort_de_sa_reference_devient_les_quatre_coins():
+    """Passe réelle 27B du 06/12 (consigne), tour 1 : 4 pieds en motif linéaire dont le premier est aligné sur un coin de
+    la ceinture ; le pas écrit sortait de la pièce. Les images symétriques du premier exemplaire, toutes dedans, sont
+    retenues (décision tracée comme hypothèse) : quatre pieds aux quatre coins, et la lecture est conforme."""
+    pieces, d = _placer("table", "consigne_0612_tour1")
+    pieds = sorted((round(float(p.centre[0])), round(float(p.centre[1]))) for p in pieces.values() if p.base_id == "pied")
+    assert len(pieds) == 4 and len({x for x, _ in pieds}) == 2 and len({y for _, y in pieds}) == 2
+    assert any("aux coins de" in x["decision"] and x.get("hypothese") for x in d)
+    from application.engineering_assembly_pipeline import verifier_fidele
+    lecture = copy.deepcopy(next(l["lecture"] for l in _sujet("table")["lectures"] if l["id"] == "consigne_0612_tour1"))
+    assert verifier_fidele(_sujet("table")["demande"])(lecture) is None
+
+
+@pytest.mark.parametrize("id_lecture", ["ref_0612_tour1", "consigne_0612_tour1"])
+def test_chaine_de_cotes_retire_l_epaisseur_du_voisin(id_lecture):
+    """Passes réelles 27B du 06/12 : la tablette posée « à droite » d'un montant de 15 mm avec un écart égal à sa
+    distance au montant voisin compte l'épaisseur traversée une seule fois : tablettes entre les montants, conforme."""
+    from application.engineering_assembly_pipeline import verifier_fidele
+    lecture = copy.deepcopy(next(l["lecture"] for l in _sujet("etagere")["lectures"] if l["id"] == id_lecture))
+    assert verifier_fidele(_sujet("etagere")["demande"])(lecture) is None
+
+
+def test_chaine_ne_passe_pas_par_un_exemplaire_repete():
+    """Passe réelle 27B du 06/12 (main) : la ceinture, sans motif, ne se chaîne pas sur pied_1 (exemplaire d'un motif) ;
+    elle reste sous le plateau au lieu de descendre au sol."""
+    pieces, _ = _placer("table", "ref_0612_tour1")
+    plateau, ceinture = pieces["plateau"], pieces["ceinture"]
+    bas_plateau = float(plateau.centre[2] - plateau.dims[2] / 2)
+    assert abs(float(ceinture.centre[2] + ceinture.dims[2] / 2) - bas_plateau) <= 0.5
