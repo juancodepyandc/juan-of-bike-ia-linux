@@ -347,7 +347,11 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
         etage = Path(tmp)
         # Kaggle aplatit ou archive les sous-dossiers d'un dataset : chaque fichier est envoyé à plat sous un nom
         # sans « / », et le noyau reconstruit l'arborescence par liens symboliques d'après la marque.
-        plat = {nom: f"{i:05d}_" + re.sub(r"[^A-Za-z0-9._-]", "_", Path(nom).name) for i, nom in enumerate(fichiers)}
+        # Kaggle DÉCOMPRESSE les archives d'un dataset (mesuré le 06/12/2026 : « depot.tar » est arrivé en dossier
+        # « 00000_depot/ », et le noyau a refusé une entrée absente) : chaque nom plat reçoit un suffixe neutre, le
+        # noyau recrée le nom d'origine par son lien symbolique.
+        plat = {nom: f"{i:05d}_" + re.sub(r"[^A-Za-z0-9._-]", "_", Path(nom).name) + ".aurora"
+                for i, nom in enumerate(fichiers)}
         for nom in fichiers:
             cible = etage / plat[nom]
             try:
@@ -377,12 +381,30 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
             statut = str(a.dataset_status(reference)).lower()
         except Exception as exc:
             statut = f"erreur {exc}"
-        if "ready" in statut:
+        if "ready" in statut and _fichiers_publies(a, reference, {plat[n]: t for n, t in fichiers.items()}):
             break
         if time.monotonic() > limite:
             raise SystemExit(f"kaggle_lourd: dataset {reference} toujours pas prêt après {delai_s} s ({statut[:120]})")
         time.sleep(15)
     return reference
+
+
+def _fichiers_publies(a, reference, attendus):
+    """Vrai si la version publiée du dataset porte exactement les fichiers attendus (nom plat → taille).
+
+    « ready » seul ne suffit pas : après une nouvelle version, le statut peut répondre « ready » pour l'ancienne."""
+    vus, jeton = {}, None
+    try:
+        while True:
+            r = a.dataset_list_files(reference, page_token=jeton, page_size=200)
+            for f in getattr(r, "files", None) or []:
+                vus[f.name] = f.total_bytes
+            jeton = getattr(r, "next_page_token", None) or getattr(r, "nextPageToken", None)
+            if not jeton:
+                break
+    except Exception:
+        return False
+    return all(vus.get(nom) == taille for nom, taille in attendus.items())
 
 
 def etat(reference):

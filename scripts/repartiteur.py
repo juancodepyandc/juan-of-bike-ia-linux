@@ -62,6 +62,7 @@ VERROU_JOURNAL = RACINE / "application" / "output" / "3d" / "juge" / "verrou_lou
 FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
 KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "3"))
 KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "1"))
+KAGGLE_FILE_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_KAGGLE_FILE_MAX_MIN", "15"))
 FENETRE_KAGGLE_H = 13          # une session Kaggle dure 12 h au plus : au-delà de 13 h, un noyau ne peut plus tourner
 PYTHON_KAGGLE = os.environ.get("AURORA_REPARTITEUR_PYTHON", "/usr/bin/python3")   # le client kaggle vit là
 
@@ -211,7 +212,10 @@ def kaggle_sessions():
             statut = "inconnu"
         if statut in {"queued", "running", "new", "pending"}:
             accel = (connus.get(ref) or {}).get("accelerateur")
-            actifs.append({"reference": ref, "statut": statut,
+            envoye = (connus.get(ref) or {}).get("envoye")
+            attente = ((dt.datetime.now() - dt.datetime.fromisoformat(envoye)).total_seconds() / 60) if envoye else (
+                (dt.datetime.now(dt.timezone.utc) - quand).total_seconds() / 60 if quand else 0)
+            actifs.append({"reference": ref, "statut": statut, "attente_min": round(attente),
                            "gpu": True if accel is None else bool(accel), "accelerateur": accel or "?"})
     return actifs
 
@@ -278,6 +282,11 @@ def libres(o):
                 else:
                     cpu += 1
         places["kaggle-gpu"] = max(0, KAGGLE_GPU_MAX - gpu)
+        # File GPU Kaggle bloquée (06/12/2026 : deux noyaux T4 « queued » près de 2 h la nuit) : tant qu'un noyau GPU
+        # attend depuis plus de KAGGLE_FILE_MAX_MIN, aucun job à carte n'y est envoyé ; Colab prend le relais.
+        if any(s["gpu"] and s["statut"] == "queued" and s.get("attente_min", 0) > KAGGLE_FILE_MAX_MIN for s in k["sessions"]):
+            places["kaggle-gpu"] = 0
+            places["kaggle-gpu-bloque"] = True
         places["kaggle-cpu"] = max(0, KAGGLE_CPU_MAX - cpu)
         places["kaggle-quota-s"] = k["quota"]["gpu_restant_s"]
     for cle in ("colab", "colab-g4"):
@@ -416,7 +425,7 @@ def texte_etat(o):
     k = o.get("kaggle", {})
     if "sessions" in k:
         l.append(f"- Kaggle : {len(k['sessions'])} session(s) "
-                 + (", ".join(f"{s['reference'].split('/')[-1]} {s['statut']} ({'GPU' if s['gpu'] else 'processeur'})"
+                 + (", ".join(f"{s['reference'].split('/')[-1]} {s['statut']} depuis {s.get('attente_min', '?')} min ({'GPU' if s['gpu'] else 'processeur'})"
                               for s in k["sessions"]) or "aucune")
                  + f" ; quota GPU {k['quota']['gpu_restant_s'] / 3600:.1f} h")
     else:
