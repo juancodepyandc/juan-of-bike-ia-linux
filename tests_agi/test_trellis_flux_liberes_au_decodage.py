@@ -155,3 +155,19 @@ def test_contre_hors_low_vram_les_flux_restent_residents():
     p = _pipeline()
     p.low_vram = False
     assert w._flux_a_la_demande(p) == []
+
+
+def test_un_modele_en_dossier_local_lit_sa_configuration_sur_disque(monkeypatch, tmp_path):
+    import json
+
+    for nom in ("ss_flow", "sh512", "tx1024"):
+        (tmp_path / "ckpts").mkdir(exist_ok=True)
+        (tmp_path / "ckpts" / f"{nom}.json").write_text(json.dumps({"args": {"resolution": 16, "in_channels": 8}}))
+    monkeypatch.setattr(w, "MODEL_ID", str(tmp_path))
+    hub = types.ModuleType("huggingface_hub")
+    hub.hf_hub_download = lambda *a, **k: (_ for _ in ()).throw(AssertionError("aucun accès au hub"))
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    p = _pipeline()
+    p.low_vram = True
+    assert len(w._flux_a_la_demande(p)) == 3
+    assert p.models["sparse_structure_flow_model"].resolution == 16
