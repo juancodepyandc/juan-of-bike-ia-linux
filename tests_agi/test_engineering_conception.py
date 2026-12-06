@@ -268,7 +268,11 @@ def test_composants_reels_imposes_a_la_lecture_mecanique():
     ex, decisions = ec.appliquer_conception(lecture, d)
     assert len(decisions) == 3
     calc = pipe.calculer(ex, cas["demande"])
-    assert all(c["ok"] for c in calc["controles"].values()), pipe.ecarts_de_conception(calc)
+    # la lecture libre du modèle dessine une structure de 570 g (un châssis 5" réel pèse ~120 g) : tout le reste tient,
+    # mais le vol est refusé contre le rapport 8 exigé par la demande (et non plus contre la règle générale 2:1)
+    assert all(c["ok"] for k, c in calc["controles"].items() if k != "vol"), pipe.ecarts_de_conception(calc)
+    vol = calc["controles"]["vol"]
+    assert vol["seuils"]["poussee_poids_min"] == 8.0 and 2.0 < vol["poussee_poids"] < 8.0 and "poussee_poids" in vol["defauts"]
     masses = calc["masse"]["masses_g"]
     moteur = next(c for c in d["sous_systemes"][0]["composants"] if c["categorie"] == "moteur_brushless")
     assert [m for k, m in masses.items() if k.startswith("moteur_brushless")] == [pytest.approx(moteur["masse_g"])] * 4

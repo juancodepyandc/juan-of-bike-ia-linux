@@ -19,7 +19,9 @@ Le pipeline lance cette validation par `valider_physique`, dans `engineering_ass
 - **Charges de mobilier** : EN 1730 / 1728 / 16122, appliquées aux objets passifs seulement.
 - **Vol** :
   - poussée tirée de l'essai au banc du catalogue, sinon de la quantité de mouvement bornée par le moteur et la vitesse en bout de pale ;
-  - poussée/poids ≥ 2 ;
+  - poussée/poids minimale selon la mission lue dans la demande (`poussee_poids_min`) : rapport chiffré par la demande
+    d'abord ; sinon course 10, freestyle 6, FPV cinéma 3, vent fort 3, gros porteur 1,8 (Webiano « Thrust-to-weight
+    ratio » et guide heavy-lift) ; sinon 2. Le dimensionnement et la validation physique utilisent le même seuil ;
   - centre de gravité ≤ 10 % du rayon des rotors.
 - **Stabilité au repos** des objets passifs posés, et assise d'un objet à carène (`_assise`).
 - **Objet fixé à un support non modélisé** : une pièce fabriquée qui déclare `trous_existants` a sa fixation au mur contrôlée par la statique du corps rigide.
@@ -54,10 +56,7 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
    - Retour du point de capture aussi en latéral (roulis de cheville) et réglé à plat sans perte de robustesse.
    - Impact à la pose du pied en descente (crête de genou) et pieds souples (semelle élastique).
    - Escalier tournant, marche sur pente, poussée extérieure (récupération par un pas).
-2. **Seuil poussée/poids selon l'usage.**
-   - Aujourd'hui il vaut 2. Le rendre dépendant de l'usage : course ou voltige plus de 3, photo ou charge lourde environ 1,7.
-   - Chaque valeur doit être sourcée par une recherche web avant d'être codée.
-3. **Point de charge et accès à la batterie** (demande de Juan du 6 décembre) : tout objet actif à batterie (robot, drone,
+2. **Point de charge et accès à la batterie** (demande de Juan du 6 décembre) : tout objet actif à batterie (robot, drone,
    voiture RC, enceinte) doit avoir un connecteur de charge placé, nécessaire mais discret. Il doit être accessible
    quand l'objet est posé ou au repos (dos ou dessous d'un humanoïde, sous le châssis d'un drone), loin des pièces
    mobiles et des hélices, et protégé des projections. Il faut aussi une trappe ou un accès pour changer la batterie.
@@ -66,10 +65,10 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
    - Vérifier dans la validation physique que le connecteur reste accessible (gamme de montage et volumes balayés),
      qu'il ne traverse aucune coque, et que la durée de charge est cohérente (C/1 à C/2 pour le Li-ion).
    - Le carénage (fil « Rendre les objets réalistes ») doit le noyer dans une découpe affleurante.
-4. **Fixation murale.**
+3. **Fixation murale.**
    - Ajouter un catalogue de chevilles (béton, brique, plaque de plâtre) avec leurs charges admissibles publiées, et les comparer à `arrachement_requis_cheville_n`.
-5. **Semi-rigide sans PARDISO** : préconditionneur adapté aux ressorts d'interface (voir les pièges).
-6. **Autres lois physiques à intégrer**, partout où un objet en relève :
+4. **Semi-rigide sans PARDISO** : préconditionneur adapté aux ressorts d'interface (voir les pièges).
+5. **Autres lois physiques à intégrer**, partout où un objet en relève :
    - fatigue des pièces vibrées (drone, moteur : courbe S-N, Goodman) ;
    - flambement des barres comprimées (Euler) ;
    - dilatation thermique ;
@@ -96,6 +95,9 @@ PYTHONPATH=application/python-services:application:. python -m pytest -q -p no:c
 - **Désactiver la physique** : `AURORA_SANS_PHYSIQUE=1`, qui laisse le verdict géométrique seul.
 
 ## Pièges connus
+
+- Le test `test_composants_reels_imposes_a_la_lecture_mecanique` lit une structure de 570 g (lecture libre Qwen
+  27B) pour un drone de course 5" : le vol y est désormais REFUSÉ contre le rapport 8 de la demande (7,06), c'est voulu.
 
 - **Mémoire du cloud** : la machine a 15 Go. Un calcul fin non borné l'a déjà tuée, d'où la borne de 1,25 × 120 k mailles.
 - **Durée des calculs dans le cloud** : le conteneur redémarre entre deux tours. Aucun calcul en arrière-plan ne survit ; lance les calculs au premier plan, 10 minutes au plus par commande.

@@ -1278,7 +1278,10 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
         if vol_f:
             # puissance des autres charges (capteurs, commande ≈ 3 W) vue par la batterie du vol
             p_autres = sum(c["courant_moyen_A"] * c["quantite"] * c["tension_V"][1] for c in cons) + 3.0
-            vol = dim.dimensionner_vol({**vol_f["parametres"], "id": vol_f["id"], "masse_structure_mesuree_g": masse_structure_mesuree_g,
+            mission = " ".join(str(x or "") for x in (cdc.get("titre"), cdc.get("besoin"), vol_f.get("description"),
+                                                       cdc.get("environnement")))
+            vol = dim.dimensionner_vol({**vol_f["parametres"], "id": vol_f["id"], "mission": mission,
+                                        "masse_structure_mesuree_g": masse_structure_mesuree_g,
                                         "masse_max_g": float(cdc.get("masse_max_kg") or 0.0) * 1000.0 or None},
                                        masse_autres + 40.0, p_autres)
             vol["description"] = vol_f.get("description")

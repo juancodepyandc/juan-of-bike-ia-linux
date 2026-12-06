@@ -2061,7 +2061,7 @@ de composants lues dans les tables.
   d'ensemble puis sous-modèle fin (borné à 1,25 × 120 k mailles)
   par pièce (nombre entier de mailles dans l'épaisseur, efforts d'interface transférés avec résultante et moment),
   flèche propre mesurée par rapport aux appuis, vis (somme des forces nodales qui ouvrent l'interface : la compression
-  passe par le contact ; arrachement Eurocode 5 dans le bois), stabilité au repos exigée des objets passifs posés, bilan de vol (poussée/poids ≥ 2, centre de gravité ≤ 10 % du rayon rotor, autonomie).
+  passe par le contact ; arrachement Eurocode 5 dans le bois), stabilité au repos exigée des objets passifs posés, bilan de vol (poussée/poids ≥ seuil de la mission, `poussee_poids_min` : rapport chiffré par la demande, sinon course 10, freestyle 6, FPV cinéma 3, vent fort 3, gros porteur 1,8, sinon 2 ; même seuil pour `dimensionner_vol` ; centre de gravité ≤ 10 % du rayon rotor, autonomie).
   Objet fixé à un support non modélisé : une pièce FABRIQUÉE qui déclare des trous (`trous_existants` de la lecture,
   gardés en `fixation_exterieure` par `normaliser`) fixe l'objet au mur ou au plafond ; contexte « fixe », la face
   libre qui s'éloigne du reste de l'objet devient l'appui des éléments finis, pas de stabilité au repos exigée, et les

@@ -256,3 +256,14 @@ def test_liaison_vissee_semi_rigide_entre_encastrement_et_appui_simple():
     assert all(i.get("contact_converge") for i in res["cas"])
     assert any(i.get("faces_ouvertes", 0) > 0 for i in res["cas"])
     assert ph.LIAISONS_SEMI_RIGIDES
+
+
+def test_poussee_poids_selon_usage_et_exigence_chiffree():
+    from application.engineering_physique import poussee_poids_min as f
+    assert f("drone de course 5 pouces") == (10.0, "course")
+    assert f("drone freestyle") == (6.0, "freestyle / voltige")
+    assert f("drone photo en bord de mer, rafales côtières")[0] == 3.0
+    assert f("drone agricole de pulvérisation")[0] == 1.8
+    assert f("drone agricole en montagne")[0] == 3.0          # le vent l'emporte sur l'allègement du gros porteur
+    assert f("boîtier ventilé")[0] == 2.0                     # mots entiers : « ventilé » n'est pas « vent »
+    assert f("drone de course, rapport poussée/poids d'au moins 8") == (8.0, "exigence de la demande")
