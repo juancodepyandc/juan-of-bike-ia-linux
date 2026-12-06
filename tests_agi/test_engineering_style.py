@@ -236,6 +236,10 @@ def test_bateau_propulsion_reelle_et_flottaison():
     assert {"ecrou_arbre", "accouplement"} <= types
     quinc = [p.article["designation"] for p in calc["pieces"].values() if p.est_quincaillerie]
     assert any("ISO 10511" in q for q in quinc)
+    # la carène se dépose pour atteindre la batterie : plan de joint étanche (cordon sur tout le pourtour de la lèvre)
+    joint = calc["pieces"]["coque_dessous"].parametres["joint"]
+    assert joint["longueur_mm"] > 2 * 300 and "EPDM" in joint["designation"]
+    assert calc["controles"]["acces"]["ok"]
     # il traverse la carène dans un tube d'étambot ajusté (pas une lumière ouverte sous la flottaison)
     assert any("tube d'étambot" in d["decision"] for d in calc["decisions"])
     # l'arbre sort de la coque par le tableau arrière : il est monté après la carène, par l'arrière

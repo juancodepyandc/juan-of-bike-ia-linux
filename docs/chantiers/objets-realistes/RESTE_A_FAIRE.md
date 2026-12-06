@@ -54,10 +54,11 @@ PY
 
 ## Reste à faire (par priorité)
 0. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
-   - **Écoutille ou trappe.** Aujourd'hui, la batterie d'un bateau n'est accessible qu'en dévissant la carène, ce qui est irréaliste.
-     Il faut une trappe dans le pont au-dessus de la batterie : une pièce découpée dans le porteur, avec lèvre et joint, tenue par
-     clips ou aimants (`liaison_clip` / `liaison_aimant`). Même chose pour une trappe à piles dans une coque de dessous
-     (télécommande, robot). Le contrôle `acces` devra alors refuser « dépose d'une carène » comme accès utilisateur.
+   - **Écoutille ou trappe.** Fait le 6/12 : la carène d'un bateau se dépose (vis dans des puits fermés, au-dessus de la flottaison)
+     et son plan de joint porte un cordon EPDM (`joint_de_carene`, exigé par le contrôle `acces`), comme sur un pont amovible réel.
+     Reste à faire : une vraie trappe pour éviter de tout démonter. Ce serait une pièce découpée dans une coque ou dans le pont au-dessus de
+     la batterie, avec lèvre et joint, tenue par clips ou aimants (`liaison_clip` / `liaison_aimant`). Ce cas couvre la trappe à piles
+     d'une télécommande. Piège : la batterie du bateau est sanglée sous le pont, et ses fentes de sangle bordent la zone de la trappe.
    - **Port de charge.** Une batterie qui se charge en place (télécommande, robot) a besoin d'une prise (USB-C, XT60, jack) sur la
      face discrète la plus proche (arrière ou dessous). À coordonner avec le fil « cartes électroniques », qui place les connecteurs
      sur la carte : l'ouverture se taille en face du connecteur, comme pour `AFFLEURANTES_*`.
