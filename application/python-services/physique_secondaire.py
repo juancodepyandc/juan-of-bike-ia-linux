@@ -894,17 +894,27 @@ GRANDEURS_COMPAREES = ("penetration", "etirement_p99", "rigide_membre_eloigne", 
 GRANDEURS_STATIQUES = ("penetration", "etirement_p99")
 
 
-def _gain(avant: dict[str, Any], apres: dict[str, Any], statique: bool) -> float:
-    """Gain d'une hypothèse acceptée sur une partie : somme des baisses relatives de chaque grandeur jugée
-    (dénominateur : la valeur d'avant, au moins l'arrondi d'une part de points). Sans unité, chaque grandeur
-    pèse autant : aucune n'est privilégiée."""
+def _tolerances() -> dict[str, float]:
+    """Écart en dessous duquel deux mesures d'une grandeur sont égales : les mêmes que `_meilleur`."""
     from juge_3d import secondaire
 
-    plancher = 1.0 / secondaire.POINTS_PAR_PARTIE
+    part = 1.0 / secondaire.POINTS_PAR_PARTIE
+    return {"penetration": part, "rigide_membre_eloigne": part, "tenue_contre_gravite": part,
+            "etirement_p99": 1e-6, "inversions_excedent": 0.05}
+
+
+def _gain(avant: dict[str, Any], apres: dict[str, Any], statique: bool) -> float:
+    """Gain d'une hypothèse acceptée sur une partie : somme des baisses ABSOLUES des grandeurs jugées. Toutes sont
+    des proportions sans unité (part des points, allongement relatif p99, part d'inversions) : leurs écarts
+    s'additionnent tels quels. Une baisse relative surpondérait une grandeur proche de zéro (lot 5, 06/12/2026 :
+    pénétration 0,01 → 0, soit « 100 % », l'emportait sur un étirement 0,40 → 0,48). Un écart sous la tolérance
+    du juge (`_tolerances`) ne compte pas."""
+    tol = _tolerances()
     total = 0.0
     for cle in (GRANDEURS_STATIQUES if statique else GRANDEURS_COMPAREES):
         a, b = avant.get(cle) or 0.0, apres.get(cle) or 0.0
-        total += (a - b) / max(abs(a), plancher)
+        if abs(a - b) > tol[cle]:
+            total += a - b
     return total
 
 

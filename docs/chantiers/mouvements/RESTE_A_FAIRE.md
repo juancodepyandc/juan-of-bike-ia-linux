@@ -48,22 +48,28 @@ Pour la cape des pompes à 16 projections, la pénétration tombe à 0 et la ten
 
 **FlowHMR** : `application/python-services/flowhmr_espace.py`. Il est bloqué (voir §3.1).
 
-## 2. Lot en cours (lot 5, déposé le 06/12 à 19 h 48) — meilleure hypothèse par partie
+## 2. Lot en cours (lot 6, déposé le 06/12 à 20 h 53) — meilleure hypothèse, gain absolu
 
-- Code : commit d0680af (`physique_secondaire._balayer_hypotheses`, `_gain`, constante `BALAYAGE_DES_HYPOTHESES`),
-  test `tests_agi/test_physique_nappe.py::test_chaque_partie_garde_l_hypothese_acceptee_au_plus_grand_gain`.
-- Jobs (un par demande, CPU, ~1 à 3 h chacun) : `repartiteur/faits/20261206-194759-mvt-lot5-d{1,2,3,4}` et
-  `…/20261206-194733-aurora-mouvements-lot5-meilleure-dem` (= demande 5). Dossiers des jobs :
-  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/demande_{1..5}/`.
-- À l'arrivée : comparer, partie par partie, `rapport.json` (`balayage`, `hypotheses_choisies`, `apres_par_partie`)
-  au lot 4 (`…/faits/20261206-18182{4,5}-…-lot4{a,b}-hypotheses`). Critère d'adoption : aucune partie pire qu'au lot 4
-  sur aucune grandeur jugée, et au moins une meilleure (mèche partie 8 des demandes 2, 3, 4 attendue). Si oui :
-  régénérer la livraison (`outils/tout_v2.sh` en pointant les sorties du lot 5), sinon garder le lot 4 et noter
-  pourquoi.
-- Lot précédent (lot 4, fini le 06/12 à 20 h 20) : capes adoptées dans les 5 demandes ; livraison régénérée.
-- En attente au verrou local (derrière une cuisson GPU d'un autre chantier) : retransfert natif macarena et tennis
-  (`…/20261206/transfert_video/lancer_v2.sh` → `{macarena,tennis}_personnage_banc_v2/`). À l'arrivée : vérifier les
-  planches f3d (la cape ne doit plus partir en pointe à 9,7 s), puis les ajouter à la livraison comme demandes 6 et 7.
+- **Lot 5 lu (demandes 1, 2, 4)** : comparaison partie par partie au lot 4 dans
+  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/comparaison_lot5.json`
+  (outil `comparer.py` du même dossier). Demande 1 : identique. Demande 4 : identique. Demande 2 : **refusé** — la cape
+  a pris « tronc, 4 » (étirement 0,481 contre 0,401 au lot 4) parce que le gain RELATIF comptait une pénétration
+  0,01 → 0 pour 100 %. Mèche (partie 8) d2 meilleure : 0,471 → 0,457. Lot 5 non adopté.
+- **Correctif** (commit 76c0585) : `_gain` somme des baisses ABSOLUES (toutes les grandeurs jugées sont des
+  proportions sans unité), écarts sous la tolérance du juge ignorés. Rejoué sur les mesures du lot 5 : cape d2 →
+  « tronc, 16 » 0,391 (< 0,401), mèche d4 → « attache, 4 » 0,097 (contre 0,222 au lot 4). Test :
+  `test_une_grandeur_proche_de_zero_ne_l_emporte_pas_sur_l_etirement`.
+- **Lot 6** (code 76c0585) : `repartiteur/faits/20261206-205310-mvt-lot6-d{2,3,4,5}` ; dossiers des jobs
+  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot6_gain_absolu/demande_{2..5}/`. La demande 1
+  ne change pas de choix : son lot 4 reste. Les jobs lot 5 d3 et d5 (ancien score) peuvent finir : ne pas les adopter.
+- À l'arrivée : `python3 …/lot5_meilleure_hypothese/comparer.py "*mvt-lot6-d*"` → `comparaison_mvt_lot6_d.json`.
+  Adopter une demande si `adoptable` (aucune partie pire, aucune perdue) ET au moins une partie `meilleure` ; puis
+  régénérer la livraison (`livraisons/mouvement_final_20261205/outils/tout_v2.sh`, en remplaçant le dossier de sorties
+  physique de la demande par celui du lot 6), `bilan.json` et `LISEZMOI.md`.
+- **Toujours en attente au verrou local** (depuis 18 h 18, derrière des travaux GPU d'autres chantiers ; il ne demande
+  pas de carte) : retransfert natif macarena et tennis (`…/20261206/transfert_video/lancer_v2.sh` →
+  `{macarena,tennis}_personnage_banc_v2/`). À l'arrivée : planches f3d (la cape ne doit plus partir en pointe à 9,7 s),
+  puis demandes 6 et 7 de la livraison.
 
 ## 3. Reste à faire, par priorité
 
@@ -115,12 +121,11 @@ Pistes :
 
 **Critère** : 10 sur 10 sur le plan `20261205/choix/plan_fiabilite.json`. Sinon, le choix reste à la distance texte↔mouvement.
 
-### 3.4 bis Garder la MEILLEURE hypothèse, pas la première acceptée — codé (d0680af), mesure en cours (lot 5)
+### 3.4 bis Garder la MEILLEURE hypothèse — codé (d0680af puis 76c0585), mesure en cours (lot 6)
 
 Toutes les hypothèses sont essayées sur toutes les parties ; chaque partie garde l'acceptée au plus grand gain (somme
-des baisses relatives des grandeurs jugées, plancher d'un point sur `POINTS_PAR_PARTIE`) ; l'essai du mélange est
-rejugé, et une partie refusée dans le mélange reprend l'hypothèse suivante. Coût : jusqu'à 5 essais au lieu de 1 à 3.
-Reste : lire le lot 5 (§ 2) et décider l'adoption.
+des baisses absolues des grandeurs jugées, écarts sous tolérance ignorés ; à égalité la première hypothèse) ; le mélange
+est rejugé. Coût mesuré : 27 à 35 min par demande à distance (lot 4 : 22 à 60 min). Reste : lire le lot 6 (§ 2).
 
 ### 3.4 Mèches de l'escrimeuse (parties 2 à 5) toujours refusées
 
