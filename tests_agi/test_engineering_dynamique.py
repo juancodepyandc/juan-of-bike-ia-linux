@@ -94,7 +94,8 @@ def test_genou_sous_dimensionne_tombe_avec_remede(dossier, jambes, monkeypatch):
     assert besoin > faible["couple_crete_Nm"]
 
 
-def test_dossier_complete_par_la_dynamique(dossier, tmp_path):
+def test_dossier_complete_par_la_dynamique(dossier, tmp_path, monkeypatch):
+    monkeypatch.setenv("AURORA_SANS_FILM", "1")
     d = copy.deepcopy(dossier)
     r = dy.appliquer_au_dossier(d)
     assert r is not None
@@ -116,3 +117,25 @@ def test_sans_bipede_rien(monkeypatch):
 def test_desactivable_pour_les_bancs(dossier, monkeypatch):
     monkeypatch.setenv("AURORA_SANS_DYNAMIQUE", "1")
     assert dy.appliquer_au_dossier(copy.deepcopy(dossier)) is None
+
+
+def test_rebouclage_rend_l_humanoide_conforme(dossier):
+    # première conception : l'autonomie simulée manque ; le redimensionnement sur les mesures de marche (coût de
+    # transport, couples efficaces) change la batterie et rend le dossier conforme, sans hypothèse propre au robot
+    d = dy.reboucler(copy.deepcopy(dossier))
+    h = d["rebouclage_dynamique"]
+    assert not h[0]["conforme"] and h[-1]["conforme"]
+    assert d["conforme"] and d["dynamique"]["ok"]
+    assert h[-1]["batterie"] != h[0]["batterie"]
+    assert h[-1]["autonomie_marche_min"] >= d["cahier_des_charges"]["autonomie_min"]
+    assert any("mesuré en marche simulée" in x for x in d["hypotheses"])
+
+
+def test_film_de_la_marche(dossier, jambes, tmp_path):
+    m = _modele(dossier, jambes)
+    sim = dy.simuler_marche(m, 0.5, 0.5, n_pas=2, images_par_s=10)
+    f = dy.filmer(m, sim["_images_qpos"], tmp_path / "marche.mp4", 10, taille=(320, 180))
+    assert f["images"] == len(sim["_images_qpos"]) > 10
+    from PIL import Image
+    planche = np.asarray(Image.open(f["planche"]))
+    assert planche.shape[:2] == (180, 640) and planche.std() > 5      # une image, pas un aplat

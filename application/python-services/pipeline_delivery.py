@@ -1,6 +1,8 @@
 """Preserve a produced mesh after failed validation without declaring success."""
 from pathlib import Path
 import json
+import os
+import time
 import struct
 
 
@@ -108,10 +110,60 @@ def raffinage_forme(result):
     return None
 
 
+def _processus_vivant(pid):
+    """Vrai si `pid` est encore la tâche de suite imprimable (sa ligne de commande porte l'option de la suite)."""
+    try:
+        with open("/proc/%d/cmdline" % int(pid), "rb") as f:
+            return b"--suite-imprimable" in f.read()
+    except (OSError, TypeError, ValueError):
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except (OSError, TypeError, ValueError):
+            return False
+
+
+def imprimable_a_jour(valeur):
+    """L'état de l'export imprimable relu dans son journal : « en_cours » tant que la suite tourne, puis « present »
+    ou « absent » avec le motif qu'elle a écrit. Une suite disparue sans rapport (tuée, plafond mémoire) est écrite
+    « absent » dans le journal avec ce motif : jamais muette. Sans journal, la valeur est rendue telle quelle."""
+    if not isinstance(valeur, dict) or valeur.get("etat") != "en_cours" or not valeur.get("journal"):
+        return valeur if isinstance(valeur, dict) else None
+    try:
+        with open(valeur["journal"], encoding="utf-8") as f:
+            ecrit = json.load(f)
+    except (OSError, ValueError):
+        return valeur
+    if ecrit.get("etat") == "en_cours" and ecrit.get("pid") and not _processus_vivant(ecrit["pid"]):
+        ecrit.update(etat="absent", present=False, stl=None, glb=None, fini_le=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                     motif="suite imprimable interrompue : processus %s disparu sans rapport (tué ou plafond "
+                           "mémoire) ; voir %s" % (ecrit["pid"], os.path.splitext(valeur["journal"])[0] + ".log"))
+        ecrit["resume"] = {**(ecrit.get("resume") or {}), "etat": "absent", "present": False, "stl": None,
+                           "glb": None, "motif": ecrit["motif"]}
+        try:
+            provisoire = valeur["journal"] + ".ecriture"
+            with open(provisoire, "w", encoding="utf-8") as f:
+                json.dump(ecrit, f, ensure_ascii=False, indent=1)
+            os.replace(provisoire, valeur["journal"])
+        except OSError:
+            pass
+    resume = ecrit.get("resume")
+    return resume if isinstance(resume, dict) else valeur
+
+
+def imprimable(result):
+    """Le résumé de l'export imprimable (`export_imprimable.resume`), relu dans son journal quand la tâche de suite
+    tournait encore au moment du résultat ; None quand il n'a pas été demandé."""
+    valeur = result.get("imprimable") if isinstance(result, dict) else None
+    return imprimable_a_jour(valeur)
+
+
 def verdict_de_livraison(result):
-    """{"juge", "raffinage_forme"} d'un résultat du pipeline : le juge inchangé, la porte de forme résumée."""
+    """{"juge", "raffinage_forme", "imprimable"} d'un résultat du pipeline : le juge inchangé, la porte de forme
+    résumée, l'export imprimable tel qu'écrit (None s'il n'a pas été demandé)."""
     juge = result.get("juge") if isinstance(result, dict) else None
-    return {"juge": juge if isinstance(juge, dict) else None, "raffinage_forme": raffinage_forme(result)}
+    return {"juge": juge if isinstance(juge, dict) else None, "raffinage_forme": raffinage_forme(result),
+            "imprimable": imprimable(result)}
 
 
 def lignes_du_verdict(result):
@@ -144,4 +196,15 @@ def lignes_du_verdict(result):
             lignes.append("raffinage de forme : adopté (%s)" % (forme.get("moteur") or "moteur non dit"))
         else:
             lignes.append("raffinage de forme : non adopté — %s" % (forme.get("motif") or "motif non dit"))
+    imp = v["imprimable"]
+    if imp:
+        if imp.get("etat") == "en_cours":
+            lignes.append("solide imprimable : en cours — %s (et %s) à la fin de l'export ; état dans %s" % (
+                imp.get("stl_attendu"), imp.get("glb_attendu"), imp.get("journal")))
+        elif imp.get("present"):
+            lignes.append("solide imprimable : %s (et %s)" % (imp.get("stl"), imp.get("glb")))
+            for cle, ecart in sorted((imp.get("ecarts_de_fidelite") or {}).items()):
+                lignes.append("  fidélité %s : %+g par rapport à l'affichage" % (cle, ecart))
+        else:
+            lignes.append("solide imprimable : absent — %s" % (imp.get("motif") or "motif non dit"))
     return lignes

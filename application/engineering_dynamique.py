@@ -34,6 +34,8 @@ PASSES_FILTRE_DYNAMIQUE = 3
 GAIN_ASSIETTE = 0.5
 AMORTISSEMENT_ASSIETTE_S = 0.1
 ITERATIONS_RECHERCHE_VITESSE = 4      # dichotomie sur [0, v] : précision v / 16
+IMAGES_PAR_S_FILM = 30.0
+TOURS_REBOUCLAGE = 4                   # conceptions successives sur les mesures de marche
 MARGE_COUPLE = 1.2                     # marge de couple de crête au choix d'un actionneur
 PORTEE_JAMBE = 0.97                    # part de la jambe tendue utilisable (marge avant la singularité du genou)
 
@@ -339,7 +341,7 @@ def _enveloppe(a: dict[str, Any], omega_deg_s: np.ndarray, echelle: float) -> np
 
 
 def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles: bool = True,
-                   n_pas: int = NOMBRE_DE_PAS) -> dict[str, Any]:
+                   n_pas: int = NOMBRE_DE_PAS, images_par_s: float | None = None) -> dict[str, Any]:
     import mujoco
     model = mujoco.MjModel.from_xml_string(m["xml"])
     data = mujoco.MjData(model)
@@ -466,6 +468,7 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
     hauteur0 = float(data.qpos[2])
     sat = np.zeros(len(noms))
     x_hist = np.zeros(N)
+    images: list[np.ndarray] = []
     for k in range(N):
         wj = data.qvel[dadr]
         tmax = _enveloppe_vec(acts, np.degrees(wj), echelle)
@@ -493,6 +496,8 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
         sat += np.abs(tau) >= tmax - 1e-6
         couples[k], vitesses[k] = tau, data.qvel[dadr]
         x_hist[k] = data.qpos[0]
+        if images_par_s and k % max(1, int(round(1.0 / (images_par_s * dt)))) == 0:
+            images.append(data.qpos.copy())
         puissance[k] = tau * data.qvel[dadr]
         R = data.xmat[1].reshape(3, 3)
         if data.qpos[2] < 0.7 * hauteur0 or R[2, 2] < math.cos(math.radians(35)):
@@ -524,6 +529,8 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
             "vitesse_max_deg_s": round(float(np.degrees(np.abs(vitesses[:n, j]).max())), 1),
             "saturation_part": round(float(sat[j] / n), 4)}
     t_marche = plan["pas"][-1][0] + T_pas - plan["pas"][0][0]
+    if images_par_s:
+        res["_images_qpos"] = np.array(images)
     res["_series"] = {"couples": couples[:n], "vitesses": vitesses[:n], "puissance": puissance[:n], "regime": reg, "noms": noms}
     return res
 
@@ -573,7 +580,8 @@ def thermique_et_energie(m: dict[str, Any], sim: dict[str, Any], v: float, puiss
     M = m["masse_kg"]
     out = {"thermique": therm, "puissance_mecanique_W": round(p_meca, 1), "pertes_joule_W": round(p_j, 1),
            "veille_W": p_veille, "autres_W": round(puissance_autres_W, 1), "puissance_totale_W": round(p_tot, 1),
-           "cout_de_transport": round((p_meca + p_j + p_veille) / (M * G * max(v, 1e-9)), 3)}
+           "cout_de_transport": round((p_meca + p_j + p_veille) / (M * G * max(v, 1e-9)), 3),
+           "cout_de_transport_actionneurs": round((p_meca + p_j) / (M * G * max(v, 1e-9)), 3)}
     if energie_batterie_Wh:
         out["autonomie_marche_min"] = round(60.0 * 0.8 * energie_batterie_Wh / max(p_tot, 1e-9), 1)
     return out
@@ -688,6 +696,7 @@ def valider_bipede(dossier: dict[str, Any]) -> dict[str, Any] | None:
             "vitesse_m_s": v, "duree_pas_s": round(T_pas, 3), "vitesse_validee_m_s": round(v_validee, 3),
             "marche_reelle": reel, "marche_ideale": ideal,
             "marche_validee": marche_validee if marche_validee is not reel else None, "bilan": bilan,
+            "actionneurs": {k: {"ref": a["ref"], "tension_nominale_V": a.get("tension_nominale_V")} for k, a in m["actionneurs"].items()},
             "ok": not ecarts, "ecarts": ecarts, "remedes": remedes}
 
 
@@ -730,6 +739,7 @@ def _verif(critere: str, valeur: float, seuil: float, sens: str = ">=") -> dict[
 def ecrire_modele(dossier: dict[str, Any], sortie) -> dict[str, str]:
     """Écrit le modèle MuJoCo du bipède (bipede.xml, ouvrable dans le visualiseur MuJoCo) et le relevé de la marche."""
     import json
+    import os
     from pathlib import Path
     ss = next((s for s in dossier.get("sous_systemes", []) if s.get("fonction") == "locomotion_pattes"
                and s.get("segments", {}).get("pied_mm")), None)
@@ -743,4 +753,238 @@ def ecrire_modele(dossier: dict[str, Any], sortie) -> dict[str, str]:
     (sortie / "bipede.xml").write_text(m["xml"], encoding="utf-8")
     (sortie / "marche_dynamique.json").write_text(json.dumps(dossier["dynamique"], ensure_ascii=False, indent=2,
                                                              default=str), encoding="utf-8")
-    return {"mujoco": str(sortie / "bipede.xml"), "marche": str(sortie / "marche_dynamique.json")}
+    out = {"mujoco": str(sortie / "bipede.xml"), "marche": str(sortie / "marche_dynamique.json")}
+    # film de la marche tenue avec les actionneurs choisis (à la vitesse validée)
+    r = dossier["dynamique"]
+    v = r.get("vitesse_validee_m_s") or 0.0
+    if v > 0 and not os.environ.get("AURORA_SANS_FILM"):
+        sim = simuler_marche(m, v, r["duree_pas_s"], limites_reelles=True, images_par_s=IMAGES_PAR_S_FILM)
+        f = filmer(m, sim["_images_qpos"], sortie / "marche.mp4", IMAGES_PAR_S_FILM)
+        out.update({k: f[k] for k in ("film", "planche") if k in f})
+        r["film"] = {"moteur": f["moteur"], "images": f["images"], "vitesse_m_s": v}
+    return out
+
+
+def mesures_pour_conception(r: dict[str, Any]) -> dict[str, Any] | None:
+    """Ce que la marche simulée a réellement demandé, pour redimensionner : par articulation (côté le plus chargé) la
+    crête utile, le couple efficace et la vitesse, plus le coût de transport des actionneurs. Pris sur la marche qui a
+    tenu la vitesse demandée (actionneurs choisis, sinon couples illimités)."""
+    reelle_tient = not r["marche_reelle"]["chute"]
+    base = r["marche_reelle"] if reelle_tient else r.get("marche_ideale")
+    if base is None or base["chute"]:
+        return None
+    # si le robot marche avec ses actionneurs, une crête bornée par l'actionneur (saturation brève) n'est pas un besoin
+    # mesuré : seuls le couple efficace (thermique) et l'énergie comptent ; la crête et la vitesse ne viennent que de
+    # la marche aux couples illimités, quand celle aux actionneurs choisis est tombée
+    cles = ("couple_efficace_Nm",) if reelle_tient else ("couple_crete_utile_Nm", "couple_efficace_Nm", "vitesse_max_deg_s")
+    art: dict[str, dict[str, float]] = {}
+    for k, a in base["articulations"].items():
+        n = k[:-2]
+        cur = art.setdefault(n, {c: 0.0 for c in cles})
+        for c in cur:
+            cur[c] = max(cur[c], float(a.get(c) or 0.0))
+    out: dict[str, Any] = {"articulations": art,
+                           "tension_bus_V": max(float(a.get("tension_nominale_V") or 0.0) for a in r["actionneurs"].values())}
+    b = r.get("bilan")
+    if b and b.get("vitesse_m_s") == r["vitesse_m_s"]:
+        out["cout_de_transport_actionneurs"] = b["cout_de_transport_actionneurs"]
+    return out
+
+
+def reboucler(dossier: dict[str, Any], *, tours: int = TOURS_REBOUCLAGE) -> dict[str, Any]:
+    """Conception → marche simulée → redimensionnement sur les mesures → nouvelle marche, jusqu'à un dossier conforme
+    ou des mesures stables. Les mesures ne font que croître d'un tour à l'autre (maximum des tours) : la boucle ne peut
+    pas osciller. Rend le dernier dossier, avec l'historique dans dossier["rebouclage_dynamique"]."""
+    from application.engineering_conception import concevoir_projet, resume
+    r = appliquer_au_dossier(dossier)
+    if r is None:
+        return dossier
+    ss = next(s for s in dossier["sous_systemes"] if s.get("fonction") == "locomotion_pattes")
+    cdc = dossier["cahier_des_charges"]
+    m_struct = (dossier.get("rebouclage") or {}).get("masse_structure_mesuree_g")
+    historique = [_etat(dossier, r)]
+    cumul: dict[str, Any] | None = None
+    for _ in range(tours):
+        if dossier["conforme"] or not dossier.get("faisable", True):
+            break
+        mes = mesures_pour_conception(r)
+        if mes is None:
+            break
+        if cumul is not None:
+            for n, a in mes["articulations"].items():
+                prev = cumul["articulations"].get(n, {})
+                mes["articulations"][n] = {c: max(v, prev.get(c, 0.0)) for c, v in a.items()}
+            if "cout_de_transport_actionneurs" in cumul:
+                mes["cout_de_transport_actionneurs"] = max(mes.get("cout_de_transport_actionneurs", 0.0),
+                                                           cumul["cout_de_transport_actionneurs"])
+            if mes == cumul:
+                break
+        cumul = mes
+        nouveau = concevoir_projet(cdc, masse_structure_mesuree_g=m_struct, mesures_dynamiques={ss["id"]: mes})
+        if not nouveau.get("faisable"):
+            historique.append({"faisable": False, "ecarts": nouveau.get("ecarts")})
+            break
+        r = appliquer_au_dossier(nouveau)
+        dossier = nouveau
+        if r is None:
+            break
+        historique.append(_etat(dossier, r))
+    dossier["rebouclage_dynamique"] = historique
+    dossier["resume"] = resume(dossier)
+    return dossier
+
+
+def _etat(d: dict[str, Any], r: dict[str, Any]) -> dict[str, Any]:
+    ss = next(s for s in d["sous_systemes"] if s.get("fonction") == "locomotion_pattes")
+    b = r.get("bilan") or {}
+    bat = next((c["ref"] for s in d["sous_systemes"] for c in s.get("composants", []) if c.get("categorie") == "batterie_lipo"), None)
+    return {"conforme": d["conforme"], "masse_totale_g": d.get("masse_totale_g"), "batterie": bat,
+            "actionneurs": {c["articulation"]: c["ref"] for c in ss["composants"] if c.get("articulation")},
+            "vitesse_validee_m_s": r["vitesse_validee_m_s"], "autonomie_marche_min": b.get("autonomie_marche_min"),
+            "ecarts": r["ecarts"]}
+
+
+# --------------------------------------------------------------------------- film de la marche
+
+def filmer(m: dict[str, Any], qpos: np.ndarray, chemin, images_par_s: float = 30.0, taille: tuple[int, int] = (960, 540)) -> dict[str, Any]:
+    """Film MP4 de la marche simulée (et une planche PNG de 8 vues). Rendu MuJoCo hors écran s'il est disponible
+    (MUJOCO_GL=egl/osmesa), sinon rendu logiciel des formes du modèle (ombrage de Lambert, peintre) : le film se fait
+    sur n'importe quelle machine, carte graphique ou non."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    import mujoco
+    from PIL import Image
+    chemin = Path(chemin)
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    model = mujoco.MjModel.from_xml_string(m["xml"])
+    data = mujoco.MjData(model)
+    W, H = taille
+    rendu = None
+    try:
+        r = mujoco.Renderer(model, H, W)
+        cam = mujoco.MjvCamera()
+        cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+        cam.trackbodyid = 1
+        cam.distance, cam.azimuth, cam.elevation = 3.0, 120.0, -15.0
+
+        def rendu(d):
+            r.update_scene(d, cam)
+            return r.render()
+        moteur = "MuJoCo (hors écran)"
+    except Exception:  # noqa: BLE001 — pas de contexte OpenGL : rendu logiciel
+        moteur = "logiciel (formes du modèle, ombrage de Lambert)"
+        maillages = _maillages_geoms(model)
+
+        def rendu(d):
+            return _rendu_logiciel(model, d, maillages, W, H)
+    images = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, q in enumerate(qpos):
+            data.qpos[:] = q
+            mujoco.mj_kinematics(model, data)
+            img = rendu(data)
+            Image.fromarray(img).save(Path(tmp) / f"{i:05d}.png")
+            images.append(img)
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", f"{images_par_s:g}", "-i", str(Path(tmp) / "%05d.png"),
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", str(chemin)], check=True)
+    sorties = {"film": str(chemin)} if chemin.exists() else {}
+    if images:
+        idx = np.linspace(0, len(images) - 1, 8).astype(int)
+        petites = [Image.fromarray(images[i]).resize((W // 2, H // 2)) for i in idx]
+        planche = Image.new("RGB", (W * 2, H))
+        for j, im in enumerate(petites):
+            planche.paste(im, ((j % 4) * W // 2, (j // 4) * H // 2))
+        p = chemin.with_name(chemin.stem + "_planche.png")
+        planche.save(p)
+        sorties["planche"] = str(p)
+    return {"moteur": moteur, "images": len(images), **sorties}
+
+
+def _maillages_geoms(model) -> list[tuple[int, np.ndarray, np.ndarray]]:
+    """(géométrie, sommets locaux, triangles) des boîtes, capsules, cylindres et sphères du modèle (le sol à part)."""
+    out = []
+    for g in range(model.ngeom):
+        t, sz = model.geom_type[g], model.geom_size[g]
+        if t == 6:                                                     # boîte
+            c = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=float) * sz
+            f = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],
+                          [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+        elif t in (2, 3, 5):                                           # sphère, capsule, cylindre : anneaux en z
+            n = 14
+            r, hl = sz[0], (0.0 if t == 2 else sz[1])
+            if t == 5:
+                zs, rs = [-hl, -hl, hl, hl], [0.0, r, r, 0.0]
+            else:
+                a = np.linspace(-np.pi / 2, np.pi / 2, 7)
+                zs = list(-hl + r * np.sin(a[:4])) + list(hl + r * np.sin(a[3:]))
+                rs = list(r * np.cos(a[:4])) + list(r * np.cos(a[3:]))
+            ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+            c = np.array([[rr * np.cos(u), rr * np.sin(u), zz] for zz, rr in zip(zs, rs) for u in ang])
+            f = []
+            for i in range(len(zs) - 1):
+                for j in range(n):
+                    a0, a1 = i * n + j, i * n + (j + 1) % n
+                    b0, b1 = a0 + n, a1 + n
+                    f += [[a0, b0, b1], [a0, b1, a1]]
+            f = np.array(f)
+        else:
+            continue
+        out.append((g, c, f))
+    return out
+
+
+def _rendu_logiciel(model, data, maillages, W: int, H: int) -> np.ndarray:
+    from PIL import Image, ImageDraw
+    cible = data.xpos[1].copy()
+    cible[2] *= 0.6
+    az, el, dist = math.radians(120.0), math.radians(-15.0), 3.0
+    avant = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])   # el < 0 : vue plongeante
+    oeil = cible - avant * dist
+    droite = np.cross(avant, [0, 0, 1.0])
+    droite /= np.linalg.norm(droite)
+    haut = np.cross(droite, avant)
+    focale = 0.5 * H / math.tan(math.radians(45.0) / 2)
+    lumiere = np.array([0.4, 0.3, 0.85])
+    lumiere /= np.linalg.norm(lumiere)
+    tris = []                                                          # (profondeur, points écran, couleur)
+
+    def projeter(P):
+        rel = P - oeil
+        z = rel @ avant
+        return np.stack([W / 2 + focale * (rel @ droite) / z, H / 2 - focale * (rel @ haut) / z], axis=-1), z
+
+    # sol : damier de 0,5 m autour du robot
+    pas = 0.5
+    x0, y0 = math.floor(cible[0] / pas) * pas, math.floor(cible[1] / pas) * pas
+    for i in range(-8, 9):
+        for j in range(-6, 7):
+            q = np.array([[x0 + i * pas, y0 + j * pas, 0], [x0 + (i + 1) * pas, y0 + j * pas, 0],
+                          [x0 + (i + 1) * pas, y0 + (j + 1) * pas, 0], [x0 + i * pas, y0 + (j + 1) * pas, 0]])
+            pts, z = projeter(q)
+            if np.all(z > 0.1):
+                gris = 205 if (i + j) % 2 == 0 else 180
+                tris.append((float(z.mean()) + 1e3, pts, (gris, gris, gris + 5)))
+    for g, c, f in maillages:
+        R = data.geom_xmat[g].reshape(3, 3)
+        V = c @ R.T + data.geom_xpos[g]
+        rgba = model.geom_rgba[g]
+        T = V[f]
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+        centre = T.mean(axis=1)
+        visibles = np.einsum("ij,ij->i", n, centre - oeil) < 0
+        pts, z = projeter(T.reshape(-1, 3))
+        pts, z = pts.reshape(-1, 3, 2), z.reshape(-1, 3)
+        k = 0.35 + 0.65 * np.clip(n @ lumiere, 0, 1)
+        for t in np.nonzero(visibles & np.all(z > 0.1, axis=1))[0]:
+            col = tuple(int(255 * min(1.0, rgba[i] * k[t])) for i in range(3))
+            tris.append((float(z[t].mean()), pts[t], col))
+    img = Image.new("RGB", (W, H), (236, 240, 246))
+    dr = ImageDraw.Draw(img)
+    for _, pts, col in sorted(tris, key=lambda x: -x[0]):
+        dr.polygon([tuple(p) for p in pts], fill=col)
+    return np.asarray(img)

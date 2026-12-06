@@ -4967,6 +4967,49 @@ def _vues_des_images_fournies(images: list[str], classement: dict | None) -> dic
     return vues
 
 
+def _exporter_l_imprimable(result: dict, images: list) -> dict:
+    """Lance la tâche de suite qui écrira `<modèle>.imprimable.stl/.glb` à côté du fichier statique livré
+    (`export_imprimable.lancer_la_suite`) et ajoute l'étape `imprimable` (« en_cours », chemins attendus) à l'audit.
+    Rend le résumé (`export_imprimable.resume`). Une livraison refusée n'est pas exportée (« absent »)."""
+    import export_imprimable
+
+    audit = result.setdefault("audit_trail", [])
+    livraison = result.get("livraison") if isinstance(result.get("livraison"), dict) else {}
+    affichage = livraison.get("modele_couleurs") or (result.get("final_mesh") if not result.get("rigged_mesh") else None)
+    if not result.get("ok"):
+        rapport = {"etat": "absent", "present": False, "motif": "livraison refusée : rien à exporter"}
+    elif not affichage or not Path(str(affichage)).is_file():
+        rapport = {"etat": "absent", "present": False, "motif": "aucun fichier statique livré à solidifier"}
+    else:
+        affichage = Path(str(affichage))
+        racine = affichage.parent.parent
+        # La référence est détourée par la suite (le détourage peut charger un modèle) ; sans elle, la fidélité y
+        # est dite non mesurée.
+        candidates = [racine / "reference" / "face_detouree.png", livraison.get("reference_face"),
+                      racine / "reference" / "face.png", result.get("front_reference")] + list(images)
+        # TÂCHE DE SUITE (06/12/2026) : l'export (~650 s) ne retarde pas la livraison du fichier d'affichage. Le
+        # journal dit « en_cours » avec les chemins attendus ; la suite (ce script, `--suite-imprimable`, détaché)
+        # écrit ensuite « present » ou « absent » et son motif, dans le journal et dans journal/audit.json.
+        commande = [sys.executable, str(Path(__file__).resolve()), export_imprimable.OPTION_SUITE]
+        # Calcul lourd en mémoire vive (pic mesuré ~15 Go) : il passe par le verrou des calculs lourds du poste,
+        # comme tout calcul lourd (un seul à la fois), sans la carte. AURORA_IMPRIMABLE_VERROU=0 le lance directement.
+        verrou = REPO_ROOT / "scripts" / "verrou_lourd.sh"
+        if verrou.is_file() and os.environ.get("AURORA_IMPRIMABLE_VERROU", "1") != "0":
+            commande = [str(verrou), "--nom", "suite imprimable %s" % racine.name, "--carte", "0",
+                        "--ram", export_imprimable.MEMOIRE_DE_LA_SUITE, "--attente", "43200", "--"] + commande
+        rapport = export_imprimable.lancer_la_suite(
+            affichage, racine / "journal" / "imprimable.json", commande,
+            references=[str(c) for c in candidates if c], cwd=Path(__file__).resolve().parent)
+        livraison["imprimable_stl_attendu"] = rapport.get("stl_attendu")
+        livraison["imprimable_glb_attendu"] = rapport.get("glb_attendu")
+    resume = export_imprimable.resume(rapport)
+    audit.append({"stage": "imprimable", "ok": resume["etat"] != "absent", **resume})
+    print("PROGRESS:imprimable:%s" % (
+        "en cours — %s et %s à la fin de l'export" % (resume["stl_attendu"], resume["glb_attendu"])
+        if resume["etat"] == "en_cours" else "absent — %s" % resume["motif"]), flush=True)
+    return resume
+
+
 def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
     """Pipeline 3D complet. Le résultat garde la demande de l'utilisateur comme `prompt` ;
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
@@ -5102,6 +5145,11 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
         result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False, "error": erreur})
         if result.get("is_scene") and os.environ.get("AURORA_JUGE_MESURE", "decide") == "decide":
             result.update(ok=False, error=erreur, regenerable=False)
+    # EXPORT IMPRIMABLE SUR DEMANDE (06/12/2026). Un solide fermé écrit À CÔTÉ du fichier d'affichage livré, jamais à
+    # sa place (empreinte vérifiée avant et après) ; présent seulement si l'instrument l'accepte, sinon absent avec
+    # son motif. Coût mesuré (~650 s, ~15 Go sur 1,5 M faces) : seulement si `--imprimable on` l'a demandé.
+    if isinstance(result, dict) and os.environ.get("AURORA_IMPRIMABLE") == "1":
+        result["imprimable"] = _exporter_l_imprimable(result, options.get("images") or [])
     if isinstance(result, dict):
         _ajouter_au_journal_d_audit(result, _n_audit_coeur, _dossier_de_travail_du_run(
             options.get("output_dir", DEFAULT_OUTPUT_DIR), _strip_internal_ui_diagnostics(prompt), run_id), run_id)
@@ -10093,13 +10141,27 @@ def main() -> int:
     parser.add_argument("--raffinage-moteurs", default=None, dest="raffinage_moteurs",
                         help="Moteurs candidats de la porte de forme, séparés par des virgules "
                              "(AURORA_RAFFINAGE_MOTEURS, ex. direct3d_v3,ultrashape).")
+    parser.add_argument("--imprimable", choices=["on", "off"], default=None, dest="imprimable",
+                        help="Export imprimable : on écrit, à côté du GLB d'affichage, un solide fermé coloré "
+                             "(<modèle>.imprimable.stl/.glb) s'il est accepté par juge_3d.impression "
+                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off ou absent : rien.")
+    parser.add_argument("--suite-imprimable", default=None, dest="suite_imprimable", metavar="JOURNAL",
+                        help="Tâche de suite (lancée par le pipeline lui-même) : exporte le solide imprimable décrit "
+                             "par le journal « en_cours » et y écrit l'état final.")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
+    if args.suite_imprimable:
+        import export_imprimable
+        final = export_imprimable.suite(args.suite_imprimable)
+        sys.stdout.write(json.dumps(final.get("resume"), ensure_ascii=False) + "\n")
+        return 0 if final.get("present") else 2
     # Mêmes réglages que les interrupteurs d'environnement de raffinage_geometrie : l'option explicite l'emporte.
     if args.raffinage_forme:
         os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"
     if args.raffinage_moteurs:
         os.environ["AURORA_RAFFINAGE_MOTEURS"] = args.raffinage_moteurs
+    if args.imprimable:
+        os.environ["AURORA_IMPRIMABLE"] = "1" if args.imprimable == "on" else "0"
     if args.check_runtime:
         sys.stdout.write(json.dumps(check_neural_runtime(args.engine), ensure_ascii=True) + "\n")
         # This inspector executed successfully even when the engines are down.

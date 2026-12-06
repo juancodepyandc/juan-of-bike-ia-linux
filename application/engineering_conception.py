@@ -454,6 +454,16 @@ def choisir_capteurs(cdc: dict[str, Any]) -> dict[str, Any]:
                                                     k["courant_A"] * 1.5, k["signaux"], rail=f"{k['tension_V']:g}V"))
         if portee:
             ss["verifications"].append(dim.verif(f"portée de {k['ref']} (m)", k.get("portee_m", 0), portee))
+    if cdc.get("vision") and not any(c.get("mesure") == "image" for c in cdc.get("capteurs") or []):
+        # reconnaître des images exige une caméra, même si le cahier ne l'a pas listée parmi les capteurs
+        cam = min((k for k in cat.CAPTEURS if k["mesure"] == "image"), key=lambda k: (k["masse_g"], k.get("courant_A", 0)), default=None)
+        if cam is not None:
+            ss["hypotheses"].append(f"vision demandée sans capteur d'image au cahier : {cam['ref']} ajoutée")
+            ss["composants"].append(dim.composant("capteur de image", cam, 1, cam.get("categorie") or "carte_electronique",
+                                                  raison="vision demandée"))
+            ss["consommateurs"].append(dim.consommateur(cam["ref"], 1, (cam["tension_V"] * 0.95, cam["tension_V"] * 1.05),
+                                                        cam["courant_A"], cam["courant_A"] * 1.5, cam["signaux"],
+                                                        rail=f"{cam['tension_V']:g}V"))
     for role in cdc.get("interfaces") or []:
         it = next((i for i in cat.INTERFACES if i["role"] == role), None)
         if it is None:
@@ -944,8 +954,10 @@ def _masse_structure_estimee(cdc: dict[str, Any], masse_utile_g: float) -> tuple
 
 
 def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | None = None,
-                     longueur_branche_m: float | None = None) -> dict[str, Any]:
-    """Dimensionnement complet d'un cahier normalisé. Rend le dossier de conception (dict sérialisable)."""
+                     longueur_branche_m: float | None = None,
+                     mesures_dynamiques: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Dimensionnement complet d'un cahier normalisé. Rend le dossier de conception (dict sérialisable).
+    `mesures_dynamiques` : {id de fonction: mesures de la marche simulée} (voir engineering_dynamique.reboucler)."""
     cdc, _ = normaliser_cahier(cdc)
     hyp = list(cdc.get("hypotheses") or [])
     charge = float(cdc.get("charge_utile_kg") or 0.0) * 1000.0
@@ -973,6 +985,8 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
         for f in autres_f:
             fn = dim.DIMENSIONNEURS[f["type"]]
             p = {**f["parametres"], "id": f["id"]}
+            if mesures_dynamiques and f["id"] in mesures_dynamiques:
+                p["mesures_dynamiques"] = mesures_dynamiques[f["id"]]
             if f["type"] in ("roulage", "locomotion_pattes"):
                 ss = fn(p, masse_totale, tension_bus)
             elif f["type"] in ("translation", "rotation_continue"):
@@ -1052,7 +1066,8 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
                 arch = architecture_electrique(cdc, cons_tous, source, commande, longueur_branche_m)
         elec = dim.sous_systeme("energie_electricite", "energie_electricite")
         if not (vol and vol["faisable"]):
-            elec["composants"].append(dim.composant("source d'énergie", source, 1, source.get("categorie")))
+            elec["composants"].append(dim.composant("source d'énergie", source, 1, source.get("categorie"),
+                                                    **({"energie_Wh": round(float(source["energie_Wh"]), 1)} if source.get("energie_Wh") else {})))
         elec["composants"] += pilotes + arch["composants"]
         elec["verifications"] += verifs_pil + arch["verifications"]
         for e in ecarts_pil + arch["ecarts"]:
@@ -1796,7 +1811,16 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
     res: dict[str, Any] = {"ok": d["conforme"], "dossier": str(sortie), "conception": d, "tours_cahier": lec["tours"],
                            "concepts": None if concepts is None else {k: concepts[k] for k in
                                                                       ("recommandee", "front_pareto", "propositions_innovantes", "justification")}}
-    if assembler and d["faisable"]:
+    if assembler and d["faisable"] and any(ss.get("geometrie") for ss in d.get("sous_systemes") or []):
+        # robot à pattes : mis en volume directement depuis le dossier calculé (géométrie, actionneurs, tubes), puis
+        # vérifié en 3D (chocs, débattements, appuis, centre de gravité, masse rendue au bouclage)
+        from application import engineering_mise_en_volume as mv
+        rv = mv.mettre_en_volume(d, sortie / "maquette_3d", rendre_f3d=rendre_f3d)
+        res.update({"assemblage": {"verdict": "conforme" if rv["verification"]["ok"] else "non conforme",
+                                   "controles": {c["controle"]: c["ok"] for c in rv["verification"]["controles"]},
+                                   "fichiers": rv["fichiers"], "rebouclage": rv["rebouclage"]},
+                    "conception": rv["conception"], "ok": rv["conception"]["conforme"] and rv["verification"]["ok"]})
+    elif assembler and d["faisable"]:
         from application.engineering_requirements import lire_exigences
         demande_meca = demande + "\n\n" + consigne_pour_lecture(d)
         verif_base = pipe.verifier_fidele(demande)
@@ -1826,8 +1850,9 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
         else:
             res.update({"assemblage": {"verdict": "lecture refusée", "raison": lecture.get("raison")}, "ok": False})
     from application import engineering_dynamique as dyn
-    if dyn.appliquer_au_dossier(res["conception"]) is not None:
-        res["conception"]["resume"] = resume(res["conception"])
+    d_avant = res["conception"]
+    res["conception"] = dyn.reboucler(d_avant)
+    if res["conception"].get("dynamique"):
         res["ok"] = bool(res["ok"]) and res["conception"]["conforme"]
     res["fichiers"] = ecrire_dossier(res["conception"], sortie)
     return res
@@ -1846,8 +1871,7 @@ def main() -> int:
     if args.cahier:
         d = concevoir_projet(json.loads(Path(args.cahier).read_text(encoding="utf-8")))
         from application import engineering_dynamique as dyn
-        if dyn.appliquer_au_dossier(d) is not None:
-            d["resume"] = resume(d)
+        d = dyn.reboucler(d)
         sortie = Path(args.sortie or "conception_sortie")
         f = ecrire_dossier(d, sortie)
         print(json.dumps({"conforme": d["conforme"], "resume": d["resume"], "ecarts": d["ecarts"], "fichiers": f}, ensure_ascii=False, indent=2))

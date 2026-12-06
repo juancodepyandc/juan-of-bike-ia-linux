@@ -51,4 +51,18 @@ test('pipeline options use the same flags as the bridge and the command line, un
     ['--engine', 'trellis', '--raffinage-forme', 'off', '--raffinage-moteurs', 'direct3d_v3,ultrashape'])
   assert.deepEqual(pipelineOptionArgs({ engine: 'meshy', raffinageForme: 'peut-être', raffinageMoteurs: 'rm -rf' }), [])
   assert.deepEqual(pipelineOptionArgs({}), [])
+  assert.deepEqual(pipelineOptionArgs({ imprimable: 'on' }), ['--imprimable', 'on'])
+  assert.deepEqual(pipelineOptionArgs({ imprimable: 'parfois' }), [])
+})
+
+test('the printable export says where the solid is, or why it is absent, never more', () => {
+  const present = { imprimable: { present: true, stl: '/run/modele/modele_couleurs.imprimable.stl' } }
+  assert.equal(summarizeThreeDVerdict(present).printable, 'Solide imprimable écrit à côté du modèle : /run/modele/modele_couleurs.imprimable.stl.')
+  assert.match(describeThreeDVerdict(present), /Solide imprimable écrit/)
+  assert.equal(summarizeThreeDVerdict({ imprimable: { present: false, motif: 'livraison refusée : rien à exporter' } }).printable,
+    'Solide imprimable absent : livraison refusée : rien à exporter.')
+  assert.equal(summarizeThreeDVerdict({ ok: true }).printable, null)
+  const running = { imprimable: { etat: 'en_cours', present: false, stl_attendu: '/run/modele/m.imprimable.stl', glb_attendu: '/run/modele/m.imprimable.glb' } }
+  assert.equal(summarizeThreeDVerdict(running).printable,
+    'Imprimable en cours : /run/modele/m.imprimable.stl et /run/modele/m.imprimable.glb à la fin de l’export.')
 })
