@@ -135,6 +135,19 @@ MODULES: dict[str, dict[str, Any]] = {
         "acces": "USB micro-B (programmation)",
         "source": "PJRC, carte de brochage Teensy 4.1 (card11a rev4) ; carte 61 × 18 mm, rangées au pas de 0,6 po",
     },
+    # Pololu D36V50Fx : carte 25,4 × 25,4 mm, 12 trous Ø 1,02 mm en deux rangées de 6 au pas de 2,54 mm le long d'un
+    # bord (rangée du bord à 1,27 mm du bord, colonnes extrêmes à 6,35 mm des côtés). Étiquettes lues sur la vue
+    # isométrique côté sérigraphie du dessin (vue de dessous) : PG/EN, VRP, VIN, GND, GND, VOUT ; vue de dessus
+    # (inductance vers le haut, module posé sur ses barrettes), l'ordre est miroir. Puissance doublée sur les deux rangées.
+    "Pololu D36V50F": {
+        "corps": (25.4, 25.4), "percage": 1.02, "pastille": 1.7,
+        "trous": [(lab, x, y) for x, (bord, interieur) in zip((-6.35, -3.81, -1.27, 1.27, 3.81, 6.35),
+                                                              (("VOUT", "VOUT"), ("GND", "GND"), ("GND", "GND"),
+                                                               ("VIN", "VIN"), ("VRP", "VRP"), ("EN", "PG")))
+                  for lab, y in ((bord, 11.43), (interieur, 8.89))],
+        "alias": {"VCC": "VIN", "3V3_OUT": "VOUT", "OUT": "VOUT", "IN": "VIN"},
+        "source": "Pololu, dessin coté D36V50Fx (reg24d, 24/12/2019), pololu.com/file/0J1732 ; vue isométrique pour les étiquettes",
+    },
 }
 
 
@@ -146,20 +159,28 @@ def geometrie_module(m: dict[str, Any], broches_netlist: dict[str, str]) -> dict
     """Pastilles réelles d'un module (numérotation DIP : rangée gauche de haut en bas depuis l'accès, puis rangée droite de
     bas en haut), accès tourné vers −y à angle nul (comme l'ouverture d'un connecteur de bord). Rend {pastilles,
     broches: pastille → broche netlist, manquantes}."""
-    n = len(m["rangees"][0])
-    y0 = -(n - 1) * m["pas"] / 2
     pads, etiquette = [], {}
-    for i, lab in enumerate(m["rangees"][0]):
-        num = str(i + 1)
-        pads.append({"num": num, "x": -m["entraxe"] / 2, "y": y0 + i * m["pas"]})
-        etiquette[num] = lab
-    for i, lab in enumerate(m["rangees"][1]):
-        num = str(2 * n - i)
-        pads.append({"num": num, "x": m["entraxe"] / 2, "y": y0 + i * m["pas"]})
-        etiquette[num] = lab
+    if m.get("trous"):
+        # positions relevées sur le dessin coté (vue de dessus, centre de la carte, y vers le bas)
+        for i, (lab, x, y) in enumerate(m["trous"]):
+            pads.append({"num": str(i + 1), "x": x, "y": y})
+            etiquette[str(i + 1)] = lab
+    else:
+        n = len(m["rangees"][0])
+        y0 = -(n - 1) * m["pas"] / 2
+        for i, lab in enumerate(m["rangees"][0]):
+            num = str(i + 1)
+            pads.append({"num": num, "x": -m["entraxe"] / 2, "y": y0 + i * m["pas"]})
+            etiquette[num] = lab
+        for i, lab in enumerate(m["rangees"][1]):
+            num = str(2 * n - i)
+            pads.append({"num": num, "x": m["entraxe"] / 2, "y": y0 + i * m["pas"]})
+            etiquette[num] = lab
     broches, manquantes = {}, []
     for num_nl, nom in broches_netlist.items():
         lab = m["alias"].get(nom.upper(), m["alias"].get(nom))
+        if lab is None and nom in etiquette.values():
+            lab = nom
         if lab is None:
             mm_ = re.fullmatch(r"D?(\d+)", nom)
             lab = mm_.group(1) if mm_ else nom
