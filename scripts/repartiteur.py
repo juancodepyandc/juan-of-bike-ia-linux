@@ -357,11 +357,13 @@ def clore():
             texte = (d / "lanceur.log").read_text(errors="replace")[-1500:] if (d / "lanceur.log").is_file() else ""
             res = {"ok": False, "erreur": "lanceur fini sans resultat.json", "fin_du_journal": texte}
         res["machine"] = machine.get("cible")
+        # kaggle_lourd écrit ses chemins sous en_cours/ : ils pointent vers faits/ une fois la demande close.
+        res = json.loads(json.dumps(res, default=str).replace(json.dumps(str(d))[1:-1], json.dumps(str(FAITS / d.name))[1:-1]))
         ecrire_json(d / "resultat.json", res)
         FAITS.mkdir(parents=True, exist_ok=True)
         d.rename(FAITS / d.name)
         journaliser(f"FIN {d.name} fil={meta.get('fil')} sur {machine.get('cible')} → "
-                    f"{'OK' if res.get('ok') else 'ECHEC'} {res.get('erreur', '')[:160]}".rstrip())
+                    f"{'OK' if res.get('ok') else 'ECHEC'} {(res.get('erreur') or '')[:160]}".rstrip())
 
 
 def ronde():
