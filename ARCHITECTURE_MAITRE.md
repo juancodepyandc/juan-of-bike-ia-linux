@@ -1571,6 +1571,19 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   porteur est trop mince pour tenir ces filets (platine de 3 mm en polymère), les coques posées sont retirées et une
   seule coque, sur la face la plus chargée, est vissée depuis la face libre. Le pare-brise / la fenêtre de nez n'est
   peint que sur un engin qui se déplace (rotors ou roues), pas sur un appareil tenu en main.
+- **Fuseau** (engin aérien : avion, planeur…, `style["aerien"]`) : la coque de dessous est un fuselage lissé par
+  stations comme la carène (même `carene(..., genre="fuseau")`), à sections en U (demi-superellipse d'exposant 2,5),
+  nez arrondi jusqu'au capot (65 % de la largeur, 60 % du creux, couple moteur et hélice s'y montent) et cône de
+  queue effilé sur la moitié arrière. Comme le pont d'un bateau, la poutre porteuse est détourée au bord de la coque,
+  sauf sous ce qui s'y appuie (empennage, vis, composants), qui garde son assise.
+- **Galbe des surfaces portantes** (`galber`, avant le détourage) : une pièce fabriquée dont le nom ou l'identifiant
+  la désigne comme aile, empennage, stabilisateur, dérive, gouverne, safran, quille ou foil (la fonction ne compte que
+  si elle est la portance elle-même) et dont l'épaisseur est au plus 25 % de la corde prend une section profilée (loi
+  d'épaisseur NACA 4 chiffres) : intrados plat de 30 % de la corde au bord de fuite pour une surface posée à plat
+  (famille Clark Y), profil symétrique pour une surface dressée ; bord d'attaque vers l'avant (−Y). Tout ce qui s'appuie
+  sur une face et les perçages gardent un méplat à pleine épaisseur sous leur empreinte élargie ; les bouts libres
+  sont arrondis en plan (saumons), un bout qui s'appuie (emplanture) reste droit. Une pièce galbée n'est ni détourée
+  ni évidée. Lecture de test : `lecture_avion_rc.json`.
 - **Carène** (engin nautique : bateau, vedette, voilier…, `style["nautique"]`) : la coque de dessous est toujours
   présente et prend la forme d'une carène (`carene`) : sections en V à bouchains (quille, bouchain à 80 % de la
   demi-largeur, muraille verticale), étrave effilée dont la station d'entrée (0,15 fine à 0,75 pleine) est choisie
