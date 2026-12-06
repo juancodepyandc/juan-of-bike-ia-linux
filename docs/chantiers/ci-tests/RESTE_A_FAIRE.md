@@ -1,6 +1,6 @@
 # Chantier « Tests de main verts » (CI Mission contracts) — reste à faire
 
-Mis à jour : 06/12/2026 ~21 h 45 (heure de Paris). Branche `claude/project-thread-ncixxu`, PR 43 → `main`
+Mis à jour : 06/12/2026 ~23 h 15 (heure de Paris). Branche `claude/project-thread-ncixxu`, PR 43 → `main`
 (contient aussi la PR 35, répartiteur Kaggle/Colab).
 
 ## But
@@ -27,6 +27,13 @@ Windows et macOS (3.13), sans masquer de vrai échec : on corrige le code quand 
      physique → chantier simulation (fichiers `application/engineering_physique.py`, `engineering_fem.py`).
      Ce test dure ≈ 25-30 min ; il a dépassé 2700 s sur un job lent : si ça se répète, le scinder par sujet
      (paramétrer) plutôt que relever encore le délai.
+   - Corpus de fidélité : CONFIÉ au fil « Simuler et valider le fonctionnement réel » (paramétrage par sujet,
+     flèche du châssis du drone qui varie 1,7 / 2,0 / 2,2 mm selon le job ; processus tué par manque de mémoire
+     sous Windows). Ne pas y toucher ici sans le prévenir.
+   - Imprimabilité (serre-pièce) : CORRIGÉE — 4000 points tirés avec graine au lieu de 600 (la part de paroi
+     mince, ≈ 0,7 % réels, sortait de 0,5 à 1,2 % selon le tirage contre un seuil de 1 %).
+   - Lecteur de la suite imprimable (`pipeline_delivery._processus_vivant`) : un processus qui vient de naître a
+     une ligne de commande vide ; il était déclaré disparu. CORRIGÉ (état lu dans /proc/<pid>/stat).
    - Instabilité des tests de style (un test différent rouge à chaque passage, contrôle `imprimabilite`) :
      CORRIGÉE — `engineering_fabrication._epaisseurs` tirait ses points au hasard (la graine n'était jamais
      appliquée) ; maintenant `trimesh.sample.sample_surface(..., seed=7)`.
