@@ -1611,6 +1611,12 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   première coque, arrêtées au milieu de sa paroi. Une vis M3 ISO 4762 avec insert entre par un puits profond de la
   seconde coque, tête cachée sur la face d'appui. C'est la construction des manettes et radiocommandes du commerce : plus
   aucun composant n'est à nu.
+- **Trappe de batterie** (`trappes_de_batterie`, `_fixation_trappe`) : une coque vissée sur la face cachée qui couvre une
+  batterie reçoit, en face d'elle, une ouverture qui découvre la batterie et sa sangle. Elle est fermée par une trappe
+  découpée dans la paroi même (elle épouse le galbe, pente ≤ 35°), posée sur une feuillure de 3 mm. Deux crochets en
+  porte-à-faux à bec 45° passent sous des gâches de la coque : contre-dépouille de 1 mm, épaisseur maximale permise par
+  ε = 1,5 y h / l² ≤ 0,7 ε admissible. Une encoche à l'ongle sert à l'ouvrir. La zone est réservée avant le choix des
+  bossages. Le contrôle `acces` retient alors « ouverture sans outil » au lieu de la dépose du boîtier.
 - **Carène en V à relevé constant** : le fond monte de 20° (V profond de vedette) de la quille au bouchain, quel
   que soit le creux (`bouchain_relatif`, bouchain borné à 45–90 % du creux) ; auparavant le bouchain à hauteur
   relative fixe raidissait le V à 45°+ quand la coque devait s'approfondir. La hauteur requise d'une carène ou d'un
