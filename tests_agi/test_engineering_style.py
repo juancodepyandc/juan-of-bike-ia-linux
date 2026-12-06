@@ -354,7 +354,7 @@ def test_radiocommande_boitier_en_coquille():
     et carte couvertes, plus rien à nu), ses vis entrent par des puits (têtes cachées dessous), traversent la platine
     percée au passage et se vissent dans des colonnes à inserts de la coque du dessus ; verdict conforme."""
     from application.engineering_assembly_pipeline import calculer
-    rc = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text())
+    rc = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(rc), "une radiocommande à deux manches avec écran de télémétrie, deux interrupteurs et batterie LiPo")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     dessous = calc["pieces"]["coque_dessous"]
@@ -393,7 +393,7 @@ def test_organes_d_usage_perces_dans_la_coque():
     from application import engineering_conception as ec
     banc = json.loads((Path(__file__).parent / "fixtures" / "banc_conception.json").read_text(encoding="utf-8"))
     d = ec.concevoir_projet(next(c for c in banc["demandes"] if c["id"] == "rover_tout_terrain")["cahier"])
-    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text(encoding="utf-8"))
     robot["organes_usage"] = d["organes_usage"]
     calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
