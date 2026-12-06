@@ -48,21 +48,25 @@ Pour la cape des pompes à 16 projections, la pénétration tombe à 0 et la ten
 
 **FlowHMR** : `application/python-services/flowhmr_espace.py`. Il est bloqué (voir §3.1).
 
-## 2. Lot en cours (06/12, 22 h) — lot 6 en partie adopté, livraison en régénération, banc de vision distant
+## 2. Lot en cours (06/12, 21 h 50) — lot 6 adopté (demandes 2, 3, 4), livraison régénérée, banc de vision distant
 
 - **Lot 6** (code 76c0585, meilleure hypothèse par partie au gain absolu) : comparaison
   `python3 /home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/comparer.py "*mvt-lot6-d*"`
   → `…/lot5_meilleure_hypothese/comparaison_mvt_lot6_d.json`.
   - Demande 2 ADOPTÉE : cape 0,401 → 0,391 (« tronc, 16 »), mèche 8 0,471 → 0,457 (« attache, 4 »), rien de pire.
   - Demande 4 ADOPTÉE : mèche 8 0,222 → 0,097 (« attache, 4 »), rien de pire.
-  - Demandes 3 et 5 : jobs `…/faits/20261206-205310-mvt-lot6-d{3,5}` pas encore finis à 22 h. À l'arrivée : même
+  - Demande 3 ADOPTÉE : mèche 8 0,300 → 0,269 (« attache, 4 »), rien de pire.
+  - Demande 5 : job `…/faits/20261206-205310-mvt-lot6-d5` pas encore fini. À l'arrivée : même
     comparaison, et si `adoptable` avec au moins une partie `meilleure`, remplacer leur dossier de sorties dans
     `livraisons/mouvement_final_20261205/outils/tout_v3.sh`, relancer `bash tout_v3.sh`.
   - Demande 1 : aucune hypothèse ne change (lot 5 identique au lot 4) : elle reste au lot 4.
   - Lot 5 (ancien score relatif) : NON adopté, voir `comparaison_lot5.json` ; ses jobs d3 et d5 sont à ignorer.
-- **Livraison** : `livraisons/mouvement_final_20261205/outils/tout_v3.sh` (lancé à 21 h 45, journal `tout_v3.log`)
-  régénère les 5 demandes (planches f3d avec la correction des bornes, `bilan.json`). Reste ensuite : mettre à jour
-  le tableau physique de `LISEZMOI.md` (demandes 2 et 4) à partir de `bilan.json`.
+- **Livraison régénérée** (`livraisons/mouvement_final_20261205/outils/tout_v3.sh` ; lot 6 pour 2, 3, 4 ; lot 4 pour
+  1 et 5) : planches f3d avec la vraie première pose, `bilan.json`, `LISEZMOI.md` à jour. Attention : `tout_v3.sh`
+  attend `O` exporté s'il est rejoué ligne à ligne (`export O=$PWD` dans `outils/`).
+- `outils/assembler.py` accepte maintenant une demande vidéo : `assembler.py 6 macarena - DOSSIER_TRANSFERT -`
+  (`-` pour SANS_PHYSIQUE et pour DOSSIER_CHOIX ; la physique native du transfert et son rapport
+  `personnage.glb.secondaire.json` sont repris).
 - **Banc du juge de vision** (Kaggle 2 × T4, `…/faits/20261206-213543-mvt-vision-planches`, job
   `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/vision_planches_job/`) : planche d'avant contre
   planche nouvelle (commit e469f95 : cadrage sur le volume balayé, tête marquée), pour `qwen3-vl:8b-instruct` et
@@ -204,7 +208,7 @@ python3 scripts/repartiteur.py etat
 - Conventions BVH : MoMask écrit en Y vers le haut, avec l'avant en −Z. Les BVH transposés et le sol à −0,22 m ont déjà piégé ce chantier : `appuis_mouvement.nettoyer_appuis` remet le sol à niveau. Vérifier `rapport["appuis"]["sol_m"]`.
 - Les conversions positions → rotations (Joint2BVH) inventent des sauts de torsion. Préférer les rotations de l'extracteur (voie « rotations »).
 - `physique_secondaire.animer` refuse un fichier qui porte déjà des os de physique secondaire : le transfert natif l'applique déjà.
-- **Noms de job du répartiteur coupés à 36 caractères** (`kaggle_lourd.slug`) : deux jobs dont les noms ne diffèrent qu'après le 36e caractère se REMPLACENT en file sans erreur (lot 5, 06/12 : 4 jobs sur 5 perdus). Donner des noms courts et uniques (`mvt-lot5-d1`). Cause signalée au fil calcul distant (`slug_borne` existe déjà, non branché dans `lire_job`).
+- **Noms de job du répartiteur coupés à 36 caractères** : deux jobs aux noms longs se REMPLAÇAIENT en file (lot 5, 06/12 : 4 sur 5 perdus). Corrigé le 06/12 au soir par le fil calcul distant (`lire_job` → `slug_borne`) ; garder quand même des noms courts (`mvt-lot6-d2`).
 - La somme des `du` surestime la place libérée : les livraisons partagent des liens durs.
 
 ## 7. Règles du PC
