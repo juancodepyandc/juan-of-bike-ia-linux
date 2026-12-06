@@ -2471,6 +2471,8 @@ class EconomicMemoryStore:
                 """
             )
             # Ensure default paper portfolio and governance state exist
+            # (INSERT OR IGNORE: several processes may open the same workspace at once,
+            # e.g. the bridge and a worker; the check below alone is a race.)
             row = conn.execute("SELECT portfolio_id FROM paper_portfolios WHERE portfolio_id = 'default_lab'").fetchone()
             now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
             if not row:
@@ -2491,7 +2493,7 @@ class EconomicMemoryStore:
                 ]
                 conn.execute(
                     """
-                    INSERT INTO paper_portfolios
+                    INSERT OR IGNORE INTO paper_portfolios
                     (portfolio_id, name, initial_capital_eur, cash_eur, strategy_id, positions_json, ventures_json, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
@@ -2519,7 +2521,7 @@ class EconomicMemoryStore:
                     "human_approvals_count": 0,
                 }
                 conn.execute(
-                    "INSERT INTO governance_state (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    "INSERT OR IGNORE INTO governance_state (key, value_json, updated_at) VALUES (?, ?, ?)",
                     ("live_control", json.dumps(initial_gov), now_iso),
                 )
 
