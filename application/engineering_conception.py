@@ -682,8 +682,14 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
     pris: set[str] = set()
     table, manques = [], []
 
+    # broches d'une fonction matérielle (UART, SPI, I2S, CAN, I2C) : prises en dernier par une ligne quelconque, pour que
+    # ces fonctions restent disponibles aux appareils qui en ont besoin
+    speciales = {x for k in ("uart", "bus_can") for pq in (mcu.get(k) or []) for x in pq}
+    speciales |= {x for k in ("spi", "i2s", "i2c", "i2s_reservees") for x in (mcu.get(k) or [])}
+
     def prendre(cap: str) -> str | None:
-        ordre = sorted((b for b in libres if cap in b["caps"] and b["nom"] not in pris), key=lambda b: len(b["caps"]))
+        ordre = sorted((b for b in libres if cap in b["caps"] and b["nom"] not in pris),
+                       key=lambda b: (b["nom"] in speciales, len(b["caps"])))
         if not ordre:
             return None
         pris.add(ordre[0]["nom"])
