@@ -1,0 +1,124 @@
+{
+ "titre": "Vedette radiocommandée de 40 cm",
+ "procede": "impression_fdm",
+ "matiere": "abs",
+ "fonctions": [
+  "naviguer",
+  "porter la propulsion et l'électronique à l'abri de l'eau"
+ ],
+ "hypotheses": [],
+ "pieces": [
+  {
+   "id": "pont",
+   "nom": "Pont",
+   "fonction": "fermer la coque et porter les équipements",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    130,
+    400,
+    4
+   ],
+   "origine": "fabrique",
+   "matiere": "abs",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "moteur",
+   "nom": "Moteur brushless 2840",
+   "fonction": "propulsion",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "z",
+   "dimensions_mm": [
+    28,
+    40
+   ],
+   "origine": "achete",
+   "categorie": "moteur_brushless",
+   "position": {
+    "par_rapport_a": "pont",
+    "cote": "dessous",
+    "decalage_mm": [
+     0,
+     130
+    ]
+   },
+   "trous_existants": {
+    "vis": "M3",
+    "diametre_cercle_mm": 19,
+    "nombre": 2,
+    "profondeur_mm": 5
+   }
+  },
+  {
+   "id": "batterie",
+   "nom": "Batterie LiPo 2S",
+   "fonction": "énergie",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    47,
+    138,
+    25
+   ],
+   "origine": "achete",
+   "categorie": "batterie_lipo",
+   "position": {
+    "par_rapport_a": "pont",
+    "cote": "dessous"
+   }
+  },
+  {
+   "id": "variateur",
+   "nom": "Variateur à refroidissement par eau",
+   "fonction": "commander le moteur",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    40,
+    30,
+    14
+   ],
+   "origine": "achete",
+   "categorie": "carte_electronique",
+   "position": {
+    "par_rapport_a": "pont",
+    "cote": "dessous",
+    "decalage_mm": [
+     0,
+     -110
+    ]
+   }
+  }
+ ],
+ "liaisons": [
+  {
+   "entre": [
+    "moteur",
+    "pont"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "trous du fabricant"
+  },
+  {
+   "entre": [
+    "batterie",
+    "pont"
+   ],
+   "type": "sangle",
+   "demontable": true,
+   "justification": "remplacement rapide"
+  },
+  {
+   "entre": [
+    "variateur",
+    "pont"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif double face"
+  }
+ ]
+}

@@ -97,3 +97,44 @@ def test_banc_ecarte_la_convention_de_comparaison(tmp_path):
     ecrire_bvh(d / "x_rotations_t.bvh", mouvement_lisse(n=30))
     b = am.banc(d, tmp_path / "sortie")
     assert b["fichiers"] == 1
+
+
+def _sauts(n: int = 120, pas: float = 1.0 / 30.0) -> list[dict]:
+    """Debout, puis des sauts sur place : la racine monte en parabole de 25 cm, le corps passe ~60 % du clip en l'air ;
+    aux appuis, la racine tremble verticalement de ±8 mm (pieds qui s'enfoncent et flottent, défaut des générateurs)."""
+    images = _debout_qui_glisse(n=n, pas=pas, glisse_m=0.0)
+    periode = 30
+    for k, im in enumerate(images):
+        x, y, z = im["_racine"]
+        phase = k % periode
+        vol = 0.25 * math.sin(math.pi * (phase - 12) / 18) if phase >= 12 else 0.0
+        bruit = 0.008 * math.sin(2.3 * k) if phase < 12 else 0.0
+        im["_racine"] = (x, y + vol + bruit, z)
+    return images
+
+
+def test_sol_d_un_clip_de_sauts_aux_appuis_et_non_en_l_air(tmp_path):
+    src = ecrire_bvh(tmp_path / "sauts.bvh", _sauts())
+    b = tm.lire_bvh(src)
+    c = tm.cinematique_bvh(b)
+    pos = c["positions"]
+    h = float(np.ptp(c["positions_repos"] @ am.HAUT))
+    bas = (pos @ am.HAUT).min(axis=1)
+    sol = sm.hauteur_du_sol(pos, float(b["pas_s"]), h)
+    # le sol est à la hauteur des pieds posés (au tremblement près), pas à la médiane de tout le clip (en l'air)
+    assert sol < float(np.median(bas)) - 0.02
+    assert abs(sol - float(np.percentile(bas, 20))) < 0.012
+
+
+def test_appuis_poses_sur_le_sol_sans_enfoncement_residuel(tmp_path):
+    src = ecrire_bvh(tmp_path / "sauts.bvh", _sauts())
+    r = am.nettoyer_appuis(src, tmp_path / "sauts_poses.bvh")
+    assert r["fait"] and r["adopte"], r["motif"]
+    assert r["avant"]["penetration_max_sur_taille"] > 0.003
+    assert r["apres"]["penetration_max_sur_taille"] < 0.1 * r["avant"]["penetration_max_sur_taille"], r["apres"]
+    assert r["essais_de_pose"] and r["lissage_contact"] is not None
+    # les sauts ne sont pas aplatis : la racine monte autant qu'avant
+    p0 = tm.cinematique_bvh(tm.lire_bvh(src))["positions"]
+    p1 = tm.cinematique_bvh(tm.lire_bvh(tmp_path / "sauts_poses.bvh"))["positions"]
+    racine = tm.lire_bvh(src)["parents"].index(-1)
+    assert abs(np.ptp(p1[:, racine, 1]) - np.ptp(p0[:, racine, 1])) < 0.03

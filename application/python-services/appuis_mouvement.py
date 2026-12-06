@@ -9,7 +9,8 @@ de l'animation est le verrouillage des appuis par cinématique inverse à deux o
 « Footskate cleanup for motion capture editing », SCA 2002), et c'est ce que fait ce module, sans aucun nom d'os.
 
 LOI (`nettoyer_appuis`) :
-  1. Sol : le plan horizontal à la hauteur médiane du point le plus bas de chaque image (même définition que le juge).
+  1. Sol : le plan horizontal à la hauteur médiane du point le plus bas aux images où il est au repos (même définition
+     que le juge, `juge_3d.source_mouvement.hauteur_du_sol` : un corps qui saute ne met pas le sol en l'air).
   2. Appuis : une articulation peut porter le corps si sa hauteur basse sur le clip (5e centile) est à moins de la
      hauteur d'une cheville au-dessus du sol (`PORTEE_APPUI`). Elle est EN APPUI à une image si elle est à moins de
      `CONTACT` au-dessus de sa propre hauteur basse ET que sa vitesse horizontale est sous `VITESSE_APPUI` ; les trous
@@ -18,8 +19,9 @@ LOI (`nettoyer_appuis`) :
      cheville A) en remontant de c tel que A soit c ou un ancêtre de c, que H et K n'aient qu'un enfant chacun, et que
      le membre H→K→A soit droit au repos (pli ≤ HYPEREXTENSION_MAX : un genou, un coude ; une cheville, à angle droit
      au repos, n'en est pas un). Reconnu par la STRUCTURE seule : bipède, quadrupède, mains au sol.
-  4. Verrou : pendant un appui, la position horizontale de c est fixée à sa médiane sur l'appui ; la hauteur n'est
-     touchée que pour sortir du sol (jamais d'appui forcé plus bas que la source). Le déplacement voulu de A est la
+  4. Verrou : pendant un appui, la position horizontale de c est fixée à sa médiane sur l'appui ; la hauteur est
+     posée sur le sol pendant l'appui (relevée si dessous, abaissée d'au plus la tolérance de contact sinon, voir
+     `contact_vertical`). Le déplacement voulu de A est la
      moyenne des déplacements de ses appuis ; il entre et sort par une rampe en cosinus (`FONDU_APPUI_S`, bornée à la
      moitié du vol qui sépare deux appuis) ; la ROTATION MONDE du pied (A et ses descendants) est conservée : le
      déroulé talon-pointe de la source reste tel quel, le pied est seulement déplacé.
@@ -93,6 +95,9 @@ DERIVE_APPUI_MIN_S = 0.25                 # s : un appui qui sert à mesurer le 
 #                                           (chute libre) : il est exclu (banc du 05/12/2026 : un saut bas « relevé »)
 POIDS_EN_VOL = 1e-3                       # poids d'une articulation hors appui dans la moyenne d'un pied : assez petit
 #                                           pour qu'un appui commande, non nul pour que la moyenne existe en vol
+LISSAGES_CONTACT = (0.0, 0.25, 0.5, None)  # essais de pose au sol (× FONDU_APPUI_S ; None : relevé seul). Banc du
+#                                          06/12/2026 : pose exacte 150 adoptés, enfoncement médian 0,018 % ; lissée
+#                                          ¼ : 153, 0,098 % ; relevé seul : 157, 0,34 %
 EPS = 1e-9
 
 
@@ -166,7 +171,7 @@ def chaine_d_appui(c: int, parents: list[int], repos: np.ndarray) -> tuple[int, 
 def reperer_appuis(pos: np.ndarray, parents: list[int], pas: float, h: float) -> dict[str, Any]:
     """Masques d'appui (T, J), sol, articulations candidates."""
     hauteur = pos @ HAUT
-    sol = float(np.median(hauteur.min(axis=1)))
+    sol = _sm().hauteur_du_sol(pos, pas, h)      # même sol que le juge (médiane du plus bas AU REPOS)
     horizontal = pos - hauteur[..., None] * HAUT
     v = np.zeros(hauteur.shape)
     v[1:] = np.linalg.norm(np.diff(horizontal, axis=0), axis=2) / pas / h
@@ -206,7 +211,7 @@ def _duree_de_rampe(ecart: float, pas: float, h: float, plafond: int) -> int:
 
 
 def deplacements_voulus(pos: np.ndarray, masques: np.ndarray, sol: float, groupes: dict[int, list[int]],
-                        descendants: dict[int, list[int]], pas: float, h: float
+                        descendants: dict[int, list[int]], pas: float, h: float, lissage: float | None = 0.0
                         ) -> tuple[dict[int, np.ndarray], list[dict]]:
     """Pour chaque cheville A : déplacement monde voulu (T, 3). Horizontal : verrous des appuis ; vertical : sortir
     du sol (A et ses descendants).
@@ -267,12 +272,72 @@ def deplacements_voulus(pos: np.ndarray, masques: np.ndarray, sol: float, groupe
             poids_tot += poids
         d = somme / np.maximum(poids_tot, EPS)[:, None]
         pied = [a] + descendants[a]
-        sous = np.clip(sol - pos[:, pied] @ HAUT, 0.0, None).max(axis=1)
+        vc = (np.zeros(t_n) if lissage is None
+              else contact_vertical(pos, masques[:, cs].any(axis=1), pied, sol, pas, h, lissage))
+        sous = np.clip(sol - (pos[:, pied] @ HAUT + vc[:, None]), 0.0, None).max(axis=1)
         # plancher DOUX : la remontée hors du sol est l'enveloppe lisse qui couvre le besoin (aucune cassure de pente
         # dans la trajectoire du pied — banc du 05/12/2026 : un plancher dur pliait un coude de 9 à 23° en une image)
-        d[:, 1] = _dilater_lisser(sous, fondu)
+        d[:, 1] = vc + _dilater_lisser(sous, fondu)
         out[a] = d
     return out, verrous
+
+
+def contact_vertical(pos: np.ndarray, appui: np.ndarray, pied: list[int], sol: float, pas: float, h: float,
+                     lissage: float = 0.0) -> np.ndarray:
+    """Déplacement vertical (T,) qui POSE le pied sur le sol pendant ses appuis : le plus bas de ses articulations va
+    à la hauteur du sol, qu'il soit dessous (relevé) ou un peu au-dessus (abaissé d'au plus CONTACT × taille, la
+    tolérance qui le faisait déjà compter comme appui). Entre deux appuis, l'écart passe en cosinus de l'un à
+    l'autre sur tout le vol ; avant le premier et après le dernier, il s'éteint à vitesse ajoutée bornée.
+
+    Pourquoi (banc du 06/12/2026) : relever seulement ce qui est sous le sol, par une enveloppe lisse, soulevait aussi
+    les images voisines ; la médiane du point le plus bas (le sol, même définition que le juge) montait d'autant et
+    les appuis restés à l'ancien sol passaient dessous : enfoncement résiduel médian de 0,35 % de la taille (5 mm),
+    jusqu'à 3,4 cm sur un saut MoMask (toutes les images d'appui au même enfoncement : le sol avait monté, pas les
+    pieds descendu). Un appui est un contact (Kovar et al. 2002 : la contrainte d'appui fixe la position entière,
+    hauteur comprise) : posé exactement sur le sol, il tient le sol à sa hauteur et ne tremble plus verticalement."""
+    t_n = len(pos)
+    bas = (pos[:, pied] @ HAUT).min(axis=1)
+    vc = np.zeros(t_n)
+    plages = _plages(appui)
+    if not plages:
+        return vc
+    fondu = max(1, int(round(FONDU_APPUI_S / pas)))
+    for d0, d1 in plages:
+        e = np.maximum(sol - bas[d0:d1 + 1], -CONTACT * h)
+        # L'ABAISSEMENT entre et sort en cosinus sur FONDU_APPUI_S (au plus la moitié de l'appui) : au décollage et à
+        # l'atterrissage le pied quitte déjà le sol en restant dans la tolérance ; le reposer exactement à la dernière
+        # image d'appui puis le lâcher faisait sauter la cheville de 2,8 cm en une image (genou 34,9 → 36,4° par image
+        # sur un saut MoMask, banc du 06/12/2026). Le relèvement (pied sous le sol) reste exact.
+        n = d1 - d0 + 1
+        k = min(fondu, n // 2)
+        conique = np.ones(n)
+        if k > 0:
+            conique[:k] = _rampe(k)
+            conique[n - k:] = np.minimum(conique[n - k:], _rampe(k)[::-1])
+        vc[d0:d1 + 1] = np.where(e < 0.0, e * conique, e)
+    for (_, p1), (q0, _) in zip(plages, plages[1:]):
+        n = q0 - p1 - 1
+        if n > 0:
+            vc[p1 + 1:q0] = _ramper(np.array([vc[p1]]), np.array([vc[q0]]), n)[:, 0]
+    d0, d1 = plages[0][0], plages[-1][1]
+    if d0 > 0:
+        n = _duree_de_rampe(abs(float(vc[d0])), pas, h, d0)
+        vc[d0 - n:d0] = _ramper(np.zeros(1), np.array([vc[d0]]), n)[:, 0]
+    if d1 < t_n - 1:
+        n = _duree_de_rampe(abs(float(vc[d1])), pas, h, t_n - 1 - d1)
+        vc[d1 + 1:d1 + 1 + n] = _ramper(np.array([vc[d1]]), np.zeros(1), n)[:, 0]
+    # Lissage gaussien d'écart-type `lissage` × FONDU_APPUI_S (0 : pose exacte). Poser EXACTEMENT chaque image
+    # recopie dans la jambe le tremblement vertical du pied de la source : sur certains clips le pied ou le genou
+    # tournent alors de 2 à 6° par image de plus que la source (7 refus au banc du 06/12/2026) ; `nettoyer_appuis`
+    # essaie la pose exacte puis des lissages croissants (LISSAGES_CONTACT). Ce qui reste sous le sol après lissage
+    # est relevé par le plancher doux.
+    if lissage <= 0.0:
+        return vc
+    sigma = max(1.0, lissage * FONDU_APPUI_S / pas)
+    k = np.arange(-int(3 * sigma), int(3 * sigma) + 1)
+    noyau = np.exp(-0.5 * (k / sigma) ** 2)
+    noyau /= noyau.sum()
+    return np.convolve(np.pad(vc, len(k) // 2, mode="edge"), noyau, mode="valid")
 
 
 def derive_du_sol(pos: np.ndarray, masques: np.ndarray, pas: float, h: float) -> dict[str, Any]:
@@ -402,7 +467,27 @@ def direction_de_flexion(pos: np.ndarray, w: np.ndarray, h: int, k: int, a: int,
 
 
 def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
-    """Applique la loi du module à un BVH et écrit `sortie`. Rend le rapport (mesures avant/après du même juge)."""
+    """Applique la loi du module à un BVH et écrit `sortie`. Rend le rapport (mesures avant/après du même juge).
+
+    Pose des appuis sur le sol essayée dans l'ordre de LISSAGES_CONTACT : la première réparation adoptée par le juge
+    est gardée (la plus exacte qui n'ajoute aucun geste) ; sans adoption, le dernier essai est rendu (sans pose :
+    seulement relevé hors du sol, la loi d'avant le 06/12/2026). Le rapport liste les essais et leur motif."""
+    sortie = Path(sortie)
+    essais = []
+    rapport: dict[str, Any] = {}
+    for lissage in LISSAGES_CONTACT:
+        rapport = _nettoyer_une_fois(chemin, sortie, lissage)
+        essais.append({"lissage_contact": lissage, "adopte": rapport.get("adopte"), "motif": rapport.get("motif"),
+                       "penetration_apres": (rapport.get("apres") or {}).get("penetration_max_sur_taille")})
+        if rapport.get("adopte") or not rapport.get("fait"):
+            break
+    rapport["lissage_contact"] = essais[-1]["lissage_contact"]
+    rapport["essais_de_pose"] = essais
+    return rapport
+
+
+def _nettoyer_une_fois(chemin: str | Path, sortie: str | Path, lissage: float | None) -> dict[str, Any]:
+    """Un essai de la loi, avec la pose au sol lissée de `lissage` × FONDU_APPUI_S (None : sans pose)."""
     tm, sm, ms = _tm(), _sm(), _ms()
     rapport: dict[str, Any] = {"schema": SCHEMA, "source": str(chemin), "sortie": None, "fait": False,
                                "adopte": False, "motif": None}
@@ -474,7 +559,7 @@ def nettoyer_appuis(chemin: str | Path, sortie: str | Path) -> dict[str, Any]:
         rapport["motif"] = "aucun appui porté par un membre à deux os : rien à verrouiller"
         return rapport
     descendants = {a: desc(a) for a in chaines}
-    voulus, verrous = deplacements_voulus(pos, masques, sol, groupes, descendants, pas, h)
+    voulus, verrous = deplacements_voulus(pos, masques, sol, groupes, descendants, pas, h, lissage)
     rapport["verrous"] = len(verrous)
     # portée et descente du bassin
     racine = parents.index(-1)

@@ -232,13 +232,44 @@ def _lire_scene(gltf: dict, binaire: bytes, rotation: np.ndarray | None) -> _Sce
                   {k: np.concatenate(v) for k, v in uv.items()}, len(sommets), limites)
 
 
-class _Images:
-    """Décode chaque image du fichier une seule fois (RGBA uint8) ; garde son CIELAB s'il est demandé."""
+# Mémoire vive des images décodées et de leurs CIELAB gardées à la fois. Au-delà, les moins récemment lues sont
+# rendues et décodées à nouveau si une mesure les redemande : le décodage est déterministe, seul le temps change.
+# Le 06/12/2026, un intérieur de 32 matériaux × 3 cartes à 8192² (96 images, 24 Gio d'octets RGBA et 25 Gio de
+# CIELAB en float32) faisait tuer le banc à 30 Go ; 3 Gio tiennent trois images 8192² avec leur CIELAB.
+BUDGET_IMAGES_OCTETS = 3 << 30
 
-    def __init__(self, gltf: dict, binaire: bytes, dossier: Path | None):
+
+class _Images:
+    """Décode les images du fichier (RGBA uint8) et leur CIELAB à la demande, dans un cache borné en octets
+    (`BUDGET_IMAGES_OCTETS`, la moins récemment lue sort d'abord). Formes et motifs d'échec restent connus."""
+
+    def __init__(self, gltf: dict, binaire: bytes, dossier: Path | None, budget: int = BUDGET_IMAGES_OCTETS):
+        from collections import OrderedDict
+
         self.gltf, self.binaire, self.dossier = gltf, binaire, dossier
-        self._rgba: dict[int, tuple[np.ndarray | None, bool, str | None]] = {}
-        self._lab: dict[int, np.ndarray] = {}
+        self.budget = int(budget)
+        self._cache: "OrderedDict[tuple[str, int], Any]" = OrderedDict()
+        self._octets = 0
+        self._formes: dict[int, tuple[int, int] | None] = {}
+        self.decodages = 0
+
+    def _garder(self, cle: tuple[str, int], valeur: Any, octets: int) -> None:
+        self._cache[cle] = (valeur, octets)
+        self._octets += octets
+        while self._octets > self.budget and len(self._cache) > 1:
+            _, (_, o) = self._cache.popitem(last=False)
+            self._octets -= o
+
+    def _lu(self, cle: tuple[str, int]) -> Any:
+        valeur = self._cache[cle][0]
+        self._cache.move_to_end(cle)
+        return valeur
+
+    def forme(self, image: int) -> tuple[int, int] | None:
+        """(hauteur, largeur) de l'image, None si illisible ; décodée au plus une fois pour la connaître."""
+        if image not in self._formes:
+            self.rgba(image)
+        return self._formes[image]
 
     def source(self, texture: int) -> int | None:
         tex = self.gltf.get("textures", [])[texture]
@@ -259,9 +290,14 @@ class _Images:
 
     def rgba(self, image: int) -> tuple[np.ndarray | None, bool, str | None]:
         """(texels H×W×4, canal alpha présent, motif d'échec)."""
-        if image not in self._rgba:
-            self._rgba[image] = self._decoder(image)
-        return self._rgba[image]
+        cle = ("rgba", image)
+        if cle in self._cache:
+            return self._lu(cle)
+        r = self._decoder(image)
+        self.decodages += 1
+        self._formes[image] = None if r[0] is None else tuple(r[0].shape[:2])
+        self._garder(cle, r, 0 if r[0] is None else int(r[0].nbytes))
+        return r
 
     def _decoder(self, image: int) -> tuple[np.ndarray | None, bool, str | None]:
         from PIL import Image
@@ -289,9 +325,12 @@ class _Images:
         return np.asarray(im.convert("RGBA")), alpha, None
 
     def lab(self, image: int) -> np.ndarray:
-        if image not in self._lab:
-            self._lab[image] = _lab(self.rgba(image)[0][..., :3])
-        return self._lab[image]
+        cle = ("lab", image)
+        if cle in self._cache:
+            return self._lu(cle)
+        lab = _lab(self.rgba(image)[0][..., :3])
+        self._garder(cle, lab, int(lab.nbytes))
+        return lab
 
 
 def _lab(rgb: np.ndarray) -> np.ndarray:
@@ -567,7 +606,7 @@ def mesurer(source: str | Path, rotation: np.ndarray | None = None,
     texturee = base["image"] >= 0
     taille = np.zeros((len(scene.faces), 2))
     for src in np.unique(base["image"][texturee]):
-        h, w = images.rgba(int(src))[0].shape[:2]
+        h, w = images.forme(int(src))
         taille[base["image"] == src] = (w, h)
 
     # Points de surface : au moins un par face, poids = part de l'aire de sa face. Leurs coordonnées
@@ -1072,26 +1111,29 @@ def _coutures(scene: _Scene, tri: np.ndarray, normale: np.ndarray, aire: np.ndar
     couture = ecart > UV_TOLERANCE
     longueur = np.linalg.norm(tri[f1, a1] - tri[f1, b1], axis=1)
 
-    def lire(face: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray, t: float,
+    def lire(face: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray, ts: tuple[float, ...],
              carte: dict[str, Any], decoder) -> np.ndarray:
-        """Valeur de la carte à DECALAGE texels à l'intérieur de la face, depuis le point t de l'arête."""
-        sortie = np.full((len(face), 3), np.nan)
+        """Valeur de la carte à DECALAGE texels à l'intérieur de la face, depuis chaque point t de l'arête :
+        (len(ts), faces, 3). Chaque image n'est lue qu'une fois pour tous les t (cache d'images borné)."""
+        sortie = np.full((len(ts), len(face), 3), np.nan)
         img = carte["image"][face]
         for src in np.unique(img[img >= 0]):
             sel = np.flatnonzero(img == src)
-            h, w = images.rgba(int(src))[0].shape[:2]
+            h, w = images.forme(int(src))
             uvf = carte["uv"][face[sel]] * (w, h)
             rang = np.arange(len(sel))
-            bord = (1 - t) * uvf[rang, a[sel]] + t * uvf[rang, b[sel]]
-            vers = uvf[rang, c[sel]] - bord
-            dist = np.linalg.norm(vers, axis=1)
-            pas = np.minimum(DECALAGE_COUTURE_TEXELS, 0.5 * dist) / np.maximum(dist, 1e-300)
-            p = (bord + pas[:, None] * vers) / (w, h)
-            x, y = _texel(p, w, h, carte["modes"][face[sel]])
-            sortie[sel] = decoder(int(src), x, y, face[sel])
+            for k, t in enumerate(ts):
+                bord = (1 - t) * uvf[rang, a[sel]] + t * uvf[rang, b[sel]]
+                vers = uvf[rang, c[sel]] - bord
+                dist = np.linalg.norm(vers, axis=1)
+                pas = np.minimum(DECALAGE_COUTURE_TEXELS, 0.5 * dist) / np.maximum(dist, 1e-300)
+                p = (bord + pas[:, None] * vers) / (w, h)
+                x, y = _texel(p, w, h, carte["modes"][face[sel]])
+                sortie[k, sel] = decoder(int(src), x, y, face[sel])
         return sortie
 
-    lab = lambda src, x, y, f: images.lab(src)[y, x]  # noqa: E731
+    # CIELAB des seuls texels lus (le même calcul que `_lab` sur l'image entière, sans la garder en float32).
+    lab = lambda src, x, y, f: _lab(images.rgba(src)[0][y, x, :3])  # noqa: E731
     a_normales = (carte_normales["image"] >= 0).any()
     if a_normales:
         tan, bit = _repere_tangent(tri, carte_normales["uv"], normale)
@@ -1105,12 +1147,15 @@ def _coutures(scene: _Scene, tri: np.ndarray, normale: np.ndarray, aire: np.ndar
     arete = (tri[f1, b1] - tri[f1, a1]) / np.maximum(longueur, 1e-300)[:, None]
     charniere = np.degrees(np.arccos(np.clip((normale[f1] * normale[f2]).sum(axis=1), -1.0, 1.0)))
     de, angles, poids = [], [], []
-    for t in (0.25, 0.5, 0.75):
-        de.append(np.linalg.norm(lire(f1, a1, b1, c1, t, base, lab) - lire(f2, a2, b2, c2, t, base, lab), axis=1))
+    ts = (0.25, 0.5, 0.75)
+    c1_, c2_ = lire(f1, a1, b1, c1, ts, base, lab), lire(f2, a2, b2, c2, ts, base, lab)
+    if a_normales:
+        n1_, n2_ = lire(f1, a1, b1, c1, ts, carte_normales, monde), lire(f2, a2, b2, c2, ts, carte_normales, monde)
+    for k in range(len(ts)):
+        de.append(np.linalg.norm(c1_[k] - c2_[k], axis=1))
         if a_normales:
-            n1 = lire(f1, a1, b1, c1, t, carte_normales, monde)
-            n2 = _deplier(lire(f2, a2, b2, c2, t, carte_normales, monde), arete, normale[f2], normale[f1])
-            angles.append(np.degrees(np.arccos(np.clip((n1 * n2).sum(axis=1), -1.0, 1.0))))
+            n2 = _deplier(n2_[k], arete, normale[f2], normale[f1])
+            angles.append(np.degrees(np.arccos(np.clip((n1_[k] * n2).sum(axis=1), -1.0, 1.0))))
         poids.append(longueur / 3.0)
     de, w = np.concatenate(de), np.concatenate(poids)
     sur_couture = np.tile(couture, 3)
@@ -1145,9 +1190,9 @@ def _eclairage_cuit(images: _Images, base: dict[str, Any], face_point: np.ndarra
     luminance = np.full(len(face_point), np.nan)
     for src in np.unique(image_point[image_point >= 0]):
         sel = np.flatnonzero(image_point == src)
-        h, w = images.rgba(int(src))[0].shape[:2]
+        h, w = images.forme(int(src))
         x, y = _texel(uv_point[sel], w, h, base["modes"][face_point[sel]])
-        luminance[sel] = images.lab(int(src))[y, x, 0]
+        luminance[sel] = _lab(images.rgba(int(src))[0][y, x, :3])[:, 0]
     sel = np.isfinite(luminance)
     if not sel.any():
         return {"mesurable": False, "motif": "aucune face ne porte de texture de couleur de base lisible"}

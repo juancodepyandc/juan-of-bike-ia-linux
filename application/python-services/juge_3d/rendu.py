@@ -110,6 +110,12 @@ ERREURS_DE_LECTURE = (OSError, ValueError, KeyError, IndexError, TypeError, stru
 # comme le fait un processeur graphique sur une texture sRGB.
 _OCTET = np.arange(256, dtype=np.float64) / 255.0
 SRGB_VERS_LINEAIRE = np.where(_OCTET <= 0.04045, _OCTET / 12.92, ((_OCTET + 0.055) / 1.055) ** 2.4)
+# Niveaux de pyramide en lumière linéaire sur 16 bits : le pas (1/65 535 ≈ 1,5·10⁻⁵) est vingt fois plus fin que le
+# plus petit écart linéaire entre deux octets sRGB (1/255/12,92 ≈ 3·10⁻⁴), et la mémoire est moitié de celle du
+# float32. Le 06/12/2026, un intérieur de 32 matériaux à 8192² (8 Gio d'octets) faisait monter le juge à plus de
+# 12 Gio dès la première pyramide en float32, et le banc était tué à 30 Go.
+ECHELLE_LINEAIRE_16 = 65535.0
+SRGB_VERS_LINEAIRE_16 = np.rint(SRGB_VERS_LINEAIRE * ECHELLE_LINEAIRE_16).astype(np.uint16)
 
 _TYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 _COMPOSANTES = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
@@ -189,7 +195,8 @@ class ModeleTexture:
         """Niveau `k` de la pyramide de la texture `cle` : 0 = octets sRGB du fichier, au-delà RGBA linéaire.
 
         Chaque niveau est la moyenne de surface du précédent sur une demi-résolution, en lumière linéaire : c'est
-        le mipmap d'une texture sRGB. Il n'est construit qu'à la première lecture qui en a besoin.
+        le mipmap d'une texture sRGB. Il n'est construit qu'à la première lecture qui en a besoin. Les niveaux 1 et
+        au-delà sont en linéaire sur 16 bits (`ECHELLE_LINEAIRE_16`), alpha compris.
         """
         import cv2
 
@@ -200,9 +207,9 @@ class ModeleTexture:
             if h == 1 and w == 1:
                 break
             if precedent.dtype == np.uint8:
-                lineaire = np.empty(precedent.shape, dtype=np.float32)
-                lineaire[..., :3] = SRGB_VERS_LINEAIRE.astype(np.float32)[precedent[..., :3]]
-                lineaire[..., 3] = precedent[..., 3] / np.float32(255.0)
+                lineaire = np.empty(precedent.shape, dtype=np.uint16)
+                lineaire[..., :3] = SRGB_VERS_LINEAIRE_16[precedent[..., :3]]
+                lineaire[..., 3] = precedent[..., 3].astype(np.uint16) * np.uint16(257)  # 255 × 257 = 65 535
                 precedent = lineaire
             niveaux.append(cv2.resize(precedent, (max(1, w // 2), max(1, h // 2)), interpolation=cv2.INTER_AREA))
         return niveaux[min(k, len(niveaux) - 1)]
@@ -538,7 +545,7 @@ def _envelopper(indice: np.ndarray, n: int, mode: int) -> np.ndarray:
 def _bilineaire(image: np.ndarray, uv: np.ndarray, enveloppement: tuple[int, int]) -> np.ndarray:
     """RGBA linéaire de la texture aux coordonnées `uv` (convention glTF : v vers le bas, texel centré).
 
-    `image` : octets sRGB (niveau 0 du fichier) ou RGBA déjà linéaire (niveaux de la pyramide).
+    `image` : octets sRGB (niveau 0 du fichier), RGBA linéaire sur 16 bits (niveaux de la pyramide) ou flottant.
     """
     h, w = image.shape[:2]
     x = uv[:, 0] * w - 0.5
@@ -553,6 +560,8 @@ def _bilineaire(image: np.ndarray, uv: np.ndarray, enveloppement: tuple[int, int
 
     def texel(yy: np.ndarray, xx: np.ndarray) -> np.ndarray:
         brut = image[yy, xx]
+        if image.dtype == np.uint16:
+            return brut.astype(np.float64) / ECHELLE_LINEAIRE_16
         if not octets:
             return brut.astype(np.float64)
         sortie = np.empty(brut.shape, dtype=np.float64)

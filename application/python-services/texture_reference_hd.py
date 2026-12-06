@@ -55,6 +55,9 @@ EMPREINTES_PROFONDEUR = 1.5
 # Critère usuel des valeurs aberrantes (écarts robustes, 1,4826 × MAD) : concordant jusqu'à 3, rejeté à 6.
 SIGMA_CONCORDANCE = (3.0, 6.0)
 ROBUSTE = 1.4826
+# Demi-pas des azimuts de la LoRA d'angles (8 azimuts, 45°) : une caméra retrouvée au-delà appartient à une autre
+# classe d'azimut que la vue demandée.
+DEMI_PAS_AZIMUT_DEG = 22.5
 
 
 @dataclass
@@ -64,6 +67,12 @@ class Vue:
     camera: dict[str, Any] | None = None
     nom: str = "vue"
     rapport: dict[str, Any] = field(default_factory=dict)
+    # Témoin : vue dont le contenu n'est pas reporté (écartée par le juge ou par le hasard), mais qui reste la
+    # mieux placée pour la surface qu'elle regarde de face — aucune autre vue ne vient y peindre en rasant.
+    temoin: bool = False
+    # Image d'origine contre laquelle juger la vue quand `image` en est une version agrandie (super-résolution) :
+    # le juge mesure l'accord avec ce qui a été vu, pas avec le détail que l'agrandissement a pu inventer.
+    juge: np.ndarray | None = None
 
 
 # ----------------------------------------------------------------------------------------------- outils
@@ -287,9 +296,26 @@ def _recaler(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray, 
         rapport["ecc"] = {"panne": str(erreur)[:200]}
         W = np.eye(2, 3, dtype=np.float32)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+
+    def correlation(a: np.ndarray, b: np.ndarray) -> float:
+        if flou_px > 0:
+            a, b = ndimage.gaussian_filter(a, flou_px), ndimage.gaussian_filter(b, flou_px)
+        ga = np.hypot(*np.gradient(a))[couvert]
+        gb = np.hypot(*np.gradient(b))[couvert]
+        return float(np.corrcoef(ga, gb)[0, 1])
+
+    c_cadre = correlation(gris_m, gris_r)
     ax = W[0, 0] * xx + W[0, 1] * yy + W[0, 2]
     ay = W[1, 0] * xx + W[1, 1] * yy + W[1, 2]
     ref_aff = cv2.remap(gris_r, ax, ay, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    c_ecc = correlation(gris_m, ref_aff)
+    # Un étage de recalage n'est gardé que s'il accroît l'accord de structure sur l'étage retenu avant lui. Le
+    # 06/12/2026, l'ECC d'une vue de côté générée a convergé vers une compression horizontale de moitié (accord
+    # 0,149 → 0,046) ; le flux, comparé à cette seule affine, a été gardé et la vue a peint à 80 px de son contenu.
+    rapport["ecc_garde"] = bool(c_ecc > c_cadre)
+    if not rapport["ecc_garde"]:
+        W = np.eye(2, 3, dtype=np.float32)
+        ax, ay, ref_aff = xx.copy(), yy.copy(), gris_r.copy()
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     # Le flux est calculé sur des images réduites d'autant que le flou demandé (le détail plus fin que les
     # octaves partagées disparaît, la structure partagée reste nette en pixels), puis ramené à pleine taille.
@@ -347,19 +373,23 @@ def _recaler(rendu_vue: dict[str, Any], ref_lin: np.ndarray, alpha: np.ndarray, 
     sy = W[1, 0] * px + W[1, 1] * py + W[1, 2]
     aligne = cv2.remap(gris_r, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
-    def correlation(a: np.ndarray, b: np.ndarray) -> float:
-        if flou_px > 0:
-            a, b = ndimage.gaussian_filter(a, flou_px), ndimage.gaussian_filter(b, flou_px)
-        ga = np.hypot(*np.gradient(a))[couvert]
-        gb = np.hypot(*np.gradient(b))[couvert]
-        return float(np.corrcoef(ga, gb)[0, 1])
-
-    c_aff, c_flux = correlation(gris_m, ref_aff), correlation(gris_m, aligne)
-    rapport["correlation_gradients"] = {"cadre": round(correlation(gris_m, gris_r), 4),
-                                        "affine": round(c_aff, 4), "affine_et_flux": round(c_flux, 4),
-                                        "mesuree_apres_flou_px": float(flou_px)}
+    c_aff = c_ecc if rapport["ecc_garde"] else c_cadre
+    c_flux = correlation(gris_m, aligne)
+    rapport["correlation_gradients"] = {"cadre": round(c_cadre, 4), "affine": round(c_ecc, 4),
+                                        "affine_et_flux": round(c_flux, 4), "mesuree_apres_flou_px": float(flou_px)}
     # Un flux qui n'améliore pas l'accord de la structure partagée n'est pas gardé.
     rapport["flux_garde"] = bool(c_flux > c_aff)
+    rapport["correlation_retenue"] = round(max(c_flux, c_aff), 4)
+    # Accord dû au hasard : le flux dense s'ajuste à n'importe quel contenu (0,09 à 0,13 entre motifs
+    # indépendants, mesuré le 06/12/2026), on juge donc l'étage à peu de degrés de liberté (cadre ou affine). Sous
+    # l'hypothèse nulle, r suit à peu près N(0, 1/√(N−3)) (Fisher) avec N le nombre d'éléments indépendants :
+    # surface couverte / resel, resel = FWHM² = (2,355 σ)² du flou de mesure (Worsley). Seuil : 3 écarts-types.
+    sigma = max(float(flou_px), 1.0)
+    n_eff = float(couvert.sum()) / ((2.0 * np.sqrt(2.0 * np.log(2.0)) * sigma) ** 2)
+    rapport["accord_du_hasard"] = {"elements_independants": round(n_eff, 1),
+                                   "seuil_3_sigma": round(3.0 / np.sqrt(max(n_eff - 3.0, 1.0)), 4),
+                                   "accord_sans_flux": round(c_aff, 4)}
+    rapport["structure_partagee"] = bool(c_aff > rapport["accord_du_hasard"]["seuil_3_sigma"])
     if not rapport["flux_garde"]:
         sx, sy = ax, ay
         rapport["flux_px"] = {"mediane": 0.0, "p95": 0.0, "ecarte": rapport["flux_px"]}
@@ -628,12 +658,25 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
     rapport["longueur_d_onde_resolue_par_l_atlas"] = longueur_resolue
 
     # 1. Chaque vue : caméra, rendu, recalage, composition.
-    preparees = []
+    preparees, temoins = [], []
     for vue in vues:
         image = _lire_rgba(vue.image)
         r_cam: dict[str, Any] = {}
         if vue.camera is None:
             vue.camera, r_cam = _camera_du_juge(modele, image)
+        elif vue.camera.get("chercher"):
+            # Direction donnée (azimut de la vue générée) : la caméra du juge, perspective et élévation comprises,
+            # la remplace si elle reste dans la même classe d'azimut, à moins d'un demi-pas de la LoRA d'angles.
+            trouvee, r_cam = _camera_du_juge(modele, image)
+            donnee = {k: v for k, v in vue.camera.items() if k != "chercher"}
+            if trouvee is not None:
+                a, b = np.asarray(trouvee["depuis"], float), np.asarray(donnee["depuis"], float)
+                ecart = float(np.degrees(np.arccos(np.clip(a @ b / np.linalg.norm(a) / np.linalg.norm(b), -1, 1))))
+                r_cam["ecart_a_la_direction_donnee_deg"] = round(ecart, 2)
+                r_cam["retenue"] = "juge" if ecart <= DEMI_PAS_AZIMUT_DEG else "donnee"
+                vue.camera = trouvee if ecart <= DEMI_PAS_AZIMUT_DEG else donnee
+            else:
+                vue.camera = donnee
         if vue.camera is None:
             rapport["vues"].append({"nom": vue.nom, "camera_du_juge": r_cam, "panne": "caméra introuvable"})
             continue
@@ -657,6 +700,11 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
             r["camera_du_juge"] = r_cam
         r["camera"] = camera
         rv = _rendre_dans_la_vue(modele, camera, alpha.shape, alpha)
+        if vue.temoin:
+            r["role"] = "temoin"
+            rapport["vues"].append(r)
+            temoins.append(rv)
+            continue
         lmax = None if longueur_resolue is None else longueur_resolue * float(rv["echelle"])
         rc = _recaler(rv, ref_lin, alpha)
         cp = _composer(rv, ref_lin, alpha, rc, lmax)
@@ -669,6 +717,13 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         r["composition"] = cp["rapport"]
         r["densite_vue_px_par_unite"] = round(float(rv["echelle"]), 3)
         rapport["vues"].append(r)
+        if not rc["rapport"]["structure_partagee"]:
+            # Aucune structure partagée au-delà du hasard : la vue montre un autre contenu que le modèle à cet
+            # endroit — un dos généré qui invente d'autres motifs que ceux du modèle (−0,09 le 06/12/2026). Ses
+            # octaves fines seraient un détail sans rapport avec la surface.
+            r["panne"] = "aucune structure partagée avec le modèle après recalage : vue écartée"
+            temoins.append(rv)
+            continue
         if cp["rapport"]["octaves_prises"] == 0:
             r["panne"] = "aucune octave de la vue n'est plus riche que l'ancienne texture : rien à reporter"
             continue
@@ -697,24 +752,41 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         ri: dict[str, Any] = {"image": int(cle), "taille": [w, h], "texels_couverts": int(len(tx["texel"])),
                               "facteur_de_resolution_effective": facteur_eff,
                               "octaves_de_l_atlas": oct_.get("octaves"), "par_vue": []}
-        for rv, cp, r in preparees:
+        def regard(rv: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            """Position dans la vue, cosinus d'incidence et visibilité (profondeur) de chaque texel."""
             u, v, p = _projeter_points(tx["point"], rv["centre"], rv["rayon"], rv["axes"], rv["distance_relative"])
             x, y = rv["vers_pixel"](u, v)
             hh, ww = rv["couvert"].shape
             dedans = (x >= 0) & (x <= ww - 1) & (y >= 0) & (y <= hh - 1)
             xi = np.clip(np.rint(x).astype(np.int64), 0, ww - 1)
             yi = np.clip(np.rint(y).astype(np.int64), 0, hh - 1)
-            regard = rv["axes"][0]
+            regard_ = rv["axes"][0]
             if rv["distance_relative"] is None:
-                vers_cam = np.broadcast_to(-regard, tx["normale"].shape)
+                vers_cam = np.broadcast_to(-regard_, tx["normale"].shape)
             else:
-                oeil = rv["centre"] - float(rv["distance_relative"]) * rv["rayon"] * regard
+                oeil = rv["centre"] - float(rv["distance_relative"]) * rv["rayon"] * regard_
                 vers_cam = oeil - tx["point"]
                 vers_cam = vers_cam / np.maximum(np.linalg.norm(vers_cam, axis=1, keepdims=True), 1e-300)
             cos = np.einsum("ij,ij->i", tx["normale"], vers_cam)
             tol = EMPREINTES_PROFONDEUR * rv["taille_pixel"] / np.maximum(np.abs(cos), 1e-3)
             zbuf = rv["profondeur"][yi, xi]
-            vu = dedans & (cos > 0) & (p <= zbuf + tol) & ~exclu
+            return x, y, cos, dedans & (cos > 0) & (p <= zbuf + tol) & ~exclu
+
+        # Angle d'incidence de chaque témoin : un texel que regarde de plus face une vue témoin n'est pas repeint
+        # par une vue qui le voit en rasant. Rampe sur un demi-pas d'azimut (les vues générées sont espacées de
+        # 45°) : poids ½ à angles égaux, 0 quand le témoin est mieux placé d'un demi-pas, 1 quand il l'est moins.
+        angles_temoins = []
+        for rt in temoins:
+            _, _, cos_t, vu_t = regard(rt)
+            angles_temoins.append((np.degrees(np.arccos(np.clip(cos_t, -1.0, 1.0))), vu_t))
+        for rv, cp, r in preparees:
+            x, y, cos, vu = regard(rv)
+            w_temoins = np.ones_like(cos)
+            if angles_temoins:
+                theta = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+                for theta_t, vu_t in angles_temoins:
+                    w_temoins *= np.where(vu_t, np.clip((theta_t - theta) / DEMI_PAS_AZIMUT_DEG + 0.5, 0.0, 1.0),
+                                          1.0)
             # Densité de la vue sur la surface (pixels par unité de longueur) ∝ cos θ ; densité effective de
             # l'atlas = densité nominale / facteur de résolution effective. La vue l'emporte d'une octave au plus.
             rho_vue = float(rv["echelle"]) * np.clip(cos, 0.0, 1.0)
@@ -724,7 +796,7 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
                 rho_atlas = tx["densite"] / facteur_eff
                 w_res = np.clip(rho_vue / np.maximum(rho_atlas, 1e-12) - 1.0, 0.0, 1.0)
             w_pix = _bilineaire(cp["poids_pixel"], x, y)
-            wt = np.where(vu, w_res * w_pix * diffus, 0.0)
+            wt = np.where(vu, w_res * w_pix * diffus * w_temoins, 0.0)
             haut = _bilineaire(cp["haut"], x, y) / np.maximum(facteurs, 1e-6)
             bas = _bilineaire(cp["bas"], x, y) / np.maximum(facteurs, 1e-6)
             somme += wt[:, None] * haut
@@ -732,6 +804,7 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
             poids += wt
             ri["par_vue"].append({"vue": r["nom"], "texels_vus": int(vu.sum()),
                                   "texels_repeints": int((wt > 0).sum()),
+                                  "texels_laisses_aux_temoins": int((vu & (w_temoins <= 0)).sum()),
                                   "poids_moyen_sur_vus": round(float(wt[vu].mean()) if vu.any() else 0.0, 4)})
         wtot = np.clip(poids, 0.0, 1.0)
         haut = somme / np.maximum(poids, 1e-12)[:, None]
@@ -774,6 +847,145 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
     return rapport
 
 
+def projeter_controle(entree: str | Path, vues: list[Vue], sortie: str | Path,
+                      mesurer: Any = None) -> dict[str, Any]:
+    """Projette, puis juge chaque vue sur le résultat : une vue dont l'accord de structure avec le modèle BAISSE
+    après la projection (juge de fidélité, sous sa propre caméra) est retirée et la projection refaite sans elle,
+    jusqu'à ce qu'aucune vue gardée ne baisse. Le 06/12/2026, une vue de côté générée passait le seuil du hasard
+    (0,105 contre 0,063) mais faisait baisser son propre accord de 0,178 à 0,114 : son contenu ne recouvre pas
+    assez la surface pour que ses octaves fines tombent au bon endroit.
+
+    `mesurer(glb, image_rgba) -> dict` est l'instrument (défaut : `juge_3d.fidelite.mesurer`, caméra libre)."""
+    if mesurer is None:
+        from juge_3d import fidelite
+
+        def mesurer(glb, image):  # noqa: E306
+            return fidelite.mesurer(glb, image, camera_libre=True)
+
+    def accord(m: dict[str, Any]) -> float | None:
+        return (m.get("structure") or {}).get("correlation_gradients")
+
+    images = {v.nom: _lire_rgba(v.image) for v in vues}
+    # Le 06/12/2026, des vues agrandies par SeedVR2 jugées contre elles-mêmes gardaient le 90° et le 270°, qui
+    # baissaient contre leurs images d'origine (0,178 → 0,175 ; 0,069 → 0,064) : le juge suit l'image d'origine.
+    jugees = {v.nom: (_lire_rgba(v.juge) if v.juge is not None else images[v.nom]) for v in vues}
+    avant = {nom: accord(mesurer(entree, img)) for nom, img in jugees.items()}
+    gardees = list(vues)
+    temoins: list[Vue] = []
+    tours: list[dict[str, Any]] = []
+    rapport: dict[str, Any] = {}
+    while gardees:
+        cameras = {v.nom: (dict(v.camera) if v.camera else None) for v in gardees}
+        rapport = projeter(entree, gardees + temoins, sortie)
+        retenues = {v.nom: v.camera for v in gardees}
+        for v in gardees:  # projeter() remplace la caméra cherchée par la caméra retenue : on repart de la donnée
+            v.camera = cameras[v.nom]
+        if not rapport.get("ecrit"):
+            tours.append({"vues": [v.nom for v in gardees], "ecrit": False})
+            break
+        # Toutes les vues sont rejugées, témoins compris : une vue écartée peut encore baisser si les autres
+        # repeignent en rasant la surface qu'elle regarde de face (06/12/2026 : côté 90° écarté, 0,178 → 0,115).
+        apres = {nom: accord(mesurer(sortie, img)) for nom, img in jugees.items()}
+        baisses = [v.nom for v in gardees if avant[v.nom] is not None and apres[v.nom] is not None
+                   and apres[v.nom] < avant[v.nom]]
+        tours.append({"vues": [v.nom for v in gardees], "temoins": [t.nom for t in temoins],
+                      "accord_apres": apres, "baisses": baisses})
+        if not baisses:
+            break
+        for v in gardees:
+            if v.nom in baisses:
+                # Témoin à la caméra retenue au tour qui l'a jugée, sans recherche ni recalage.
+                cam = retenues.get(v.nom) or cameras[v.nom]
+                cam = {k: c for k, c in cam.items() if k != "chercher"} if cam else None
+                temoins.append(Vue(image=images[v.nom], camera=cam, nom=v.nom, temoin=True))
+        gardees = [v for v in gardees if v.nom not in baisses]
+    if tours and not tours[-1].get("ecrit", True) or not gardees:
+        Path(sortie).unlink(missing_ok=True)
+    final = tours[-1].get("accord_apres", {}) if tours and gardees else {}
+    degradees = sorted(n for n, a in final.items() if a is not None and avant.get(n) is not None and a < avant[n])
+    rapport["controle"] = {"accord_avant": avant, "tours": tours, "vues_gardees": [v.nom for v in gardees],
+                           "temoins": [t.nom for t in temoins], "vues_degradees": degradees,
+                           "sans_degradation": bool(gardees) and not degradees}
+    return rapport
+
+
+COMPRESSIONS_NON_RECOPIEES = {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression"}
+
+
+def affiner_depuis_reference(glb: str | Path, reference: str | Path, sortie: str | Path,
+                             super_resolue: str | Path | None = None, mesurer: Any = None) -> dict[str, Any]:
+    """Étape du pipeline : projette la vue de référence (ou sa version super-résolue, jugée contre l'original) sur
+    la couleur de base de `glb`, en boucle fermée, et n'ADOPTE le résultat que si le juge de fidélité monte sans
+    qu'aucune vue ne baisse. Rend {"adopte", "glb" (le fichier à livrer), "motif", "controle"}.
+
+    Mesuré le 06/12/2026 sur le personnage du banc 20261128_nuit : structure de la face 0,636 → 0,648 (vue de face
+    et témoins), 0,655 avec la vue de face agrandie par SeedVR2 7B, juge contre la référence d'origine."""
+    glb, reference = Path(glb), Path(reference)
+    r: dict[str, Any] = {"adopte": False, "glb": str(glb)}
+    if not glb.is_file() or not reference.is_file():
+        r["motif"] = "fichier ou référence absent"
+        return r
+    from monde import glb_lecture
+
+    gltf, _ = glb_lecture.lire(glb)
+    compresse = COMPRESSIONS_NON_RECOPIEES & set(gltf.get("extensionsUsed", []))
+    if compresse:
+        r["motif"] = "maillage compressé (%s) : la réécriture ne le recopierait pas" % ", ".join(sorted(compresse))
+        return r
+    origine = _lire_rgba(reference)
+    image = _lire_rgba(super_resolue) if super_resolue and Path(super_resolue).is_file() else origine
+    vue = Vue(image, None, "reference", juge=origine if image is not origine else None)
+    rapport = projeter_controle(glb, [vue], sortie, mesurer=mesurer)
+    c = rapport.get("controle") or {}
+    r["controle"] = c
+    r["pannes"] = rapport.get("pannes")
+    final = (c.get("tours") or [{}])[-1].get("accord_apres") or {}
+    avant = c.get("accord_avant") or {}
+    gain = any(final.get(n) is not None and avant.get(n) is not None and final[n] > avant[n]
+               for n in c.get("vues_gardees", []))
+    if c.get("sans_degradation") and gain and Path(sortie).is_file():
+        r.update(adopte=True, glb=str(sortie), motif="accord de structure en hausse, aucune vue en baisse")
+    else:
+        r["motif"] = ("aucune vue n'a gagné en accord" if c.get("sans_degradation") else
+                      "une vue baisse ou aucune n'est gardée : texture d'origine conservée")
+        Path(sortie).unlink(missing_ok=True)
+    return r
+
+
+def _accord_final(r: dict[str, Any]) -> float:
+    c = r.get("controle") or {}
+    final = (c.get("tours") or [{}])[-1].get("accord_apres") or {}
+    valeurs = [final[n] for n in c.get("vues_gardees", []) if final.get(n) is not None]
+    return max(valeurs) if valeurs else float("-inf")
+
+
+def affiner_meilleur(glb: str | Path, reference: str | Path, sortie: str | Path,
+                     super_resolue: str | Path | None = None, mesurer: Any = None) -> dict[str, Any]:
+    """Projection de la référence telle quelle ET de sa version super-résolue (si fournie), chacune en boucle fermée
+    jugée contre la référence d'origine ; la livraison prend celle que le juge place le plus haut parmi les adoptées,
+    sinon le fichier d'origine. Un agrandissement qui invente du détail que la référence n'a pas ne passe donc que
+    s'il fait MIEUX que la référence seule."""
+    sortie = Path(sortie)
+    essais = {"reference": affiner_depuis_reference(glb, reference, sortie, mesurer=mesurer)}
+    if super_resolue and Path(super_resolue).is_file():
+        sortie_sr = sortie.with_name(sortie.stem + "_sr" + sortie.suffix)
+        essais["super_resolue"] = affiner_depuis_reference(glb, reference, sortie_sr, super_resolue=super_resolue,
+                                                           mesurer=mesurer)
+    adoptes = {k: v for k, v in essais.items() if v.get("adopte")}
+    if not adoptes:
+        return {"adopte": False, "glb": str(glb), "motif": "; ".join("%s : %s" % (k, v.get("motif"))
+                                                                    for k, v in essais.items()), "essais": essais}
+    choix = max(adoptes, key=lambda k: _accord_final(adoptes[k]))
+    for k, v in adoptes.items():
+        if k != choix:
+            Path(v["glb"]).unlink(missing_ok=True)
+    if Path(adoptes[choix]["glb"]) != sortie:
+        Path(adoptes[choix]["glb"]).replace(sortie)
+    return {"adopte": True, "glb": str(sortie), "source": choix, "motif": adoptes[choix]["motif"],
+            "controle": adoptes[choix].get("controle"),
+            "accords": {k: _accord_final(v) for k, v in essais.items()}, "essais": essais}
+
+
 def main(arguments: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(prog="python -m texture_reference_hd", description=__doc__.split("\n")[0])
     a.add_argument("entree")
@@ -782,8 +994,15 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--vue", action="append", default=[], metavar="IMAGE:X,Y,Z[:VERTICALE]",
                    help="vue supplémentaire et la direction de sa caméra depuis le centre de l'objet")
     a.add_argument("--rapport", default=None)
+    a.add_argument("--controle", action="store_true",
+                   help="juge chaque vue après projection et retire celles qui font baisser leur accord de structure")
+    a.add_argument("--sans-recherche", action="store_true",
+                   help="caméras des vues supplémentaires prises telles quelles (sinon cherchées par le juge autour)")
     a.add_argument("--camera", default=None, help="caméra de la référence (JSON du rapport précédent) : évite de la "
                    "chercher à nouveau")
+    a.add_argument("--juge", action="append", default=[], metavar="NOM=IMAGE",
+                   help="image d'origine d'une vue agrandie (NOM : « reference » ou le nom de fichier de la vue sans "
+                   "extension) ; la boucle fermée juge la vue contre elle")
     o = a.parse_args(sys.argv[1:] if arguments is None else arguments)
     camera = json.loads(Path(o.camera).read_text()) if o.camera else None
     if camera and "vues" in camera:
@@ -794,8 +1013,13 @@ def main(arguments: list[str] | None = None) -> int:
         depuis = [float(t) for t in morceaux[1].split(",")]
         vert = morceaux[2] if len(morceaux) > 2 else "Y"
         vues.append(Vue(_lire_rgba(morceaux[0]), {"depuis": depuis, "verticale": vert, "roulis_deg": 0.0,
-                                                  "distance_relative": None}, Path(morceaux[0]).stem))
-    rapport = projeter(o.entree, vues, o.sortie)
+                                                  "distance_relative": None, "chercher": not o.sans_recherche},
+                        Path(morceaux[0]).stem))
+    origines = dict(spec.split("=", 1) for spec in o.juge)
+    for v in vues:
+        if v.nom in origines:
+            v.juge = _lire_rgba(origines[v.nom])
+    rapport = projeter_controle(o.entree, vues, o.sortie) if o.controle else projeter(o.entree, vues, o.sortie)
     texte = json.dumps(rapport, ensure_ascii=False, indent=1, default=float)
     if o.rapport:
         Path(o.rapport).write_text(texte)

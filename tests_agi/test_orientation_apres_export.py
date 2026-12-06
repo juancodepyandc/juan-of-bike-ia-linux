@@ -234,6 +234,20 @@ def test_l_aval_rejoue_sur_processeur_situe_la_renaissance_des_paires_et_la_regl
         assert all(e["paires_voisines_incoherentes"] == 0 and e["part_aire_non_orientable"] == 0.0 for e in borne)
 
 
+def test_l_aval_ecrit_la_surface_de_fin_de_la_borne_sans_couture_quand_on_la_demande(tmp_path):
+    s, f = _deux_spheres_dont_la_paroi_interne_est_copiee()
+    chemin = tmp_path / "coque.ply"
+    trimesh.Trimesh(s, f, process=False).export(chemin)
+    sortie = tmp_path / "sous" / "fin.ply"
+    r = pe.rejouer_l_aval_sur_processeur(str(chemin), orienter=True, maillage_sortie=str(sortie))
+    ecrit = trimesh.load(sortie, process=False, force="mesh")
+    fin = r["bornes"]["aucune couture"][-1]
+    assert len(ecrit.faces) == fin["faces"] == r["maillage_sortie"]["faces"]
+    import hashlib
+    assert r["maillage_sortie"]["sha256"] == hashlib.sha256(sortie.read_bytes()).hexdigest()
+    assert "maillage_sortie" not in pe.rejouer_l_aval_sur_processeur(str(chemin))
+
+
 @pytest.mark.parametrize("vers", ["endroit", "envers"])
 def test_une_calotte_copiee_livree_a_l_envers_ressort_tournee_vers_dehors(vers):
     s, f, origine, _ = _sphere_avec_calotte_copiee()

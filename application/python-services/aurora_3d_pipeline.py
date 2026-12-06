@@ -3745,11 +3745,17 @@ def decider_tri_visibilite(lecture: dict | None, interrupteur: str | None = None
     Mesuré le 21/11/2026 (`paroi_exterieure`) : 19 à 40 % seulement des triangles livrés se voient de l'extérieur.
     Le tri n'est demandé que si la lecture dit le sujet OPAQUE (`voit_au_travers.present is False` : rien dont on
     voie l'intérieur à travers ; inconnu ne vaut pas opaque, un contenu visible effacé ne se rattrape pas) ET si
-    l'interrupteur `AURORA_TRI_VISIBILITE` vaut « 1 ». Son défaut est « 0 » : la branche de l'export sans
-    remaillage n'est pas encore prouvée (chantier en cours) ; l'orchestrateur basculera le défaut.
+    l'interrupteur `AURORA_TRI_VISIBILITE` vaut « 1 », son défaut depuis le 06/12/2026. Origine de ce défaut :
+    jugement des deux lois en 1536_cascade (même référence, graine 1, code 3c600a8, générées sur l'A100, jugées par
+    `juge_3d.envers` et `juge_3d.verdict`, application/output/3d/juge/paroi/20261206/deux_lois_a100/) — avec le tri,
+    l'aire vue par l'envers tombe de 20,07 % à 0,21 % (remaillé) et de 5,92 % à 0,39 % (sans remaillage), l'écart
+    de relief à la référence de 28,6° à 5,5° et de 12,1° à 6,3°, l'intérieur visible de 0,22 % à 0,034 % et de
+    0,88 % à 0,029 %, la courbe d'auto-intersection de 152 à 7,1 ; recouvrement inchangé (0,957 contre 0,959). La
+    réparation du pipeline (`faces_retournees`) ne rattrape que la couleur du natif, pas sa géométrie.
+    « 0 » reste l'interrupteur de retour à l'export sans tri.
     Rend {"demande": bool, "raison": str, "interrupteur": str, "voit_au_travers": bool | None}.
     """
-    inter = str(os.environ.get("AURORA_TRI_VISIBILITE", "0") if interrupteur is None else interrupteur).strip()
+    inter = str(os.environ.get("AURORA_TRI_VISIBILITE", "1") if interrupteur is None else interrupteur).strip()
     lue = isinstance(lecture, dict) and lecture.get("source") == "llm"
     vat = (lecture or {}).get("voit_au_travers") if lue else None
     present = vat.get("present") if isinstance(vat, dict) else None
@@ -3763,8 +3769,8 @@ def decider_tri_visibilite(lecture: dict | None, interrupteur: str | None = None
         return {**base, "demande": False, "raison": "la lecture ne dit pas si l'on voit au travers du sujet : opacité "
                 "inconnue, rien n'est retiré"}
     if inter != "1":
-        return {**base, "demande": False, "raison": "sujet opaque, mais AURORA_TRI_VISIBILITE vaut « %s » (défaut 0 : "
-                "l'export sans remaillage n'est pas encore prouvé)" % inter}
+        return {**base, "demande": False, "raison": "sujet opaque, mais AURORA_TRI_VISIBILITE vaut « %s » (le défaut 1, "
+                "mesuré le 06/12/2026, est coupé)" % inter}
     return {**base, "demande": True, "raison": "sujet opaque (rien dont on voie l'intérieur à travers) et "
             "AURORA_TRI_VISIBILITE=1 : seule la paroi vue de l'extérieur est gardée"}
 
@@ -4961,6 +4967,49 @@ def _vues_des_images_fournies(images: list[str], classement: dict | None) -> dic
     return vues
 
 
+def _exporter_l_imprimable(result: dict, images: list) -> dict:
+    """Lance la tâche de suite qui écrira `<modèle>.imprimable.stl/.glb` à côté du fichier statique livré
+    (`export_imprimable.lancer_la_suite`) et ajoute l'étape `imprimable` (« en_cours », chemins attendus) à l'audit.
+    Rend le résumé (`export_imprimable.resume`). Une livraison refusée n'est pas exportée (« absent »)."""
+    import export_imprimable
+
+    audit = result.setdefault("audit_trail", [])
+    livraison = result.get("livraison") if isinstance(result.get("livraison"), dict) else {}
+    affichage = livraison.get("modele_couleurs") or (result.get("final_mesh") if not result.get("rigged_mesh") else None)
+    if not result.get("ok"):
+        rapport = {"etat": "absent", "present": False, "motif": "livraison refusée : rien à exporter"}
+    elif not affichage or not Path(str(affichage)).is_file():
+        rapport = {"etat": "absent", "present": False, "motif": "aucun fichier statique livré à solidifier"}
+    else:
+        affichage = Path(str(affichage))
+        racine = affichage.parent.parent
+        # La référence est détourée par la suite (le détourage peut charger un modèle) ; sans elle, la fidélité y
+        # est dite non mesurée.
+        candidates = [racine / "reference" / "face_detouree.png", livraison.get("reference_face"),
+                      racine / "reference" / "face.png", result.get("front_reference")] + list(images)
+        # TÂCHE DE SUITE (06/12/2026) : l'export (~650 s) ne retarde pas la livraison du fichier d'affichage. Le
+        # journal dit « en_cours » avec les chemins attendus ; la suite (ce script, `--suite-imprimable`, détaché)
+        # écrit ensuite « present » ou « absent » et son motif, dans le journal et dans journal/audit.json.
+        commande = [sys.executable, str(Path(__file__).resolve()), export_imprimable.OPTION_SUITE]
+        # Calcul lourd en mémoire vive (pic mesuré ~15 Go) : il passe par le verrou des calculs lourds du poste,
+        # comme tout calcul lourd (un seul à la fois), sans la carte. AURORA_IMPRIMABLE_VERROU=0 le lance directement.
+        verrou = REPO_ROOT / "scripts" / "verrou_lourd.sh"
+        if verrou.is_file() and os.environ.get("AURORA_IMPRIMABLE_VERROU", "1") != "0":
+            commande = [str(verrou), "--nom", "suite imprimable %s" % racine.name, "--carte", "0",
+                        "--ram", export_imprimable.MEMOIRE_DE_LA_SUITE, "--attente", "43200", "--"] + commande
+        rapport = export_imprimable.lancer_la_suite(
+            affichage, racine / "journal" / "imprimable.json", commande,
+            references=[str(c) for c in candidates if c], cwd=Path(__file__).resolve().parent)
+        livraison["imprimable_stl_attendu"] = rapport.get("stl_attendu")
+        livraison["imprimable_glb_attendu"] = rapport.get("glb_attendu")
+    resume = export_imprimable.resume(rapport)
+    audit.append({"stage": "imprimable", "ok": resume["etat"] != "absent", **resume})
+    print("PROGRESS:imprimable:%s" % (
+        "en cours — %s et %s à la fin de l'export" % (resume["stl_attendu"], resume["glb_attendu"])
+        if resume["etat"] == "en_cours" else "absent — %s" % resume["motif"]), flush=True)
+    return resume
+
+
 def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
     """Pipeline 3D complet. Le résultat garde la demande de l'utilisateur comme `prompt` ;
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
@@ -5096,6 +5145,11 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
         result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False, "error": erreur})
         if result.get("is_scene") and os.environ.get("AURORA_JUGE_MESURE", "decide") == "decide":
             result.update(ok=False, error=erreur, regenerable=False)
+    # EXPORT IMPRIMABLE SUR DEMANDE (06/12/2026). Un solide fermé écrit À CÔTÉ du fichier d'affichage livré, jamais à
+    # sa place (empreinte vérifiée avant et après) ; présent seulement si l'instrument l'accepte, sinon absent avec
+    # son motif. Coût mesuré (~650 s, ~15 Go sur 1,5 M faces) : seulement si `--imprimable on` l'a demandé.
+    if isinstance(result, dict) and os.environ.get("AURORA_IMPRIMABLE") == "1":
+        result["imprimable"] = _exporter_l_imprimable(result, options.get("images") or [])
     if isinstance(result, dict):
         _ajouter_au_journal_d_audit(result, _n_audit_coeur, _dossier_de_travail_du_run(
             options.get("output_dir", DEFAULT_OUTPUT_DIR), _strip_internal_ui_diagnostics(prompt), run_id), run_id)
@@ -8992,6 +9046,39 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             "audit_trail": audit,
         }
 
+    # TEXTURE HAUTE DEFINITION DEPUIS LA REFERENCE (texture_reference_hd) : la vue de face est projetee sur la
+    # couleur de base en boucle fermee, et le resultat n'est adopte que si le juge de fidelite monte sans qu'aucune
+    # vue ne baisse (06/12/2026, personnage du banc : structure 0,636 -> 0,648). AURORA_TEXTURE_HD=0 pour debrayer.
+    if (os.environ.get("AURORA_TEXTURE_HD", "1") == "1" and front_ref.is_file()
+            and str(final_delivery_mesh).lower().endswith(".glb") and Path(str(final_delivery_mesh)).is_file()):
+        try:
+            import texture_reference_hd as _thd
+            print("PROGRESS:texture:haute_definition - projection de la reference, juge avant/apres", flush=True)
+            _thd_sortie = Path(str(final_delivery_mesh)).with_name(Path(str(final_delivery_mesh)).stem + "_texture_hd.glb")
+            # Super-résolution SeedVR2 de la référence, si ses poids sont sur le poste : candidate seulement, le juge
+            # (contre la référence d'origine) choisit entre elle et la référence telle quelle.
+            _thd_sr, _thd_sr_info = None, {"ok": False, "motif": "AURORA_TEXTURE_SR=0"}
+            if os.environ.get("AURORA_TEXTURE_SR", "1") == "1":
+                import super_resolution_vues as _srv
+                _thd_sr_info = _srv.agrandir(front_ref, front_ref.with_name(front_ref.stem + "_seedvr2.png"))
+                print("PROGRESS:texture:super_resolution - %s" % _thd_sr_info.get("motif"), flush=True)
+                if _thd_sr_info.get("ok"):
+                    _thd_sr = _thd_sr_info["sortie"]
+            _thd_r = _thd.affiner_meilleur(final_delivery_mesh, front_ref, _thd_sortie, super_resolue=_thd_sr)
+            audit.append({"stage": "texture_haute_definition", "ok": True, "adopte": _thd_r.get("adopte"),
+                          "source": _thd_r.get("source"), "accords": _thd_r.get("accords"),
+                          "super_resolution": {k: _thd_sr_info.get(k) for k in ("ok", "motif", "s", "taille")},
+                          "motif": _thd_r.get("motif"),
+                          "accord_avant": (_thd_r.get("controle") or {}).get("accord_avant"),
+                          "tours": (_thd_r.get("controle") or {}).get("tours")})
+            if _thd_r.get("adopte"):
+                final_delivery_mesh = _thd_r["glb"]
+            print("PROGRESS:texture:haute_definition - %s" % ("adoptee" if _thd_r.get("adopte") else
+                                                            "refusee par le juge, texture d'origine conservee"),
+                  flush=True)
+        except Exception as _thd_exc:  # noqa: BLE001 - l'etape est rapportee ; la livraison garde l'original
+            audit.append({"stage": "texture_haute_definition", "ok": False, "error": repr(_thd_exc)})
+
     # LIVRAISON ORGANISEE. Sans elle, tout finissait melange dans models/
     # (GLB + photos + prompt en double) et references/ ne contenait que des
     # vues abandonnees. Chaque chose a UN dossier lisible; versions couleurs
@@ -10054,13 +10141,27 @@ def main() -> int:
     parser.add_argument("--raffinage-moteurs", default=None, dest="raffinage_moteurs",
                         help="Moteurs candidats de la porte de forme, séparés par des virgules "
                              "(AURORA_RAFFINAGE_MOTEURS, ex. direct3d_v3,ultrashape).")
+    parser.add_argument("--imprimable", choices=["on", "off"], default=None, dest="imprimable",
+                        help="Export imprimable : on écrit, à côté du GLB d'affichage, un solide fermé coloré "
+                             "(<modèle>.imprimable.stl/.glb) s'il est accepté par juge_3d.impression "
+                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off ou absent : rien.")
+    parser.add_argument("--suite-imprimable", default=None, dest="suite_imprimable", metavar="JOURNAL",
+                        help="Tâche de suite (lancée par le pipeline lui-même) : exporte le solide imprimable décrit "
+                             "par le journal « en_cours » et y écrit l'état final.")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
+    if args.suite_imprimable:
+        import export_imprimable
+        final = export_imprimable.suite(args.suite_imprimable)
+        sys.stdout.write(json.dumps(final.get("resume"), ensure_ascii=False) + "\n")
+        return 0 if final.get("present") else 2
     # Mêmes réglages que les interrupteurs d'environnement de raffinage_geometrie : l'option explicite l'emporte.
     if args.raffinage_forme:
         os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"
     if args.raffinage_moteurs:
         os.environ["AURORA_RAFFINAGE_MOTEURS"] = args.raffinage_moteurs
+    if args.imprimable:
+        os.environ["AURORA_IMPRIMABLE"] = "1" if args.imprimable == "on" else "0"
     if args.check_runtime:
         sys.stdout.write(json.dumps(check_neural_runtime(args.engine), ensure_ascii=True) + "\n")
         # This inspector executed successfully even when the engines are down.

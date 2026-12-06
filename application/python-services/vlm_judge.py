@@ -57,6 +57,38 @@ def _encode_images(images, max_images=4, max_side=768):
     return encoded
 
 
+_SANS_REFLEXION = {}
+
+
+def modele_sans_reflexion(model):
+    """Le modèle à interroger pour une réponse directe : `model`, ou son frère `-instruct` installé quand `model`
+    réfléchit malgré `think: false`.
+
+    Mesuré le 06/12/2026 (choix des sources de mouvement, planches de squelette) : le `qwen3-vl:8b` installé (gabarit
+    brut `{{ .Prompt }}`, capacité « thinking ») ignore `think: false`, réfléchit 14 033 jetons jusqu'à remplir le
+    contexte (fin « length ») et rend un contenu vide ; 11 jugements sur 21 tombaient en « modèle de vision
+    indisponible ». `qwen3-vl:8b-instruct`, installé à côté, répond au même appel en 64 jetons et 24 s.
+    Loi : un modèle qui annonce la capacité « thinking » sans gérer `think` dans son gabarit est remplacé par son
+    frère `-instruct` s'il est installé ; sinon il est gardé (et une réflexion sans réponse est rapportée)."""
+    if model in _SANS_REFLEXION:
+        return _SANS_REFLEXION[model]
+    choisi = model
+    try:
+        import requests
+        info = requests.post(OLLAMA_URL + "/api/show", json={"model": model}, timeout=30).json()
+        gabarit = info.get("template") or ""
+        if "thinking" in (info.get("capabilities") or []) and ".Think" not in gabarit and "-instruct" not in model:
+            noms = {m.get("name") for m in requests.get(OLLAMA_URL + "/api/tags", timeout=30).json().get("models", [])}
+            nom, _, etiquette = model.partition(":")
+            frere = "%s:%s-instruct" % (nom, etiquette or "latest")
+            if frere in noms:
+                choisi = frere
+    except Exception:  # noqa: BLE001 - sans réponse d'Ollama, le modèle demandé est gardé ; l'appel dira la panne
+        choisi = model
+    _SANS_REFLEXION[model] = choisi
+    return choisi
+
+
 def _chat(model, content, images_b64, timeout):
     import requests
     payload = {
@@ -70,14 +102,19 @@ def _chat(model, content, images_b64, timeout):
     }
     resp = requests.post(OLLAMA_URL + "/api/chat", json=payload, timeout=timeout)
     resp.raise_for_status()
-    return resp.json()["message"]["content"]
+    corps = resp.json()
+    message = corps.get("message") or {}
+    if not (message.get("content") or "").strip() and (message.get("thinking") or "").strip():
+        raise ValueError("réflexion sans réponse (%s, %s jetons, fin %s) : le modèle a épuisé son budget à réfléchir"
+                         % (model, corps.get("eval_count"), corps.get("done_reason")))
+    return message.get("content") or ""
 
 
 def ask_vlm(images, question, schema_hint="", model=None, timeout=120):
     mock = _load_mock(question)
     if mock is not None:
         return mock
-    model = model or os.environ.get("AURORA_VISION_MODEL", DEFAULT_MODEL)
+    model = modele_sans_reflexion(model or os.environ.get("AURORA_VISION_MODEL", DEFAULT_MODEL))
     content = question
     if schema_hint:
         content = question + "\nReponds uniquement en JSON strict au format: " + schema_hint

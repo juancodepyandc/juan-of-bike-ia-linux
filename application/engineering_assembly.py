@@ -26,6 +26,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +41,10 @@ SYNONYMES_FORMES = {"plaque": "bloc", "panneau": "bloc", "barre": "bloc", "bras"
                     "boite": "bac", "contenant": "bac", "cornière": "equerre", "corniere": "equerre"}
 # Liaisons de mouvement : un degré de liberté chacune (translation, rotation, ou les deux liées par le pas).
 TYPES_MOUVEMENT = ("glissiere", "pivot", "helicoidale")
+# Liaisons qui ne solidarisent pas deux pièces (elles bougent l'une par rapport à l'autre, ou se défont à la main) :
+# une pièce suit celle à laquelle une liaison RIGIDE la fixe, pas celle qu'elle verrouille ou autour de laquelle elle
+# tourne.
+LIAISONS_NON_RIGIDES = TYPES_MOUVEMENT + ("charniere", "aimant", "clip", "loquet")
 TYPES_LIAISON = ("vis", "boulon_ecrou", "emmanchement", "clip", "charniere", "colle", "soudure", "queue_aronde",
                  "aimant", "sangle", "loquet") + TYPES_MOUVEMENT
 # Fermetures à loquet visibles, posées en façade sur le joint (moraillon, grenouillère, loquet à crochet).
@@ -85,6 +90,37 @@ OPPOSE = {"dessus": "dessous", "dessous": "dessus", "avant": "arriere", "arriere
           "droite": "gauche"}
 MAX_PIECES = 400
 TOL = 1e-4
+
+
+def _decalage_depuis_le_coin(p, ref, c, dv, cote, voulu, decal_motif, angle_motif, decisions) -> np.ndarray:
+    """Pièce posée « dedans » un bac avec un décalage plan positif : lu depuis le centre du bac, il la fait sortir de
+    la cavité ; lu depuis le coin (x min, y min) de la boîte du bac, elle y tient entière. C'est alors la position du
+    coin de la pièce, l'écriture « coordonnées depuis l'angle » des plans (lectures réelles du 06/12 : carte de
+    80 × 50 à « [10, 10] » dans un bac de 100 × 70, centrée une fois lue depuis le coin, dans la paroi sinon).
+    Ni motif, ni alignement plan écrit, ni bac tourné : rien n'est réinterprété hors de ce cas."""
+    if cote != "dedans" or decal_motif or angle_motif is not None or voulu.get("x") or voulu.get("y"):
+        return dv
+    if abs(float(ref.orientation_deg) % 360.0) > 1e-6 or abs(float(p.orientation_deg) % 360.0) > 1e-6:
+        return dv
+    if dv[0] < 0 or dv[1] < 0 or dv[0] + dv[1] <= 0:
+        return dv
+    bb = _englobante(ref)
+    paroi = float(ref.paroi or 0.0)
+    cav0, cav1 = bb[0][:2] + paroi, bb[1][:2] - paroi
+    demi = np.array([demi_etendue(p, np.eye(3)[i]) for i in range(2)])
+    centre_lu = np.asarray(c, dtype=float)[:2] + dv[:2]
+    if np.all(centre_lu - demi >= cav0 - 1e-6) and np.all(centre_lu + demi <= cav1 + 1e-6):
+        return dv                                         # lu depuis le centre, il tient : rien à réinterpréter
+    coin = bb[0][:2] + dv[:2] + demi
+    if not (np.all(coin - demi >= cav0 - 1e-6) and np.all(coin + demi <= cav1 + 1e-6)):
+        return dv                                         # aucune des deux lectures ne tient : l'écart reste au modèle
+    nouveau = dv.copy()
+    nouveau[:2] = coin - np.asarray(c, dtype=float)[:2]
+    decisions.append({"sujet": p.id, "decision": f"décalage {[float(x) for x in dv[:2]]} lu depuis le coin de {ref.id} : "
+                      f"centre en ({coin[0]:.1f}, {coin[1]:.1f})", "hypothese": True,
+                      "raison": f"lu depuis le centre de {ref.id}, {p.id} sortirait de sa cavité ; lu depuis son coin, "
+                                "elle y tient entière"})
+    return nouveau
 
 
 class ErreurConception(ValueError):
@@ -378,6 +414,126 @@ def message_dedans(pid: str, ref: str, forme: str) -> str:
             f"(serrée) ou colle. Le moteur perce lui-même l'alésage au bon ajustement")
 
 
+FIXATIONS_COMPTABLES = {"vis": "vis", "boulon": "boulon_ecrou", "boulons": "boulon_ecrou", "rivet": "rivet",
+                        "rivets": "rivet", "cheville": "vis", "chevilles": "vis", "goujon": "vis", "goujons": "vis"}
+_NOMBRES_FIXATIONS = {"deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "six": 6, "huit": 8, "dix": 10, "douze": 12}
+
+
+def fixations_comptees(demande: str, exigences: dict[str, Any]) -> dict[str, int]:
+    """Nombre de fixations écrit dans la demande (« fixé au mur par deux vis ») attribué à la seule liaison de ce type
+    qui ne porte pas de nombre : {id brut de liaison (index) : n}. Les vis sont réalisées par une liaison, pas par une
+    pièce : leur nombre se porte sur la liaison. Run réel du 06/12 (support mural) : « deux vis » refusé au premier
+    tour faute de pièce en deux exemplaires."""
+    if not demande:
+        return {}
+    t = unicodedata.normalize("NFKD", demande.lower()).encode("ascii", "ignore").decode()
+    voulus: dict[str, int] = {}
+    for m in re.finditer(r"\b(\d{1,2}|" + "|".join(_NOMBRES_FIXATIONS) + r")\s+(" + "|".join(FIXATIONS_COMPTABLES)
+                         + r")\b", t):
+        n = int(m.group(1)) if m.group(1).isdigit() else _NOMBRES_FIXATIONS[m.group(1)]
+        if 2 <= n <= 64:
+            voulus[FIXATIONS_COMPTABLES[m.group(2)]] = n
+    attribues: dict[str, int] = {}
+    liaisons = _liaisons_declarees(exigences)
+    for type_, n in voulus.items():
+        candidates = [k for k, l in enumerate(liaisons) if isinstance(l, dict)
+                      and SYNONYMES_LIAISON.get(_slug(str(l.get("type") or "")), _slug(str(l.get("type") or ""))) == type_
+                      and not isinstance(l.get("nombre"), (int, float))]
+        if len(candidates) == 1:
+            attribues[str(candidates[0])] = n
+    return attribues
+
+
+def _liaisons_declarees(exigences: dict[str, Any]) -> list[Any]:
+    """Liaisons de la lecture, qu'elles soient écrites à part (« liaisons » : [{"entre": [a, b]…}]) ou dans chaque pièce
+    (« pieces » : [{"nom": a, "liaisons": [{"avec": b, "type"…}]}]). Une liaison déclarée des deux côtés (a avec b et
+    b avec a, même type) n'est comptée qu'une fois : la première déclaration fait foi, la justification de l'autre
+    s'ajoute. Run réel du 06/12 (étagère, pince) : toutes les liaisons étaient dans les pièces et la lecture était
+    refusée quatre fois de suite pour « aucune liaison »."""
+    brutes: list[Any] = list(exigences.get("liaisons") or []) if isinstance(exigences.get("liaisons"), list) else []
+    vues: dict[tuple, dict] = {}
+    for b in brutes:
+        if isinstance(b, dict) and isinstance(b.get("entre"), list) and len(b["entre"]) == 2:
+            vues[(frozenset(_slug(str(x)) for x in b["entre"]), _slug(str(b.get("type") or "")))] = b
+    for piece in exigences.get("pieces") or []:
+        if not isinstance(piece, dict) or not isinstance(piece.get("liaisons"), list):
+            continue
+        nom = piece.get("id") or piece.get("nom")
+        for l in piece["liaisons"]:
+            if not isinstance(l, dict):
+                continue
+            autre = l.get("avec") or l.get("piece") or l.get("vers")
+            if not nom or not autre or l.get("entre"):
+                brutes.append(l)
+                continue
+            cle = (frozenset((_slug(str(nom)), _slug(str(autre)))), _slug(str(l.get("type") or "")))
+            if cle in vues:
+                deja = vues[cle]
+                if l.get("justification") and l.get("justification") != deja.get("justification"):
+                    deja["justification"] = f"{deja.get('justification') or ''} {l['justification']}".strip()
+                continue
+            ajout = {k: v for k, v in l.items() if k not in ("avec", "piece", "vers")}
+            ajout["entre"] = [nom, autre]
+            vues[cle] = ajout
+            brutes.append(ajout)
+    return brutes
+
+
+def _decalage_plan(dec: Any) -> tuple[float, float] | None:
+    """Composantes x, y d'un décalage écrit en liste [x, y(, z)] ou en objet {"x":…, "y":…}."""
+    if isinstance(dec, dict):
+        dec = [dec.get("x", 0.0), dec.get("y", 0.0)]
+    if isinstance(dec, list) and len(dec) >= 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                         for v in dec[:2]):
+        return float(dec[0]), float(dec[1])
+    return None
+
+
+def _images_symetriques(plan: tuple[float, float]) -> list[tuple[float, float]]:
+    """Images distinctes d'un point par les symétries des plans médians x = 0 et y = 0 (1, 2 ou 4 points)."""
+    x, y = plan
+    images: list[tuple[float, float]] = []
+    for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+        q = (sx * x, sy * y)
+        if all(math.dist(q, r) > 1e-9 for r in images):
+            images.append(q)
+    return images
+
+
+def _voisins_declares(exigences: dict[str, Any], pid: str, resoudre) -> list[str]:
+    """Pièces qu'une liaison déclarée relie à pid, dans l'ordre des déclarations."""
+    voisins: list[str] = []
+    for l in _liaisons_declarees(exigences):
+        if not isinstance(l, dict):
+            continue
+        noms = l.get("entre") or l.get("pieces") or [v for k, v in sorted(l.items())
+                                                     if re.fullmatch(r"pieces?_?[0-9a-z]", _slug(str(k))) and isinstance(v, str)]
+        ids_l = [resoudre(n) for n in noms or [] if isinstance(n, str)]
+        if pid in ids_l:
+            voisins += [e for e in ids_l if e and e != pid and e not in voisins]
+    return voisins
+
+
+def _types_entre(exigences: dict[str, Any], a: str, b: str, resoudre) -> set[str]:
+    """Types (normalisés) des liaisons déclarées entre a et b."""
+    types: set[str] = set()
+    for l in _liaisons_declarees(exigences):
+        if not isinstance(l, dict):
+            continue
+        noms = l.get("entre") or l.get("pieces") or [v for k, v in sorted(l.items())
+                                                     if re.fullmatch(r"pieces?_?[0-9a-z]", _slug(str(k))) and isinstance(v, str)]
+        ids_l = {resoudre(n) for n in noms or [] if isinstance(n, str)}
+        if {a, b} <= ids_l:
+            t = _slug(str(l.get("type") or ""))
+            types.add(SYNONYMES_LIAISON.get(t, t))
+    return types
+
+
+def _fixee_a(exigences: dict[str, Any], a: str, b: str, resoudre) -> bool:
+    """a et b sont solidarisées par une liaison déclarée rigide (vis, colle, soudure…) : elles se touchent."""
+    return any(t and t not in LIAISONS_NON_RIGIDES for t in _types_entre(exigences, a, b, resoudre))
+
+
 def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
     """Contrôle et complète les exigences ; lève ErreurConception avec la liste des écarts."""
     if not isinstance(exigences, dict):
@@ -458,6 +614,8 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
         if forme in ("cylindre", "tube"):
             axe = str(brut.get("axe") or "z").lower()
             piece["axe"] = axe if axe in ("x", "y", "z") else "z"
+            if not brut.get("axe"):
+                piece["_axe_par_defaut"] = True
         if forme == "equerre" and not dims[3] < min(dims[1], dims[2]):
             ecarts.append(f"{pid} : l'épaisseur d'une équerre doit être inférieure à ses ailes")
         if brut.get("base") is True:
@@ -476,6 +634,20 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             piece["motif"] = dict(motif)
         elif isinstance(quantite, int) and not isinstance(quantite, bool) and 2 <= quantite <= 64:
             # quantité sans disposition : en couronne autour de la référence (bras, pieds, plots), alignée sinon
+            pos = brut.get("position") if isinstance(brut.get("position"), dict) else {}
+            cote = normaliser_cote(pos.get("cote")) if pos else None
+            plan = _decalage_plan(pos.get("decalage_mm")) if pos else None
+            images = _images_symetriques(plan) if plan else []
+            if len(images) == quantite and quantite > 1:
+                # un décalage plan et autant d'exemplaires que ses images par les plans médians de la référence :
+                # posés symétriquement (4 entretoises à ±x, ±y d'une carte). Run réel du 06/12 (boîtier) : les quatre
+                # entretoises étaient superposées au même point.
+                piece["motif"] = {"type": "symetrique", "nombre": quantite, "images": images}
+                hypotheses_moteur.append(f"{pid} : {quantite} exemplaires posés symétriquement aux décalages "
+                                         + ", ".join(f"({x:g}, {y:g})" for x, y in images))
+        if piece.get("motif"):
+            pass
+        elif isinstance(quantite, int) and not isinstance(quantite, bool) and 2 <= quantite <= 64:
             pos = brut.get("position") if isinstance(brut.get("position"), dict) else {}
             cote = normaliser_cote(pos.get("cote")) if pos else None
             piece["motif"] = ({"type": "polaire", "nombre": quantite, "angle_depart_deg": 0.0}
@@ -505,6 +677,12 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             if usuel:
                 piece["trous_existants"] = usuel[0]
                 hypotheses_moteur.append(f"{pid} : trous de fixation non déclarés, {usuel[1]}")
+        # masse réelle déclarée (objet porté, composant pesé) : prime sur volume × densité dans les calculs physiques
+        for cle_m, facteur in (("masse_kg", 1000.0), ("masse_g", 1.0)):
+            v = brut.get(cle_m)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:
+                piece["masse_g"] = float(v) * facteur
+                break
         orient = brut.get("orientation_deg")
         if isinstance(orient, (int, float)) and math.isfinite(orient):
             piece.setdefault("position", {})["orientation_deg"] = float(orient)
@@ -523,6 +701,18 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
     racines = [p for p in pieces if p.get("base")] or [p for p in pieces if not p.get("position")]
     racine = racines[0] if racines else pieces[0]
     racine.pop("position", None)
+    # décalages en nombre seul de signes opposés sur la même face d'une même référence (roues avant +100 et arrière
+    # −100 sur le flanc gauche du châssis) : une disposition le long de la face, pas un écart qui s'en éloigne (un
+    # écart négatif ferait pénétrer la pièce). Run réel du 06/12 (voiture RC).
+    valeurs_face: dict[tuple, set[float]] = {}
+    for p in pieces:
+        pos = p.get("position") or {}
+        d = pos.get("decalage_mm")
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and d:
+            cle = (resoudre(pos.get("par_rapport_a") or pos.get("sur") or pos.get("reference") or pos.get("centre_sur")),
+                   normaliser_cote(pos.get("cote") or "dessus"))
+            valeurs_face.setdefault(cle, set()).add(float(d))
+    faces_reparties = {k for k, vs in valeurs_face.items() if any(-v in vs for v in vs)}
     for p in pieces:
         pos = p.get("position")
         if p is racine:
@@ -536,6 +726,20 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             # seule pièce nommée par la position : elle est aussi la référence du contact
             ref = resoudre(pos.get("centre_sur"))
             hypotheses_moteur.append(f"{p['id']} : posée contre {ref}, seule pièce que nomme sa position")
+        if ref is None and not any(pos.get(k) for k in ("par_rapport_a", "sur", "reference")):
+            # aucune référence écrite : la pièce à laquelle une liaison la relie, prise parmi celles décrites avant elle
+            # (sinon la base) — elle est posée contre ce qui la tient. Runs réels du 06/12 : couvercle « dessus » et
+            # mâchoire « droite » sans référence, refusés au premier tour alors que leur liaison la nommait.
+            rang = {q["id"]: k for k, q in enumerate(pieces)}
+            liees = [e for e in _voisins_declares(exigences, p["id"], resoudre) if rang.get(e, 1e9) < rang[p["id"]]]
+            if liees:
+                # parmi elles, celle qui la FIXE (colle, vis…) avant celle qu'elle verrouille ou autour de laquelle
+                # elle tourne : la languette d'un loquet collée au couvercle suit le couvercle, pas le coffre
+                # (run réel du 06/12, boîte : posée sur le coffre, à 10 mm du couvercle auquel elle est collée)
+                fixantes = [e for e in liees if _fixee_a(exigences, p["id"], e, resoudre)] or liees
+                ref = racine["id"] if racine["id"] in fixantes else fixantes[0]
+                hypotheses_moteur.append(f"{p['id']} : position sans référence, posée contre {ref} à laquelle sa "
+                                         "liaison la relie")
         if ref is None or ref == p["id"]:
             ecarts.append(f"{p['id']} : position « par_rapport_a » doit nommer une autre pièce")
             continue
@@ -555,8 +759,83 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             continue
         pos["cote"] = cote
         ref_d = next(q for q in pieces if q["id"] == ref)
-        if cote == "dedans" and ref_d["forme"] != "bac" and p["forme"] not in ("cylindre", "tube") \
-                and not pos.get("axe") and not pos.get("sortie"):
+        # décalage écrit autrement qu'en liste [x, y, z] (repère de la référence) : il était ignoré en silence
+        dec = pos.get("decalage_mm")
+        if isinstance(dec, dict):
+            vals = [dec.get(k, 0.0) for k in ("x", "y", "z")]
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+                pos["decalage_mm"] = [float(v) for v in vals]
+        dec = pos.get("decalage_mm")
+        if cote in COTES and cote not in ("dessus", "dessous") and isinstance(dec, list) and len(dec) >= 2 \
+                and ref_d.get("forme") in ("plaque", "bloc", "barre", "bac") and len(ref_d.get("dims") or []) >= 3 \
+                and not float(ref_d.get("orientation_deg") or 0.0) % 360:
+            # la composante le long de la normale du côté écrit vaut la demi-épaisseur de la référence : la lecture
+            # recopie la coordonnée de la face (porte-moyeu « gauche, décalage [175, 100, 0] » sur un châssis de 350),
+            # pas un écart de plus qui l'enfoncerait dans la référence. Run réel du 06/12 (voiture RC).
+            i = int(np.argmax(np.abs(COTES[cote])))
+            if i < len(dec) and isinstance(dec[i], (int, float)) and dec[i] \
+                    and abs(abs(float(dec[i])) - float(ref_d["dims"][i]) / 2.0) <= 0.5:
+                pos["decalage_mm"] = [0.0 if k == i else float(v) for k, v in enumerate(dec)]
+                hypotheses_moteur.append(f"{p['id']} : décalage de {float(dec[i]):g} mm selon {'xyz'[i]} = la "
+                                         f"demi-épaisseur de {ref} : c'est la face « {cote} » elle-même")
+        elif isinstance(dec, (int, float)) and not isinstance(dec, bool) and cote in COTES and dec:
+            cle_face = (resoudre(pos.get("par_rapport_a") or pos.get("sur") or pos.get("reference") or pos.get("centre_sur")),
+                        cote)
+            al = pos.get("alignement")
+            if isinstance(al, dict) and "axe" in al:
+                al = {str(al["axe"]).lower(): next((al[k] for k in ("valeur", "bord", "type", "sens", "cote") if k in al), None)}
+            normale = next(a for a, v in zip("xyz", COTES[cote]) if v)
+            bords = [(a, _slug(str(al.get(a)))) for a in ("x", "y", "z") if isinstance(al, dict) and a != normale
+                     and _slug(str(al.get(a))) in ("min", "max")]
+            tiers = [q for q in _voisins_declares(exigences, p["id"], resoudre) if q != ref
+                     and _fixee_a(exigences, p["id"], q, resoudre) and _fixee_a(exigences, ref, q, resoudre)]
+            if cle_face not in faces_reparties and _fixee_a(exigences, p["id"], ref, resoudre) and dec > 0 and not tiers:
+                # (sans tiers fixé aux deux : deux montants vissés chacun aux tablettes restent écartés de la
+                # longueur des tablettes, la liaison est portée par elles — étagère réelle du 06/12)
+                # un écart le long de la normale décollerait la pièce de celle à laquelle elle est collée ou vissée :
+                # le nombre est un retrait depuis le bord sur lequel elle est alignée (horizontal d'abord), sinon un
+                # décalage le long de la face. Run réel du 06/12 (boîte) : languette collée au couvercle, « avant,
+                # décalage 10, alignée x max », posée à 10 mm devant lui.
+                bords.sort(key=lambda b: b[0] == "z")
+                axe, sens = bords[0] if bords else (("y" if cote in ("gauche", "droite") else "x"), "min")
+                vec = [0.0, 0.0, 0.0]
+                vec["xyz".index(axe)] = float(dec) * (-1.0 if sens == "max" else 1.0)
+                pos["decalage_mm"] = vec
+                hypotheses_moteur.append(f"{p['id']} : fixée à {ref}, son décalage de {float(dec):g} mm est un retrait "
+                                         f"depuis le bord {sens} selon {axe}, pas un écart qui la décolle")
+            elif cle_face in faces_reparties:
+                axe = "y" if cote in ("gauche", "droite") else "x"
+                pos["decalage_mm"] = [float(dec), 0.0, 0.0] if axe == "x" else [0.0, float(dec), 0.0]
+                hypotheses_moteur.append(f"{p['id']} : décalage de {float(dec):g} mm lu le long de la face « {cote} » "
+                                         f"(selon {axe}), ses voisines y sont décalées en sens opposé")
+            else:
+                # un nombre seul : l'écart le long de la normale du côté écrit (« à droite, décalé de 400 mm »)
+                pos["decalage_mm"] = [float(x) * float(dec) for x in COTES[cote]]
+                hypotheses_moteur.append(f"{p['id']} : décalage de {float(dec):g} mm lu le long du côté « {cote} » de {ref}")
+        if cote == "dedans" and ref_d["forme"] != "bac" and not pos.get("axe") and not pos.get("sortie"):
+            # « dedans » une pièce pleine, la pièce étant aussi liée à une autre posée sur un flanc de la même
+            # référence : elle est ENTRE les deux (tablette entre deux montants), contre la face tournée vers l'autre,
+            # à la hauteur écrite. Run réel du 06/12 (étagère) : tablettes « dedans » le montant gauche, hauteurs 0,
+            # 200, 400 mm, chacune vissée aux deux montants.
+            for q in _voisins_declares(exigences, p["id"], resoudre):
+                q_d = next((x for x in pieces if x["id"] == q), None)
+                q_pos = (q_d or {}).get("position") or {}
+                q_ref = resoudre(q_pos.get("par_rapport_a") or q_pos.get("sur") or q_pos.get("reference"))
+                q_cote = normaliser_cote(q_pos.get("cote")) if q_pos.get("cote") else None
+                if q_ref == ref and q_cote in ("gauche", "droite", "avant", "arriere"):
+                    h = pos.pop("hauteur_mm", None)
+                    pos["cote"] = cote = q_cote
+                    if isinstance(h, (int, float)) and not isinstance(h, bool) and not pos.get("decalage_mm"):
+                        pos["decalage_mm"] = [0.0, 0.0, float(h)]
+                    hypotheses_moteur.append(f"{p['id']} : « dedans » {ref} et liée à {q}, posée sur son flanc "
+                                             f"« {q_cote} » : entre {ref} et {q}" + (f", à {h:g} mm du bas"
+                                                                                    if isinstance(h, (int, float)) else ""))
+                    break
+        trapu = p["forme"] in ("cylindre", "tube") and float(p["dims"][-1]) <= 1.5 * float(p["dims"][0])
+        if cote == "dedans" and ref_d["forme"] != "bac" and (p["forme"] not in ("cylindre", "tube") or trapu) \
+                and not pos.get("axe") and not pos.get("sortie") and not pos.get("depassement_mm"):
+            # (un cylindre TRAPU — moteur, roulement, plot, h ≤ 1,5 D — ne traverse pas : il repose, comme un pavé ;
+            # run réel du 06/12, drone : moteur « dedans » son support plein, refusé au premier tour)
             # une pièce pleine ne contient rien : un pavé posé « dans » une plaque y repose (le seul sens physique) ;
             # une tige garde le refus explicatif, elle peut vouloir traverser
             pos["cote"] = cote = "dessus"
@@ -576,6 +855,64 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
                 ecarts.append(f"{p['id']} : « centre_sur » nomme une pièce inconnue")
             else:
                 pos["centre_sur"] = centre
+    # Chaîne de liaison : une pièce posée sur la face d'une référence à laquelle aucune liaison ne la relie, mais liée
+    # à une voisine posée sur la MÊME face de la même référence, se pose contre cette voisine, du même côté (la roue
+    # contre son porte-moyeu, lui-même vissé au châssis). Run réel du 06/12 (voiture RC) : roue et porte-moyeu posés
+    # tous deux sur le flanc du châssis, au même point, se croisaient.
+    par_id_pos = {p["id"]: p for p in pieces}
+    for p in pieces:
+        pos = p.get("position") or {}
+        R, C = pos.get("par_rapport_a"), pos.get("cote")
+        if not R or C in (None, "dedans", "traverse"):
+            continue
+        voisins = _voisins_declares(exigences, p["id"], resoudre)
+        if R in voisins:
+            continue
+        for q in voisins:
+            qpos = (par_id_pos.get(q) or {}).get("position") or {}
+            if (par_id_pos.get(q) or {}).get("motif") and not p.get("motif"):
+                continue        # une pièce unique ne se pose pas contre le seul premier exemplaire d'une pièce répétée
+            if qpos.get("par_rapport_a") == R and qpos.get("cote") == C and R in _voisins_declares(exigences, q, resoudre):
+                pos["par_rapport_a"] = q
+                if pos.get("centre_sur") == R:
+                    pos.pop("centre_sur")
+                dp, dq = pos.get("decalage_mm"), qpos.get("decalage_mm")
+                if isinstance(dp, list) and isinstance(dq, list):
+                    reste = [float(a) - float(b) for a, b in zip(dp + [0.0] * 3, dq + [0.0] * 3)][:3]
+                    # l'écart le long de la normale était compté depuis R ; la voisine en occupe déjà son épaisseur
+                    # (le montant droit « à 400 mm » du gauche, les tablettes de 400 mm entre eux : il les touche).
+                    # Runs réels du 06/12 (étagère, deux passes) : montant posé 400 mm AU-DELÀ des tablettes.
+                    q_d = par_id_pos.get(q) or {}
+                    normale = COTES.get(C)
+                    if normale is not None and q_d.get("forme") in ("plaque", "bloc", "barre") and len(q_d.get("dims") or []) >= 3:
+                        i = int(np.argmax(np.abs(normale)))
+                        sens = float(np.sign(normale[i]))
+                        epaisseur = float(q_d["dims"][i])
+                        if reste[i] * sens >= epaisseur - 0.5:
+                            reste[i] -= sens * epaisseur
+                            if abs(reste[i]) <= 0.5:
+                                reste[i] = 0.0
+                    pos["decalage_mm"] = reste if any(abs(x) > 1e-9 for x in reste) else None
+                    if pos["decalage_mm"] is None:
+                        pos.pop("decalage_mm")
+                hypotheses_moteur.append(f"{p['id']} : liée à {q} et non à {R}, posée contre {q} sur sa face « {C} »")
+                break
+    # Une pièce de révolution posée contre un FLANC et qui y tourne (liaison pivot) a son axe selon la normale de ce
+    # flanc : une roue contre son porte-moyeu tourne autour de l'axe qui le traverse, elle n'est pas couchée à plat.
+    # Run réel du 06/12 (voiture RC) : roues d'axe z (par défaut) posées contre le flanc, tangentes sans face commune.
+    tournantes = {e for l in _liaisons_declarees(exigences) if isinstance(l, dict)
+                  and SYNONYMES_LIAISON.get(_slug(str(l.get("type") or "")), _slug(str(l.get("type") or ""))) == "pivot"
+                  for e in [resoudre(n) for n in (l.get("entre") or l.get("pieces") or [v for k, v in sorted(l.items())
+                            if re.fullmatch(r"pieces?_?[0-9a-z]", _slug(str(k))) and isinstance(v, str)]) if isinstance(n, str)]}
+    for p in pieces:
+        pos = p.get("position") or {}
+        if p.pop("_axe_par_defaut", False) and p["id"] in tournantes and pos.get("cote") in ("gauche", "droite", "avant", "arriere") \
+                and pos.get("par_rapport_a") in tournantes:
+            p["axe"] = "x" if pos["cote"] in ("gauche", "droite") else "y"
+            hypotheses_moteur.append(f"{p['id']} : tourne contre le flanc « {pos['cote']} » de {pos['par_rapport_a']}, "
+                                     f"axe {p['axe']}")
+    for p in pieces:
+        p.pop("_axe_par_defaut", None)
     # Les positions doivent former un arbre enraciné (pas de cycle).
     parents = {p["id"]: (p.get("position") or {}).get("par_rapport_a") for p in pieces}
     for pid in parents:
@@ -588,10 +925,15 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             vus.add(n)
             n = parents[n]
     liaisons = []
-    for j, brut in enumerate(exigences.get("liaisons") or []):
+    comptees = fixations_comptees(str(exigences.get("_demande") or ""), exigences)
+    for j, brut in enumerate(_liaisons_declarees(exigences)):
         if not isinstance(brut, dict):
             ecarts.append(f"liaison {j + 1} : objet requis")
             continue
+        if str(j) in comptees:
+            brut = dict(brut, nombre=comptees[str(j)])
+            hypotheses_moteur.append(f"liaison {j + 1} ({brut.get('type')}) : {comptees[str(j)]} fixations, nombre "
+                                     "écrit dans la demande")
         noms_entre = brut.get("entre") or brut.get("pieces")
         if not noms_entre:
             # pièces écrites une par clé (« piece_1 », « piece_2 », « piece_a »…), dans l'ordre des clés
@@ -621,8 +963,24 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             if ecart:
                 ecarts.append(ecart)
                 continue
-        if type_ == "loquet" and variante:
-            liaison["variante"] = variante
+        if type_ == "loquet":
+            # loquet déclaré entre A et une pièce L qui n'est que fixée à B, B étant articulé sur A (charnière, pivot) :
+            # L est l'organe du loquet porté par B ; la fermeture verrouille l'ouvrant B sur A, à cheval sur LEUR joint.
+            # Run réel du 06/12 (boîte) : « loquet coffre–languette », languette collée au couvercle à charnière.
+            for k_l, L in enumerate(entre):
+                A = entre[1 - k_l]
+                porteurs = [b for b in _voisins_declares(exigences, L, resoudre) if b != A
+                            and _fixee_a(exigences, L, b, resoudre) and not _fixee_a(exigences, L, A, resoudre)
+                            and _types_entre(exigences, A, b, resoudre) & {"charniere", "pivot"}]
+                if len(porteurs) == 1:
+                    entre = [A, porteurs[0]]
+                    liaison["entre"] = entre
+                    liaison["id"] = _slug(f"loquet_{A}_{porteurs[0]}")[:60]
+                    hypotheses_moteur.append(f"liaison {j + 1} (loquet) : {L} est fixée à {porteurs[0]}, articulé sur "
+                                             f"{A} : le loquet verrouille {porteurs[0]} sur {A}")
+                    break
+            if variante:
+                liaison["variante"] = variante
         bord = normaliser_cote(brut.get("bord")) if brut.get("bord") else None
         if bord in COTES:
             liaison["bord"] = bord
@@ -661,11 +1019,111 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             "hypotheses": [str(h)[:240] for h in (exigences.get("hypotheses") or []) if isinstance(h, str)][:20] + hypotheses_moteur,
             "contraintes": [str(c)[:240] for c in (exigences.get("contraintes") or []) if isinstance(c, str)][:20],
             "racine": racine["id"], "pieces": pieces, "liaisons": liaisons,
+            "charges": _normaliser_charges(exigences.get("charges"), resoudre),
             # la phrase de l'utilisateur : ce qu'elle fixe (une taille d'hélice) ne se change pas sans le dire
             "demande": str(exigences.get("_demande") or "")[:2000]}
 
 
+DIRECTIONS_CHARGE = {"bas": (0, 0, -1), "haut": (0, 0, 1), "avant": (-1, 0, 0), "arriere": (1, 0, 0),
+                     "gauche": (0, -1, 0), "droite": (0, 1, 0)}
+
+
+def _normaliser_charges(brutes: Any, resoudre) -> list[dict[str, Any]]:
+    """Charges de service déclarées par la lecture : [{"sur": pièce, "masse_kg" | "force_n", "direction", "nature"}].
+
+    Une masse devient son poids (9,81 N/kg), vers le bas par défaut. Une entrée illisible est ignorée (la lecture
+    reste valable ; la validation physique applique alors les charges d'usage de son contexte)."""
+    sortie: list[dict[str, Any]] = []
+    for c in brutes if isinstance(brutes, list) else []:
+        if not isinstance(c, dict):
+            continue
+        cible = resoudre(c.get("sur") or c.get("piece"))
+        force = c.get("force_n")
+        if not isinstance(force, (int, float)) or isinstance(force, bool):
+            m = c.get("masse_kg")
+            force = 9.81 * float(m) if isinstance(m, (int, float)) and not isinstance(m, bool) else None
+        if cible is None or force is None or not math.isfinite(force) or force <= 0:
+            continue
+        d = DIRECTIONS_CHARGE.get(normaliser_cote(c.get("direction")) or _slug(str(c.get("direction") or "bas")),
+                                  DIRECTIONS_CHARGE["bas"])
+        sortie.append({"sur": cible, "force_n": round(float(force), 2), "direction": list(d),
+                       "nature": str(c.get("nature") or c.get("description") or "charge de service")[:120]})
+    return sortie[:24]
+
+
 # --------------------------------------------------------------------------- motifs et décomposition
+
+FORMES_PAVE = ("plaque", "bloc", "barre", "bac")
+
+
+def _motif_aux_coins(p: dict[str, Any], ref: dict[str, Any] | None, n: int, decisions: list[dict[str, Any]]) -> bool:
+    """Un motif (polaire ou linéaire) dont des exemplaires sortent de la face de leur référence rectangulaire, alors que
+    le premier exemplaire est désigné par un alignement sur un bord et un décalage, et que ses images par les plans
+    médians de la référence sont exactement n positions qui y tiennent toutes : ce sont les coins (pieds d'une table,
+    plots d'un socle). Le motif devient ces images ; sinon rien ne change. Runs réels du 06/12 (table, deux passes) :
+    4 pieds « x min, y min, décalage 50 » en motif polaire de rayon 500, ou linéaire au pas de 1000 mm, hors du plateau
+    de 1200 × 700."""
+    pos = p.get("position") or {}
+    m = p.get("motif") or {}
+    type_m = _slug(m.get("type") or "polaire")
+    if ref is None or pos.get("radial") or pos.get("cote") not in ("dessus", "dessous") or type_m.startswith("sym") \
+            or ref.get("forme") not in FORMES_PAVE or p.get("forme") not in FORMES_PAVE \
+            or float(ref.get("orientation_deg") or 0.0) % 360 or len(ref.get("dims") or []) < 3:
+        return False
+    al = pos.get("alignement") or {}
+    if isinstance(al, dict) and "axe" in al:
+        al = {str(al["axe"]).lower(): next((al[k] for k in ("valeur", "bord", "type", "sens", "cote") if k in al), None)}
+    dec = _decalage_plan(pos.get("decalage_mm"))
+    if not isinstance(al, dict):
+        al = {}
+    if not any(_slug(str(al.get(a))) in ("min", "max") for a in ("x", "y")) and not (dec and dec[0] and dec[1]):
+        return False                    # premier exemplaire désigné ni par un bord ni par un décalage plan
+    dec = dec or (0.0, 0.0)
+    demi_r = [float(ref["dims"][0]) / 2.0, float(ref["dims"][1]) / 2.0]
+    demi_p = [float(p["dims"][0]) / 2.0, float(p["dims"][1]) / 2.0]
+    premier = []
+    for i, a in enumerate("xy"):
+        v = _slug(str(al.get(a)))
+        if v == "min":          # retrait du bord bas
+            premier.append(-demi_r[i] + demi_p[i] + dec[i])
+        elif v == "max":        # retrait du bord haut
+            premier.append(demi_r[i] - demi_p[i] - abs(dec[i]))
+        else:
+            premier.append(dec[i])
+    # positions que le motif écrit donnerait (centres dans le plan de la référence)
+    if type_m.startswith("lin"):
+        pas = float(m.get("pas_mm") or 0.0) or float(p["dims"][0]) * 1.5
+        i = 1 if str(m.get("direction") or "x").lower() == "y" else 0
+        centres = [[premier[0], premier[1]] for _ in range(n)]
+        for k in range(n):
+            centres[k][i] = premier[i] + (k - (n - 1) / 2.0) * pas
+    else:
+        r = float(m.get("rayon_mm") or 0.0) or math.hypot(*premier)
+        a0 = float(m.get("angle_depart_deg") or 0.0)
+        centres = [[r * math.cos(math.radians(a0 + k * 360.0 / n)), r * math.sin(math.radians(a0 + k * 360.0 / n))]
+                   for k in range(n)]
+    rayon_p = math.hypot(*demi_p) if not type_m.startswith("lin") else None
+    def sort(c):
+        if rayon_p is not None:            # exemplaire tourné avec le motif : son empreinte la plus large
+            return any(abs(c[i]) + min(rayon_p, max(demi_p)) > demi_r[i] + 0.5 for i in range(2))
+        return any(abs(c[i]) + demi_p[i] > demi_r[i] + 0.5 for i in range(2))
+    if not any(sort(c) for c in centres):
+        return False
+    images = _images_symetriques((premier[0], premier[1]))
+    if len(images) != n or any(abs(x) + demi_p[0] > demi_r[0] + 0.5 or abs(y) + demi_p[1] > demi_r[1] + 0.5
+                               for x, y in images):
+        return False
+    z = pos.get("decalage_mm")
+    z = float(z[2]) if isinstance(z, list) and len(z) > 2 and isinstance(z[2], (int, float)) else 0.0
+    p["motif"] = {"type": "symetrique", "nombre": n, "images": images}
+    pos["alignement"] = {k: v for k, v in al.items() if k not in ("x", "y")}
+    pos["decalage_mm"] = [images[0][0], images[0][1], z]
+    decisions.append({"sujet": p["id"], "decision": f"{n} exemplaires aux coins de {ref['id']} : "
+                      + ", ".join(f"({x:g}, {y:g})" for x, y in images), "hypothese": True,
+                      "raison": f"le motif {type_m} écrit sortait de {ref['id']} ; le premier exemplaire, aligné sur un bord, "
+                                "et ses images par les plans médians tiennent tous sur la face"})
+    return True
+
 
 def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Any]:
     """Une pièce à motif devient n instances ; ce qui se place sur elle et ses liaisons suivent."""
@@ -813,6 +1271,8 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
                               "raison": "motif de même nombre que la pièce répétée qui la porte"})
             p.pop("motif", None)
             n = 0
+        if n and _motif_aux_coins(p, pieces.get(ref), n, decisions):
+            pass
         if n:
             m = p["motif"]
             type_m = _slug(m.get("type") or "polaire")
@@ -823,7 +1283,13 @@ def developper_motifs(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -
                 c["base_id"] = pid
                 c["instance"] = k + 1
                 c.pop("motif", None)
-                if type_m.startswith("lin"):
+                if type_m.startswith("sym"):
+                    x, y = m["images"][k]
+                    dec = c["position"].get("decalage_mm")
+                    z = float(dec[2]) if isinstance(dec, list) and len(dec) > 2 and isinstance(dec[2], (int, float)) \
+                        else float(dec.get("z", 0.0)) if isinstance(dec, dict) else 0.0
+                    c["position"]["decalage_mm"] = [x, y, z]
+                elif type_m.startswith("lin"):
                     pas = float(m.get("pas_mm") or 0.0) or (p["dims"][0] * 1.5)
                     direction = str(m.get("direction") or "x").lower()
                     c["_motif_decalage"] = {"axe": direction if direction in ("x", "y", "z") else "x",
@@ -1040,6 +1506,38 @@ def _englobante(p: Piece) -> np.ndarray:
     return boite_englobante(p.solide)
 
 
+def liaisons_portees_par_un_tiers(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: list[dict[str, Any]],
+                                  tol_mm: float = 0.5) -> None:
+    """Une liaison entre deux pièces qui ne se touchent pas, alors qu'une troisième pièce les touche toutes les deux et
+    est liée à chacune, est déjà réalisée par ce tiers : elle est retirée et la décision écrite. Run réel du 06/12
+    (étagère) : « vis » entre deux montants à 400 mm l'un de l'autre, reliés par trois tablettes vissées à chacun ;
+    sans cette loi le remède proposait de coller les montants, ce qui écrasait l'étagère."""
+    def ecart(a: Piece, b: Piece) -> float:
+        ba, bb = boite_englobante(a.solide), boite_englobante(b.solide)
+        d = np.maximum(0.0, np.maximum(ba[0] - bb[1], bb[0] - ba[1]))
+        return float(np.linalg.norm(d))
+    gardees = []
+    for l in graphe["liaisons"]:
+        entre = l.get("entre") or []
+        if len(entre) == 2 and all(e in pieces and pieces[e].solide is not None for e in entre):
+            a, b = (pieces[e] for e in entre)
+            if ecart(a, b) > tol_mm:
+                voisins = lambda x: {e for m in graphe["liaisons"] if m is not l and x in (m.get("entre") or [])
+                                     for e in m["entre"]} - {x}
+                tiers = [c for c in voisins(a.id) & voisins(b.id) if c in pieces and pieces[c].solide is not None
+                         and ecart(pieces[c], a) <= tol_mm and ecart(pieces[c], b) <= tol_mm]
+                if tiers:
+                    decisions.append({"sujet": l["id"], "hypothese": True,
+                                      "decision": f"liaison {l['type']} entre {a.id} et {b.id} retirée : elles sont à "
+                                                  f"{ecart(a, b):.0f} mm l'une de l'autre et déjà tenues par "
+                                                  f"{', '.join(sorted(tiers))}, liée à chacune",
+                                      "raison": "une fixation ne relie que des pièces en contact ; le tiers qui les "
+                                                "touche toutes deux réalise déjà ce lien"})
+                    continue
+        gardees.append(l)
+    graphe["liaisons"] = gardees
+
+
 def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str, Piece]:
     """Pose chaque pièce par contact avec sa référence. Rend les pièces placées (repère monde)."""
     tailles_des_designations(graphe, decisions)
@@ -1183,7 +1681,7 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             valeur = next((alignement[k] for k in ("valeur", "bord", "type", "sens", "cote") if k in alignement), None)
             alignement = {str(alignement["axe"]).lower(): valeur} if valeur is not None else {}
         if cote == "traverse":
-            _poser_traversant(p, ref, centre_ref, pos, decal_motif)
+            _poser_traversant(p, ref, centre_ref, pos, decal_motif, angle_motif, rayon_motif)
             return
         # 1. normale de contact (monde) et position le long de cette normale
         if cote == "dedans":
@@ -1228,6 +1726,22 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             else:
                 pos_a = centre_a
             c = c + a * pos_a
+        # Motif polaire et décalage plan écrit par la lecture (run réel n° 5, 05/12 : « decalage_mm: [100, 100] » et
+        # 4 exemplaires à 45°) : le décalage place le PREMIER exemplaire, le motif le fait tourner. Son module est donc
+        # le rayon du motif ; l'ajouter tel quel à chaque exemplaire le doublait (support à (208, 208), hors du plateau).
+        decalage_lu = pos.get("decalage_mm")
+        decalage_polaire = (angle_motif is not None and isinstance(decalage_lu, list) and len(decalage_lu) >= 2
+                            and all(isinstance(x, (int, float)) for x in decalage_lu[:2])
+                            and math.hypot(float(decalage_lu[0]), float(decalage_lu[1])) > 1e-6)
+        if decalage_polaire and not rayon_motif:
+            rayon_motif = math.hypot(float(decalage_lu[0]), float(decalage_lu[1]))
+            if p.base_id and not any(d.get("sujet") == p.base_id and "rayon du motif" in d.get("decision", "")
+                                     for d in decisions):
+                decisions.append({"sujet": p.base_id, "decision": f"décalage {decalage_lu[:2]} lu comme le rayon du motif "
+                                                                  f"polaire : {rayon_motif:.1f} mm du centre",
+                                  "raison": "dans un motif polaire, le décalage place le premier exemplaire et le motif "
+                                            "le fait tourner ; ajouté à chaque exemplaire, il les déplacerait tous du "
+                                            "même vecteur"})
         # 3. disposition rayonnante (motif polaire) : la longueur locale X pointe vers l'extérieur
         radial = pos.get("radial") if isinstance(pos.get("radial"), dict) else None
         if angle_motif is not None and radial is None and cote in ("dessus", "dessous"):
@@ -1308,6 +1822,9 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
         if isinstance(decalage, list) and 1 <= len(decalage) <= 3 and all(isinstance(x, (int, float)) for x in decalage):
             dv = np.zeros(3)
             dv[:len(decalage)] = decalage
+            if decalage_polaire:
+                dv[:2] = 0.0                     # déjà porté par le rayon du motif ; seule la hauteur s'ajoute
+            dv = _decalage_depuis_le_coin(p, ref, c, dv, cote, voulu, decal_motif, angle_motif, decisions)
             c = c + Rc @ dv
         if lateral_rayonnant and p.forme in ("bloc", "equerre") and cote != "dedans":
             # pièce rayonnante contre le flanc d'une autre : chant contre chant, rien ne s'y fixe. Elle passe sur la
@@ -1405,6 +1922,8 @@ def _charge_au_bout_libre(donnees, pieces: dict[str, Piece], decisions: list[dic
             continue
         q = portees[0]
         pos_q = (donnees.get(q.id) or {}).get("position") or {}
+        if _charge_au_rayon_ecrit(r, q, pos_r, pos_q, pieces, descendants, decisions):
+            continue
         if (pos_q.get("cote") not in ("dessus", "dessous") or pos_q.get("decalage_mm") or pos_q.get("alignement")
                 or pos_q.get("radial") or any((donnees.get(q.id) or {}).get(k) is not None
                                               for k in ("_motif_angle", "_motif_decalage", "_motif_rayon"))):
@@ -1423,6 +1942,42 @@ def _charge_au_bout_libre(donnees, pieces: dict[str, Piece], decisions: list[dic
                                                      f"l'extérieur, {marge:g} mm de matière au-delà)",
                           "raison": f"{rid} est en porte-à-faux et ne porte que {q.id} : au-delà de sa charge, sa "
                                     "longueur ne porterait rien"})
+
+
+def _charge_au_rayon_ecrit(r: Piece, q: Piece, pos_r: dict, pos_q: dict, pieces: dict[str, Piece], descendants,
+                           decisions: list[dict[str, Any]]) -> bool:
+    """Pièce posée dessus (ou dessous) une pièce rayonnante r, avec un décalage écrit le long de r qui la met
+    au-delà de son bout : ce décalage est la distance au centre de rayonnement, la même mesure que le rayon
+    d'extrémité de r. Run réel du 06/12 : support moteur « decalage [145, 0] » sur un bras dont le bout est à 150 mm du
+    centre ; ajouté au centre du bras, il l'envoyait à 238 mm. Elle est reposée à cette distance si son centre est
+    alors sur r ; sinon rien ne change, et l'écart revient au modèle. La décision est tracée comme hypothèse."""
+    dec = pos_q.get("decalage_mm")
+    if pos_q.get("cote") not in ("dessus", "dessous") or pos_q.get("alignement") or pos_q.get("radial") \
+            or not isinstance(dec, list) or len(dec) < 2 or not all(isinstance(x, (int, float)) for x in dec[:2]):
+        return False
+    ref_id = next((pos_r.get(k) for k in ("par_rapport_a", "centre_sur", "reference") if pos_r.get(k) in pieces), None)
+    if ref_id is None:
+        return False
+    direction = rotation_z(r.orientation_deg)[:3, :3] @ np.array([1.0, 0.0, 0.0])
+    centre_r = float(np.asarray(r.centre, dtype=float) @ direction)
+    debut, bout = centre_r - demi_etendue(r, direction), centre_r + demi_etendue(r, direction)
+    cq = float(np.asarray(q.centre, dtype=float) @ direction)
+    hq = demi_etendue(q, direction)
+    if cq - hq <= bout + 1e-6:
+        return False                                      # elle est déjà sur r
+    rayon = math.hypot(float(dec[0]), float(dec[1]))
+    cible = float(np.asarray(pieces[ref_id].centre, dtype=float) @ direction) + rayon
+    if cible < debut + 1e-6 or cible > bout - 1e-6:
+        return False                                      # son centre doit reposer sur r (la vis et l'appui sont contrôlés ensuite)
+    decal = cible - cq
+    for x in [q.id] + descendants(q.id):
+        pieces[x].centre = np.asarray(pieces[x].centre, dtype=float) + direction * decal
+        pieces[x].solide = solide_de_forme(pieces[x])
+    decisions.append({"sujet": q.base_id or q.id, "decision": f"décalage {[float(x) for x in dec[:2]]} lu comme la "
+                      f"distance au centre de {ref_id} : {rayon:.1f} mm, sur {r.base_id or r.id}", "hypothese": True,
+                      "raison": f"ajouté au centre de {r.id}, il posait {q.id} au-delà de son bout ({bout - cq:.0f} mm) ; "
+                                "le rayon d'une pièce rayonnante se compte depuis son centre de rayonnement"})
+    return True
 
 
 def _pieces_de_jonction(graphe, donnees, pieces: dict[str, Piece], obtenir, decisions: list[dict[str, Any]]) -> None:
@@ -2201,7 +2756,8 @@ def _axe_tige(p: Piece) -> tuple[np.ndarray, int]:
     return rotation_z(p.orientation_deg)[:3, :3] @ np.eye(3)[k], k
 
 
-def _poser_traversant(p: Piece, ref: Piece, centre_ref: Piece, pos: dict[str, Any], decal_motif: dict | None) -> None:
+def _poser_traversant(p: Piece, ref: Piece, centre_ref: Piece, pos: dict[str, Any], decal_motif: dict | None,
+                      angle_motif: float | None = None, rayon_motif: float | None = None) -> None:
     """Tige le long d'un axe de sa référence : centrée dans le plan (décalages permis), et le long de l'axe soit
     centrée, soit dépassant de `depassement_mm` du côté `sortie` (par défaut, entrée affleurante de l'autre côté)."""
     lettre = pos["axe"]
@@ -2218,11 +2774,29 @@ def _poser_traversant(p: Piece, ref: Piece, centre_ref: Piece, pos: dict[str, An
         dv[:len(decalage)] = decalage
     if decal_motif:
         dv["xyz".index(decal_motif["axe"])] += decal_motif["valeur"]
+    if angle_motif is not None:
+        # motif polaire de tiges traversantes (entretoises, goujons) autour de l'axe de traversée : le rayon écrit, ou
+        # le module du décalage plan, tourné de l'angle de l'exemplaire. Run réel du 06/12 (boîtier) : sans cela les
+        # quatre entretoises d'un motif polaire étaient posées au même point.
+        u = Rc @ np.eye(3)[(k + 1) % 3]
+        v = np.cross(Rc @ np.eye(3)[k], u)
+        plan = dv - (Rc.T @ a) * float(dv @ (Rc.T @ a))
+        r = float(rayon_motif) if rayon_motif else float(np.linalg.norm(plan))
+        if r > 1e-9:
+            th = math.radians(float(angle_motif))
+            dv = dv - plan + Rc.T @ (r * (math.cos(th) * u + math.sin(th) * v))
     c = c + Rc @ dv
     haut, bas = projection_max(ref, a), -projection_max(ref, -a)
     if pos.get("sortie"):
         s = 1.0 if float(COTES[pos["sortie"]][k]) > 0 else -1.0
         face = haut if s > 0 else bas
+        if ref.solide is not None:
+            # le dépassement se compte depuis la face de MATIÈRE que la tige traverse sur sa ligne, pas depuis la boîte
+            # englobante : dans un bac (ouvert du côté de la sortie), c'est le fond. Run réel du 06/12 : entretoises
+            # « traverse » d'un boîtier, dépassant de 10 mm, posées au-dessus de l'ouverture, sans rien rencontrer.
+            segs = _segments_sur_axe(ref.solide, c, a, bas, haut)
+            if segs:
+                face = max(f for _, f in segs) if s > 0 else min(d for d, _ in segs)
         dep = pos.get("depassement_mm")
         dep = float(dep) if isinstance(dep, (int, float)) else L - (haut - bas)
         axial = face + s * dep - s * L / 2.0 + float((Rc @ dv) @ a)
@@ -2940,7 +3514,7 @@ def _corps(graphe: dict[str, Any], pieces: dict[str, Piece], avec_quincaillerie:
             x = parent[x]
         return x
     for l in graphe["liaisons"]:
-        if l["type"] in TYPES_MOUVEMENT or l["type"] in ("charniere", "aimant", "clip", "loquet"):
+        if l["type"] in LIAISONS_NON_RIGIDES:
             continue
         membres = [m for e in l["entre"] for m in _membres_de(e, pieces)]
         for m in membres[1:]:
