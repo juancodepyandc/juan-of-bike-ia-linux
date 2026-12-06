@@ -13,7 +13,7 @@ Windows et macOS (3.13), sans masquer de vrai échec : on corrige le code quand 
   par OS × Python : `scripts/ci/decoupe_tests.py PART 6 -- <options pytest>` (répartition gloutonne selon
   `scripts/ci/durees_tests.json`). 24 jobs, 120 min chacun, 2700 s par test.
 - Passage sur 2aa9a29 : 26/27 verts. Depuis, `main` (≈ 110 commits d'autres chantiers) a été fusionnée ; ses
-  échecs ont été corrigés ici ou par le chantier simulation (PR 63, 68). main fusionnée jusqu'à la PR 89 (AMG réutilisée entre itérations de contact).
+  échecs ont été corrigés ici ou par le chantier simulation (PR 63, 68). main fusionnée jusqu'à la PR 119.
 - Après fusion de la PR 43 : surveiller les exécutions sur `main` (déclenchées par les chemins listés en tête du
   workflow).
 
@@ -22,23 +22,23 @@ Windows et macOS (3.13), sans masquer de vrai échec : on corrige le code quand 
    `gh api "repos/juancodepyandc/juan-of-bike-ia-linux/commits/<sha>/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion!="success") | "\(.id) \(.name)"'`
    puis le journal d'un job : `gh api repos/juancodepyandc/juan-of-bike-ia-linux/actions/jobs/<id>/logs | cut -c30- | grep -E "^(FAILED|ERROR) "`.
    (Les artefacts junit ne se téléchargent pas depuis le conteneur cloud : lire les journaux.)
-2. Échecs connus à confirmer sur 8527693 :
-   - `test_corpus_fidelite::test_aucun_sujet_ne_baisse` : drone `chassis_central plie trop (1/55)` = verdict
-     physique → chantier simulation (fichiers `application/engineering_physique.py`, `engineering_fem.py`).
-     Ce test dure ≈ 25-30 min ; il a dépassé 2700 s sur un job lent : si ça se répète, le scinder par sujet
-     (paramétrer) plutôt que relever encore le délai.
-   - Corpus de fidélité : CONFIÉ au fil « Simuler et valider le fonctionnement réel » (paramétrage par sujet,
-     flèche du châssis du drone qui varie 1,7 / 2,0 / 2,2 mm selon le job ; processus tué par manque de mémoire
-     sous Windows). Ne pas y toucher ici sans le prévenir.
-   - Imprimabilité (serre-pièce) : CORRIGÉE — 4000 points tirés avec graine au lieu de 600 (la part de paroi
-     mince, ≈ 0,7 % réels, sortait de 0,5 à 1,2 % selon le tirage contre un seuil de 1 %).
-   - Lecteur de la suite imprimable (`pipeline_delivery._processus_vivant`) : un processus qui vient de naître a
-     une ligne de commande vide ; il était déclaré disparu. CORRIGÉ (état lu dans /proc/<pid>/stat).
-   - Instabilité des tests de style (un test différent rouge à chaque passage, contrôle `imprimabilite`) :
-     CORRIGÉE — `engineering_fabrication._epaisseurs` tirait ses points au hasard (la graine n'était jamais
-     appliquée) ; maintenant `trimesh.sample.sample_surface(..., seed=7)`.
+2. Passage sur 33e6408 (06/12 soir) : 4 échecs, tous corrigés dans le lot poussé ensuite (ca15558) :
+   - corpus drone (flèche 1/73) → PR 118 du fil simulation (référence physique corrigée, flèche jugée sous cas de
+     service seulement), fusionnée ici ;
+   - `test_engineering_pcb` sous Windows (UnicodeDecodeError) → tous les fichiers KiCad lus/écrits en UTF-8 (03cda3a) ;
+   - `test_juge_3d_relief` (KeyError 'fidelite_reference') → pollution d'un autre test qui importe `juge_3d` sous
+     `patch.dict(sys.modules)` : l'attribut `juge_3d.controles` restait périmé ; le test passe par
+     `importlib.import_module` (1d61c43) ;
+   - `test_engineering_conception::test_composants_reels_imposes_a_la_lecture_mecanique` (macOS) → coque du dessous
+     du drone en 3 morceaux, corrigée par la PR 116 (fil « objets réalistes ») ; le message d'assertion montre
+     désormais les contrôles en échec.
+   - RESTE OUVERT : `test_engineering_style::test_radiocommande_*` → `trappe_coque_dessous` a 1,43 % de paroi
+     < 1,2 mm (min 0,79 mm, seuil 1 %). CONFIÉ au fil « Rendre les objets générés réalistes » (clips/languettes à
+     épaissir). Ne pas relâcher le seuil.
+   - Corpus de fidélité et physique : domaine du fil « Simuler et valider le fonctionnement réel ».
    - Mémoire : un calcul FEM d'assemblage monte à ≈ 5,4 Go ; 3 tests en parallèle ont saturé 15 Go en local
      (OOM). Si un job CI meurt (« node down »), limiter `-n` pour ce fichier ou le marquer en série.
+   - Une poussée annule la CI en cours : regrouper, mais pousser dès que tous les échecs connus sont corrigés.
 3. Tout vert → fusionner la PR 43 (squash ou merge), puis vérifier la CI sur `main`.
 4. Rafraîchir les durées après chaque passage complet : chaque part imprime `DUREE <s> <fichier>` ; prendre le
    maximum par fichier sur tous les jobs et réécrire `scripts/ci/durees_tests.json` (script en ligne dans
