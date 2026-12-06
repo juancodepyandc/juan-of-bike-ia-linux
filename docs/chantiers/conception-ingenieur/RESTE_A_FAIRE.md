@@ -43,6 +43,8 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
 
 ## Reste à faire, par priorité
 
+0. **Organes d'usage dans le carénage 3D (demande de Juan, 06/12).** Le dossier porte `organes_usage` (port de charge, équilibrage, trappe batterie, mesure batterie, USB, marche/arrêt, arrêt d'urgence, aération), dimensionnés et testés (`test_organes_d_usage_dimensionnes`). Reste : la mise en volume (`engineering_mise_en_volume`) et l'assemblage générique doivent découper chaque ouverture dans la coque (dessous, dos ou sous un capot ; jamais dans la course d'un membre ni sous une hélice ; l'arrêt d'urgence seul reste visible) et écrire la liste `acces` du contrat avec le fil cartes électroniques : `[{ref netlist, fonction: charge|programmation|interrupteur|arret_urgence|voyant, cote, position_mm, ouverture_mm}]`, ou la pose 3D de la carte et des ouvertures. La recette passera alors de « non couvert » à un contrôle (ouverture présente, accessible, hors zone balayée).
+
 1. **Électronique réelle complète.** Aujourd'hui : rails, régulateurs, fils, brochage et schéma de principe SVG.
    - Fait (06/12) : netlist exportable, `application/engineering_netlist.py` (`construire`, `kicad`, `neutre`), écrite par `ecrire_dossier` en `netlist.net` (KiCad E) et `netlist.json` (`aurora.netlist.v1`, contrat avec le chantier « cartes électroniques pro »). Tests : `tests_agi/test_engineering_netlist.py` (13 cas).
    - Prochaine étape demandée par le chantier « cartes électroniques pro » : brochage physique (numéro réel et empreinte KiCad) des modules au catalogue (Pico W, Teensy 4.1, Pololu, TB6612…) ; il génère en attendant une empreinte provisoire à 2,54 mm marquée « à relire ».

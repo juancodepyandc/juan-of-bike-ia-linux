@@ -5,7 +5,7 @@ Le mettre à jour à chaque lot (un lot = une passe mesurée, une loi fusionnée
 La source documentaire reste [ARCHITECTURE_MAITRE.md](../../../ARCHITECTURE_MAITRE.md) (§ 1.41, puis § 1.51 à 1.58).
 Ce fichier dit seulement où on en est et quoi faire ensuite.
 
-Dernière mise à jour : 06/12/2026, 18 h 30 (main `9886a86`).
+Dernière mise à jour : 06/12/2026, 20 h 20 (main `8e7c294`).
 
 ## 1. Où on en est
 
@@ -79,6 +79,14 @@ Elles attendaient la fin des sessions GPU de Kaggle. Chaque passe dure environ 1
 | `20261206-151555-asm-consigne-63b2bfb-g1` / `-g2` / `-g3` | consigne PR #48 | par paires de sujets |
 | `20261206-151610-corpus-assemblages-main-ae13e3b`, `20261206-151539-corpus-assemblages-consigne-63b2bfb` | idem | passes entières (8 sujets) |
 | `20261206-160246-asm-main-b390a50-g2` | main `b390a50` (loi du bras) | drone, boîte |
+
+**Demi-passe locale** (déposée le 06/12 à 20 h 20) : commit `8e7c294`, PC (RTX 5070 Ti 16 Go, modèle complété par le
+processeur), sujets voiture, pince, support et boîtier × 3 tirages. Ticket sous `verrou_lourd.sh` (attente jusqu'à
+12 h, derrière les autres fils). Unité `aurora-asm-passe-locale-8e7c294` (`systemctl --user status …`). Sorties et
+`machine.json` : `/home/juan/AuroraIA.worktrees/assemblages-run-sorties/passe-locale-8e7c294/` (`resultats.json`,
+`passe.log`). Elle s'arrête proprement si une passe distante du même commit et d'un sujet commun part avant elle. Le
+code tourne depuis le worktree `/home/juan/AuroraIA.worktrees/assemblages-run`, figé à `8e7c294` : ne pas le
+déplacer tant que l'unité tourne. Machine différente de Kaggle : à comparer à une passe locale, pas à `6e0cdf0`.
 
 Vérifier leur état avec `python3 scripts/repartiteur.py etat`. Les sorties arrivent sous
 `/home/juan/AuroraIA/application/output/calcul_distant/repartiteur/faits/<id>/execution/<horodatage>/sorties/`.
@@ -175,6 +183,13 @@ python3 scripts/repartiteur.py etat
 - Un sujet × 3 tirages prend environ 18 min ; 8 sujets × 3 tirages font environ 2 h 20. Il faut donc découper par
   paires de sujets pour tenir en 1 h. Identifiants des sujets : champ `id` de `tests_agi/fixtures/corpus_fidelite.json`.
 - Le répartiteur refuse un doublon (même empreinte de code) et répond le dossier du résultat existant.
+
+Sur le poste, le même job tourne en local (Ollama du poste, code de l'arbre au commit voulu), détaché de la session :
+
+```bash
+W=<worktree figé au commit>; O=/home/juan/AuroraIA.worktrees/assemblages-run-sorties/passe-locale-<commit>
+systemd-run --user --unit=aurora-asm-passe-locale-<commit> --collect -p WorkingDirectory=$W -E AURORA_SORTIES=$O -E AURORA_TEMP=$O/_travail -E AURORA_DISTANT=local /bin/bash -c "exec $W/scripts/verrou_lourd.sh --nom 'assemblages passe locale' --ram 20G --attente 43200 -- /home/juan/AuroraIA/application/.venv/bin/python $W/scripts/evaluation/kaggle_corpus_assemblage/main.py --local --commit <commit> --tirages 3 --machine 'PC RTX 5070 Ti 16 Go' --sujets <ids> --annuler-si-distant /home/juan/AuroraIA/application/output/calcul_distant/repartiteur > $O/passe.log 2>&1"
+```
 
 ### 3.4 Récupérer un résultat
 
