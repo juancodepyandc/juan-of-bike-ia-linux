@@ -277,7 +277,9 @@ def implanter(netlist: dict[str, Any]) -> dict[str, Any]:
                                "valeur": c["valeur"], "role": c["role"], "source": ph["source"],
                                "broches": {b["num"]: b["num"] for b in pins}, "bord": False})
             continue
-        if liste in _LISTES_EMBARQUEES:
+        # un module monté sur entretoises (ordinateur monocarte, contrôleur de vol, carte de développement à trous de
+        # fixation et connecteurs propres) n'est pas soudé : il est relié par câble, comme un appareil déporté
+        if liste in _LISTES_EMBARQUEES and (art or {}).get("montage") != "entretoises":
             env = (art or {}).get("enveloppe_mm") or [max(10.0, 2.54 * (len(pins) // 2 + 1)), 10.0, 3.0]
             md = module_decrit(c["valeur"])
             if md:
@@ -460,18 +462,28 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
         ys = [pos[f][1] for f in fps]
         return wgt * (max(xs) - min(xs) + max(ys) - min(ys))
 
-    liens_de: dict[str, list[tuple[str, float]]] = {r: [] for r in refs}
+    liens_de: dict[str, list[tuple[str, dict[str, Any]]]] = {r: [] for r in refs}
     for li in liens or []:
-        if li["condensateur"] in liens_de and li["servi"] in liens_de:
-            liens_de[li["condensateur"]].append((li["servi"], li["distance_max_mm"]))
-            liens_de[li["servi"]].append((li["condensateur"], li["distance_max_mm"]))
+        if li["condensateur"] in liens_de and li["servi"] in liens_de and li.get("pastilles_condensateur") \
+                and li.get("pastilles_servi"):
+            liens_de[li["condensateur"]].append((li["servi"], li))
+            liens_de[li["servi"]].append((li["condensateur"], li))
 
-    def ecart_decouplage(a: str, b: str, dmax: float) -> float:
-        """Jour entre les deux encombrements (Manhattan) au-delà de la distance permise : contrainte, pas préférence."""
-        wa, ha = dims(a, pos[a][2])
-        wb, hb = dims(b, pos[b][2])
-        g = max(0.0, abs(pos[a][0] - pos[b][0]) - (wa + wb) / 2) + max(0.0, abs(pos[a][1] - pos[b][1]) - (ha + hb) / 2)
-        return max(0.0, g - dmax)
+    def pastille(r: str, v: list[float]) -> tuple[float, float]:
+        """Position sur la carte d'un point v donné dans le repère de l'empreinte, relatif au centre de sa boîte
+        (même rotation que la pose KiCad : x' = x cos a + y sin a, y' = −x sin a + y cos a)."""
+        a = math.radians(pos[r][2])
+        c, s_ = math.cos(a), math.sin(a)
+        return pos[r][0] + v[0] * c + v[1] * s_, pos[r][1] - v[0] * s_ + v[1] * c
+
+    def ecart_decouplage(a: str, b: str, li: dict[str, Any]) -> float:
+        """Dépassement de la distance permise entre les pastilles du réseau découplé (bord à bord, comme le juge),
+        positions réelles des pastilles. Contrainte, pas préférence."""
+        if li["condensateur"] != a:
+            a, b = b, a
+        d = min(math.dist(pastille(a, pa[:2]), pastille(b, pb[:2])) - pa[2] - pb[2]
+                for pa in li["pastilles_condensateur"] for pb in li["pastilles_servi"])
+        return max(0.0, d - li["distance_max_mm"])
 
     def cout_local(r: str) -> float:
         """Part du coût qui dépend de r : ses réseaux, ses chevauchements, son débord (recalcul incrémental)."""
@@ -510,10 +522,40 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
     def conflit(r: str) -> float:
         return sum(chevauchement(r, b) for b in refs if b != r) + hors(r)
 
-    for _ in range(3):
+    def compacter() -> None:
+        """Tasse les éléments de bord de chaque côté vers le début du côté, dans leur ordre, chacun à la première place
+        sans conflit après le précédent (il saute les obstacles : trous des coins, connecteurs du côté voisin) : les
+        petits trous laissés par le recuit se regroupent en fin de côté, où un connecteur en conflit peut entrer."""
+        for ang in (90.0, 0.0, 270.0, 180.0):
+            vertical = ang in (90.0, 270.0)
+            k = 1 if vertical else 0
+            fin = (hauteur if vertical else largeur) - marge
+            cote = sorted((r for r in mobiles if par_ref[r]["bord"] and pos[r][2] == ang and conflit(r) <= 1e-9),
+                          key=lambda r: pos[r][k])
+            curseur = marge
+            for r in cote:
+                ancien_ = list(pos[r])
+                long_ = dims(r, ang)[k]
+                c = curseur + long_ / 2
+                for _ in range(len(refs)):
+                    if c + long_ / 2 > fin:
+                        break
+                    pos[r][k] = c
+                    gene = [b for b in refs if b != r and chevauchement(r, b) > 1e-9]
+                    if not gene and hors(r) <= 1e-9:
+                        break
+                    c = max([pos[b][k] + dims(b, pos[b][2])[k] / 2 + marge + long_ / 2 for b in gene] + [c + 0.5])
+                if c + long_ / 2 > fin or conflit(r) > 1e-9:
+                    pos[r] = ancien_
+                curseur = pos[r][k] + long_ / 2 + marge
+
+    for tour in range(4):
         fautifs = [r for r in mobiles if conflit(r) > 1e-9]
         if not fautifs:
             break
+        if tour > 0 and any(par_ref[r]["bord"] for r in fautifs):
+            compacter()
+            fautifs = [r for r in mobiles if conflit(r) > 1e-9]
         for r in sorted(fautifs, key=lambda r: -_boite(par_ref[r])[0] * _boite(par_ref[r])[1]):
             ancien, meilleur_c = list(pos[r]), None
             if par_ref[r]["bord"]:
@@ -523,12 +565,38 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
                     angles = (angles[par_ref[r]["cote_impose"]],)
                 for ang in angles:
                     w, h = dims(r, ang)
-                    if ang in (90.0, 270.0):
-                        x = marge + w / 2 if ang == 90.0 else largeur - marge - w / 2
-                        cands += [[x, y, ang] for y in _plage(marge + h / 2, hauteur - marge - h / 2, pas_l)]
-                    else:
-                        y = marge + h / 2 if ang == 0.0 else hauteur - marge - h / 2
-                        cands += [[x, y, ang] for x in _plage(marge + w / 2, largeur - marge - w / 2, pas_l)]
+                    vertical = ang in (90.0, 270.0)
+                    long_, prof = (h, w) if vertical else (w, h)       # le long du bord, et en profondeur
+                    L_bord = hauteur if vertical else largeur
+                    fixe = (marge + w / 2 if ang == 90.0 else largeur - marge - w / 2) if vertical else \
+                        (marge + h / 2 if ang == 0.0 else hauteur - marge - h / 2)
+                    # intervalles déjà pris le long de ce bord par les empreintes qui entrent dans sa bande
+                    pris = []
+                    for b in refs:
+                        if b == r:
+                            continue
+                        wb, hb = dims(b, pos[b][2])
+                        if vertical:
+                            dans = abs(pos[b][0] - fixe) < (wb + w) / 2 + marge
+                            lo, hi = pos[b][1] - hb / 2, pos[b][1] + hb / 2
+                        else:
+                            dans = abs(pos[b][1] - fixe) < (hb + h) / 2 + marge
+                            lo, hi = pos[b][0] - wb / 2, pos[b][0] + wb / 2
+                        if dans:
+                            pris.append((lo - marge, hi + marge))
+                    # trous libres, puis trois places par trou : chaque extrémité et le point le plus proche de
+                    # l'actuelle (le recuit l'avait mise là pour ses réseaux)
+                    debut, libres = marge, []
+                    for lo, hi in sorted(pris):
+                        if lo - debut >= long_:
+                            libres.append((debut, lo))
+                        debut = max(debut, hi)
+                    if L_bord - marge - debut >= long_:
+                        libres.append((debut, L_bord - marge))
+                    vise = pos[r][1] if vertical else pos[r][0]
+                    for lo, hi in libres:
+                        for c in {lo + long_ / 2, hi - long_ / 2, min(max(vise, lo + long_ / 2), hi - long_ / 2)}:
+                            cands.append([fixe, c, ang] if vertical else [c, fixe, ang])
             else:
                 cands = [[x, y, a] for a in (0.0, 90.0) for x in _plage(marge, largeur - marge, pas_l)
                          for y in _plage(marge, hauteur - marge, pas_l)]
@@ -547,7 +615,8 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
               if a in mobiles or b in mobiles) + sum(hors(a) for a in mobiles)
     pas = EXIGENCES_DEFAUT["pas_grille_mm"]
     return {"positions": {r: (round(p[0] / pas) * pas, round(p[1] / pas) * pas, p[2]) for r, p in pos.items()},
-            "cout": c_act, "penalite": pen}
+            "cout": c_act, "penalite": pen,
+            "conflits": {r: round(conflit(r), 2) for r in mobiles if conflit(r) > 1e-9}}
 
 
 # bord de la carte (repère de la pose fournie par la mise en volume : x = plus grande cote, y = normale × x, vu depuis
@@ -628,16 +697,16 @@ def executer_kicad(plan: dict[str, Any], sortie: Path, *, delai_s: int = 1800) -
     if py is None:
         raise RuntimeError("KiCad (module pcbnew) introuvable : installer KiCad ≥ 7 ou régler AURORA_KICAD_PYTHON")
     sortie.mkdir(parents=True, exist_ok=True)
-    (sortie / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1))
+    (sortie / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     script = Path(__file__).with_name("engineering_pcb_kicad.py")
     env = {**os.environ, "PYTHONPATH": ""}
     r = subprocess.run([py, "-I", str(script), str(sortie / "plan.json"), str(sortie)], capture_output=True, text=True,
                        timeout=delai_s, env=env)
-    (sortie / "kicad.log").write_text(r.stdout + "\n" + r.stderr)
+    (sortie / "kicad.log").write_text(r.stdout + "\n" + r.stderr, encoding="utf-8")
     mes = sortie / "mesures.json"
     if r.returncode != 0 or not mes.exists():
         raise RuntimeError(f"échec du sous-processus KiCad ({r.returncode}) : {r.stderr[-2000:]}")
-    return json.loads(mes.read_text())
+    return json.loads(mes.read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------- chute de tension : réseau résistif
@@ -876,9 +945,15 @@ def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[st
             pp = dict(ex.get("poids_placement") or {})
             for net, pct in chute["par_reseau"].items():
                 if pct > ex["chute_max_pct"]:
-                    k = math.sqrt(pct / ex["chute_max_pct"] * 1.05)
-                    el[net] = el.get(net, 1.0) * k
-                    pp[net] = pp.get(net, 1.0) * k
+                    rapport = pct / ex["chute_max_pct"] * 1.05
+                    if net in el:
+                        # deuxième échec du même réseau : la variation d'un routage à l'autre noie les petits pas ;
+                        # tout le rapport passe sur la largeur (seul levier qui ne dépend pas du routeur)
+                        el[net] *= rapport
+                    else:
+                        k = math.sqrt(rapport)
+                        el[net] = k
+                        pp[net] = pp.get(net, 1.0) * k
             ex["elargir"] = el
             ex["poids_placement"] = pp
             continue
@@ -907,7 +982,7 @@ def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[st
                "dossier_final": historique[-1]["dossier"], "empilement": plan["empilement"]["nom"],
                "regles": rg, "hypotheses": hyp, "ecarts": imp["ecarts"], "fichiers": mes.get("fichiers", {}),
                "carte_mm": mes.get("carte_mm")}
-    (sortie / "rapport_carte.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1))
+    (sortie / "rapport_carte.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1), encoding="utf-8")
     return rapport
 
 
@@ -918,14 +993,28 @@ def main() -> int:
     a.add_argument("--sortie", required=True)
     a.add_argument("--graine", type=int, default=1)
     a.add_argument("--essais", type=int, default=4)
+    a.add_argument("--reprendre", help="rapport_carte.json d'une conception non conforme : repart de ses exigences apprises")
     a.add_argument("--pose", help="mise_en_volume.json (pose_cartes) : bord du port de programmation face à la coque")
     o = a.parse_args()
+    exigences = None
+    if o.reprendre:
+        # reprise d'une conception inachevée : mêmes exigences que son dernier essai (élargissements et poids appris),
+        # plus la correction de chute que ce dernier essai demandait
+        rap = json.loads(Path(o.reprendre).read_text(encoding="utf-8"))
+        exigences = dict(json.loads((Path(rap["dossier_final"]) / "plan.json").read_text(encoding="utf-8"))["exigences"])
+        chute = next((c for c in rap["verdict"]["criteres"] if c["critere"].startswith("chute") and not c["ok"]), None)
+        if chute:
+            el = dict(exigences.get("elargir") or {})
+            for net, pct in chute.get("par_reseau", {}).items():
+                if pct > exigences["chute_max_pct"]:
+                    el[net] = el.get(net, 1.0) * pct / exigences["chute_max_pct"] * 1.05
+            exigences["elargir"] = el
     pose = None
     if o.pose:
-        poses = json.loads(Path(o.pose).read_text()).get("pose_cartes") or []
+        poses = json.loads(Path(o.pose).read_text(encoding="utf-8")).get("pose_cartes") or []
         pose = next((p for p in poses if p.get("commande")), None)
-    r = concevoir_carte(json.loads(Path(o.netlist).read_text()), Path(o.sortie), graine=o.graine, essais_max=o.essais,
-                        pose=pose)
+    r = concevoir_carte(json.loads(Path(o.netlist).read_text(encoding="utf-8")), Path(o.sortie), graine=o.graine, essais_max=o.essais,
+                        pose=pose, exigences=exigences)
     print(json.dumps({k: r[k] for k in ("titre", "conforme", "empilement", "carte_mm", "historique")}, ensure_ascii=False, indent=1))
     return 0 if r["conforme"] else 1
 

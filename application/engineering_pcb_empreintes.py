@@ -115,8 +115,8 @@ def generer(cle: str) -> dict[str, Any] | None:
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{p['nom']}.kicad_mod"
     texte = kicad_mod(p)
-    if not f.exists() or f.read_text() != texte:
-        f.write_text(texte)
+    if not f.exists() or f.read_text(encoding="utf-8") != texte:
+        f.write_text(texte, encoding="utf-8")
     return {"lib": BIBLIOTHEQUE, "empreinte": p["nom"], "lib_dir": str(d.parent), "source": p["source"],
             "pastille_flottante": str(p["broches"] + 1) if p.get("ep_flottante") else None}
 
