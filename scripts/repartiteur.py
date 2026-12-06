@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Répartiteur des machines de calcul : la carte du poste, Kaggle (2×T4, et processeur), Colab T4, Colab G4/A100/L4.
+
+Pourquoi (06/12/2026) : les fils du projet 3D attendaient la carte du poste à la file de scripts/verrou_lourd.sh (sept
+calculs à 1 h 50) pendant que les trois machines distantes, connectées et gratuites, ne faisaient rien. Les fils lancent
+déjà eux-mêmes des calculs distants avec scripts/kaggle_lourd.py ; ce répartiteur ne les remplace pas, il voit TOUT ce
+qui tourne (y compris ce qu'un fil a lancé directement) et remplit les machines libres avec la file commune.
+
+File commune (un dossier par demande, sous application/output/calcul_distant/repartiteur/) :
+    file/<id>/       demande en attente : copie du dossier de job (job.json, code, entrees/ en liens physiques)
+                     + demande.json (fil, cibles permises, empreinte, date)
+    en_cours/<id>/   demande prise par une machine : lanceur.log, lanceur.pid, machine.json
+    faits/<id>/      demande terminée : resultat.json (celui de kaggle_lourd) et execution/ (sorties rapatriées)
+
+Pas de doublon : l'empreinte d'une demande est le SHA-256 du code empaqueté (même règle que kaggle_lourd) et de la liste
+des entrées (nom, taille, SHA-256). Une demande dont l'empreinte est déjà en file, en cours, ou faite avec succès est
+refusée, et la réponse donne le dossier où lire le résultat. Deux rondes simultanées ne prennent jamais la même demande :
+la prise est un renommage atomique file/ → en_cours/, et la ronde tient un verrou exclusif.
+
+Commandes :
+    repartiteur.py etat                      occupation des quatre machines + file (texte) ; --json pour les fils
+    repartiteur.py deposer JOB --fil NOM [--cibles kaggle,colab,colab-g4] [--priorite N]
+                                             met un job portable dans la file ; affiche l'id et le dossier du résultat
+    repartiteur.py ronde                     une passe : clôt les demandes finies, puis envoie la file sur les machines libres
+    repartiteur.py boucle [--pas 300]        rondes sans fin (service), une ligne de journal par événement
+    repartiteur.py bilan                     bilan court d'occupation (pour le coordinateur)
+    repartiteur.py resultat ID               état d'une demande et chemin de ses sorties
+
+Règles de placement (le poste n'est jamais choisi : sa file appartient à verrou_lourd.sh, que les fils utilisent déjà) :
+    - job sans carte (accelerateur « aucun ») : Kaggle processeur (ne consomme pas le quota GPU), au plus KAGGLE_CPU_MAX
+      à la fois ; sinon Colab processeur ;
+    - job « gros » (champ gros, ou carte_mo > 15000) : Colab G4/A100/L4 du second compte, sinon il attend ;
+    - autre job à carte : Kaggle 2×T4 si aucun job GPU Kaggle ne tourne et que le quota couvre sa durée, sinon Colab T4,
+      sinon le second compte Colab ;
+    - une machine est occupée dès qu'elle porte une session, qu'elle vienne du répartiteur ou d'un fil.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+RACINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RACINE / "scripts"))
+import kaggle_lourd as kl  # noqa: E402
+
+BASE = Path(os.environ.get("AURORA_REPARTITEUR", RACINE / "application" / "output" / "calcul_distant" / "repartiteur"))
+FILE, EN_COURS, FAITS = BASE / "file", BASE / "en_cours", BASE / "faits"
+JOURNAL = BASE / "journal.log"
+VERROU_RONDE = BASE / "ronde.verrou"
+VERROU_JOURNAL = RACINE / "application" / "output" / "3d" / "juge" / "verrou_lourd" / "journal.log"
+FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
+KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "3"))
+KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "1"))
+FENETRE_KAGGLE_H = 13          # une session Kaggle dure 12 h au plus : au-delà de 13 h, un noyau ne peut plus tourner
+PYTHON_KAGGLE = os.environ.get("AURORA_REPARTITEUR_PYTHON", "/usr/bin/python3")   # le client kaggle vit là
+
+
+def maintenant():
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def journaliser(texte):
+    BASE.mkdir(parents=True, exist_ok=True)
+    ligne = f"{maintenant()} {texte}"
+    with open(JOURNAL, "a", encoding="utf-8") as f:
+        f.write(ligne + "\n")
+    print(ligne, flush=True)
+
+
+def lire_json(chemin, defaut=None):
+    try:
+        return json.loads(Path(chemin).read_text(encoding="utf-8"))
+    except Exception:
+        return defaut
+
+
+def ecrire_json(chemin, donnees):
+    chemin = Path(chemin)
+    tmp = chemin.with_name(chemin.name + f".tmp{os.getpid()}")
+    tmp.write_text(json.dumps(donnees, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    tmp.replace(chemin)
+
+
+# --------------------------------------------------------------------------------------------------- empreinte, dépôt
+
+def empreinte(dossier):
+    _, code_sha = kl.paquet_code(Path(dossier))
+    h = hashlib.sha256(code_sha.encode())
+    entrees = Path(dossier) / "entrees"
+    if entrees.is_dir():
+        for p in sorted(entrees.rglob("*")):
+            if p.is_file():
+                h.update(f"{p.relative_to(entrees)}\0{p.stat().st_size}\0{kl.sha256(p)}\n".encode())
+    return h.hexdigest()
+
+
+def demandes(etage):
+    if not etage.is_dir():
+        return []
+    sortie = []
+    for d in sorted(etage.iterdir()):
+        meta = lire_json(d / "demande.json")
+        if d.is_dir() and meta:
+            sortie.append((d, meta))
+    return sortie
+
+
+def copier_job(source, cible):
+    """Copie le code ; les entrées passent en liens physiques (pas de copie des gros fichiers, même disque)."""
+    def lier(src, dst):
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+    shutil.copytree(source, cible, copy_function=lier,
+                    ignore=shutil.ignore_patterns("__pycache__", ".git"), symlinks=False)
+
+
+def deposer(job, fil, cibles=None, priorite=50):
+    dossier, conf = kl.lire_job(job)
+    cle = empreinte(dossier)
+    for etage in (FILE, EN_COURS):
+        for d, meta in demandes(etage):
+            if meta.get("empreinte") == cle:
+                return {"ok": False, "doublon": True, "id": d.name, "etat": etage.name,
+                        "message": f"même job déjà {etage.name.replace('_', ' ')} ({meta.get('fil')})",
+                        "resultat": str(FAITS / d.name)}
+    for d, meta in demandes(FAITS):
+        res = lire_json(d / "resultat.json") or {}
+        if meta.get("empreinte") == cle and res.get("ok"):
+            return {"ok": False, "doublon": True, "id": d.name, "etat": "faits",
+                    "message": f"même job déjà fait avec succès ({meta.get('fil')})", "resultat": str(d)}
+    ident = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{conf['nom']}"[:60]
+    FILE.mkdir(parents=True, exist_ok=True)
+    temp = FILE / f".{ident}.depot{os.getpid()}"
+    copier_job(dossier, temp)
+    permises = [c for c in (cibles or ["kaggle", "colab", "colab-g4"]) if c in {"kaggle", "colab", "colab-g4"}]
+    ecrire_json(temp / "demande.json", {"id": ident, "fil": fil, "source": str(dossier), "empreinte": cle,
+                                        "cibles": permises, "priorite": int(priorite), "depose": maintenant(),
+                                        "job": {k: conf.get(k) for k in ("nom", "accelerateur", "duree_max_min", "gros",
+                                                                         "carte_mo", "hf")}})
+    temp.rename(FILE / ident)
+    journaliser(f"DEPOT {ident} fil={fil} accel={conf['accelerateur']} cibles={','.join(permises)}")
+    return {"ok": True, "id": ident, "file": str(FILE / ident), "resultat": str(FAITS / ident)}
+
+
+# ----------------------------------------------------------------------------------------------------- occupation
+
+def colab_sessions(profil):
+    """Sessions Colab du profil : [{"nom", "materiel"}], ou None si l'outil ne répond pas."""
+    try:
+        r = kl.colab("sessions", timeout=120, profil=profil)
+    except Exception:
+        return None
+    if r.returncode:
+        return None
+    sessions = []
+    for ligne in (r.stdout + r.stderr).splitlines():
+        m = re.match(r"\s*\[(.*?)\]\s+(\S+)\s*\|\s*Hardware:\s*([^|]+)", ligne)
+        if m:
+            sessions.append({"nom": m.group(1), "vm": m.group(2), "materiel": m.group(3).strip()})
+    return sessions
+
+
+def envois_connus():
+    """envoi.json écrits par kaggle_lourd (sous calcul_distant/) : référence du noyau → accélérateur."""
+    connus = {}
+    for chemin in (RACINE / "application" / "output" / "calcul_distant").rglob("envoi.json"):
+        e = lire_json(chemin) or {}
+        if e.get("reference"):
+            connus[e["reference"]] = e
+    return connus
+
+
+def kaggle_sessions():
+    """Noyaux Kaggle du compte encore en file ou en marche (fenêtre de 13 h), avec leur accélérateur si connu."""
+    a = kl.api()
+    proprio = kl.proprietaire()
+    limite = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=FENETRE_KAGGLE_H)
+    connus = envois_connus()
+    actifs = []
+    for k in a.kernels_list(mine=True, page_size=40, sort_by="dateRun") or []:
+        ref = getattr(k, "ref", "") or ""
+        quand = getattr(k, "last_run_time", None) or getattr(k, "lastRunTime", None)
+        if isinstance(quand, str):
+            try:
+                quand = dt.datetime.fromisoformat(quand.replace("Z", "+00:00"))
+            except ValueError:
+                quand = None
+        if quand is not None:
+            if quand.tzinfo is None:
+                quand = quand.replace(tzinfo=dt.timezone.utc)
+            if quand < limite:
+                continue
+        if not ref.startswith(proprio + "/"):
+            continue
+        try:
+            statut = kl.etat(ref)["statut"]
+        except Exception:
+            statut = "inconnu"
+        if statut in {"queued", "running", "new", "pending"}:
+            accel = (connus.get(ref) or {}).get("accelerateur")
+            actifs.append({"reference": ref, "statut": statut,
+                           "gpu": True if accel is None else bool(accel), "accelerateur": accel or "?"})
+    return actifs
+
+
+def poste():
+    """Qui tient le verrou lourd du poste, et qui attend (lu dans son journal et sa file de tickets)."""
+    tenu, attente = None, []
+    lignes = VERROU_JOURNAL.read_text(encoding="utf-8", errors="replace").splitlines()[-400:] if VERROU_JOURNAL.is_file() else []
+    debut, fin_ou_arret, attentes = {}, set(), {}
+    for l in lignes:
+        m = re.match(r"(\S+ \S+) pid=(\d+) nom=\"(.*?)\" (DEBUT|FIN|ATTENTE|ARRETEE)", l)
+        if not m:
+            continue
+        quand, pid, nom, quoi = m.groups()
+        if quoi == "DEBUT":
+            debut[pid] = (quand, nom)
+        elif quoi == "ATTENTE":
+            attentes[pid] = (quand, nom)
+        else:
+            fin_ou_arret.add(pid)
+    for pid, (quand, nom) in debut.items():
+        if pid not in fin_ou_arret and Path(f"/proc/{pid}").exists():
+            tenu = {"pid": int(pid), "nom": nom, "depuis": quand}
+    for pid, (quand, nom) in attentes.items():
+        if pid not in debut and pid not in fin_ou_arret and Path(f"/proc/{pid}").exists():
+            attente.append({"pid": int(pid), "nom": nom, "depuis": quand})
+    try:
+        util, util_mem, total = (int(x) for x in subprocess.run(
+            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=30).stdout.splitlines()[0].split(","))
+        carte = {"utilisation_pct": util, "memoire_mio": util_mem, "total_mio": total}
+    except Exception:
+        carte = None
+    return {"tenu": tenu, "attente": attente, "carte": carte}
+
+
+def occupation():
+    o = {"date": maintenant(), "poste": poste()}
+    try:
+        o["kaggle"] = {"sessions": kaggle_sessions(), "quota": kl.quota()}
+    except BaseException as exc:
+        o["kaggle"] = {"erreur": str(exc)[:200]}
+    for profil, cle in (("defaut", "colab"), (kl.PROFIL_G4, "colab-g4")):
+        s = colab_sessions(profil)
+        o[cle] = {"sessions": s} if s is not None else {"erreur": "outil Colab muet ou profil déconnecté"}
+    o["file"] = [{"id": d.name, **m} for d, m in demandes(FILE)]
+    o["en_cours"] = [{"id": d.name, **m, "machine": lire_json(d / "machine.json")} for d, m in demandes(EN_COURS)]
+    return o
+
+
+def libres(o):
+    """Places libres par machine, en tenant compte de tout ce qui tourne (fils et répartiteur)."""
+    places = {}
+    k = o.get("kaggle", {})
+    if "sessions" in k:
+        gpu = sum(1 for s in k["sessions"] if s["gpu"])
+        cpu = sum(1 for s in k["sessions"] if not s["gpu"])
+        # Ce que le répartiteur vient d'envoyer peut ne pas encore apparaître côté Kaggle : on le compte aussi.
+        for e in o["en_cours"]:
+            m = e.get("machine") or {}
+            if m.get("cible") == "kaggle" and not m.get("vu_distant"):
+                if m.get("gpu"):
+                    gpu += 1
+                else:
+                    cpu += 1
+        places["kaggle-gpu"] = max(0, KAGGLE_GPU_MAX - gpu)
+        places["kaggle-cpu"] = max(0, KAGGLE_CPU_MAX - cpu)
+        places["kaggle-quota-s"] = k["quota"]["gpu_restant_s"]
+    for cle in ("colab", "colab-g4"):
+        c = o.get(cle, {})
+        if "sessions" in c:
+            gpu_occupe = any(s["materiel"].upper() != "CPU" for s in c["sessions"])
+            gpu_occupe = gpu_occupe or any((e.get("machine") or {}).get("cible") == cle and (e.get("machine") or {}).get("gpu")
+                                           for e in o["en_cours"])
+            places[cle + "-gpu"] = 0 if gpu_occupe else 1
+            places[cle + "-cpu"] = 1
+    return places
+
+
+# -------------------------------------------------------------------------------------------------------- ronde
+
+def placer(meta, places):
+    job = meta["job"]
+    cibles = meta.get("cibles") or ["kaggle", "colab", "colab-g4"]
+    gpu = (job.get("accelerateur") or "t4x2") != "aucun"
+    duree_s = float(job.get("duree_max_min") or 120) * 60
+    gros = bool(job.get("gros")) or (job.get("carte_mo") or 0) > 15000
+    if not gpu:
+        if "kaggle" in cibles and places.get("kaggle-cpu", 0) > 0:
+            return "kaggle", False
+        if "colab" in cibles and places.get("colab-cpu", 0) > 0:
+            return "colab", False
+        return None, False
+    if gros:
+        return ("colab-g4", True) if "colab-g4" in cibles and places.get("colab-g4-gpu", 0) > 0 else (None, True)
+    if "kaggle" in cibles and places.get("kaggle-gpu", 0) > 0 and places.get("kaggle-quota-s", 0) >= duree_s:
+        return "kaggle", True
+    if "colab" in cibles and places.get("colab-gpu", 0) > 0:
+        return "colab", True
+    if "colab-g4" in cibles and places.get("colab-g4-gpu", 0) > 0:
+        return "colab-g4", True
+    return None, True
+
+
+def lancer(dossier, meta, cible, gpu):
+    execution = dossier / "execution"
+    log = open(dossier / "lanceur.log", "a")
+    p = subprocess.Popen([PYTHON_KAGGLE, "-u", str(RACINE / "scripts" / "kaggle_lourd.py"), "lancer", str(dossier),
+                          "--ou", cible, "--sorties", str(execution)],
+                         cwd=str(RACINE), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                         start_new_session=True)
+    (dossier / "lanceur.pid").write_text(str(p.pid))
+    ecrire_json(dossier / "machine.json", {"cible": cible, "gpu": gpu, "pid": p.pid, "lance": maintenant()})
+    journaliser(f"LANCE {dossier.name} fil={meta.get('fil')} → {cible}{' GPU' if gpu else ' processeur'} (pid {p.pid})")
+
+
+def vivant(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:   # un zombie de ce processus compte comme fini
+        etat = Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0]
+        return etat != "Z"
+    except Exception:
+        return True
+
+
+def clore():
+    """Déplace en faits/ les demandes dont le lanceur est fini, avec le résultat de kaggle_lourd."""
+    for d, meta in demandes(EN_COURS):
+        machine = lire_json(d / "machine.json") or {}
+        pid = machine.get("pid")
+        if pid and vivant(pid):
+            continue
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except Exception:
+            pass
+        resultats = sorted((d / "execution").glob("*/resultat.json")) if (d / "execution").is_dir() else []
+        res = lire_json(resultats[-1]) if resultats else None
+        if res is None:
+            texte = (d / "lanceur.log").read_text(errors="replace")[-1500:] if (d / "lanceur.log").is_file() else ""
+            res = {"ok": False, "erreur": "lanceur fini sans resultat.json", "fin_du_journal": texte}
+        res["machine"] = machine.get("cible")
+        ecrire_json(d / "resultat.json", res)
+        FAITS.mkdir(parents=True, exist_ok=True)
+        d.rename(FAITS / d.name)
+        journaliser(f"FIN {d.name} fil={meta.get('fil')} sur {machine.get('cible')} → "
+                    f"{'OK' if res.get('ok') else 'ECHEC'} {res.get('erreur', '')[:160]}".rstrip())
+
+
+def ronde():
+    BASE.mkdir(parents=True, exist_ok=True)
+    with open(VERROU_RONDE, "a") as v:
+        try:
+            fcntl.flock(v, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"ok": False, "message": "une autre ronde tourne"}
+        clore()
+        o = occupation()
+        places = libres(o)
+        lances = []
+        file_triee = sorted(demandes(FILE), key=lambda dm: (-int(dm[1].get("priorite", 50)), dm[1].get("depose", "")))
+        for d, meta in file_triee:
+            cible, gpu = placer(meta, places)
+            if not cible:
+                continue
+            EN_COURS.mkdir(parents=True, exist_ok=True)
+            pris = EN_COURS / d.name
+            try:
+                d.rename(pris)            # prise atomique
+            except OSError:
+                continue
+            lancer(pris, meta, cible, gpu)
+            lances.append((d.name, cible))
+            if cible == "kaggle":
+                places["kaggle-gpu" if gpu else "kaggle-cpu"] -= 1
+                if gpu:
+                    places["kaggle-quota-s"] -= float(meta["job"].get("duree_max_min") or 120) * 60
+            else:
+                places[f"{cible}-{'gpu' if gpu else 'cpu'}"] -= 1
+        return {"ok": True, "lances": lances, "places": places, "occupation": o}
+
+
+# --------------------------------------------------------------------------------------------------------- textes
+
+def texte_etat(o):
+    p = o["poste"]
+    l = [f"Occupation au {o['date']}"]
+    carte = p.get("carte") or {}
+    if p["tenu"]:
+        l.append(f"- Poste : « {p['tenu']['nom']} » depuis {p['tenu']['depuis'][11:16]}"
+                 f" (carte {carte.get('utilisation_pct', '?')} %, {carte.get('memoire_mio', '?')} Mio) ; "
+                 f"{len(p['attente'])} en attente")
+    else:
+        l.append(f"- Poste : verrou libre (carte {carte.get('utilisation_pct', '?')} %) ; {len(p['attente'])} en attente")
+    for a in p["attente"]:
+        l.append(f"    attend depuis {a['depuis'][11:16]} : {a['nom']}")
+    k = o.get("kaggle", {})
+    if "sessions" in k:
+        l.append(f"- Kaggle : {len(k['sessions'])} session(s) "
+                 + (", ".join(f"{s['reference'].split('/')[-1]} {s['statut']} ({'GPU' if s['gpu'] else 'processeur'})"
+                              for s in k["sessions"]) or "aucune")
+                 + f" ; quota GPU {k['quota']['gpu_restant_s'] / 3600:.1f} h")
+    else:
+        l.append(f"- Kaggle : {k.get('erreur')}")
+    for cle, nom in (("colab", "Colab T4"), ("colab-g4", "Colab G4/A100")):
+        c = o.get(cle, {})
+        if "sessions" in c:
+            l.append(f"- {nom} : " + (", ".join(f"{s['nom']} ({s['materiel']})" for s in c["sessions"]) or "libre"))
+        else:
+            l.append(f"- {nom} : {c.get('erreur')}")
+    l.append(f"- File du répartiteur : {len(o['file'])} en attente, {len(o['en_cours'])} en cours")
+    for e in o["en_cours"]:
+        l.append(f"    en cours : {e['id']} ({e.get('fil')}) sur {(e.get('machine') or {}).get('cible')}")
+    for e in o["file"]:
+        l.append(f"    en file : {e['id']} ({e.get('fil')})")
+    return "\n".join(l)
+
+
+def bilan():
+    o = occupation()
+    faits_recents = []
+    limite = (dt.datetime.now() - dt.timedelta(hours=6)).isoformat()
+    for d, meta in demandes(FAITS):
+        res = lire_json(d / "resultat.json") or {}
+        if (meta.get("depose") or "") >= limite:
+            faits_recents.append(f"{d.name} {'OK' if res.get('ok') else 'échec'} sur {res.get('machine')}")
+    return texte_etat(o) + ("\n- Terminés (6 h) : " + "; ".join(faits_recents) if faits_recents else "")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sous = ap.add_subparsers(dest="commande", required=True)
+    p = sous.add_parser("etat")
+    p.add_argument("--json", action="store_true")
+    p = sous.add_parser("deposer")
+    p.add_argument("job")
+    p.add_argument("--fil", required=True)
+    p.add_argument("--cibles")
+    p.add_argument("--priorite", type=int, default=50)
+    sous.add_parser("ronde")
+    p = sous.add_parser("boucle")
+    p.add_argument("--pas", type=int, default=300)
+    sous.add_parser("bilan")
+    p = sous.add_parser("resultat")
+    p.add_argument("id")
+    a = ap.parse_args(argv)
+    if a.commande == "etat":
+        o = occupation()
+        print(json.dumps(o, ensure_ascii=False, indent=1, default=str) if a.json else texte_etat(o))
+    elif a.commande == "deposer":
+        r = deposer(a.job, a.fil, a.cibles.split(",") if a.cibles else None, a.priorite)
+        print(json.dumps(r, ensure_ascii=False))
+        return 0 if r["ok"] else 1
+    elif a.commande == "ronde":
+        r = ronde()
+        print(json.dumps({k: v for k, v in r.items() if k != "occupation"}, ensure_ascii=False, default=str))
+    elif a.commande == "boucle":
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        journaliser(f"BOUCLE démarrée (pas {a.pas} s, pid {os.getpid()})")
+        while True:
+            try:
+                ronde()
+            except BaseException as exc:
+                if isinstance(exc, SystemExit) and exc.code == 0:
+                    raise
+                journaliser(f"ERREUR ronde : {type(exc).__name__} {str(exc)[:200]}")
+            time.sleep(a.pas)
+    elif a.commande == "bilan":
+        print(bilan())
+    elif a.commande == "resultat":
+        for etage in (FILE, EN_COURS, FAITS):
+            d = etage / a.id
+            if d.is_dir():
+                print(json.dumps({"etat": etage.name, "dossier": str(d), "resultat": lire_json(d / "resultat.json"),
+                                  "machine": lire_json(d / "machine.json")}, ensure_ascii=False, indent=1))
+                return 0
+        print(f"demande {a.id} inconnue")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
