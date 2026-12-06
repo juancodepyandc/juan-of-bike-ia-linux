@@ -4,7 +4,7 @@
  "boite_charniere/libre": true,
  "boite_charniere/panneaux": true,
  "boitier_electronique/colab_0612_tour1": false,
- "drone_quadrirotor/colab_0612_tour1": false,
+ "drone_quadrirotor/colab_0612_tour1": true,
  "drone_quadrirotor/run1_tour1": true,
  "drone_quadrirotor/run2_tour1": true,
  "drone_quadrirotor/run3_tour1": true,
