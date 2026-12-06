@@ -98,9 +98,16 @@ def construire(d: dict[str, Any]) -> dict[str, Any]:
         n.relier("LM_CAP", u, "CAP")
         n.relier("LM_CAP", cp, "1")
         n.relier(entree, cp, "2")
+        cv = n.composant("C", "100 nF 100 V X7R", "découplage de VS du contrôleur (VS ↔ GND)", ["1", "2"])
+        cv["empreinte"] = "Capacitor_SMD:C_0603_1608Metric"
+        cv["decouple"] = [u["ref"]]
+        n.relier(entree, cv, "1")
+        n.relier(GND, cv, "2")
         n.relier(GND, u, "OV")                 # seuil de surtension non utilisé : la diode d'écrêtage protège le bus
-        # mesure de la batterie par le contrôleur non utilisée (le pont diviseur des organes d'usage la fait)
-        u["non_connectees"] = ["VSNS", "SW"]
+        # interrupteur interne VSNS–SW non utilisé (le pont diviseur des organes d'usage mesure la batterie) : la fiche
+        # TI (tableau 6-1) demande alors de relier VSNS et SW ensemble à VS, jamais de les laisser en l'air
+        n.relier(entree, u, "VSNS")
+        n.relier(entree, u, "SW")
         n.relier("Q_MID", u, "C")
         n.relier(BUS, u, "OUT")
         n.relier(GND, u, "GND")

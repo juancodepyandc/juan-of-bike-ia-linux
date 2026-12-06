@@ -87,3 +87,42 @@ def test_chaine_complete_kicad(tmp_path: Path):
     fab = Path(r["fichiers"]["dossier_fabrication"])
     assert list(fab.glob("*.gtl")) and list(fab.glob("*.drl")) and (fab / "positions.csv").exists()
     assert Path(r["fichiers"]["archive_fabricant"]).stat().st_size > 1000
+
+
+def test_empreinte_wson12_generee_depuis_le_dessin_ti(tmp_path, monkeypatch):
+    from application import engineering_pcb_empreintes as ge
+    monkeypatch.setenv("AURORA_EMPREINTES_GENEREES", str(tmp_path))
+    r = ge.generer("Package_SON:WSON-12-1EP_3x3mm_P0.5mm")
+    assert r and r["pastille_flottante"] == "13"
+    g = ge.geometrie_son(ge.BOITIERS["Package_SON:WSON-12-1EP_3x3mm_P0.5mm"])["pads"]
+    p = {q["num"]: q for q in g}
+    # dessin DRR0012E : entraxe des rangées 2,78 mm, pas 0,5 mm, broche 1 en haut à gauche, 7 en bas à droite
+    assert p["1"]["x"] == -1.39 and p["1"]["y"] == -1.25 and p["7"]["x"] == 1.39 and p["7"]["y"] == 1.25
+    assert p["12"]["y"] == -1.25 and (p["13"]["w"], p["13"]["h"]) == (1.3, 2.5)
+    texte = (tmp_path / "Aurora_Generees.pretty" / f"{r['empreinte']}.kicad_mod").read_text()
+    assert texte.count('(pad "') == 13 + 4 and "F.CrtYd" in texte
+
+
+def test_brochage_reel_teensy41():
+    from application import engineering_pcb_empreintes as ge
+    m = ge.module_decrit("PJRC Teensy 4.1 (i.MX RT1062, 600 MHz)")
+    g = ge.geometrie_module(m, {"1": "VCC", "2": "GND", "3": "D18", "4": "A14", "5": "D0"})
+    inv: dict[str, list[str]] = {}
+    for pad, num in g["broches"].items():
+        inv.setdefault(num, []).append(pad)
+    # carte PJRC : Vin = pastille 48 (côté USB, rangée droite), 3 masses, 18 = pastille 40, A14 = broche 38, 0 = pastille 2
+    assert inv["1"] == ["48"] and sorted(inv["2"], key=int) == ["1", "34", "47"]
+    assert inv["3"] == ["40"] and inv["5"] == ["2"] and not g["manquantes"]
+    pos = {q["num"]: q for q in g["pastilles"]}
+    assert pos["38"]["x"] > 0 and pos["1"]["y"] < 0 and abs(pos["1"]["x"] - pos["48"]["x"]) == 15.24
+    assert [p for p in inv["4"]] == [k for k, q in pos.items() if k == inv["4"][0]]
+
+
+def test_port_d_acces_sur_le_bord_impose_par_la_pose():
+    # bord « -y » de la pose (vu depuis la normale, y vers le haut) = bas de la carte dans KiCad (y vers le bas)
+    emp = [{"ref": "U9", "type": "module", "bord": True, "cote_impose": pcb.COTE_DE_BORD["-y"], "boite_mm": [18.5, 61.5],
+            "broches": {}},
+           {"ref": "R1", "type": "bibliotheque", "bord": False, "boite_mm": [2.0, 1.0], "broches": {}}]
+    p = pcb.placer(emp, {"nets": []}, 120.0, 90.0, marge=1.0, poids_reseau={}, graine=3, iterations=3000)
+    x, y, ang = p["positions"]["U9"]
+    assert ang == 180.0 and abs(y - (90.0 - 1.0 - 61.5 / 2)) <= 0.5 and p["penalite"] == 0
