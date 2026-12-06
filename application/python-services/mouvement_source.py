@@ -1283,6 +1283,13 @@ def classer(candidats: list[dict[str, Any]], actions: dict[str, Any] | None = No
         if tenus[0]["phrase"] != "respecte":
             sortie["motif"] = "le meilleur candidat n'a pas été vu respecter la phrase (%s)" % (
                 tenus[0]["phrase_motif"] or "non jugé")
+            if tenus[0].get("distance_phrase") is not None:
+                # La vision n'a pas tranché, mais le classement a lu la distance texte↔mouvement de l'évaluateur de
+                # HumanML3D : le dire, plutôt que de réclamer un modèle d'appariement qui a servi. Mesuré le 06/12/2026
+                # sur les 5 demandes du banc : chaque phrase est la plus proche de son propre gagnant (5/5, écart de
+                # ×5 à ×10), là où le juge de vision acceptait 35 % des planches des autres demandes.
+                sortie["motif"] += " ; choisi par la distance texte↔mouvement de l'évaluateur de HumanML3D (%.3f)" % (
+                    tenus[0]["distance_phrase"])
         return sortie
     mesurables = [l for l in tableau if l["mesurable"]] or tableau
     sortie["phrase_verifiee"] = False

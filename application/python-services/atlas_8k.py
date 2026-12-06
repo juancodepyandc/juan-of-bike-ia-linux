@@ -261,6 +261,7 @@ def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION
 
     # 1. Primitives texturées, groupées par les images qu'elles lisent.
     groupes: dict[tuple, list[dict[str, Any]]] = {}
+    repetees: set[tuple] = set()
     for im, maillage in enumerate(gltf.get("meshes", [])):
         for ip, prim in enumerate(maillage.get("primitives", [])):
             mat = prim.get("material")
@@ -298,9 +299,18 @@ def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION
                 n = nc.normales_de_sommets(s, f)
             uv = glb_lecture.accesseur(gltf, binaire, attr["TEXCOORD_0"])[:, :2].astype(np.float64)
             t = glb_lecture.accesseur(gltf, binaire, attr["TANGENT"]).astype(np.float64) if "TANGENT" in attr else None
+            if len(uv) and (uv.min() < -0.01 or uv.max() > 1.01):
+                # UV hors de [0, 1] : la texture se répète sur la surface (sol, mur carrelé). Un atlas sans répétition
+                # ne peut pas égaler sa densité (extérieur du banc 20261128 : 96 → 15 texels par mètre, 06/12/2026) :
+                # tout le groupe qui lit ces images est laissé tel quel.
+                repetees.add(sources)
             groupes.setdefault(sources, []).append({"maillage": im, "primitive": ip, "materiau": mat, "sommets": s,
                                                     "faces": f, "normales": n, "uv": uv, "tangentes": t,
                                                     "cartes": cartes})
+    for sources in repetees:
+        for p in groupes.pop(sources, []):
+            rapport["laisses"].append({"maillage": p["maillage"], "primitive": p["primitive"],
+                                       "motif": "texture répétée (UV hors de [0, 1])"})
     if not groupes:
         rapport["motif"] = "aucune primitive texturée à refaire"
         return rapport
@@ -330,6 +340,12 @@ def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION
         rg["depliage"] = info | {"duree_s": round(time.time() - td, 1)}
         images = {nom: _image(gltf, binaire, src) for nom, src in sources}
         rg["densite"] = _densites(groupe, images, info["texels_par_unite"])
+        if rg["densite"]["gain_lineaire"] < 1.0:
+            # Garde : un atlas refait ne doit jamais avoir moins de texels par mètre que l'ancien.
+            for p in groupe:
+                rapport["laisses"].append({"maillage": p["maillage"], "primitive": p["primitive"],
+                                           "motif": "le nouvel atlas serait moins dense", "densite": rg["densite"]})
+            continue
         cibles = {nom: np.zeros((resolution, resolution, im.shape[2] if im.ndim == 3 else 1), np.uint8)
                   for nom, im in images.items()}
         couvert = np.zeros(resolution * resolution, bool)

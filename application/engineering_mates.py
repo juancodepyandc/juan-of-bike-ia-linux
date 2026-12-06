@@ -12,6 +12,7 @@ sécurité explicites) : aucune résistance n'est certifiée sans essai.
 """
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass, field
 from typing import Any
@@ -599,7 +600,7 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
         e_min, e_cible = 2.0 * d, 2.5 * d
         e_max = disponible_b - pb["paroi_min"]
     elif mode == "taraudage":
-        coef = 1.5 if b.matiere == "aluminium" else 1.0
+        coef = 1.5 if b.matiere.startswith("aluminium") else 1.0
         e_min, e_cible = coef * d, coef * d + 2 * normes.FILETAGE[d][0]
         e_max = disponible_b - pb["paroi_min"]
     else:
@@ -1348,6 +1349,35 @@ def _pave(origine, x, y, z, xs, ys, zs):
 
 
 def liaison_sangle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
+    """Sangle auto-agrippante de A sur B. Si B n'offre aucune face libre autour de A (A logé dans un bac serré, B plus
+    étroit que la boucle), la boucle embrasse A et B ensemble et traverse la pièce C sur laquelle B repose, du côté
+    opposé à A (le bac d'une batterie se sangle à travers le châssis). C est fabriquée, en appui franc sur B ; A n'est
+    jamais entamé, B non plus."""
+    try:
+        return _sangle_sur(liaison, a, b, itf, pieces)
+    except ErreurConception as echec:
+        n = np.asarray(itf.normale, dtype=float)
+        for c in sorted(pieces.values(), key=lambda q: q.id):
+            if c.id in (a.id, b.id) or c.est_quincaillerie or c.origine == "achete" or c.solide is None:
+                continue
+            itf_c = interface_principale(b, c)
+            if itf_c is None or itf_c.ecart > 1e-3 or float(np.asarray(itf_c.normale, dtype=float) @ n) < 0.9:
+                continue
+            ensemble = copy.copy(a)
+            ensemble.solide, ensemble.nom = a.solide + b.solide, f"{a.nom} dans {b.nom}"
+            try:
+                r = _sangle_sur(liaison, ensemble, c, itf_c, {k: q for k, q in pieces.items() if k != b.id})
+            except ErreurConception:
+                continue
+            r.entre = [a.id, b.id]
+            r.decisions.append({"sujet": liaison["id"], "decision": f"sangle passée autour de {a.nom} et de {b.nom}, "
+                                f"fentes dans {c.nom}", "raison": f"{b.nom} n'offre pas de face libre autour de "
+                                f"{a.nom} : {str(echec)[:200]}"})
+            return r
+        raise
+
+
+def _sangle_sur(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
     """Sangle auto-agrippante : A (souvent un composant acheté sans trous : batterie, réservoir, module) est plaqué sur
     B par une boucle qui passe sur A, traverse B par deux fentes juste à côté de A et se referme sous B.
 

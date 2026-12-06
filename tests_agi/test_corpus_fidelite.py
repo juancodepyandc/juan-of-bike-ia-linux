@@ -30,6 +30,8 @@ from application.engineering_composants import jeu_rotor  # noqa: E402
 
 CORPUS = json.loads(corpus_script.CORPUS.read_text())
 REFERENCE = json.loads(corpus_script.REFERENCE.read_text())
+REFERENCE_PHYSIQUE = (json.loads(corpus_script.REFERENCE_PHYSIQUE.read_text())
+                      if corpus_script.REFERENCE_PHYSIQUE.exists() else {})
 
 
 def _lecture(id_lecture: str) -> dict:
@@ -47,11 +49,22 @@ def test_corpus_varie_et_reference_complete():
 def test_aucun_sujet_ne_baisse():
     """Le cliquet : chaque lecture conforme dans la référence l'est encore."""
     resultats = corpus_script.rejouer(CORPUS)
-    b = corpus_script.bilan(resultats, REFERENCE)
+    b = corpus_script.bilan(resultats, REFERENCE, REFERENCE_PHYSIQUE)
     assert not b["regressions"], {k: resultats[k]["ecart"] for k in b["regressions"]}
     reelles = [k for k, r in resultats.items() if r["nature"] == "reelle"]
-    conformes_reference = sum(REFERENCE.get(k) is True for k in reelles)
-    assert sum(resultats[k]["conforme"] for k in reelles) >= conformes_reference
+    assert sum(resultats[k]["conforme_geometrie"] for k in reelles) >= sum(REFERENCE.get(k) is True for k in reelles)
+    assert sum(resultats[k]["conforme"] for k in reelles) >= sum(REFERENCE_PHYSIQUE.get(k) is True for k in reelles)
+
+
+def test_bilan_distingue_defaut_physique_et_regression():
+    """Réponse connue : refusée par la seule physique = défaut vu (pas une régression), sauf si la référence physique
+    la donnait conforme ; refusée en géométrie alors que la référence la donnait conforme = régression."""
+    r = {"a": {"sujet": "s", "nature": "reelle", "conforme": False, "conforme_geometrie": True, "refus_physique": True},
+         "b": {"sujet": "s", "nature": "reelle", "conforme": False, "conforme_geometrie": False, "refus_physique": False}}
+    assert corpus_script.bilan(r, {"a": True})["regressions"] == []
+    assert corpus_script.bilan(r, {"a": True}, {"a": True})["regressions"] == ["a"]
+    assert corpus_script.bilan(r, {"b": True})["regressions"] == ["b"]
+    assert corpus_script.bilan(r, {})["refus_physiques"] == ["a"]
 
 
 def test_designation_fait_foi_sans_taille_dans_la_demande():
@@ -112,3 +125,60 @@ def test_decalage_d_un_motif_polaire_est_son_rayon():
                    for p in pieces.values() if p.base_id == "support_moteur")
     assert coins == [(-100, -100), (-100, 100), (100, -100), (100, 100)]
     assert any("rayon du motif" in x["decision"] for x in d)
+
+
+def _sujet(id_sujet: str) -> dict:
+    return next(s for s in CORPUS["sujets"] if s["id"] == id_sujet)
+
+
+def _placer(id_sujet: str, id_lecture: str):
+    from application.engineering_assembly import decomposer_contenants, developper_motifs, normaliser, placer
+    lecture = copy.deepcopy(next(l["lecture"] for l in _sujet(id_sujet)["lectures"] if l["id"] == id_lecture))
+    d: list = []
+    return placer(decomposer_contenants(developper_motifs(normaliser(lecture), d), d), d), d
+
+
+def test_motif_qui_sort_de_sa_reference_devient_les_quatre_coins():
+    """Passe réelle 27B du 06/12 (consigne), tour 1 : 4 pieds en motif linéaire dont le premier est aligné sur un coin de
+    la ceinture ; le pas écrit sortait de la pièce. Les images symétriques du premier exemplaire, toutes dedans, sont
+    retenues (décision tracée comme hypothèse) : quatre pieds aux quatre coins, et la lecture est conforme."""
+    pieces, d = _placer("table", "consigne_0612_tour1")
+    pieds = sorted((round(float(p.centre[0])), round(float(p.centre[1]))) for p in pieces.values() if p.base_id == "pied")
+    assert len(pieds) == 4 and len({x for x, _ in pieds}) == 2 and len({y for _, y in pieds}) == 2
+    assert any("aux coins de" in x["decision"] and x.get("hypothese") for x in d)
+    from application.engineering_assembly_pipeline import verifier_fidele
+    lecture = copy.deepcopy(next(l["lecture"] for l in _sujet("table")["lectures"] if l["id"] == "consigne_0612_tour1"))
+    assert verifier_fidele(_sujet("table")["demande"])(lecture) is None
+
+
+@pytest.mark.parametrize("id_lecture", ["ref_0612_tour1", "consigne_0612_tour1"])
+def test_chaine_de_cotes_retire_l_epaisseur_du_voisin(id_lecture):
+    """Passes réelles 27B du 06/12 : la tablette posée « à droite » d'un montant de 15 mm avec un écart égal à sa
+    distance au montant voisin compte l'épaisseur traversée une seule fois : tablettes entre les montants, conforme."""
+    from application.engineering_assembly_pipeline import verifier_fidele
+    lecture = copy.deepcopy(next(l["lecture"] for l in _sujet("etagere")["lectures"] if l["id"] == id_lecture))
+    assert verifier_fidele(_sujet("etagere")["demande"])(lecture) is None
+
+
+def test_chaine_ne_passe_pas_par_un_exemplaire_repete():
+    """Passe réelle 27B du 06/12 (main) : la ceinture, sans motif, ne se chaîne pas sur pied_1 (exemplaire d'un motif) ;
+    elle reste sous le plateau au lieu de descendre au sol."""
+    pieces, _ = _placer("table", "ref_0612_tour1")
+    plateau, ceinture = pieces["plateau"], pieces["ceinture"]
+    bas_plateau = float(plateau.centre[2] - plateau.dims[2] / 2)
+    assert abs(float(ceinture.centre[2] + ceinture.dims[2] / 2) - bas_plateau) <= 0.5
+
+
+@pytest.mark.parametrize("id_lecture", ["ref_0612_tour1", "consigne_0612_tour1", "colab_0612_tour1"])
+def test_sangle_autour_du_bac_serre_traverse_la_piece_porteuse(id_lecture):
+    """Passes réelles 27B du 06/12 : batterie logée dans un bac à 2 à 5 mm de ses parois, sanglée au bac. Le fond du
+    bac n'offre aucune face libre pour les fentes : la boucle embrasse la batterie et le bac, et traverse la pièce sur
+    laquelle le bac repose (le châssis). Aucune réalisation de la sangle n'est plus impossible (la lecture colab reste
+    refusée pour une autre raison : une tête de vis bombée sous la batterie, dans un fond de 3 mm trop mince pour
+    une tête fraisée, l'empêche d'entrer, et la sangle n'est alors jamais posée)."""
+    from application.engineering_assembly_pipeline import verifier_fidele
+    sujet = _sujet("voiture_rc_10")
+    lecture = copy.deepcopy(next(l["lecture"] for l in sujet["lectures"] if l["id"] == id_lecture))
+    ecart = verifier_fidele(sujet["demande"])(lecture) or ""
+    import re
+    assert not re.search(r"liaison sangle entre [^;]*impossible", ecart)

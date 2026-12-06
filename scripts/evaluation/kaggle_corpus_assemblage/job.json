@@ -6,5 +6,5 @@
   "hf": [],
   "accelerateur": "t4x2",
   "internet": true,
-  "duree_max_min": 300
+  "duree_max_min": 480
 }

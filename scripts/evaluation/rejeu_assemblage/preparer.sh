@@ -9,7 +9,7 @@ ls tests_agi/test_assemblage_memoire.py tests_agi/test_assemblage_premier_passag
    tests_agi/test_boite_lecture_libre.py tests_agi/test_lecture_drone_run3.py tests_agi/test_pivot_sur_arbre.py \
    tests_agi/test_mecanisme_traversant.py tests_agi/test_lecture_drone_run4.py tests_agi/test_corpus_fidelite.py \
    tests_agi/test_liaisons_dans_les_pieces.py tests_agi/test_objets_portes.py 2>/dev/null > "$ICI/entrees/tests_assemblage.txt"
-{ git ls-files application/*.py application/*.html application/python-services/memoire_gpu.py \
+{ git ls-files application/*.py application/*.html application/engineering_viewer_assets application/python-services/memoire_gpu.py \
     'application/python-services/engineering_*.py' agi_core tests_agi scripts/evaluation; \
   git ls-files --others --exclude-standard tests_agi scripts/evaluation application/*.py \
     'application/python-services/engineering_*.py'; } | sort -u \

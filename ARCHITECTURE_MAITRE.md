@@ -1780,11 +1780,46 @@ viennent :
   appui sur la face de A côté tête (le moteur sur son support). Ni la vis ni l'outil n'y passent une fois cette pièce
   en place, et un sous-ensemble prémonté n'y change rien quand elle est fixée à A. S'il n'y a pas de place sur cette
   face, la vis est retournée : tête du côté de B, filet dans A. Drone réel : conforme au premier tour.
-- Encore refusés après ces lois, sur les premières lectures réelles : table (motif polaire de pieds et de ceintures
-  de 1 080 mm sur un plateau rectangulaire, lecture contradictoire), boîtier (vis du couvercle dans des parois de 3 mm,
-  sans bossage d'angle ; entretoises posées chant contre chant sous la carte), voiture (sangle sans face libre dans un
-  bac de 100 × 60 pour une batterie de 90 × 50), pince (mâchoires bout à bout, ressort de Ø10 dans un jour de 2 mm),
-  support mural (enceinte non déclarée : le refus est voulu, la consigne le demande).
+- **Chaîne de cotes, épaisseur du voisin** : quand une position se chaîne par un voisin plaque, bloc ou barre posé du
+  côté demandé, l'écart restant le long de la normale perd l'épaisseur de ce voisin s'il la contient (une tablette « à
+  droite » d'un montant de 15 mm ne compte pas 15 mm deux fois). La chaîne ne passe jamais par un exemplaire de motif
+  pour une pièce sans motif (la ceinture d'une table ne se chaîne pas sur `pied_1`).
+- **Décalage d'une demi-épaisseur** : sur un côté latéral d'une référence pavé, une composante de décalage normale égale
+  à la demi-dimension de la référence (±0,5 mm) désigne la face elle-même ; elle est remise à zéro, avec une hypothèse.
+- **Motif aux coins** (`_motif_aux_coins`) : un motif polaire ou linéaire sur le dessus ou le dessous d'une référence
+  pavé non tournée, dont le premier exemplaire est aligné sur un bord (ou décalé dans les deux directions du plan),
+  et dont un exemplaire sortirait de la référence, devient le motif symétrique des images du premier exemplaire, si
+  elles sont toutes dedans. La décision est tracée comme hypothèse.
+- **Consigne de cohérence géométrique** (`CONSIGNE`, `application/engineering_requirements.py`) : motif polaire
+  seulement autour d'un centre ; exemplaires aux coins en `quantite` plus décalage vers un coin ; place pour les
+  fixations (5 mm par côté de sangle, tête Ø + 2 mm, jamais une tête sous une pièce) ; une pièce entre deux autres
+  tient dans leur jour ; trous de plaque à ≥ 3 mm des bords ; pièces pivotantes face à face, empilées le long de l'axe.
+  Une relecture de ces points est demandée avant la réponse.
+- **Passes réelles du 06/12** (modèle local 27B, une passe complète, un échantillon par sujet ; matériels différents) :
+
+  | Sujet | Sans la consigne (main 305fa7b, G4) | Avec la consigne (767da22, Kaggle 2×T4) |
+  |---|---|---|
+  | drone | 1er tour ✓ | 1er tour ✓ |
+  | boîte | ✗, refusée après 4 tours | 1er tour ✓ |
+  | voiture | ✗, refusée | ✗, refusée |
+  | table | ✗, refusée | ✗, conforme au 4e tour |
+  | étagère | ✗, conforme au 2e tour | ✗, conforme au 4e tour |
+  | support, pince, boîtier | ✗, refusés | ✗, refusés |
+  | **Total** | 1er tour 1/8, final 2/8 | 1er tour 2/8, final 4/8 |
+
+  La consigne est fusionnée : aucun sujet ne baisse. Les 16 premières lectures de ces passes entrent au corpus. Avec
+  les lois ci-dessus, le moteur actuel rend aussi conformes l'étagère (×2) et la table (consigne) : 17 lectures
+  conformes sur 33, aucune régression.
+- **Sangle autour d'un bac serré** (`liaison_sangle`) : quand la pièce porteuse B n'offre aucune face libre autour de
+  la pièce tenue A (batterie logée à 2 à 5 mm des parois de son bac), la boucle embrasse A et B ensemble. Elle traverse
+  la pièce fabriquée C sur laquelle B repose, du côté opposé à A (le châssis). Ni A ni B ne sont entamés, et la
+  décision est tracée. Voiture réelle : la sangle est réalisée sur les trois lectures du 06/12.
+- Encore refusés, sur les lectures réelles : boîte sans consigne (loquet entre deux organes du loquet), voiture
+  (tête bombée sous la batterie dans un fond de 3 mm trop mince pour une tête fraisée ; carte posée sur le bac ;
+  charnière de roue sur un bord hors de l'interface), table sans consigne (ceinture-plaque qui
+  croise les pieds), support mural (boulon à travers l'enceinte ; tablette de 150 × 4 pour une enceinte de 140 × 140),
+  pince (sortie d'axe mal nommée ; ligament de 3,5 mm autour de l'axe), boîtier (entretoises chant contre chant ; carte
+  à 36 mm de son entretoise). Chacun est refusé honnêtement, avec un écart chiffré renvoyé au modèle.
 
 ### 1.54 Mouvement : appuis plantés, juge de phrase, vidéo → mouvement, rotations de HY-Motion et contact redéfini — 5 décembre 2026
 
@@ -1802,6 +1837,34 @@ viennent :
 
 **Physique secondaire branchée sur le transfert (`rigify_autorig._physique_secondaire_apres_transfert`).** Après chaque transfert réussi (`_retarget_bvh_on_mia`, option `secondaire=True` par défaut), `physique_secondaire.animer` traite les parties que la mesure reconnaît libres (détour géodésique ≥ π/2 entre la partie et les os qui la portent ; aucun nom de pièce). Méthode : racines des chaînes sur les porteurs au-dessus du centre de masse, poids en chapeau, XPBD (gravité, traînée, flexion α = ℓ³/B, inextensibilité, collisions capsules), cuisson par l'arc le plus court. Le fichier n'est remplacé que si le juge `juge_3d/secondaire.py` (résidu d'attache, retard, suivi rigide d'un membre éloigné, pénétration, étirement des arêtes p99, énergie, tremblement) n'est pas pire après qu'avant ; rapport complet `<glb>.secondaire.json`, une ligne `PHYSIQUE_SECONDAIRE:` dans le journal ; un échec du module laisse le transfert livré. Correction de source du 05/12 : le raccord du premier segment va au porteur commun des racines, plus aux bras d'origine (étirement p99 de la cape de l'escrimeuse 1,71 → 1,26). Épreuve escrimeuse (salue puis garde) : candidat REFUSÉ par la porte (cape : pénétration 0,27 → 0,33, étirement p99 1,06 → 1,26 ; mèches 0,07 → 1,4 à 2,2) ; vu par f3d : la cape pend enfin sous la gravité mais le corps la traverse. Causes encore ouvertes : pliage des chaînes au-delà de ce que le skinning linéaire tient (jusqu'à 179°), discontinuité des poids entre chaînes voisines, collisions par capsules trop grossières. Essai d'un cône de pliage (θ ≤ 2·acos(1 − ε)) gardé hors du code : il borne l'étirement de la cape mais monte la pénétration.
 
+**Voie « nappe » de la physique secondaire (`physique_nappe.py`, voie par défaut depuis le 06/12/2026).** La voie « chaînes » étirait toujours plus que la peau d'origine. Mesuré sur l'escrimeuse : cape 1,06 → 2,8, mèches 0,07 → 3,9. Rien ne tenait le tissu entre deux chaînes.
+
+La nappe remplace ce modèle :
+- un treillis de particules tirées au point le plus éloigné, au pas Δp = max(Δ/4, √(aire/1024)) ;
+- l'inextensibilité sur le premier anneau ;
+- la flexion sur le second anneau, de souplesse ℓ³/B, avec une longueur de flexion bornée à 4·Δp (Nyquist) ;
+- la gravité, la traînée normale et les capsules du corps ;
+- un os par particule, avec une rotation de Kabsch régularisée puis lissée, et une peau aux quatre particules les plus proches (Sumner 2007).
+
+Les épingles :
+- elles se posent sur le pied d'attache au-dessus du centre de masse ;
+- elles sont portées en anneau rigide, c'est-à-dire par le mouvement rigide le plus proche de leurs peaux ;
+- si la partie mêle des membres éloignés, elles sont portées par l'ancêtre commun.
+
+Hypothèses d'attache (`SUPPORTS`) : une partie refusée avec son attache entière retente une attache réduite au tronc commun, quand cette attache couvre plusieurs branches du squelette ; le juge garde ce qui passe (`physique_secondaire.animer`, champ `reprises` des essais).
+
+Bancs distants du 06/12 (Kaggle et Colab, rapports sous `output/calcul_distant/repartiteur/faits/*cape*`) :
+- **Escrimeuse** : cape étirée 1,06 → 0,48 et pénétration 27 % → 1,7 % ; seconde pièce adoptée.
+- **Personnage du banc** : cape adoptée sur le saut (0,61 → 0,41) et sur l'au revoir, par le tronc (3,11 → 0,32 ; pénétration 14 % → 0,2 %) ; refusée sur la marche (suivi rigide d'un membre) et sur les pompes (0,83 → 0,92).
+- **Mèches de l'escrimeuse** : toujours refusées. Cause mesurée : la capsule de l'épaule avale la racine épinglée sur la tête.
+
+Deux lois de contact sont écrites mais désactivées, mesures dans le code :
+- les contacts dans la boucle ;
+- le rayon de capsule borné par l'attache.
+Elles divisent par deux l'étirement des mèches mais dégradent la cape.
+
+Limite connue : le juge n'a pas de mesure pour une partie suspendue tenue au-dessus de son attache contre la gravité. Sur les pompes, la cape d'origine forme un drap tendu des mains au-dessus de la tête sans qu'aucune mesure ne le voie. Livraison et planches : `output/3d/livraisons/mouvement_final_20261205/`.
+
 **Limites.** Choix final de la source par le juge de vision et transfert sur un personnage non relancés depuis ces changements (ils demandent la carte graphique et l'accord de l'utilisateur). GVHMR n'a tourné que sur processeur. Le pas de HY-Motion rase le sol (dégagement d'environ 5 cm) : visible, non corrigé.
 
 ### 1.55 Porte de raffinage de forme, tri de visibilité mesuré, pièces et parité — 5 décembre 2026
@@ -1815,7 +1878,33 @@ Branche `suite-3d-20261205`. Ce qui suit est implémenté et testé ; les verdic
 - Limite connue du juge : `fidelite.structure` progresse (0,588 → 0,593) sur un candidat visiblement granuleux ; aucun contrôle ne mesure un relief que la référence n'atteste pas.
 - Hi3D v1.0 (Sparc3D, licence Hi3D Open 1.0, mondiale) : environnement à part `~/.local/share/auroraia/envs/hi3d` (surcouche du venv de l'application, spconv-cu126, substitut de flash-attn de `direct3d_substituts`), moteur `hi3d_moteur.py` ; poids chargés strictement sur processeur ; tenue sur 16 Go non établie.
 
-**Tri de visibilité (`paroi_exterieure.py`).** Les copies retirées sur les sommets soudés passent par la garde « ne rien ouvrir » sur les positions exactes (sauf copies exactes), la garde remet des amas entiers, les têtes de groupes remis sont redécidées. Les cinq fichiers de tests d'orientation passent, contre-preuve du 28/11 comprise. Rejeu processeur sur le vrai tirage (`juge/paroi/20261205/rejeu_cpu/resume.json`) : avec remaillage 0 → 313 arêtes libres, toutes au pourtour de feuilles d'épaisseur nulle vues (une face gardée par triangle) ; sans remaillage 2 635 → 10 784. `AURORA_TRI_VISIBILITE` reste donc à 0 ; il manque une loi d'épaisseur à l'export (feuille vue → lentille fermée au-dessus de la soudure du juge, 1e-6 de la diagonale).
+**Tri de visibilité (`paroi_exterieure.py`).** Les copies retirées sur les sommets soudés passent par la garde « ne rien ouvrir » sur les positions exactes (sauf copies exactes), la garde remet des amas entiers, les têtes de groupes remis sont redécidées. Les cinq fichiers de tests d'orientation passent, contre-preuve du 28/11 comprise. Rejeu processeur sur le vrai tirage (`juge/paroi/20261205/rejeu_cpu/resume.json`) : avec remaillage 0 → 313 arêtes libres, toutes au pourtour de feuilles d'épaisseur nulle vues (une face gardée par triangle) ; sans remaillage 2 635 → 10 784. `AURORA_TRI_VISIBILITE` reste donc à 0 ; il manque une loi d'épaisseur à l'export (feuille vue → lentille fermée au-dessus de la soudure du juge, 1e-6 de la diagonale). **Défaut basculé à 1 le 06/12/2026** (loi d'épaisseur 2369905 livrée entre-temps), sur la mesure des deux lois en 1536_cascade (même référence, graine 1, code 3c600a8, générées sur l'A100, jugées par `juge_3d.envers` et `juge_3d.verdict` au répartiteur, planches f3d 2.5 sur le poste : `juge/paroi/20261206/deux_lois_a100/`). Avec le tri, remaillé puis sans remaillage : aire vue par l'envers 20,07 % → 0,21 % et 5,92 % → 0,39 % ; relief contre la référence 28,6° → 5,5° et 12,1° → 6,3° ; intérieur visible 0,22 % → 0,034 % et 0,88 % → 0,029 % ; courbe d'auto-intersection 152 → 7,1 (remaillé) ; recouvrement inchangé (0,957 / 0,959). La réparation `faces_retournees` ne corrige que la couleur du natif (écart perceptible 32 % → 0,04 %), pas sa géométrie. Limites mesurées : (1) les deux lois sont refusées sur `imprimable` (ni l'une ni l'autre n'est un solide fermé : chantier d'une sortie imprimable à côté du GLB d'affichage) ; (2) le tri ajoute des points sombres isolés dans les rendus (f3d 2.5 : 83 contre 68 sur r1, 108 contre 94 sur r0 ; f3d 3.5 hors écran : 41 contre 12), qui ne sont pas les 269 faces encore retournées (repeintes, le compte reste 83) ; l'atlas du tri porte 1,7 à 1,9 fois plus de texels sombres isolés : cause à chercher dans la cuisson de l'atlas du maillage trié. « 0 » reste l'interrupteur de retour.
+
+**Flux TRELLIS.2 à la demande (06/12/2026, `aurora_trellis_wrapper.py`, `AURORA_TRELLIS2_FLUX_A_LA_DEMANDE`, défaut 1).** En mode low_vram, chaque modèle de flux est reconstruit par le même `from_pretrained` juste avant son étage (`to(carte)`, générateur aléatoire rendu intact par `fork_rng`) et rendu juste après (`cpu()`) ; un flux portant un adaptateur validé reste résident ; la classe est construite au premier usage (l'import du wrapper n'exige pas `torch.nn`). Preuve d'identité sur une même machine (L4, répartiteur 20261206-063023, 1024_cascade, graine 1) : décodage bit à bit identique en mode ancien (a0, b0) et à la demande (c1) ; les GLB diffèrent déjà entre a0 et b0 (non-déterminisme de l'aval : remaillage, décimation, atlas) et c1 reste dans cette enveloppe (603 325 faces contre 604 636 et 603 709). Pic de mémoire vive : 28,1 et 27,9 Go → 21,3 Go, et 21,3 Go en 1536 avec tri : le mode complet tient désormais sur le poste (30 Go). Sur la sortie imprimable : `solide_imprimable.py` (champ de distance signé) refuse le maillage TRIÉ à tout budget (0,8 / 3 / 8 Go : 81 à 82 % de la surface extérieure perdue), car le tri laisse une feuille unique ouverte sur 0,276 × la taille (là où la matière cachée a été retirée) et la loi laisse ouverte toute ouverture de plus de 0,1 × la taille : la sortie imprimable doit partir du maillage non trié (coque double) (`juge/imprimable/20261206/`).
+
+**Réglages de la loi de paroi : défaut confirmé par trois rejeux (06/12/2026, `juge/paroi/20261206/torsions_sans_remaillage/`).** Même maillage (`paroi/20261128/rejeu/avant_regle0_sans_remaillage.ply`, 601 472 faces, orienté, sans remaillage, vue tramée 64 directions 1024 px), trois réglages ; chiffres après la loi et le dépliage :
+- **sans aucune coupe** (`retirer_les_torsions_cachees` et `couper_les_torsions_restantes` à False) : 97,96 % de l'aire NON ORIENTABLE et 3 292 paires voisines incohérentes. Les coupes sont donc indispensables.
+- **sans retrait des torsions cachées** : orientable (0 aire à retourner, 2 paires incohérentes), avec 597 829 faces, 10 734 arêtes libres, 550 arêtes multiples, 2 270 sommets non variétés et 636 coques.
+- **loi entière (défaut, inchangé)** : orientable aussi, avec 596 250 faces, 10 630 arêtes libres, 525 arêtes multiples, 1 764 sommets non variétés et 631 coques. Le retrait des torsions cachées coûte 1 579 faces (0,26 %) et retire 22 % des sommets non variétés, 5 % des arêtes multiples et 1 % des arêtes libres.
+
+Le rejeu de la loi entière sur une autre machine (Colab, 2 processeurs) donne les mêmes comptes à une face près dans l'orientation simulée (6 155 contre 6 156 faces retournées). Durée au poste : 22 min 53 s (loi entière) et 17 min 45 s (sans retrait). Limite : la perte visuelle des 1 579 faces retirées n'est pas mesurée ici.
+
+**Sortie imprimable par nombre d'enroulement (06/12/2026, `solide_imprimable.py`, `enroulement.py`, `report_de_couleur.py`, outil NON branché au pipeline).**
+- **La loi.** Un nœud de grille est matière si l'extérieur ne l'atteint pas, OU si la surface l'enveloppe : son nombre d'enroulement généralisé vaut au moins 1/2. Ce second test ne s'applique que si l'orientation est cohérente partout. Calcul : arbre de triangles et approximation lointaine, avec un recalcul exact près de 1/2 (erreur mesurée 0,020 sur r1_tri).
+- **Parois et refus.** Une paroi fermée plus mince que la grille est épaissie à 2 pas. Une feuille ouverte unique ne l'est jamais. Un nouveau refus s'applique si plus de 5 % de la surface du solide est loin de toute surface source (surface inventée) ; ce 5 % est repris de la limite de surface perdue, sans étalonnage propre.
+- **La couleur** est reportée sur un nouvel atlas xatlas, à densité de texels au moins égale à celle du fichier d'affichage. Le GLB coloré est écrit à côté du STL, jamais à la place du fichier d'affichage.
+- **Mesuré sur r1_tri** (`juge/imprimable/20261206/r1_tri_enroulement/`) :
+  - le fichier d'affichage est refusé à `imprimable` (non fermé, auto-intersection) ; le solide est accepté : fermé, 0 arête non variété, 1 510 702 faces, 57,5 l, pas de grille 1,73 mm ;
+  - 2,13 % de la surface visible est perdue ; écart médian 0,024 mm, p95 1,72 mm ;
+  - le recouvrement passe de 0,9567 à 0,9579, le hors-référence de 0,0299 à 0,0285, le ΔE de couleur de 6,395 à 6,373 ;
+  - trois mesures reculent : relief 5,47° → 6,50°, structure 0,6413 → 0,6402, référence non couverte 0,0142 → 0,0144.
+- **Limites.**
+  - Le bruit d'une exécution à l'autre n'est pas mesuré.
+  - Les arêtes et détails plus fins que 1,7 mm ne sont pas rendus, et les fentes de moins de 5,4 mm sont bouchées.
+  - Le pic mémoire est de 15 Go, surtout dû à l'atlas 8192².
+  - Un seul sujet a été mesuré.
+
+C'est pourquoi l'outil n'est pas branché au pipeline : la règle d'adoption demande qu'aucune mesure de fidélité ne recule.
 
 **Précision maximale.** Le banc du 28/11 a livré en `1024_cascade` sous `--max-precision` avec 5,4 Go de la carte tenus ; le wrapper TRELLIS.2 rend désormais chaque palier essayé avec la mémoire libre à cet instant (`essais_qualite`), le pipeline l'écrit et le dit, et une carte non rendue avant la forme nomme ses détenteurs (`_detenteurs_de_la_carte`, lecture seule).
 
@@ -1830,6 +1919,7 @@ Branche `claude/project-thread-59cigl`, fusionnée dans `main`. Implémenté et 
 **Chaîne de conception (`engineering_conception.py`, `engineering_dimensionnement.py`, `engineering_catalogue.py`).** Demande → cahier des charges `aurora.cahier-des-charges.v1` lu par le modèle local, avec contrôle de fidélité (chaque nombre + unité de la demande doit se retrouver dans un champ de `CHAMPS`) → dimensionnement physique sur le catalogue réel (fonctions de `DIMENSIONNEURS`), bouclage masse et tension de bus conservateur (dimensionné à la masse max et à la tension min ; vérifié : masse réelle ≤ masse de dimensionnement + 1 %, champs `masse_dimensionnement_g`, `bouclage_converge`) → architecture électrique (consommateurs en puissance, pilotes PWM avec rapport cyclique max, convertisseurs, bus CAN `ceil(nœuds × 260 bits × 500 Hz / 700 kbit/s)`, contrôleurs temps réel répartis, calculateur de vision séparé, brochage réel vérifié) → nomenclature, séquence d'assemblage, dossier `conception.json`.
 - **Robots à pattes** (`dimensionner_locomotion_pattes`) : anthropométrie de Winter, foulée d'Alexander, limites de Froude (bipède 0,5, quadrupède trot 1,0), cas de charge genou/cheville/hanche (appui, relevé, marche d'escalier, poussée, équilibre latéral, balancement), actionneurs choisis dans une liste commune (servos, CubeMars CAN × étages, pas-à-pas + réducteur) au plus léger tenant crête × 1,2, continu et vitesses ; tubes 6061-T6 en flexion (coefficient 2,5) ; énergie CoT 1,0 + 2 W par actionneur ; un bipède sans cheville (tangage + roulis) est refusé.
 - **Exploration de concepts** (`explorer_concepts`) : variantes de `ESPACE_DE_CONCEPTION` (rotors, roues motrices, articulations), substitution roues ↔ pattes marquée « [changement de principe] », front de Pareto masse / autonomie / nombre de composants. La recommandation garde le principe demandé ; un meilleur principe devient une `propositions_innovantes` chiffrée, jamais imposée.
+- **Lecture par le modèle local, banc du 06/12 (PC, Qwen3.8-27B, 2 h 38) : 35/110 critères, 4/13 cas parfaits.** Causes : le schéma imposé donnait à `parametres` l'union de tous les types alors que le validateur refusait tout paramètre étranger (8 cas bloqués 4 tours, souvent sur des champs à 0) ; champs de premier niveau optionnels jamais écrits ; limites inventées (diamètre d'hélice, poussée/poids) qui rendaient drone_photo infaisable. Corrigé : schéma par type de fonction (`anyOf`, `additionalProperties: false`), champs de premier niveau requis et annulables ; `normaliser_cahier` replace un paramètre égaré (vide → retiré ; équivalent de premier niveau ; unique fonction qui le porte ; sinon noté) au lieu de refuser ; `ajuster_a_la_demande` retire les choix et limites que la demande ne dit pas (`CHOIX_DU_DIMENSIONNEMENT`, `LIMITES_DE_PREMIER_NIVEAU`, trace par grandeur convertie ou nombre nu) et porte une durée ou une masse de la demande restée sans champ ; le roulage choisit lui-même 2 ou toutes les roues motrices. **Banc n°2 (après PR 46, 3 h 07) : 89/110 critères (80,9 %), 10/13 cas parfaits** ; Ollama 0.31.1 accepte le schéma. Restaient : drone_course et humanoide sans réponse, coupés à 1 200 s par le délai d'appel (modèle à 20 % sur le processeur), et drone_photo, où le modèle ajoutait de lui-même un cardan qui empêchait les 20 min. Corrigé : délai de lecture `AURORA_CONCEPTION_DELAI_S` (5 400 s par défaut, un garde-fou et non une limite) ; chaque fonction cite les mots de la demande qui l'exigent (`citation`) ; une fonction non demandée qui rend le projet non conforme est retirée et rendue dans `options_non_retenues` avec son coût (`sans_ajouts_qui_empechent`) ; le banc écrit `lecture` (raison, modèle). **Banc n°3 (3 cas) : drone_photo et drone_course parfaits, soit 12/13 au total** ; humanoide non conforme, genou à 151 N·m de crête et 270°/s, car le modèle mettait 5 kg par bras (« porte 5 kg avec ses deux bras »). Corrigé : charge partagée entre les membres sauf « chaque », « par » (`ajuster_a_la_demande`) ; étage externe 4:1 (courroie crantée, rendement 0,95) ajouté à `ETAGES_EXTERNES` ; pack redimensionné quand la crête recalculée à la tension réelle dépasse son débit, sans jamais perdre d'énergie.
 - Banc `scripts/evaluation/banc_conception.py`, fixtures `tests_agi/fixtures/banc_conception.json` (13 demandes, dont humanoïde 1,70 m à 1 m/s, marches de 18 cm, 2 bras, 1 h ; quadrupède 50 cm à 1,2 m/s) : 13/13 en mode cahiers. Humanoïde 35,9 kg, 64,6 min ; quadrupède 27,8 kg, 91,8 min (les roues seraient 37 % plus légères : proposé, non imposé). Limite connue : aucun motoréducteur 24 V au catalogue, la variante roulante d'un bus 24 V est donc honnêtement infaisable.
 
 **Formats (`engineering_formats.py`).** Écriture STEP (XCAF : noms, couleurs, unités mm, AP214 ; faces coplanaires fusionnées en plans exacts), STL, 3MF, OBJ (écrivain/lecteur propres, une pièce par objet), PLY, glTF/GLB, USD (usda/usdc/usdz, Z en haut, `metersPerUnit` 0,001) ; lecture STEP/IGES/BREP et de tous ces formats ; `aller_retour` mesure l'écart de volume et de boîte par format. Chaque assemblage livre `step`, `3mf`, `obj`, `usdz` relus (`engineering_assembly_pipeline._exporter_formats`, `rapport["formats"]`). Drone réel de 52 pièces : 10 formats sans écart en 19 s, STEP de 5 996 faces contre 23 324 triangles.
@@ -1838,6 +1928,42 @@ Branche `claude/project-thread-59cigl`, fusionnée dans `main`. Implémenté et 
 - Scan → solide : fermeture morphologique à la boule par transformée de distance (gonflement de R, remplissage, érosion de R ; R ne grandit que si la peau fuit ; grille ≈ espacement / 1,5), décimation gardée seulement si le maillage reste étanche. Primitives par RANSAC (plans, cylindres) sur le scan lui-même ; perçage ou bossage décidé par la matière de part et d'autre (`corriger_concavite`), pas par les normales.
 - Extrusion : profil = union des sections à 7 hauteurs ; chaque arête refaite sur les points mesurés des flancs (`_affiner_par_points` : suites de segments libres → arc ; arcs réajustés), calée sur les faces planes détectées (`_caler_sur_primitives` : droites exactes, raccords parasites supprimés, tangences exactes, rayon d'un congé ajusté sur son secteur), longueur prise sur les faces d'extrémité ; perçages transverses débouchants quand le vide le dit. Acceptation : maillage 3 tol et 1 % de volume, scan 6 tol (99,9e centile) et 3 %. Sinon solide à facettes, déclaré non exact.
 - Mesures (`tests_agi/test_engineering_reconstruction.py`, pièce build123d 80 × 50 × 8 à coins R6, 4 × Ø6,6, lumière de 8, transverse Ø4) : depuis le maillage, 20 faces (8 plans, 12 cylindres, la vraie topologie), écart max 0,013 mm ; depuis un scan de 60 000 points bruité à 20 µm, même topologie, écart max 0,077 mm et moyen 0,003 mm à la pièce d'origine, volume à 0,011 %, en 56 s. - Révolution (`reconstruire_revolution`, axes portés par les cylindres, ≥ 95 % des surfaces plans ⟂ axe ou cylindres coaxiaux) : demi-profil = intersection des coupes par 6 plans contenant l'axe (un détail qui n'existe que sous certains angles n'est pas de révolution) ; tous les points mesurés ramenés en (rayon, hauteur), mêmes outils de calage, plus les droites mesurées des flancs obliques (chanfreins → cônes) et la suppression des coins vifs que le maillage avait arrondis ; arcs construits par trois points sur le cercle exact. Arbre Ø40/Ø16 à congé R2 et chanfrein : 7 faces (3 plans, 2 cylindres, tore, cône), écart max 0,023 mm depuis le maillage, 0,10 mm depuis un scan bruité à 20 µm. Assemblages de primitives quelconques : non faits (solide à facettes).
+
+### 1.57 Module 3D : validation physique des assemblages (éléments finis, vol, imprimabilité, roulage) — 6 décembre 2026
+
+Implémenté et mesuré (cloud, sans modèle). Après les contrôles géométriques, `engineering_assembly_pipeline.valider_physique`
+appelle `engineering_physique.valider` ; chaque échec devient un écart et un remède chiffré pour le modèle (même voie que
+le vérificateur complet du §1.51). Rien n'est propre à un sujet : charges déduites de la fonction, données de matières et
+de composants lues dans les tables.
+
+- `engineering_fem.py` : éléments finis voxels, hexaèdres à 8 nœuds à modes incompatibles (exacts en flexion), cellules
+  finies (fraction pleine φ, raideur E·φ^1,5 étalonnée sur la console), solveur direct PARDISO (pypardiso) sinon AMG,
+  appuis isostatiques 3-2-1 pour les corps libres (relâchement inertiel exact).
+- `engineering_physique.py` : contexte de service (vol / posé au sol / fixé), masses réalistes (déclarée, fiche, article
+  du catalogue, densité d'enveloppe mesurée sur le catalogue), poussée (essai au banc du catalogue, sinon quantité de
+  mouvement bornée par le moteur et la vitesse en bout de pale), cas de charge (poussée maximale, atterrissage 4 g,
+  poids × 2 et charges de service, ou charges normatives EN 1730 / 1728 / 16122 pour un objet PASSIF seulement : un
+  engin qui porte actionneur, énergie ou électronique n'est pas un meuble), masse FDM réaliste (parois 1,2 mm +
+  remplissage 20 %), vol reconnu pour un vrai multirotor (≥ 2 rotors portants, ou un rotor et un anticouple), modèle
+  d'ensemble puis sous-modèle fin (borné à 1,25 × 120 k mailles)
+  par pièce (nombre entier de mailles dans l'épaisseur, efforts d'interface transférés avec résultante et moment),
+  flèche propre mesurée par rapport aux appuis, vis (somme des forces nodales qui ouvrent l'interface : la compression
+  passe par le contact ; arrachement Eurocode 5 dans le bois), stabilité au repos exigée des objets passifs posés, bilan de vol (poussée/poids ≥ 2, centre de gravité ≤ 10 % du rayon rotor, autonomie).
+- `engineering_fabrication.py` : six orientations d'impression, surplombs > 45° (ponts ≤ 10 mm tolérés), volume de
+  support (avertissement, pas un refus), plateau (`AURORA_PLATEAU_MM`, défaut Prusa MK4 250×210×220), parois sous 95 % du minimum du procédé, slicer PrusaSlicer en option ;
+  roulage (toutes les roues au sol, garde au sol, centre de gravité dans le polygone des roues).
+- Nuances `aluminium_7075` et `aluminium_2024` (une lecture « 7075-T6 » n'est plus un 6061).
+
+Preuves (`tests_agi/test_engineering_physique.py`, 18 tests) : console à 2, 3, 4 mailles dans l'épaisseur à 3 % de
+F L³/3EI ; étagère en contreplaqué de 6 mm refusée (flèche 13,1 mm, calcul bi-encastré à la main 13,2 mm), remède
+« épaissis à 8 mm », 8 mm conforme ; drone à bras PLA de 1,2 mm, drone trop lourd, batterie décentrée : refusés avec
+remède. Corpus (`scripts/evaluation/corpus_fidelite_assemblage.py`) : deux cliquets, géométrie et physique
+(`corpus_fidelite_reference_physique.json`) ; une lecture refusée par la seule physique est marquée PHY, un défaut vu et
+non une régression. Tests existants revus : les refus restants sont de vrais défauts (lamages d'un support Ø 30 mm à
+0,5 mm du bord, coque de 40 cm et aile d'un mètre d'un seul tenant plus grandes que le plateau).
+
+Limites : liaisons collées dans le modèle (une liaison vissée réelle est semi-rigide : flèche sous-estimée près des
+liaisons) ; pas encore de dynamique multicorps, de thermique des actionneurs ni de bilan d'énergie d'un robot à pattes.
 
 ## 2. Vue d’ensemble
 
