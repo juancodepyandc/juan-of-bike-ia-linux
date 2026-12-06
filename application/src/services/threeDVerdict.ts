@@ -24,8 +24,18 @@ export type MeasuredJudge = {
 
 export type ShapeRefinement = { ok?: boolean; adopte?: boolean; moteur?: string | null; motif?: string | null }
 
+// Résumé de l'export imprimable (`export_imprimable.resume`), présent seulement quand il a été demandé.
+export type PrintableExport = {
+  present?: boolean
+  motif?: string | null
+  stl?: string | null
+  glb?: string | null
+  ecarts_de_fidelite?: Record<string, number> | null
+}
+
 export type PipelineVerdictSource = {
   juge?: MeasuredJudge | null
+  imprimable?: PrintableExport | null
   audit_trail?: ({ stage?: string } & ShapeRefinement)[] | null
 } | null | undefined
 
@@ -33,6 +43,7 @@ export type ThreeDVerdictSummary = {
   verdict: string | null
   motive: string | null
   shapeRefinement: string | null
+  printable: string | null
 }
 
 const VERDICT_LABELS: Record<string, string> = { accepte: 'accepté', refuse: 'refusé', incomplet: 'incomplet' }
@@ -86,20 +97,32 @@ export function summarizeThreeDVerdict(result: PipelineVerdictSource, maxManques
       ? `Forme raffinée adoptée (${refinement.moteur || 'moteur non dit'}).`
       : `Forme raffinée non adoptée : ${refinement.motif || 'motif non dit'}.`
   }
-  return { verdict, motive, shapeRefinement }
+  const printableExport = result?.imprimable
+  let printable: string | null = null
+  if (printableExport && typeof printableExport === 'object') {
+    printable = printableExport.present
+      ? `Solide imprimable écrit à côté du modèle : ${printableExport.stl || printableExport.glb || 'chemin non dit'}.`
+      : `Solide imprimable absent : ${printableExport.motif || 'motif non dit'}.`
+  }
+  return { verdict, motive, shapeRefinement, printable }
 }
 
 /** Une phrase pour le message de l'assistant : verdict, motif (refus compris), sort de la forme raffinée. */
 export function describeThreeDVerdict(result: PipelineVerdictSource): string {
-  const { verdict, motive, shapeRefinement } = summarizeThreeDVerdict(result)
+  const { verdict, motive, shapeRefinement, printable } = summarizeThreeDVerdict(result)
   const shortMotive = motive ? motive.slice(0, 900).replace(/[.\s]+$/, '') : ''
-  return [verdict ? `${verdict}${shortMotive ? ` — ${shortMotive}` : ''}.` : '', shapeRefinement || '']
+  return [verdict ? `${verdict}${shortMotive ? ` — ${shortMotive}` : ''}.` : '', shapeRefinement || '', printable || '']
     .filter(Boolean).join(' ')
 }
 
 // Options du pipeline que le pont (`options_3d_en_arguments`) et la ligne de commande (`scripts/aurora 3d`) exposent
 // sous les mêmes noms. Une valeur absente ou inconnue n'ajoute rien : le pipeline garde sa décision par défaut.
-export type PipelineOptionPrefs = { engine?: string | null; raffinageForme?: string | null; raffinageMoteurs?: string | null }
+export type PipelineOptionPrefs = {
+  engine?: string | null
+  raffinageForme?: string | null
+  raffinageMoteurs?: string | null
+  imprimable?: string | null
+}
 
 export function pipelineOptionArgs(prefs: PipelineOptionPrefs): string[] {
   const args: string[] = []
@@ -109,5 +132,7 @@ export function pipelineOptionArgs(prefs: PipelineOptionPrefs): string[] {
   if (forme === 'on' || forme === 'off') args.push('--raffinage-forme', forme)
   const moteurs = (prefs.raffinageMoteurs || '').split(',').map((m) => m.trim()).filter(Boolean)
   if (moteurs.length && moteurs.every((m) => /^[a-z0-9_]+$/.test(m))) args.push('--raffinage-moteurs', moteurs.join(','))
+  const imprimable = (prefs.imprimable || '').trim().toLowerCase()
+  if (imprimable === 'on' || imprimable === 'off') args.push('--imprimable', imprimable)
   return args
 }

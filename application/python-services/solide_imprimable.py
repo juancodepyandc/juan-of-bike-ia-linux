@@ -864,7 +864,8 @@ def _memoire_pic_go() -> float | None:
 def fabriquer(source: str | Path, sortie_stl: str | Path, *, plus_grande_dimension_mm: float | None = None,
               budget_memoire_octets: float | None = None, tri_visible: bool | str | None = None,
               liberer_la_carte: bool = False,
-              mesurer_avant: bool = True, ecart: bool = True, couleur: bool = False) -> dict[str, Any]:
+              mesurer_avant: bool = True, ecart: bool = True, couleur: bool = False,
+              pas_mm: float | None = None, depassement: str = "elargir") -> dict[str, Any]:
     """Écrit `sortie_stl`, solide imprimable tiré de `source`, et rend le rapport : étapes, mesures avant et après
     (`juge_3d.impression`), écart au fichier d'origine, limites, durée, mémoire. `imprimable` n'est vrai que si
     l'instrument a vérifié le fichier écrit. Quand rien n'est écrit, `motif` dit pourquoi. Ne lève jamais
@@ -874,14 +875,24 @@ def fabriquer(source: str | Path, sortie_stl: str | Path, *, plus_grande_dimensi
     `BUDGET_MEMOIRE_GRILLE` (les tests en donnent un petit). `tri_visible` : None (défaut) retire d'abord les
     faces invisibles sur la carte graphique si elle est libre, sinon continue sans et le dit ; False ne trie pas ;
     "processeur" trie avec le dessinateur numpy (petits maillages). `liberer_la_carte` rend d'abord la mémoire
-    graphique tenue par d'autres programmes (`memoire_gpu.faire_place`)."""
+    graphique tenue par d'autres programmes (`memoire_gpu.faire_place`).
+
+    `pas_mm` impose le pas de la grille en millimètres (le budget de mémoire ne le choisit plus ; il n'est plus une
+    borne). `depassement` dit que faire quand l'isosurface dépasse `FACES_VERIFIABLES`, la limite de ce que
+    l'instrument vérifie entièrement : « elargir » (défaut) refait la grille plus lâche ; « decimer » garde la grille
+    et réduit l'isosurface à la limite par effondrement d'arêtes quadrique à topologie préservée (`decimer`), puis
+    tout (écart, couleur, vérification) porte sur le fichier réduit, celui qui est écrit."""
     debut = time.monotonic()
     source, cible = Path(source), Path(sortie_stl)
     rapport: dict[str, Any] = {"schema": SCHEMA, "source": str(source), "sortie": None, "imprimable": False,
                                "etapes": {}, "limites": []}
     try:
+        if depassement not in DEPASSEMENTS:
+            raise ValueError("depassement inconnu : %r (%s)" % (depassement, ", ".join(DEPASSEMENTS)))
+        if pas_mm is not None and not (isinstance(pas_mm, (int, float)) and math.isfinite(pas_mm) and pas_mm > 0):
+            raise ValueError("pas de grille invalide : %r" % (pas_mm,))
         _fabriquer(source, cible, rapport, plus_grande_dimension_mm, budget_memoire_octets, tri_visible, liberer_la_carte,
-                   mesurer_avant, ecart, couleur)
+                   mesurer_avant, ecart, couleur, pas_mm, depassement)
     except MemoryError:
         rapport["motif"] = "mémoire insuffisante pour la grille : réduire budget_memoire_octets"
     except Exception as erreur:  # noqa: BLE001 - un fichier qui fait échouer la loi est rapporté, jamais levé
@@ -889,6 +900,28 @@ def fabriquer(source: str | Path, sortie_stl: str | Path, *, plus_grande_dimensi
     rapport["duree_s"] = round(time.monotonic() - debut, 1)
     rapport["memoire_pic_go"] = _memoire_pic_go()
     return rapport
+
+
+DEPASSEMENTS = ("elargir", "decimer")
+
+
+def decimer(sommets: np.ndarray, faces: np.ndarray, faces_cible: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Réduit un maillage fermé à `faces_cible` faces : effondrement d'arêtes quadrique (Garland-Heckbert, MeshLab)
+    à topologie préservée (genre et coques gardés, aucun bord créé), normales préservées (aucun triangle retourné),
+    placement optimal des sommets. Rend (sommets, faces, étape). L'écart à l'origine et la vérification de
+    l'instrument portent ensuite sur le fichier réduit : la réduction ne peut rien cacher."""
+    import pymeshlab
+
+    ms = pymeshlab.MeshSet()
+    ms.add_mesh(pymeshlab.Mesh(vertex_matrix=np.asarray(sommets, np.float64), face_matrix=np.asarray(faces, np.int32)))
+    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=int(faces_cible), preservetopology=True,
+                                                preserveboundary=True, preservenormal=True, optimalplacement=True,
+                                                planarquadric=True, autoclean=True)
+    m = ms.current_mesh()
+    v, f = np.asarray(m.vertex_matrix(), np.float64), np.asarray(m.face_matrix(), np.int64)
+    return v, f, {"methode": "effondrement d'arêtes quadrique, topologie préservée (pymeshlab)",
+                  "faces_avant": int(len(faces)), "faces_apres": int(len(f)), "faces_cible": int(faces_cible),
+                  "origine_de_la_cible": "FACES_VERIFIABLES : limite de vérification entière de l'instrument"}
 
 
 def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, taille: float, mm_par_unite: float,
@@ -999,7 +1032,7 @@ def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, ta
 
 def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | None, budget: float | None,
                tri_visible: bool | str | None, liberer_la_carte: bool, mesurer_avant: bool, ecart: bool,
-               couleur: bool = False) -> None:
+               couleur: bool = False, pas_mm: float | None = None, depassement: str = "elargir") -> None:
     from juge_3d import impression
     from juge_3d import maillage as lecture
 
@@ -1106,7 +1139,15 @@ def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | N
     aretes, _ = _aretes(faces)
     arete_mediane = float(np.median(np.linalg.norm(sommets[aretes[:, 0]] - sommets[aretes[:, 1]], axis=1)))
     octets = OCTETS_PAR_NOEUD
-    res = _solidifier(tous_s, tous_f, arete_mediane, taille, mm_par_unite, budget / octets, None, arbre)
+    pas_impose = None if pas_mm is None else float(pas_mm) / mm_par_unite
+    res = _solidifier(tous_s, tous_f, arete_mediane, taille, mm_par_unite, budget / octets, pas_impose, arbre)
+    if pas_impose is not None:
+        res["etapes"]["grille"]["origine_du_pas"] = "imposé par la demande (%g mm)" % pas_mm
+    if res.get("faces", 0) > FACES_VERIFIABLES and depassement == "decimer":
+        t0 = time.monotonic()
+        res["v_iso"], res["f_iso"], res["etapes"]["decimation"] = decimer(res["v_iso"], res["f_iso"], FACES_VERIFIABLES)
+        res["etapes"]["decimation"]["duree_s"] = round(time.monotonic() - t0, 1)
+        res["faces"] = int(len(res["f_iso"]))
     if res.get("faces", 0) > FACES_VERIFIABLES:
         premier = {"pas_relatif": res["etapes"]["grille"]["pas_relatif"], "faces": res["faces"],
                    "duree_s": round(sum(e.get("duree_s", 0) or 0 for e in res["etapes"].values()
@@ -1289,6 +1330,9 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--liberer-la-carte", action="store_true",
                    help="rendre la mémoire graphique tenue par d'autres programmes avant le tri (memoire_gpu)")
     a.add_argument("--sans-couleur", action="store_true", help="ne pas écrire le GLB coloré à côté du STL")
+    a.add_argument("--pas-mm", type=float, default=None, help="pas de grille imposé, en millimètres")
+    a.add_argument("--depassement", choices=DEPASSEMENTS, default="elargir",
+                   help="au-delà de FACES_VERIFIABLES : élargir la grille (défaut) ou décimer l'isosurface")
     a.add_argument("--apercus", action="store_true", help="rendus f3d de la source et du STL dans apercus/")
     a.add_argument("--seulement-apercus", action="store_true",
                    help="ne rien fabriquer : rendre la source et le STL déjà écrit")
@@ -1305,7 +1349,7 @@ def main(arguments: list[str] | None = None) -> int:
     rapport = fabriquer(args.source, sortie, plus_grande_dimension_mm=args.mm,
                         budget_memoire_octets=None if args.budget_go is None else args.budget_go * 1e9,
                         tri_visible=False if args.sans_tri else None, liberer_la_carte=args.liberer_la_carte,
-                        couleur=not args.sans_couleur)
+                        couleur=not args.sans_couleur, pas_mm=args.pas_mm, depassement=args.depassement)
     if args.apercus:
         fichier = rapport.get("sortie") or rapport.get("fichier_refuse")
         rapport["apercus"] = {"source": apercus(args.source, sortie.parent / "apercus", z_haut=False,

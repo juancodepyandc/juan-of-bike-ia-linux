@@ -1060,6 +1060,14 @@ def options_3d_en_arguments(data):
         if forme not in ("on", "off"):
             return [], "raffinage_forme inconnu : %r (on, off)" % forme
         args += ["--raffinage-forme", forme]
+    imprimable = data.get("imprimable")
+    if imprimable is not None:
+        if isinstance(imprimable, bool):
+            imprimable = "on" if imprimable else "off"
+        imprimable = str(imprimable).strip().lower()
+        if imprimable not in ("on", "off"):
+            return [], "imprimable inconnu : %r (on, off)" % imprimable
+        args += ["--imprimable", imprimable]
     moteurs = data.get("raffinage_moteurs")
     if moteurs:
         if isinstance(moteurs, str):
@@ -1224,6 +1232,7 @@ def ext_3d_status(job_id):
         "score": (round(job["score"]) if isinstance(job.get("score"), (int, float)) else None),
         # Le verdict du juge mesuré et la porte de forme, inchangés, dès qu'un essai a rendu son résultat.
         "juge": job.get("juge"), "raffinage_forme": job.get("raffinage_forme"),
+        "imprimable": job.get("imprimable"),
     }
     if job["state"] == "done":
         out["glb_url"] = job["glb_url"]

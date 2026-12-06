@@ -99,6 +99,8 @@ def arguments_3d(a, projet: str, sortie: Path) -> list[str]:
         cmd += ["--raffinage-forme", a.raffinage_forme]
     if a.raffinage_moteurs:
         cmd += ["--raffinage-moteurs", a.raffinage_moteurs]
+    if getattr(a, "imprimable", None):
+        cmd += ["--imprimable", a.imprimable]
     return cmd
 
 
@@ -274,6 +276,8 @@ def main() -> int:
     p.add_argument("--force", action="store_true")
     p.add_argument("--raffinage-forme", choices=["on", "off"], default=None, dest="raffinage_forme")
     p.add_argument("--raffinage-moteurs", default=None, dest="raffinage_moteurs")
+    p.add_argument("--imprimable", choices=["on", "off"], default=None,
+                   help="on : solide imprimable fermé et coloré à côté du GLB d'affichage, s'il est accepté (~650 s)")
     p.set_defaults(fn=cmd_3d)
     p = sub.add_parser("image"); commun(p)
     p.add_argument("--style", default=None); p.set_defaults(fn=cmd_image)

@@ -4967,6 +4967,43 @@ def _vues_des_images_fournies(images: list[str], classement: dict | None) -> dic
     return vues
 
 
+def _exporter_l_imprimable(result: dict, images: list) -> dict:
+    """Écrit `<modèle>.imprimable.stl/.glb` à côté du fichier statique livré (`export_imprimable`) et ajoute l'étape
+    `imprimable` à l'audit. Rend le résumé (`export_imprimable.resume`). Une livraison refusée n'est pas exportée."""
+    import export_imprimable
+
+    audit = result.setdefault("audit_trail", [])
+    livraison = result.get("livraison") if isinstance(result.get("livraison"), dict) else {}
+    affichage = livraison.get("modele_couleurs") or (result.get("final_mesh") if not result.get("rigged_mesh") else None)
+    if not result.get("ok"):
+        rapport = {"present": False, "motif": "livraison refusée : rien à exporter"}
+    elif not affichage or not Path(str(affichage)).is_file():
+        rapport = {"present": False, "motif": "aucun fichier statique livré à solidifier"}
+    else:
+        affichage = Path(str(affichage))
+        racine = affichage.parent.parent
+        reference = None
+        try:
+            import juge_livraison
+            candidates = [livraison.get("reference_face"), racine / "reference" / "face.png",
+                          result.get("front_reference")] + list(images)
+            brute = next((str(c) for c in candidates if c and Path(str(c)).is_file()), None)
+            reference, _motif = juge_livraison.reference_detouree(brute, racine / "reference" / "face_detouree.png")
+        except Exception:  # noqa: BLE001 — sans référence, la fidélité est dite non mesurée
+            reference = None
+        rapport = export_imprimable.exporter(affichage, reference=reference,
+                                             journal=racine / "journal" / "imprimable.json",
+                                             dire=lambda m: print("PROGRESS:imprimable:%s" % m, flush=True))
+        if rapport.get("present"):
+            livraison["imprimable_stl"], livraison["imprimable_glb"] = rapport["stl"], rapport["glb"]
+    resume = export_imprimable.resume(rapport)
+    audit.append({"stage": "imprimable", "ok": bool(resume["present"]), **resume,
+                  "journal": rapport.get("journal")})
+    print("PROGRESS:imprimable:%s" % ("présent — %s" % resume["stl"] if resume["present"]
+                                      else "absent — %s" % resume["motif"]), flush=True)
+    return resume
+
+
 def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **options) -> dict:
     """Pipeline 3D complet. Le résultat garde la demande de l'utilisateur comme `prompt` ;
     le sujet au repos montré par la référence, quand il en diffère, est rendu à part."""
@@ -5102,6 +5139,11 @@ def run_pipeline(prompt: str, run_id: str, *, defer_matter: bool = False, **opti
         result.setdefault("audit_trail", []).append({"stage": "juge_mesure", "ok": False, "error": erreur})
         if result.get("is_scene") and os.environ.get("AURORA_JUGE_MESURE", "decide") == "decide":
             result.update(ok=False, error=erreur, regenerable=False)
+    # EXPORT IMPRIMABLE SUR DEMANDE (06/12/2026). Un solide fermé écrit À CÔTÉ du fichier d'affichage livré, jamais à
+    # sa place (empreinte vérifiée avant et après) ; présent seulement si l'instrument l'accepte, sinon absent avec
+    # son motif. Coût mesuré (~650 s, ~15 Go sur 1,5 M faces) : seulement si `--imprimable on` l'a demandé.
+    if isinstance(result, dict) and os.environ.get("AURORA_IMPRIMABLE") == "1":
+        result["imprimable"] = _exporter_l_imprimable(result, options.get("images") or [])
     if isinstance(result, dict):
         _ajouter_au_journal_d_audit(result, _n_audit_coeur, _dossier_de_travail_du_run(
             options.get("output_dir", DEFAULT_OUTPUT_DIR), _strip_internal_ui_diagnostics(prompt), run_id), run_id)
@@ -10093,6 +10135,10 @@ def main() -> int:
     parser.add_argument("--raffinage-moteurs", default=None, dest="raffinage_moteurs",
                         help="Moteurs candidats de la porte de forme, séparés par des virgules "
                              "(AURORA_RAFFINAGE_MOTEURS, ex. direct3d_v3,ultrashape).")
+    parser.add_argument("--imprimable", choices=["on", "off"], default=None, dest="imprimable",
+                        help="Export imprimable : on écrit, à côté du GLB d'affichage, un solide fermé coloré "
+                             "(<modèle>.imprimable.stl/.glb) s'il est accepté par juge_3d.impression "
+                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off ou absent : rien.")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
     # Mêmes réglages que les interrupteurs d'environnement de raffinage_geometrie : l'option explicite l'emporte.
@@ -10100,6 +10146,8 @@ def main() -> int:
         os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"
     if args.raffinage_moteurs:
         os.environ["AURORA_RAFFINAGE_MOTEURS"] = args.raffinage_moteurs
+    if args.imprimable:
+        os.environ["AURORA_IMPRIMABLE"] = "1" if args.imprimable == "on" else "0"
     if args.check_runtime:
         sys.stdout.write(json.dumps(check_neural_runtime(args.engine), ensure_ascii=True) + "\n")
         # This inspector executed successfully even when the engines are down.

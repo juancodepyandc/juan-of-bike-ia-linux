@@ -590,10 +590,12 @@ def three_d_run_pipeline():
         "multi_view"?: bool, "force"?: bool, "max_precision"?: bool,
         "engine"?: "auto|hunyuan3d|trellis", "animation"?: "auto|on|off",
         "allow_scene"?: bool, "defer_motion"?: bool,
-        "raffinage_forme"?: bool|"on"|"off", "raffinage_moteurs"?: "a,b"|[..]}
+        "raffinage_forme"?: bool|"on"|"off", "raffinage_moteurs"?: "a,b"|[..],
+        "imprimable"?: bool|"on"|"off"}
 
-    La réponse porte `juge` (verdict du juge mesuré, inchangé) et `raffinage_forme` (adopté, moteur, motif), en
-    succès comme en refus : le motif d'un refus est celui que le juge a écrit.
+    La réponse porte `juge` (verdict du juge mesuré, inchangé), `raffinage_forme` (adopté, moteur, motif) et
+    `imprimable` (export demandé : présent ou motif, fichiers, impression, écarts de fidélité), en succès comme en
+    refus : le motif d'un refus est celui que le juge a écrit.
     """
     data = request.get_json(silent=True) or {}
     prompt = (data.get("prompt") or "").strip()
