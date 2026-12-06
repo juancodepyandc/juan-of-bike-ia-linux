@@ -5,7 +5,7 @@ Le mettre à jour à chaque lot (un lot = une passe mesurée, une loi fusionnée
 La source documentaire reste [ARCHITECTURE_MAITRE.md](../../../ARCHITECTURE_MAITRE.md) (§ 1.41, puis § 1.51 à 1.58).
 Ce fichier dit seulement où on en est et quoi faire ensuite.
 
-Dernière mise à jour : 06/12/2026, 20 h 20 (main `8e7c294`).
+Dernière mise à jour : 06/12/2026, 21 h 10 (main `6d43f54`, PR #48 fusionnée).
 
 ## 1. Où on en est
 
@@ -60,10 +60,13 @@ rayonnant se lit comme une distance au centre de rayonnement. Elle n'est pas enc
 ### Branches et PR
 
 - `main` : tout ce qui est mesuré et accepté.
-- PR #48 (`claude/project-thread-pguyxl`, **ne pas fusionner en l'état**). Elle contient deux expériences :
-  la réparation déterministe (17/33 avant comme après, aucun gain, mise de côté) et la consigne `63b2bfb`. Cette
-  consigne ajoute l'épaisseur de tablette selon Z, « dedans » seulement dans un bac, la sortie d'une tige traversante
-  le long de son axe et les pièces nommées déclarées.
+- **PR #48 fusionnée dans main le 06/12 à 21 h** (`6d43f54`), à la demande de Juan, sans attendre la vraie passe.
+  Elle apporte la réparation déterministe, active par défaut : un écart qui n'a qu'un seul remède, celui d'agrandir une
+  cote non écrite, est appliqué comme une hypothèse tracée. Elle apporte aussi la consigne `63b2bfb` : épaisseur de
+  tablette selon Z, « dedans » seulement dans un bac, sortie d'une tige traversante le long de son axe, pièces nommées
+  déclarées. Avant la fusion, sur le processeur : corpus à 28/53 (ni régression, ni progrès) et 120 tests du chantier
+  verts ; rejoué après fusion sur `6d43f54` : toujours 28/53, aucune régression. **Engagement** : si la vraie passe (3 tirages, machine égale) montre une baisse du premier tour sur un sujet,
+  revenir en arrière sur la partie fautive (`git revert` de `63b2bfb` ou de `db70285`).
   https://github.com/juancodepyandc/juan-of-bike-ia-linux/pull/48
 - Worktrees de ce chantier sur le PC : `/home/juan/AuroraIA.worktrees/assemblages-dev` (détaché),
   `assemblages-integration` (branche de la PR #48), `assemblages-run` (ancien run),
@@ -71,7 +74,8 @@ rayonnant se lit comme une distance au centre de rayonnement. Elle n'est pas enc
 
 ### Passes en file au répartiteur (déposées le 06/12 à 15 h 15, pas encore parties)
 
-Elles attendaient la fin des sessions GPU de Kaggle. Chaque passe dure environ 1 h, sur 2 sujets × 3 tirages :
+Cibles `kaggle,colab-g4` depuis 20 h 20 (la G4 est la plus disponible). Elles attendaient la fin des sessions GPU de
+Kaggle. Chaque passe dure environ 1 h, sur 2 sujets × 3 tirages :
 
 | Id | Commit | Sujets |
 |---|---|---|
@@ -102,9 +106,9 @@ Tests du chantier : `tests_agi/test_engineering_*.py`, `test_assemblage_*.py`, `
 1. **Lire les passes en file** dès qu'elles sont faites (section 3.4). Comparer le premier tour par sujet **à
    machine égale** (Kaggle 2×T4) avec la passe `6e0cdf0`. Faire entrer chaque premier tour réel au corpus (sujet,
    commit, machine, tirage), puis rejouer le corpus. Monter la référence seulement sans régression.
-2. **Décider la fusion de la consigne `63b2bfb` (PR #48).** Règle : on fusionne seulement si le total du premier tour
-   monte **et** qu'aucun sujet ne baisse, sur 3 tirages. Sinon, on garde ce qui est neutre et on écarte le reste. La
-   réparation déterministe reste écartée, sauf si une nouvelle mesure sur le corpus montre un gain.
+2. **Confirmer la fusion de la PR #48 par la mesure.** Les passes en file `asm-main-ae13e3b-*` (sans consigne) et
+   `asm-consigne-63b2bfb-*` (avec) forment la comparaison A/B. Comparer par sujet, tirages de même machine seulement
+   (machine écrite dans `resultat.json`). Si un sujet baisse : revert de la partie fautive, puis nouvelle passe.
 3. **Refus récurrents par sujet.** Chacun se corrige par une loi générale du moteur ou par la consigne, jamais par une
    règle propre au sujet :
    - **voiture** (0/3) : tête bombée sous la batterie, dans un fond de 3 mm trop mince pour une tête fraisée ; carte
@@ -120,8 +124,9 @@ Tests du chantier : `tests_agi/test_engineering_*.py`, `test_assemblage_*.py`, `
    - **boîtier** (0/3, mais 2 lectures `p6e0` passent maintenant au rejeu) : emmanchement carte/entretoise sans
      réalisation possible ; exemplaires d'entretoise tous posés au même centre (motif oublié) ; entretoises chant contre chant ; carte à 36 mm de son entretoise. Pistes : collage sur plots
      (`_plots_de_collage`) ou vis sur bossage, et un remède de contact qui donne la position à écrire.
-4. **Réparation déterministe** (PR #48). Ne la reprendre qu'avec une mesure : sur le corpus, compter les écarts qui
-   n'ont qu'un seul remède, et ce qu'elle débloque réellement. Aujourd'hui, elle ne fait aucun gain (17/33).
+4. **Réparation déterministe** (dans main depuis `6d43f54`). Neutre sur le corpus (28/53 avec et sans). L'étendre
+   seulement à des remèdes uniques mesurés : compter, sur le corpus, les écarts qui n'ont qu'un seul remède, et ce
+   qu'elle débloque réellement.
 5. **Contrôle visuel par un modèle de vision.** Proposé, non implémenté. Un modèle de vision local regarde les rendus
    f3d (bras en X, hélices dégagées, loquet visible, rien qui flotte) et ses écarts reviennent au modèle comme les
    autres. Il tourne sous le verrou lourd et après libération de ComfyUI. Le juger sur le corpus : il ne doit refuser
@@ -284,6 +289,12 @@ Voir la ligne datée ci-dessous ; la mettre à jour à chaque lot.
   `test_assemblage_premier_passage.py`, `test_lecture_drone_run3.py`, `test_lecture_drone_run4.py`,
   `test_lecture_libre_drone.py`, `test_boite_lecture_libre.py`, `test_engineering_connections.py` et
   `test_corpus_fidelite.py`.
+- 06/12, fusion de la PR #48 sur main : 120 passés, **4 échecs dans `test_engineering_physique.py`**
+  (`test_etagere_trop_mince_puis_corrigee_par_son_remede`, `test_drone_bras_en_pla_trop_fin_casse_avec_remede`,
+  `test_drone_de_reference_conforme_et_bilan_de_vol_plausible`,
+  `test_liaison_vissee_semi_rigide_entre_encastrement_et_appui_simple`, ce dernier en `KeyError: 'pieces'`). Ils
+  échouent **aussi sur main sans la PR** (vérifié). Propriétaire : chantier validation physique (§ 1.57,
+  `engineering_physique*.py`).
 - **Instable** : `test_engineering_assembly.py::test_verdict_et_controles_du_boitier_et_du_chassis` a échoué une fois
   (avec `-x`, sur une partie des fichiers), puis il est passé seul et dans la série entière. Si on le revoit rouge,
   chercher un état partagé entre tests (cache de module, dossier de sortie). Pas de propriétaire désigné : ce chantier.
