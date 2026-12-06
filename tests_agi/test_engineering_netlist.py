@@ -99,3 +99,16 @@ def test_empreintes_et_decouplage_dans_la_netlist_neutre():
     # les condensateurs du bus se partagent les actionneurs à découpler, sans en oublier
     servis = [r for c in par_role["découplage du bus"] for r in c["decouple"]]
     assert len(servis) == len(set(servis)) >= 24
+
+
+def test_controleur_lm7480_broches_de_la_fiche():
+    d = ec.concevoir_projet(next(c for c in BANC["demandes"] if c["id"] == "humanoide")["cahier"])
+    j = nl.neutre(nl.construire(d), d)
+    u = next(c for c in j["composants"] if c["role"] == "anti-inversion et coupure")
+    num = {b["nom"]: b["num"] for b in u["broches"]}
+    assert num["DGATE"] == "1" and num["VS"] == "10" and num["C"] == "12" and len(num) == 12
+    assert {b["nom"] for b in u["broches"] if b["type_elec"] == "no_connect"} == {"VSNS", "SW"}
+    assert u["empreinte"].startswith("Package_SON:WSON-12")
+    # VS alimenté et CAP sur sa pompe de charge
+    nets = {n["nom"]: n for n in j["nets"]}
+    assert [u["ref"], "11"] in nets["LM_CAP"]["noeuds"]

@@ -497,7 +497,8 @@ FUSIBLES: list[dict[str, Any]] = [
 # bloque l'inversion de polarité, le second coupe sur ordre de EN ; la rampe de HGATE limite l'appel de courant).
 CONTROLEURS_DIODE_IDEALE: list[dict[str, Any]] = [
     {"ref": "TI LM7480-Q1 (diode idéale, NFET tête-bêche)", "entree_V": (3.0, 65.0), "masse_g": 0.1,
-     "source": "Texas Instruments LM7480-Q1, 3-65 V, EN, contrôle d'appel par HGATE"},
+     "source": "Texas Instruments LM7480-Q1, 3-65 V, EN, contrôle d'appel par HGATE",
+     "empreinte": "Package_SON:WSON-12-1EP_3x3mm_P0.5mm"},
 ]
 # MOSFET de puissance : rds_on à 25 °C ; rth_ja = jonction-ambiant sur carte (cuivre 6 cm², 2 oz).
 MOSFETS_PUISSANCE: list[dict[str, Any]] = [

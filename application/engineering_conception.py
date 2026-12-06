@@ -981,7 +981,7 @@ def _proteger_bus(arch: dict[str, Any], source: dict[str, Any], bus: list[dict[s
             t_rampe_ms = c_total_F * v_max / max(i_lim, 1e-6) * 1000.0
             e_j = 0.5 * c_total_F * v_max ** 2
             prot.append({"fonction": "anti-inversion et coupure", "ref": ctl["ref"], "mosfet": q["ref"], "mosfets_par_branche": n,
-                         "empreinte_mosfet": q.get("empreinte"),
+                         "empreinte_mosfet": q.get("empreinte"), "empreinte": ctl.get("empreinte"),
                          "pertes_W": round(2 * n * p_q, 3), "echauffement_K": round(p_q * q["rth_ja_K_W"], 1),
                          "regle": "MOSFET : Vds ≥ écrêtage, (I/n)²·1,5·Rds(on)·Rth ≤ 50 K, crête/n ≤ Id ; "
                                   "un MOSFET bloque l'inversion, l'autre coupe sur EN"})

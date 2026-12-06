@@ -86,8 +86,21 @@ def construire(d: dict[str, Any]) -> dict[str, Any]:
         # diode idéale : un MOSFET (source côté batterie) bloque l'inversion, l'autre (source côté bus) coupe sur EN ;
         # drains communs ; l'interrupteur et l'arrêt d'urgence ne portent que le courant de EN
         n.relier(entree, amont[0], amont[1])
-        u = n.composant("U", ctl["ref"], "anti-inversion et coupure", ["A", "C", "DGATE", "HGATE", "OUT", "EN", "GND"])
+        # broches et numéros de la fiche TI (WSON-12 DRR, 3 × 3 mm, pas 0,5 mm)
+        u = n.composant("U", ctl["ref"], "anti-inversion et coupure",
+                        ["DGATE", "A", "VSNS", "SW", "OV", "EN", "GND", "HGATE", "OUT", "VS", "CAP", "C"])
+        u["empreinte"] = ctl.get("empreinte")
+        u["numeros"] = {b: str(i + 1) for i, b in enumerate(u["broches"])}
         n.relier(entree, u, "A")
+        n.relier(entree, u, "VS")              # alimentation du contrôleur, côté batterie
+        cp = n.composant("C", "100 nF 100 V X7R", "pompe de charge du contrôleur (CAP ↔ VS)", ["1", "2"])
+        cp["empreinte"] = "Capacitor_SMD:C_0603_1608Metric"
+        n.relier("LM_CAP", u, "CAP")
+        n.relier("LM_CAP", cp, "1")
+        n.relier(entree, cp, "2")
+        n.relier(GND, u, "OV")                 # seuil de surtension non utilisé : la diode d'écrêtage protège le bus
+        # mesure de la batterie par le contrôleur non utilisée (le pont diviseur des organes d'usage la fait)
+        u["non_connectees"] = ["VSNS", "SW"]
         n.relier("Q_MID", u, "C")
         n.relier(BUS, u, "OUT")
         n.relier(GND, u, "GND")
@@ -410,7 +423,8 @@ def neutre(net: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
     for c in net["composants"]:
         extra = {k: c[k] for k in ("empreinte", "decouple") if c.get(k)}
         composants.append({**extra, "ref": c["ref"], "valeur": c["valeur"], "role": c["role"], "reference_catalogue": c["valeur"],
-                           "broches": [{"num": str(i + 1), "nom": b, "type_elec": _type_broche(b),
+                           "broches": [{"num": (c.get("numeros") or {}).get(b, str(i + 1)), "nom": b,
+                                        "type_elec": "no_connect" if b in (c.get("non_connectees") or []) else _type_broche(b),
                                         "courant_A": round(courant_broche.get((c["ref"], b), (0.0, 0.0))[1], 3)}
                                        for i, b in enumerate(c["broches"])]})
     # les nœuds désignent les broches par leur numéro
