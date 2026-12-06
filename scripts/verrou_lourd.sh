@@ -119,19 +119,51 @@ main() {
   champ_stat() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk -v n="$2" '{print $n}'; }   # n compté après « ) »
   DEMARRAGE=$(champ_stat $$ 20)
   sous_file() { ( flock -w 30 8 || exit 1; "$@" ) 8>>"$FILE_ATT.verrou"; }
-  _prendre() { echo "$$ $DEMARRAGE prete" >> "$FILE_ATT"; }
+  _prendre() { touch "$FILE_ATT"; _reprendre_ticket; }   # même chemin qu'une reprise : jamais un ticket en double
   _etat() { [ -f "$FILE_ATT" ] && sed -i "s/^$$ $DEMARRAGE .*/$$ $DEMARRAGE $1/" "$FILE_ATT"; }
   _retirer() { [ -f "$FILE_ATT" ] && sed -i "/^$$ $DEMARRAGE /d" "$FILE_ATT"; }
+  # Disque plein (06/12/2026, 17 h 08) : `_nettoyer` réécrivait la file dans un fichier temporaire que le disque plein
+  # laissait VIDE, puis le renommait : deux demandes vivantes ont perdu leur ticket, gardaient le verrou ouvert sans
+  # ticket (donc « anciennes » pour les autres) et attendaient un tour qui ne venait plus : toute la file s'est figée.
+  # D'où deux règles : une réécriture n'est installée que si elle contient exactement les tickets vivants comptés (sinon
+  # l'ancien fichier reste), et une demande qui ne retrouve plus son ticket le reprend à sa place d'origine (ordre de
+  # démarrage du processus, la même clé que le ticket).
+  _ecrire_file() {   # _ecrire_file TMP ATTENDU : installe TMP s'il contient ATTENDU lignes, sinon garde l'ancien fichier
+    local n
+    n=$(grep -c . "$1" 2>/dev/null) || n=0
+    if [ "$n" -eq "$2" ]; then mv -f "$1" "$FILE_ATT" && return 0; fi
+    rm -f "$1"
+    return 1
+  }
   _nettoyer() {   # garde les tickets vivants, dans leur ordre
     [ -f "$FILE_ATT" ] || return 0
-    local tmp="$FILE_ATT.tmp.$$" pid dem etat
-    : > "$tmp"
+    local tmp="$FILE_ATT.tmp.$$" pid dem etat vivants=0
+    { : > "$tmp"; } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
     while read -r pid dem etat; do
-      [ -n "$pid" ] && [ "$(champ_stat "$pid" 20)" = "$dem" ] && echo "$pid $dem $etat" >> "$tmp"
+      if [ -n "$pid" ] && [ "$(champ_stat "$pid" 20)" = "$dem" ]; then
+        vivants=$((vivants + 1))
+        echo "$pid $dem $etat" >> "$tmp" || { rm -f "$tmp"; return 1; }
+      fi
     done < "$FILE_ATT"
-    mv -f "$tmp" "$FILE_ATT"
+    _ecrire_file "$tmp" "$vivants"
   }
-  _mon_tour() { _nettoyer; [ "$(awk '$3 == "prete" {print $1; exit}' "$FILE_ATT")" = "$$" ]; }
+  _reprendre_ticket() {   # remet le ticket perdu à sa place : avant le premier ticket démarré après ce processus
+    grep -q "^$$ $DEMARRAGE " "$FILE_ATT" 2>/dev/null && return 0
+    local tmp="$FILE_ATT.tmp.$$" n
+    n=$(grep -c . "$FILE_ATT" 2>/dev/null) || n=0
+    awk -v p="$$" -v d="$DEMARRAGE" 'BEGIN {fait = 0}
+         NF && !fait && $2 + 0 > d + 0 {print p, d, "prete"; fait = 1}
+         NF {print}
+         END {if (!fait) print p, d, "prete"}' "$FILE_ATT" 2>/dev/null > "$tmp" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    if [ -f "$tmp" ] && _ecrire_file "$tmp" $((n + 1)); then noter "TICKET_PRIS place d'origine (démarrage $DEMARRAGE)"; return 0; fi
+    # Réécriture impossible (dossier ou disque plein) : un ajout en fin de fichier n'a pas besoin d'un nouveau fichier.
+    echo "$$ $DEMARRAGE prete" >> "$FILE_ATT" && noter "TICKET_PRIS en fin de file (réécriture impossible)"
+  }
+  _mon_tour() {
+    _nettoyer
+    _reprendre_ticket
+    [ "$(awk '$3 == "prete" {print $1; exit}' "$FILE_ATT")" = "$$" ]
+  }
   est_de_la_file() {   # le processus ou l'un de ses ancêtres a un ticket (un calcul lancé, une sous-commande du script)
     local p=$1 i=0
     while [ "${p:-0}" -gt 1 ] && [ $i -lt 64 ]; do
