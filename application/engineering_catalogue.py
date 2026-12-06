@@ -333,7 +333,7 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      + _broches([f"GPIO{i}" for i in [32, 33]], "adc") + _broches([f"GPIO{i}" for i in [34, 35, 36, 39]], "adc"),
      "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO17", "GPIO16"], ["GPIO26", "GPIO27"]], "uart_objets": ["Serial2", "Serial1"], "uart_usb": ["GPIO1", "GPIO3"], "adc_bits": 12, "spi": ["GPIO18", "GPIO23", "GPIO19"], "i2s_libre": True,
      "pio": {"platform": "espressif32", "board": "esp32dev"}, "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
-    {"ref": "Arduino Mega 2560 Rev3", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.08, "sans_fil": [],
+    {"ref": "Arduino Mega 2560 Rev3", "montage": "entretoises", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.08, "sans_fil": [],
      "masse_g": 37, "enveloppe_mm": [101.5, 53.3, 15], "calcul": 1,
      "trous": {"vis": "M3", "entraxe_mm": [82.5, 48.3], "nombre": 4},
      "broches": _broches([f"D{i}" for i in list(range(2, 14)) + [44, 45, 46]], "gpio", "pwm")
@@ -352,24 +352,24 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      "i2s": ["D4", "D3", "D2"], "i2s_reservees": ["D33"], "i2s_objet": "AudioOutputI2S2",
      # I2S2 (BCLK2 4, LRCLK2 3, OUT2 2, MCLK2 33 sortie forcée) : I2S1 sort MCLK1 sur 23, la broche RX de CAN1
      "pio": {"platform": "teensy", "board": "teensy41"}, "source": "pjrc.com/store/teensy41.html", "verifie": False},
-    {"ref": "NVIDIA Jetson Orin Nano Super (kit de développement)", "logique_V": 3.3, "alim_V": [9.0, 20.0], "courant_A": 2.1,
+    {"ref": "NVIDIA Jetson Orin Nano Super (kit de développement)", "montage": "entretoises", "logique_V": 3.3, "alim_V": [9.0, 20.0], "courant_A": 2.1,
      "sans_fil": ["wifi", "ble"], "masse_g": 176, "enveloppe_mm": [103, 90, 35], "calcul": 20, "vision": True,
      "broches": _broches([f"GPIO{i}" for i in [7, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24, 26, 29, 31, 32, 33, 35, 36, 37, 38, 40]], "gpio")
      + _broches(["GPIO32", "GPIO33"], "pwm"),
      "i2c": ["GPIO3", "GPIO5"], "uart": [["GPIO8", "GPIO10"]], "source": "fiche NVIDIA Jetson Orin Nano Super (25 W max)", "verifie": False},
-    {"ref": "Raspberry Pi 5 (4 Go)", "logique_V": 3.3, "alim_V": [5.0, 5.0], "courant_A": 3.0, "sans_fil": ["wifi", "ble"],
+    {"ref": "Raspberry Pi 5 (4 Go)", "montage": "entretoises", "logique_V": 3.3, "alim_V": [5.0, 5.0], "courant_A": 3.0, "sans_fil": ["wifi", "ble"],
      "masse_g": 46, "enveloppe_mm": [85, 56, 17], "calcul": 10, "vision": True,
      "trous": {"vis": "M2.5", "entraxe_mm": [58.0, 49.0], "nombre": 4},
      "broches": _broches([f"GPIO{i}" for i in [4, 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]], "gpio", "pwm"),
      "i2c": ["GPIO2", "GPIO3"], "uart": [["GPIO14", "GPIO15"]], "source": "datasheet Raspberry Pi 5", "verifie": False},
 ]
 CONTROLEURS_DE_VOL: list[dict[str, Any]] = [
-    {"ref": "SpeedyBee F405 V4 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 8, "uart": 6, "cellules": [3, 6], "bec_5V_A": 2.0,
+    {"ref": "SpeedyBee F405 V4 (contrôleur de vol)", "montage": "entretoises", "gyro": "ICM-42688-P", "sorties_moteur": 8, "uart": 6, "cellules": [3, 6], "bec_5V_A": 2.0,
      "uarts": ["UART1", "UART2", "UART3", "UART6"], "uart_recepteur": "UART2",
      "uart_reservees": {"UART4": "Bluetooth intégré", "UART5": "télémétrie des variateurs"},
      "masse_g": 10.5, "enveloppe_mm": [41.6, 39.4, 7.8], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},
      "source": "fiche SpeedyBee F405 V4", "verifie": False},
-    {"ref": "Matek H743-SLIM V3 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 12, "uart": 7, "cellules": [2, 8], "bec_5V_A": 2.0,
+    {"ref": "Matek H743-SLIM V3 (contrôleur de vol)", "montage": "entretoises", "gyro": "ICM-42688-P", "sorties_moteur": 12, "uart": 7, "cellules": [2, 8], "bec_5V_A": 2.0,
      "uarts": ["UART1", "UART2", "UART3", "UART4", "UART6", "UART8"], "uart_recepteur": "UART6",
      "uart_reservees": {"UART7": "télémétrie des variateurs (RX seul)"},
      "masse_g": 8, "enveloppe_mm": [36, 36, 7], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},

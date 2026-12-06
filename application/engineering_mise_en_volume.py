@@ -126,10 +126,38 @@ def volume_commun(a, b) -> float:
     return float(sum(getattr(x, "volume", 0.0) for x in r))
 
 
+def _boite(forme) -> np.ndarray:
+    """Boîte englobante [[xmin, ymin, zmin], [xmax, ymax, zmax]] ; mémorisée sur la forme (la boîte optimale
+    d'OpenCascade coûte cher sur une coque et `verifier` la redemande à chaque paire)."""
+    b = getattr(forme, "_boite_aurora", None)
+    if b is None:
+        bb = forme.bounding_box()
+        b = np.array([[bb.min.X, bb.min.Y, bb.min.Z], [bb.max.X, bb.max.Y, bb.max.Z]])
+        try:
+            forme._boite_aurora = b
+        except AttributeError:
+            pass
+    return b
+
+
+def _boites_disjointes(ba: np.ndarray, bb: np.ndarray, marge: float = 0.0) -> bool:
+    return bool(np.any(ba[1] + marge < bb[0]) or np.any(bb[1] + marge < ba[0]))
+
+
 def _boites_se_touchent(a, b, marge: float = 0.0) -> bool:
-    ba, bb = a.bounding_box(), b.bounding_box()
-    return not (ba.max.X + marge < bb.min.X or bb.max.X + marge < ba.min.X or ba.max.Y + marge < bb.min.Y
-                or bb.max.Y + marge < ba.min.Y or ba.max.Z + marge < bb.min.Z or bb.max.Z + marge < ba.min.Z)
+    return not _boites_disjointes(_boite(a), _boite(b), marge)
+
+
+def _boite_tournee(b: np.ndarray, point: np.ndarray, axe: np.ndarray, ang_deg: float) -> np.ndarray:
+    """Boîte alignée qui contient la boîte b tournée de ang_deg autour de (point, axe) : ses huit coins tournés
+    (enveloppe de la pièce tournée, sans tourner le B-rep)."""
+    k = np.asarray(axe, float) / np.linalg.norm(axe)
+    t = math.radians(ang_deg)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    R = np.eye(3) + math.sin(t) * K + (1 - math.cos(t)) * K @ K
+    coins = np.array([[b[i][0], b[j][1], b[l][2]] for i in (0, 1) for j in (0, 1) for l in (0, 1)])
+    c = (coins - point) @ R.T + point
+    return np.array([c.min(axis=0), c.max(axis=0)])
 
 
 # --------------------------------------------------------------------------- modèle : pièces, corps, liaisons
@@ -901,7 +929,46 @@ def _percer_acces(mq: "Maquette", d: dict[str, Any], coque, corps: str, centre: 
 
 
 
+# Débattements fonctionnels des articulations que le dimensionnement ne borne pas, balayés par `verifier` (symétriques,
+# pour couvrir les deux sens). Marche humaine (Perry, Gait Analysis, 2e éd.) : rotation de hanche ±8° en ligne droite,
+# portée à un virage de 90° en quatre pas (±22,5°) ; cheville en tangage −20° / +10° à plat, +25° en montée de marche ;
+# sous-talienne ±10°. Bras : zone de manipulation devant le corps, ±90° sur chaque axe depuis le bras pendant.
+DEBATTEMENTS_FONCTIONNELS = {
+    "hanche_lacet": (22.5, "virage de 90° en quatre pas (rotation de hanche, Perry)"),
+    "cheville_tangage": (25.0, "montée de marche (dorsiflexion, Perry)"),
+    "cheville_roulis": (10.0, "sous-talienne en marche (Perry)"),
+    "bras_axe1": (90.0, "zone de manipulation devant le corps"),
+    "bras_axe2": (90.0, "zone de manipulation devant le corps"),
+    "bras_axe3": (90.0, "zone de manipulation devant le corps"),
+    "bras_axe4": (90.0, "zone de manipulation devant le corps"),
+    "bras_axe5": (90.0, "zone de manipulation devant le corps"),
+    "bras_axe6": (90.0, "zone de manipulation devant le corps"),
+}
+
+
+def _poser_debattements(mq: "Maquette", g: dict[str, Any]) -> None:
+    """Plages des liaisons que la construction laisse sans plage. Roulis de hanche : deux fois l'angle qui porte le
+    bassin au-dessus du pied d'appui (atan(demi-écart des hanches / hauteur hanche-cheville)), pour le pas de côté et
+    le rattrapage ; au moins 10° (marche humaine, Perry)."""
+    ecart = float(g.get("ecart_hanches_mm") or 0.0)
+    hc = float(g.get("hanche_cheville_mm") or 0.0)
+    roulis = max(10.0, 2.0 * math.degrees(math.atan2(ecart / 2.0, hc))) if hc > 0 else 10.0
+    table = {**DEBATTEMENTS_FONCTIONNELS,
+             "hanche_roulis": (roulis, "deux fois le report du bassin sur le pied d'appui (au moins 10°, Perry)")}
+    for li in mq.liaisons:
+        if li.plage_deg is None and li.nom in table:
+            a, source = table[li.nom]
+            li.plage_deg = (-a, a)
+            li.source = source
+
+
 def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
+    mq = _maquette_brute(d)
+    _poser_debattements(mq, _sous_systeme(d, "locomotion_pattes")["geometrie"])
+    return mq
+
+
+def _maquette_brute(d: dict[str, Any]) -> Maquette:
     pattes = _sous_systeme(d, "locomotion_pattes")
     if pattes is None or not pattes.get("geometrie"):
         raise ValueError("mise en volume : le dossier n'a pas de locomotion sur pattes dimensionnée (les autres "
@@ -1213,21 +1280,37 @@ def verifier(mq: Maquette, pas_deg: float = 5.0) -> dict[str, Any]:
         if not li.plage_deg:
             continue
         mobiles_c = mq.descendants(li.enfant)
+        # corps passifs (biellettes à rotules) accrochés au sous-arbre mobile : ils suivent en partie le mouvement, ni
+        # fixes ni solidaires ; leur course est vérifiée par leur dimensionnement (flambage, angle de rotule)
+        passifs = {x for l2 in mq.liaisons if l2.nom == "rotule"
+                   for x, y in ((l2.parent, l2.enfant), (l2.enfant, l2.parent)) if y in mobiles_c and x not in mobiles_c}
         mobiles = [p for p in P if p.corps in mobiles_c]
-        fixes = [p for p in P if p.corps not in mobiles_c and p.corps != li.parent]
+        # le sous-arbre balayé est confronté à la chaîne qui le porte, jusqu'à la racine (tronc) : les autres membres
+        # sont mobiles et commandés (leur évitement mutuel relève de la commande et de la simulation dynamique), une
+        # pose au repos arbitraire de l'autre jambe ou du bras ne dit rien de leur position réelle
+        parents = {l2.enfant: l2.parent for l2 in mq.liaisons if l2.nom != "rotule"}
+        porteurs, c_ = set(), li.parent
+        while c_ is not None and c_ not in porteurs:
+            porteurs.add(c_)
+            c_ = parents.get(c_)
+        fixes = [p for p in P if p.corps in porteurs and p.corps != li.parent and p.corps not in passifs]
         from build123d import Axis
         ax = Axis(tuple(map(float, li.point)), tuple(map(float, li.axe)))
         pire = None
         lo, hi = li.plage_deg
         angles = sorted(set([*np.arange(0.0, hi + 1e-9, pas_deg), hi, *np.arange(0.0, lo - 1e-9, -pas_deg), lo]))
+        pt, axe = np.asarray(li.point, float), np.asarray(li.axe, float)
+        boites_fixes = [_boite(f.forme) for f in fixes]
         for ang in angles:
             if abs(ang) < 1e-9:
                 continue
             for m in mobiles:
-                fm = m.forme.rotate(ax, float(ang))
-                for f in fixes:
-                    if not _boites_se_touchent(fm, f.forme):
-                        continue
+                bm = _boite_tournee(_boite(m.forme), pt, axe, float(ang))
+                proches = [f for f, bf in zip(fixes, boites_fixes) if not _boites_disjointes(bm, bf)]
+                if not proches:
+                    continue
+                fm = m.forme.rotate(ax, float(ang))       # (sa boîte optimale coûterait plus que l'intersection)
+                for f in proches:
                     v = volume_commun(fm, f.forme)
                     if v > 1.0:
                         pire = pire or {"angle_deg": round(float(ang), 1), "mobile": m.nom, "fixe": f.nom, "volume_mm3": round(v, 1)}

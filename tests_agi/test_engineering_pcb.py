@@ -126,3 +126,34 @@ def test_port_d_acces_sur_le_bord_impose_par_la_pose():
     p = pcb.placer(emp, {"nets": []}, 120.0, 90.0, marge=1.0, poids_reseau={}, graine=3, iterations=3000)
     x, y, ang = p["positions"]["U9"]
     assert ang == 180.0 and abs(y - (90.0 - 1.0 - 61.5 / 2)) <= 0.5 and p["penalite"] == 0
+
+
+def test_decouplage_tenu_au_placement_sur_les_pastilles_reelles():
+    emp = [{"ref": "U1", "type": "bibliotheque", "bord": False, "boite_mm": [3.5, 3.5], "broches": {}},
+           {"ref": "C1", "type": "bibliotheque", "bord": False, "boite_mm": [2.0, 1.0], "broches": {}},
+           {"ref": "R1", "type": "bibliotheque", "bord": False, "boite_mm": [2.0, 1.0], "broches": {}}]
+    li = {"condensateur": "C1", "servi": "U1", "reseau": "VS", "distance_max_mm": 1.5,
+          "pastilles_condensateur": [[-0.8, 0.0, 0.4]], "pastilles_servi": [[1.39, -0.25, 0.125]]}
+    p = pcb.placer(emp, {"nets": []}, 60.0, 40.0, marge=0.3, poids_reseau={}, graine=5, iterations=4000, liens=[li])
+    (xu, yu, au), (xc, yc, ac) = p["positions"]["U1"], p["positions"]["C1"]
+
+    def monde(x, y, a, v):
+        r = math.radians(a)
+        return x + v[0] * math.cos(r) + v[1] * math.sin(r), y - v[0] * math.sin(r) + v[1] * math.cos(r)
+
+    d = math.dist(monde(xc, yc, ac, li["pastilles_condensateur"][0]), monde(xu, yu, au, li["pastilles_servi"][0])) - 0.4 - 0.125
+    assert p["penalite"] == 0 and d <= 1.5 + 0.5      # tolérance : arrondi des positions à la grille de 0,5 mm
+
+
+def test_brochage_reel_pololu_d36v50():
+    from application import engineering_pcb_empreintes as ge
+    m = ge.module_decrit("Pololu D36V50F12 (12 V 4,5 A)")
+    g = ge.geometrie_module(m, {"1": "VIN", "2": "GND", "3": "VOUT"})
+    pos = {q["num"]: q for q in g["pastilles"]}
+    inv: dict[str, list[str]] = {}
+    for pad, num in g["broches"].items():
+        inv.setdefault(num, []).append(pad)
+    # dessin Pololu reg24d : puissance doublée sur les deux rangées, 4 trous de masse, rangées à 1,27 et 3,81 mm du bord
+    assert len(inv["1"]) == 2 and len(inv["2"]) == 4 and len(inv["3"]) == 2 and not g["manquantes"]
+    assert {round(pos[p]["y"], 2) for p in inv["1"]} == {11.43, 8.89}
+    assert max(abs(q["x"]) for q in g["pastilles"]) == 6.35

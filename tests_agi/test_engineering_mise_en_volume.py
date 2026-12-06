@@ -59,6 +59,11 @@ def test_maquette_humanoide_verifiee(humanoide):
     noms = " ".join(c["controle"] for c in r["controles"])
     assert "débattement genou" in noms and "débattement hanche_tangage" in noms
     assert "centre de gravité" in noms
+    # toutes les articulations motorisées sont balayées (bras, chevilles, lacet et roulis de hanche compris)
+    motorisees = [li for li in mq.liaisons if li.nom != "rotule"]
+    assert all(li.plage_deg for li in motorisees), [li.nom for li in motorisees if not li.plage_deg]
+    for nom in ("hanche_lacet", "hanche_roulis", "cheville_tangage", "cheville_roulis", "bras_axe1", "bras_axe5"):
+        assert f"débattement {nom}" in noms
 
 
 def test_rangement_refuse_ce_qui_ne_tient_pas():
