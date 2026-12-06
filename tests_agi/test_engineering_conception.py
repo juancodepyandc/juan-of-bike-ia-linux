@@ -407,3 +407,21 @@ def test_fonction_ajoutee_qui_empeche_le_projet_devient_une_option():
     cdc2, d2 = ec.sans_ajouts_qui_empechent(cas["demande"], cdc, d)
     assert d2["conforme"] and [o["fonction"] for o in d2["options_non_retenues"]] == ["cardan"]
     assert all(f["id"] != "cardan" for f in cdc2["fonctions"])
+
+
+def test_humanoide_lu_par_le_modele_reste_faisable():
+    """Banc n°3 : le modèle écrit 5 kg par bras (« porte 5 kg avec ses deux bras ») et 6 axes ; le genou demandait
+    151 N·m de crête à 270°/s. La charge est partagée entre les bras, et un étage 4:1 (courroie crantée) existe."""
+    cas = next(c for c in BANC["demandes"] if c["id"] == "humanoide")
+    cdc = json.loads(json.dumps(cas["cahier"]))
+    bras = next(f for f in cdc["fonctions"] if f["type"] == "articulation")
+    bras["parametres"].update({"charge_kg": 5, "nombre_axes": 6})
+    cdc, _ = ec.normaliser_cahier(cdc)
+    ec.ajuster_a_la_demande(cas["demande"], cdc)
+    assert bras["id"] and next(f for f in cdc["fonctions"] if f["type"] == "articulation")["parametres"]["charge_kg"] == 2.5
+    assert ec.concevoir_projet(cdc)["conforme"]
+    chacun = "Robot qui porte 5 kg avec chaque bras."
+    cdc = {"projet": True, "titre": "x", "besoin": "x", "hypotheses": [], "charge_utile_kg": 5, "fonctions": [
+        {"id": "b", "type": "articulation", "description": "", "parametres": {"charge_kg": 5, "quantite": 2}}]}
+    ec.ajuster_a_la_demande(chacun, cdc)
+    assert cdc["fonctions"][0]["parametres"]["charge_kg"] == 5

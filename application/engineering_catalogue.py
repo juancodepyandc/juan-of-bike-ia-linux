@@ -237,7 +237,9 @@ ACTIONNEURS_ROBOTIQUES: list[dict[str, Any]] = [
 ]
 # AK60-6 V3 : vitesse à vide non publiée, prise à 1,22 × la vitesse nominale (rapport des autres AK relus).
 # Étages de réduction externes (bielle ou courroie crantée) ajoutables à un actionneur : (rapport, rendement).
-ETAGES_EXTERNES = [(1.0, 1.0), (2.0, 0.95), (3.0, 0.95)]
+# 4:1 en un étage : courroie crantée 15/60 dents ou bielle de genou, courant sur les humanoïdes (rendement de
+# courroie crantée ≈ 0,95) ; au-delà, un deuxième étage coûte plus de masse et de jeu qu'un actionneur plus gros.
+ETAGES_EXTERNES = [(1.0, 1.0), (2.0, 0.95), (3.0, 0.95), (4.0, 0.95)]
 
 # --------------------------------------------------------------------------- transmissions linéaires
 TRANSMISSIONS_LINEAIRES: list[dict[str, Any]] = [
