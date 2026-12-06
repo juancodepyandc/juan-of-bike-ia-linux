@@ -854,11 +854,13 @@ def vecteurs_eclates(pieces: dict[str, Piece], gamme: dict[str, Any]) -> dict[st
 
 # --------------------------------------------------------------------------- masse et stabilité
 
-def masse_et_stabilite(pieces: dict[str, Piece]) -> dict[str, Any]:
+def masse_et_stabilite(pieces: dict[str, Piece], masses_g: dict[str, float] | None = None) -> dict[str, Any]:
+    """Masse, centre de gravité et marge de stabilité au repos. `masses_g` : masses réalistes (engineering_physique :
+    densité apparente des composants du commerce, masses déclarées) ; sinon volume × densité de la matière."""
     from shapely.geometry import MultiPoint, Point
     masses, centres = [], []
     for p in pieces.values():
-        m = volume(p.final) * normes.MATIERES[p.matiere]["densite"] * 1e-3
+        m = masses_g[p.id] if masses_g and p.id in masses_g else volume(p.final) * normes.MATIERES[p.matiere]["densite"] * 1e-3
         mesh = vers_trimesh(p.final)
         masses.append(m)
         centres.append(np.asarray(mesh.center_mass if mesh.is_volume else mesh.bounds.mean(axis=0)))

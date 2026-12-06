@@ -252,10 +252,39 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         "stabilite": {"ok": True, **{k: v for k, v in masse.items() if k != "masses_g"}},
         "volumes_balayes": controle_volumes_balayes(pieces, resultats),
     }
-    return {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
-            "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "demande": demande,
-            "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse, "controles": controles,
-            "registre": reg}
+    calcul = {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
+              "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage,
+              "demande": demande, "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse,
+              "controles": controles, "registre": reg}
+    valider_physique(calcul)
+    return calcul
+
+
+CONTROLES_PHYSIQUES = ("resistance", "vol", "imprimabilite", "roulage")
+
+
+def valider_physique(calcul: dict[str, Any]) -> None:
+    """Validation physique (engineering_physique, engineering_fabrication) : résistance par éléments finis, vol,
+    imprimabilité, roulage, stabilité au repos d'un objet posé. Lancée seulement sur une conception géométriquement
+    conforme : tant qu'une pièce flotte ou en pénètre une autre, les efforts calculés ne voudraient rien dire."""
+    from application import engineering_physique as physique
+    controles = calcul["controles"]
+    if not all(c["ok"] for k, c in controles.items() if k not in CONTROLES_PHYSIQUES):
+        for k in CONTROLES_PHYSIQUES:
+            controles[k] = {"ok": True, "applicable": False, "raison": "non évalué : contrôles géométriques en échec"}
+        return
+    controles.update(physique.valider(calcul))
+    phys = calcul["physique"]
+    calcul["masse"] = {**calcul["masse"], "masses_g": {**calcul["masse"]["masses_g"], **phys["masses_g"]},
+                       "masse_totale_g": phys["masse_totale_g"], "centre_gravite_mm": phys["centre_gravite_mm"],
+                       "provenance_masses": phys["provenance_masses"]}
+    # un objet posé doit tenir debout seul : la stabilité devient exigée (un engin volant ou un objet fixé ne pose pas)
+    reelle = masse_et_stabilite(calcul["pieces"], phys["masses_g"])
+    controles["stabilite"].update({k: v for k, v in reelle.items() if k != "masses_g"})
+    if phys["contexte"]["type"] == "sol":
+        stab = controles["stabilite"]
+        stab["exigee"] = True
+        stab["ok"] = bool(stab.get("stable_au_repos", True)) or stab.get("marge_stabilite_mm") is None
 
 
 def _habiller(graphe, pieces, resultats, style, decisions) -> None:
@@ -668,6 +697,10 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
             ajouter(f"un trou de la liaison {d['liaison']} est trop près du bord de {base(d['piece'])} : il faut "
                     f"{d['ligament_exige_mm']} mm de matière autour d'un trou de rayon {d['rayon_mm']} mm ; élargis ou "
                     f"épaissis {base(d['piece'])}")
+    if calcul.get("physique") is not None:
+        from application.engineering_physique import ecarts_physiques
+        for e in ecarts_physiques(calcul, nom)[0]:
+            ajouter(e)
     return sortie[:MAX_ECARTS]
 
 
@@ -740,6 +773,13 @@ def remedes_chiffres(calcul: dict[str, Any]) -> list[str]:
         sortie.append(f"déplace {bouge.base_id or bouge.id} de {np.ceil(recouvre[i] + 2.0):.0f} mm vers « {cote} » "
                       f"(decalage_mm ou une autre cote) : elle recouvre {(pb if bouge is pa else pa).base_id or (pb if bouge is pa else pa).id} "
                       f"de {recouvre[i]:.1f} mm selon {'xyz'[i]}")
+    if calcul.get("physique") is not None:
+        from application.engineering_physique import ecarts_physiques
+
+        def nom(pid: str) -> str:
+            p = pieces.get(pid)
+            return (p.base_id or p.id) if p is not None else pid
+        sortie.extend(ecarts_physiques(calcul, nom)[1])
     return list(dict.fromkeys(sortie))[:MAX_ECARTS]
 
 
