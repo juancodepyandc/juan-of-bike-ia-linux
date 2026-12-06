@@ -249,8 +249,12 @@ def test_queue_aronde_tenon_sur_l_enfant_rainure_dans_le_parent(tmp_path):
     [qa] = _liaisons(rapport, "queue_aronde")
     assert qa["calculs"]["largeur_tete_mm"] > qa["calculs"]["largeur_racine_mm"]
     assert rapport["controles"]["interferences"]["ok"] and rapport["controles"]["montage"]["ok"]
-    m = {p["id"]: p["masse_g"] for p in rapport["pieces"]}
-    assert m["socle"] < 80 * 60 * 20 * 1.24e-3 and m["coulisseau"] > 80 * 30 * 15 * 1.24e-3
+    # la rainure est retirée du socle et le tenon ajouté au coulisseau : comparé en VOLUME (la masse rendue est celle
+    # d'une pièce imprimée, parois + remplissage, et ne dit plus la géométrie)
+    from application.engineering_assembly import volume
+    from application.engineering_assembly_pipeline import calculer
+    v = {p.id: volume(p.final) for p in calculer(json.loads(json.dumps(ex)))["pieces"].values() if p.origine == "fabrique"}
+    assert v["socle"] < 80 * 60 * 20 and v["coulisseau"] > 80 * 30 * 15
 
 
 def test_soudure_entre_aciers_et_refus_entre_matieres_non_soudables(tmp_path):
