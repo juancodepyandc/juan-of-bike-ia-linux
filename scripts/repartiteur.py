@@ -195,6 +195,12 @@ def deposer(job, fil, cibles=None, priorite=50, repetition=False):
         if meta.get("empreinte") == cle and res.get("ok"):
             return {"ok": False, "doublon": True, "id": d.name, "etat": "faits",
                     "message": f"même job déjà fait avec succès ({meta.get('fil')})", "resultat": str(d)}
+    # Une nouvelle version d'un job encore en file le remplace (06/12/2026 : un fil a re-déposé ultratex avec Kaggle en
+    # cible pendant que l'ancienne version, G4 seule, attendait encore : les deux ont tourné).
+    for d, meta in demandes(FILE):
+        if (meta.get("job") or {}).get("nom") == conf["nom"]:
+            shutil.rmtree(d, ignore_errors=True)
+            journaliser(f"REMPLACE {d.name} par une nouvelle version ({fil})")
     ident = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{conf['nom']}"[:60]
     FILE.mkdir(parents=True, exist_ok=True)
     temp = FILE / f".{ident}.depot{os.getpid()}"
