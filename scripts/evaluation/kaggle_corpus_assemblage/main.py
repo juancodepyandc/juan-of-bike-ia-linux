@@ -2,9 +2,14 @@
 
 Sur Kaggle (2 × T4) ou Colab : installe Ollama, tire le même modèle que le poste, clone la branche main publique du dépôt
 (--commit, défaut main ; --sujets pour une partie du corpus ; aucun identifiant), puis pour chaque demande du corpus :
-lire_exigences (3 réparations, comme le poste) puis concevoir sans rendu f3d. Écrit dans AURORA_SORTIES :
-  resultats.json        un enregistrement par sujet : verdict, tours, écart de chaque tour, durée
-  lectures/<sujet>.json journal complet de la lecture (réponse du modèle à chaque tour)
+lire_exigences (3 réparations, comme le poste) puis concevoir sans rendu f3d, --tirages fois (défaut 3) avec les
+options de production (température 0,1, graine libre : chaque tirage est indépendant). Un seul tirage par sujet est
+trop bruité pour juger une consigne ou une loi : le taux au premier tour se lit par sujet sur les tirages. Les
+tirages sont entrelacés (tirage 1 de tous les sujets, puis tirage 2…) : une session coupée couvre déjà tout le corpus.
+Écrit dans AURORA_SORTIES :
+  resultats.json        un enregistrement par (sujet, tirage) : verdict, tours, écart de chaque tour, durée ; et
+                        par_sujet : tirages, conformes au premier tour, conformes au final, taux au premier tour
+  lectures/<sujet>_t<k>.json journal complet de la lecture (réponse du modèle à chaque tour)
   ollama_serve.log      journal du serveur (aucun secret)
 Écrit après chaque sujet : une session coupée garde ce qui est fait.
 """
@@ -66,11 +71,26 @@ def installer_ollama() -> str:
     raise SystemExit("Ollama impossible à installer (voir installation_ollama.log)")
 
 
+def par_sujet(enregs: list[dict]) -> dict:
+    """Taux au premier tour et au final par sujet, sur les tirages faits (une panne compte comme un échec)."""
+    bilan: dict[str, dict] = {}
+    for e in enregs:
+        b = bilan.setdefault(e["sujet"], {"tirages": 0, "premier_tour": 0, "final": 0})
+        b["tirages"] += 1
+        b["premier_tour"] += bool(e.get("premier_tour_conforme"))
+        b["final"] += e.get("verdict") == "conforme"
+    for b in bilan.values():
+        b["taux_premier_tour"] = round(b["premier_tour"] / b["tirages"], 3)
+        b["taux_final"] = round(b["final"] / b["tirages"], 3)
+    return bilan
+
+
 def main() -> int:
     import argparse
     a = argparse.ArgumentParser()
     a.add_argument("--commit", default=os.environ.get("AURORA_COMMIT", "main"))
     a.add_argument("--sujets", default=os.environ.get("AURORA_SUJETS", ""), help="identifiants séparés par des virgules")
+    a.add_argument("--tirages", type=int, default=int(os.environ.get("AURORA_TIRAGES", "3")))
     args = a.parse_args()
     commit = args.commit
     sujets_voulus = set(filter(None, args.sujets.split(",")))
@@ -113,21 +133,23 @@ def main() -> int:
     from application.engineering_assembly_pipeline import depuis_demande
     corpus = json.loads((code / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text())
     resultats = {"commit": sha, "modele": MODELE, "machine": os.environ.get("AURORA_DISTANT", "?"), "sujets": []}
-    for sujet in corpus["sujets"]:
+    resultats["tirages"] = args.tirages
+    for k, sujet in ((k, s) for k in range(1, args.tirages + 1) for s in corpus["sujets"]):
         if sujets_voulus and sujet["id"] not in sujets_voulus:
             continue
-        etape(f"sujet {sujet['id']}")
+        nom = f"{sujet['id']}_t{k}"
+        etape(f"sujet {sujet['id']}, tirage {k}/{args.tirages}")
         t0 = time.time()
-        enreg = {"sujet": sujet["id"], "demande": sujet["demande"]}
+        enreg = {"sujet": sujet["id"], "tirage": k, "demande": sujet["demande"]}
         try:
-            r = depuis_demande(sujet["demande"], dossier=TEMP / "conceptions" / sujet["id"], modele=MODELE,
+            r = depuis_demande(sujet["demande"], dossier=TEMP / "conceptions" / nom, modele=MODELE,
                                rendre_f3d=False)
             journal_f = Path(r.get("dossier") or "") / "journal" / "lecture_exigences.json"
             journal = json.loads(journal_f.read_text()) if journal_f.is_file() else {"journal": r.get("journal_lecture")}
-            (SORTIES / "lectures" / f"{sujet['id']}.json").write_text(json.dumps(journal, ensure_ascii=False, indent=1))
+            (SORTIES / "lectures" / f"{nom}.json").write_text(json.dumps(journal, ensure_ascii=False, indent=1))
             conception = Path(r.get("dossier") or "")
             if conception.is_dir():     # le GLB et le rapport reviennent : rendus f3d faits sur le poste
-                shutil.copytree(conception, SORTIES / "conceptions" / sujet["id"], dirs_exist_ok=True,
+                shutil.copytree(conception, SORTIES / "conceptions" / nom, dirs_exist_ok=True,
                                 ignore=shutil.ignore_patterns("*.blend", "*.blend1"))
             tours = [t for t in journal.get("journal") or [] if isinstance(t, dict) and "tour" in t and "reponse" in t]
             rapport = r.get("rapport") or {}
@@ -146,8 +168,9 @@ def main() -> int:
             enreg.update({"verdict": "panne", "erreur": repr(exc)[:800], "trace": traceback.format_exc()[-3000:]})
         enreg["duree_s"] = round(time.time() - t0, 1)
         resultats["sujets"].append(enreg)
+        resultats["par_sujet"] = par_sujet(resultats["sujets"])
         (SORTIES / "resultats.json").write_text(json.dumps(resultats, ensure_ascii=False, indent=1))
-        etape(f"{sujet['id']} : {enreg.get('verdict')} en {enreg.get('tours')} tour(s), {enreg['duree_s']} s")
+        etape(f"{nom} : {enreg.get('verdict')} en {enreg.get('tours')} tour(s), {enreg['duree_s']} s")
     serveur.terminate()
     return 0
 
