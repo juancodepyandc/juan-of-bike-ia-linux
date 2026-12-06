@@ -16,6 +16,18 @@ import socket
 
 import pytest
 
+# Les modules du moteur s'importent par leur nom (`import raffinage_geometrie`, `from juge_3d import …`), comme
+# quand il tourne depuis son dossier. Douze fichiers de test ne le déclaraient pas eux-mêmes et ne se chargeaient
+# que si un fichier précédent l'avait fait : lancés seuls ou dans une autre part de la CI, ils échouaient à la
+# collecte (constaté le 06/12/2026). Le dossier est donc posé ici, une fois pour toute la suite.
+import sys as _sys
+from pathlib import Path as _Path
+
+_RACINE = _Path(__file__).resolve().parents[1]
+for _dossier in (_RACINE / "application" / "python-services", _RACINE):
+    if str(_dossier) not in _sys.path:
+        _sys.path.append(str(_dossier))      # après la bibliothèque standard et les paquets : rien n'est masqué
+
 PORTS_DES_MODELES = {11434, 8188}          # Ollama, ComfyUI
 HOTES_LOCAUX = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
@@ -84,6 +96,11 @@ def pytest_make_collect_report(collector):
         rapport.result = []
 
 
+# Modules de la bibliothèque standard propres à Unix (verrou de carte par fcntl, plafonds par resource…) : sur Windows,
+# un test qui les importe mesure le système, pas le code.
+MODULES_UNIX = {"fcntl", "resource", "termios", "pwd", "grp"}
+
+
 # Même règle à l'exécution : un test qui importe une bibliothèque lourde à la demande (torch dans un enveloppeur de
 # moteur, numba dans une construction de tête…) et la trouve absente de cette machine est ignoré avec la raison.
 # Une erreur d'import sur toute autre bibliothèque, ou sur une bibliothèque lourde pourtant installée, reste un échec.
@@ -95,6 +112,30 @@ def pytest_runtest_makereport(item, call):
         return
     nom = (getattr(call.excinfo.value, "name", None) or "").split(".")[0]
     if nom in DEPENDANCES_LOURDES and _iu.find_spec(nom) is None:
-        rapport.outcome = "skipped"
-        rapport.longrepr = (str(item.path), item.location[1] or 0,
-                            f"Skipped: dépendance lourde absente sur cette machine : {nom}")
+        raison = f"dépendance lourde absente sur cette machine : {nom}"
+    elif nom in MODULES_UNIX and _iu.find_spec(nom) is None:
+        raison = f"module propre à Unix, absent de ce système : {nom}"
+    else:
+        return
+    rapport.outcome = "skipped"
+    rapport.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {raison}")
+
+
+# Le bilan avant/après se régénère à chaque synchronisation du registre renforcé (lecture de l'aperçu comprise) et
+# s'écrit à la racine du dépôt et sur le bureau. Lancée par un test de route, cette écriture remplaçait le
+# BILAN_AVANT_APRES_ET_GAINS.md suivi par git (constaté le 06/12/2026). Pendant les tests, il va dans un dossier
+# temporaire ; un test qui veut le lire pointe lui-même ROOT ailleurs, comme avant.
+@pytest.fixture(autouse=True, scope="session")
+def bilan_avant_apres_hors_du_depot(tmp_path_factory):
+    try:
+        from auto_rl import before_after_report as bilan
+    except Exception:                       # Pillow absent, etc. : rien ne peut l'écrire
+        yield
+        return
+    dossier = tmp_path_factory.mktemp("bilan_avant_apres")
+    anciens = bilan.ROOT, bilan.BUREAU_STUDIO_DIR
+    bilan.ROOT, bilan.BUREAU_STUDIO_DIR = dossier, dossier / "bureau"
+    try:
+        yield
+    finally:
+        bilan.ROOT, bilan.BUREAU_STUDIO_DIR = anciens

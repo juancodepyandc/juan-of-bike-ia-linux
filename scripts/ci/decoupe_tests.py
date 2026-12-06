@@ -50,8 +50,33 @@ def main(argv: list[str]) -> int:
     import os
     import pytest
     os.chdir(RACINE)
+    # Comme `python -m pytest` lancé depuis la racine : le dépôt est importable (`from application import …`).
+    sys.path.insert(0, str(RACINE))
     print(f"part {part}/{nombre} : {len(fichiers)} fichiers de test", flush=True)
-    return int(pytest.main([*fichiers, *options_pytest]))
+    code = int(pytest.main([*fichiers, *options_pytest]))
+    _publier_durees(options_pytest)
+    return code
+
+
+def _publier_durees(options: list[str]) -> None:
+    """Écrit dans le journal la durée mesurée de chaque fichier (lignes « DUREE <secondes> <fichier> ») à partir du
+    rapport JUnit, pour tenir `durees_tests.json` à jour depuis les vraies exécutions de la CI."""
+    import collections
+    import xml.etree.ElementTree as ET
+
+    chemin = next((o.split("=", 1)[1] for o in options if o.startswith("--junitxml=")), None)
+    if not chemin or not Path(chemin).is_file():
+        return
+    durees: collections.Counter = collections.Counter()
+    for cas in ET.parse(chemin).iter("testcase"):
+        morceaux = (cas.get("classname") or "").split(".")
+        for n in range(len(morceaux), 0, -1):
+            candidat = "/".join(morceaux[:n]) + ".py"
+            if (RACINE / candidat).is_file():
+                durees[candidat] += float(cas.get("time") or 0)
+                break
+    for fichier, secondes in sorted(durees.items()):
+        print(f"DUREE {secondes:.1f} {fichier}")
 
 
 if __name__ == "__main__":

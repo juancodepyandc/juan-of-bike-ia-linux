@@ -26,6 +26,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Un nouveau commit sur une PR remplace l'exécution précédente : 18 jobs par exécution saturent sinon les machines.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   runtime:
     strategy:
@@ -33,12 +37,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ['3.10', '3.13']
-        # La suite complète demande environ 1 h 30 de calcul : trois parts de durée voisine, chacune sur tous les
+        # La suite complète demande plus de 3 h de calcul (juges de rendu sur processeur) : six parts de durée voisine, chacune sur tous les
         # cœurs de sa machine (scripts/ci/decoupe_tests.py), finissent bien sous le plafond.
-        part: [1, 2, 3]
-    name: runtime (${{ matrix.os }}, ${{ matrix.python }}, part ${{ matrix.part }}/3)
+        part: [1, 2, 3, 4, 5, 6]
+    name: runtime (${{ matrix.os }}, ${{ matrix.python }}, part ${{ matrix.part }}/6)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -68,11 +72,11 @@ jobs:
             python -m pip install --only-binary=:all: "$paquet" || echo "::notice::$paquet indisponible sur ${{ matrix.os }} / ${{ matrix.python }}"
           done
       - run: python -m playwright install --with-deps chromium
-      - name: Tests (part ${{ matrix.part }}/3)
+      - name: Tests (part ${{ matrix.part }}/6)
         shell: bash
         working-directory: AuroraIA
         run: |
-          python scripts/ci/decoupe_tests.py ${{ matrix.part }} 3 -- -q -n auto -rfE --durations=25 --timeout=600 -o faulthandler_timeout=300 --junitxml=junit.xml
+          python scripts/ci/decoupe_tests.py ${{ matrix.part }} 6 -- -q -n auto -rfE --durations=25 --timeout=1200 -o faulthandler_timeout=600 --junitxml=junit.xml
       - name: Keep the per-test results
         if: always()
         uses: actions/upload-artifact@v4

@@ -124,6 +124,11 @@ def test_temps_d_animation_negatif(tmp_path):
 # ======================================================================= 3. robustesse : exceptions et mémoire
 
 def _sous_processus(code: str, limite_octets: int = 3 * 2 ** 30, delai: float = 120.0):
+    # Le plafond d'espace d'adressage est la garde de ces mesures : Windows n'a pas de `resource`, macOS refuse
+    # RLIMIT_AS. Sans lui, un fichier piégé pourrait saturer la machine au lieu d'être un rapport de test.
+    if sys.platform == "darwin":
+        pytest.skip("macOS n'applique pas RLIMIT_AS : plafond mémoire impossible à poser")
+    pytest.importorskip("resource", reason="pas de setrlimit sur ce système : plafond mémoire impossible à poser")
     prefixe = textwrap.dedent("""
         import resource, sys, json
         resource.setrlimit(resource.RLIMIT_AS, (%d, %d))

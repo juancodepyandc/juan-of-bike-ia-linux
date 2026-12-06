@@ -5,12 +5,18 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "verrou_lourd.sh"
+
+# Le verrou du poste est un script Linux : flock(1), /proc/meminfo, systemd-run. Ailleurs, il n'a rien à garder.
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or shutil.which("flock") is None or not Path("/proc/meminfo").is_file(),
+    reason="verrou du poste propre à Linux (flock, /proc/meminfo) : absent de ce système")
 
 
 def _env(tmp_path, **extra):

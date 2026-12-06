@@ -328,7 +328,7 @@ class Aurora3DMCPServerTests(unittest.TestCase):
         })
         # Unity binary is absent on host so connector_staged reports structured isError=True cleanly
         exec_sc = r_exec["result"]["structuredContent"]
-        self.assertEqual(exec_sc["app_id"], "unity")
+        self.assertEqual(exec_sc.get("app_id"), "unity", r_exec["result"])
         self.assertEqual(exec_sc["mode"], "connector_staged")
 
     @SUR_LE_POSTE

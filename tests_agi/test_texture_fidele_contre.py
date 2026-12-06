@@ -372,8 +372,12 @@ def _mesurer_sombre(tmp_path, taille: int, subdiv: int) -> tuple[bool, dict]:
     Rend (le calcul a abouti, la mesure ou l'erreur) et l'écrit sous `PREUVES_DIR`."""
     import json
     import os
-    import resource
     import subprocess
+
+    if sys.platform == "darwin":
+        # macOS refuse de plafonner l'espace d'adressage (setrlimit RLIMIT_AS) : la mesure perdrait sa borne.
+        pytest.skip("macOS n'applique pas RLIMIT_AS : budget mémoire impossible à poser")
+    resource = pytest.importorskip("resource", reason="pas de setrlimit sur ce système : budget mémoire impossible à poser")
 
     def _limite():
         resource.setrlimit(resource.RLIMIT_AS, (6 * 10 ** 9, 6 * 10 ** 9))
