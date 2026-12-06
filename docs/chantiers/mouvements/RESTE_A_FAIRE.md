@@ -48,12 +48,20 @@ Pour la cape des pompes à 16 projections, la pénétration tombe à 0 et la ten
 
 **FlowHMR** : `application/python-services/flowhmr_espace.py`. Il est bloqué (voir §3.1).
 
-## 2. Dernier lot (lot 4, fini le 06/12 à 20 h 20) — livraison régénérée
+## 2. Lot en cours (lot 5, déposé le 06/12 à 19 h 48) — meilleure hypothèse par partie
 
-- Physique native (hypothèses) sur les 5 demandes : `repartiteur/faits/20261206-181824-…-lot4a-hypotheses` et
-  `…181825-…-lot4b-hypotheses`. Livraison régénérée par `livraisons/mouvement_final_20261205/outils/tout_v2.sh`
-  (planches f3d, `bilan.json`, `LISEZMOI.md` à jour). Capes adoptées dans les 5 demandes (marche et pompes comprises).
-- En attente au verrou local : retransfert natif macarena et tennis avec la nouvelle physique
+- Code : commit d0680af (`physique_secondaire._balayer_hypotheses`, `_gain`, constante `BALAYAGE_DES_HYPOTHESES`),
+  test `tests_agi/test_physique_nappe.py::test_chaque_partie_garde_l_hypothese_acceptee_au_plus_grand_gain`.
+- Jobs (un par demande, CPU, ~1 à 3 h chacun) : `repartiteur/faits/20261206-194759-mvt-lot5-d{1,2,3,4}` et
+  `…/20261206-194733-aurora-mouvements-lot5-meilleure-dem` (= demande 5). Dossiers des jobs :
+  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/demande_{1..5}/`.
+- À l'arrivée : comparer, partie par partie, `rapport.json` (`balayage`, `hypotheses_choisies`, `apres_par_partie`)
+  au lot 4 (`…/faits/20261206-18182{4,5}-…-lot4{a,b}-hypotheses`). Critère d'adoption : aucune partie pire qu'au lot 4
+  sur aucune grandeur jugée, et au moins une meilleure (mèche partie 8 des demandes 2, 3, 4 attendue). Si oui :
+  régénérer la livraison (`outils/tout_v2.sh` en pointant les sorties du lot 5), sinon garder le lot 4 et noter
+  pourquoi.
+- Lot précédent (lot 4, fini le 06/12 à 20 h 20) : capes adoptées dans les 5 demandes ; livraison régénérée.
+- En attente au verrou local (derrière une cuisson GPU d'un autre chantier) : retransfert natif macarena et tennis
   (`…/20261206/transfert_video/lancer_v2.sh` → `{macarena,tennis}_personnage_banc_v2/`). À l'arrivée : vérifier les
   planches f3d (la cape ne doit plus partir en pointe à 9,7 s), puis les ajouter à la livraison comme demandes 6 et 7.
 
@@ -107,13 +115,12 @@ Pistes :
 
 **Critère** : 10 sur 10 sur le plan `20261205/choix/plan_fiabilite.json`. Sinon, le choix reste à la distance texte↔mouvement.
 
-### 3.4 bis Garder la MEILLEURE hypothèse, pas la première acceptée
+### 3.4 bis Garder la MEILLEURE hypothèse, pas la première acceptée — codé (d0680af), mesure en cours (lot 5)
 
-`physique_secondaire.animer` adopte une partie à la première hypothèse qui ne dégrade aucune mesure. Au lot 4, la mèche
-(partie 8) des demandes 2, 3 et 4 est adoptée à 16 projections (0,47 ; 0,30 ; 0,22) alors que 4 projections faisait
-mieux en étirement à la livraison précédente (0,46 ; 0,27 ; 0,10 — mais mesurée avec l'ancien juge absolu). Piste :
-essayer toutes les hypothèses (coût ×4 au plus, distant) et garder celle qui domine (aucune mesure pire, la somme des
-gains relatifs maximale). Critère : chaque partie au moins aussi bonne que sa meilleure hypothèse isolée.
+Toutes les hypothèses sont essayées sur toutes les parties ; chaque partie garde l'acceptée au plus grand gain (somme
+des baisses relatives des grandeurs jugées, plancher d'un point sur `POINTS_PAR_PARTIE`) ; l'essai du mélange est
+rejugé, et une partie refusée dans le mélange reprend l'hypothèse suivante. Coût : jusqu'à 5 essais au lieu de 1 à 3.
+Reste : lire le lot 5 (§ 2) et décider l'adoption.
 
 ### 3.4 Mèches de l'escrimeuse (parties 2 à 5) toujours refusées
 
@@ -182,6 +189,7 @@ python3 scripts/repartiteur.py etat
 - Conventions BVH : MoMask écrit en Y vers le haut, avec l'avant en −Z. Les BVH transposés et le sol à −0,22 m ont déjà piégé ce chantier : `appuis_mouvement.nettoyer_appuis` remet le sol à niveau. Vérifier `rapport["appuis"]["sol_m"]`.
 - Les conversions positions → rotations (Joint2BVH) inventent des sauts de torsion. Préférer les rotations de l'extracteur (voie « rotations »).
 - `physique_secondaire.animer` refuse un fichier qui porte déjà des os de physique secondaire : le transfert natif l'applique déjà.
+- **Noms de job du répartiteur coupés à 36 caractères** (`kaggle_lourd.slug`) : deux jobs dont les noms ne diffèrent qu'après le 36e caractère se REMPLACENT en file sans erreur (lot 5, 06/12 : 4 jobs sur 5 perdus). Donner des noms courts et uniques (`mvt-lot5-d1`). Cause signalée au fil calcul distant (`slug_borne` existe déjà, non branché dans `lire_job`).
 - La somme des `du` surestime la place libérée : les livraisons partagent des liens durs.
 
 ## 7. Règles du PC
