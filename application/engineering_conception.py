@@ -516,6 +516,7 @@ def besoins_de_signaux(consommateurs: list[dict[str, Any]]) -> dict[str, int]:
     return tot
 
 
+DEBIT_CAN_BIT_S = 1_000_000    # débit des bus CAN des actionneurs (le calcul de charge du bus le suppose)
 F_COMMANDE_CAN = 500          # Hz : fréquence de la boucle articulaire d'un robot à pattes ou d'un bras dynamique
 CAN_SPI_MAX = 2               # contrôleurs CAN MCP2515 sur SPI : au-delà, la latence d'interruption fait perdre des trames
 
@@ -564,9 +565,9 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
         return ss
     besoin_sans_fil = {"wifi": ["wifi"], "bluetooth": ["ble"]}.get(commande, [])
     # bus CAN : chaque nœud reçoit une consigne et rend son état à F_COMMANDE_CAN (2 trames de ~130 bits, bourrage compris)
-    # sur un bus à 1 Mbit/s chargé à 70 % au plus
+    # sur un bus à DEBIT_CAN_BIT_S chargé à 70 % au plus
     noeuds_can = sig.get("can", 0)
-    bus_can = math.ceil(noeuds_can * 2 * 130 * F_COMMANDE_CAN / (1e6 * 0.7)) if noeuds_can else 0
+    bus_can = math.ceil(noeuds_can * 2 * 130 * F_COMMANDE_CAN / (DEBIT_CAN_BIT_S * 0.7)) if noeuds_can else 0
     # la boucle temps réel (bus CAN) ne tourne jamais sur l'ordinateur de vision (Linux) : un microcontrôleur la porte
     vision_separee = bool(cdc.get("vision") and bus_can)
     # trop de bus pour une seule carte : plusieurs microcontrôleurs identiques se partagent les bus (un par groupe de
@@ -619,7 +620,7 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
                 raisons.append(f"{gpio_besoin + adc_besoin} broches > {gpio_dispo}")
             if adc_besoin > adc_dispo:
                 raisons.append(f"{adc_besoin} entrées analogiques > {adc_dispo}")
-            if uart_besoin > len(mcu["uart"]) + (1 if mcu["ref"].startswith(("Espressif", "Raspberry Pi Pico")) else 0):
+            if uart_besoin > len(mcu["uart"]):
                 raisons.append(f"{uart_besoin} UART > {len(mcu['uart'])}")
             if vision_separee and mcu.get("vision"):
                 raisons.append("boucle temps réel des bus CAN : microcontrôleur dédié, la vision à part")
@@ -673,20 +674,31 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
 
 
 def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], extensions: list[str], n_mcu: int = 1) -> dict[str, Any]:
-    """Brochage réel : PWM sur les broches qui en ont, analogiques sur les ADC, I2C et UART sur leurs broches dédiées."""
+    """Brochage réel : PWM sur les broches qui en ont, analogiques sur les ADC, I2C, SPI, I2S et UART sur leurs broches
+    dédiées. Chaque ligne porte, en plus de son libellé (`usage`), des champs structurés pour le firmware et la netlist :
+    `type` (i2c, can, spi, i2s, uart, bus_servo, pca9685, pwm, adc, gpio), `composant`, `indice`, `roles` (nom du signal de
+    chaque broche quand le catalogue le donne), `nature` (servo), `objet` (Serial2, CAN1…) et `can` pour un bus CAN."""
     libres = [dict(b) for b in mcu["broches"]]
     pris: set[str] = set()
     table, manques = [], []
 
+    # broches d'une fonction matérielle (UART, SPI, I2S, CAN, I2C) : prises en dernier par une ligne quelconque, pour que
+    # ces fonctions restent disponibles aux appareils qui en ont besoin
+    speciales = {x for k in ("uart", "bus_can") for pq in (mcu.get(k) or []) for x in pq}
+    speciales |= {x for k in ("spi", "i2s", "i2c", "i2s_reservees") for x in (mcu.get(k) or [])}
+
     def prendre(cap: str) -> str | None:
-        ordre = sorted((b for b in libres if cap in b["caps"] and b["nom"] not in pris), key=lambda b: len(b["caps"]))
+        ordre = sorted((b for b in libres if cap in b["caps"] and b["nom"] not in pris),
+                       key=lambda b: (b["nom"] in speciales, len(b["caps"])))
         if not ordre:
             return None
         pris.add(ordre[0]["nom"])
         return ordre[0]["nom"]
     if any("i2c" in (c.get("signaux") or {}) for c in consommateurs) or "pwm16" in extensions:
         table.append({"broches": mcu["i2c"], "usage": "bus I2C (SDA, SCL) partagé : " + ", ".join(
-            sorted({c["nom"] for c in consommateurs if "i2c" in (c.get("signaux") or {})} | ({"PCA9685"} if "pwm16" in extensions else set())))})
+            sorted({c["nom"] for c in consommateurs if "i2c" in (c.get("signaux") or {})} | ({"PCA9685"} if "pwm16" in extensions else set()))),
+            "type": "i2c", "roles": ["SDA", "SCL"],
+            "composants": sorted({c["nom"] for c in consommateurs if "i2c" in (c.get("signaux") or {})})})
         pris.update(mcu["i2c"])
     noeuds = [c for c in consommateurs if (c.get("signaux") or {}).get("can")]
     n_noeuds = math.ceil(sum(c["quantite"] for c in noeuds) / n_mcu)     # nœuds portés par chaque carte
@@ -695,21 +707,59 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
     nb = n_natifs + n_spi
     if n_spi and mcu.get("spi"):
         pris.update(mcu["spi"])           # SPI matériel (SCK, MOSI, MISO) réservé avant toute autre attribution
+    # I2S : broches dédiées de la carte (réservées avant le reste), ou matrice libre (ESP32 : 3 GPIO quelconques ; RP2040 par
+    # PIO : LRCLK = BCLK + 1) ; sans I2S, la carte ne convient pas (manque)
+    for c in [c for c in consommateurs if (c.get("signaux") or {}).get("i2s")]:
+        noms = (c.get("signaux_noms") or cat.noms_signaux(c["nom"])).get("i2s") or ["BCLK", "LRC", "DIN"]
+        for q in range(c["quantite"]):
+            if mcu.get("i2s") and q == 0 and not (set(mcu["i2s"]) & pris):
+                br = list(mcu["i2s"])
+                pris.update(br + list(mcu.get("i2s_reservees") or []))
+            elif mcu.get("i2s_libre") == "consecutives":
+                gp = sorted((int(b["nom"][2:]) for b in libres if b["nom"].startswith("GP") and "gpio" in b["caps"]
+                             and b["nom"] not in pris), key=int)
+                k = next((g for g in gp if g + 1 in gp), None)
+                rest = [g for g in gp if k is not None and g not in (k, k + 1)]
+                if k is None or not rest:
+                    manques.append(f"I2S pour {c['nom']}")
+                    continue
+                br = [f"GP{k}", f"GP{k + 1}", f"GP{rest[0]}"]
+                pris.update(br)
+            elif mcu.get("i2s_libre"):
+                br = [prendre("gpio") for _ in range(3)]
+                if None in br:
+                    manques.append(f"I2S pour {c['nom']}")
+                    continue
+            else:
+                manques.append(f"I2S pour {c['nom']} (pas d'I2S sur {mcu['ref']})")
+                continue
+            table.append({"broches": br, "usage": f"I2S {c['nom']}" + (f" n° {q + 1}" if c["quantite"] > 1 else ""),
+                          "type": "i2s", "composant": c["nom"], "indice": q + 1, "roles": noms[:3],
+                          "objet": mcu.get("i2s_objet") if mcu.get("i2s") else None})
     if nb:
-        libres_can = [list(pq) for pq in (mcu.get("bus_can") or [])]
+        objets_can = list(mcu.get("bus_can_objets") or [None] * len(mcu.get("bus_can") or []))
+        libres_can = [(list(pq), ob) for pq, ob in zip(mcu.get("bus_can") or [], objets_can)]
         par_bus = math.ceil(n_noeuds / nb)
         for k in range(nb):
+            objet = None
             if k < n_natifs:
-                paire = libres_can.pop(0) if libres_can else [prendre("gpio"), prendre("gpio")]
+                # premier contrôleur intégré dont les broches sont encore libres
+                j = next((j for j, (pq, _) in enumerate(libres_can) if not set(pq) & pris), None)
+                if j is not None:
+                    paire, objet = libres_can.pop(j)
+                else:
+                    paire = [prendre("gpio"), prendre("gpio")]
                 pris.update(b for b in paire if b)
-                genre = "contrôleur CAN intégré + SN65HVD230"
+                genre, roles, nature = "contrôleur CAN intégré + SN65HVD230", ["TX", "RX"], "natif"
             else:
                 paire = [prendre("gpio"), prendre("gpio")]
-                genre = "MCP2515 sur SPI (CS, INT)"
+                genre, roles, nature = "MCP2515 sur SPI (CS, INT)", ["CS", "INT"], "mcp2515"
             if None in paire:
                 manques.append(f"bus CAN n° {k + 1}")
                 continue
-            table.append({"broches": paire, "usage": f"bus CAN n° {k + 1} ({genre}) : jusqu'à {par_bus} actionneurs, terminaison 120 Ω aux deux bouts"})
+            table.append({"broches": paire, "usage": f"bus CAN n° {k + 1} ({genre}) : jusqu'à {par_bus} actionneurs, terminaison 120 Ω aux deux bouts",
+                          "type": "can", "indice": k + 1, "roles": roles, "objet": objet,
+                          "can": {"controleur": nature, "noeuds_max": par_bus, "debit_bit_s": DEBIT_CAN_BIT_S}})
         if n_spi:
             # broches du SPI matériel de la carte ; sans elles, un SPI logiciel sur 3 GPIO (plus lent, signalé)
             spi = list(mcu["spi"]) if mcu.get("spi") else [prendre("gpio") for _ in range(3)]
@@ -718,38 +768,48 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
             if None in spi:
                 manques.append("bus SPI des contrôleurs CAN")
             else:
-                table.append({"broches": spi, "usage": "SPI (SCK, MOSI, MISO) partagé des contrôleurs CAN MCP2515"})
-    uarts = list(mcu["uart"])
+                table.append({"broches": spi, "usage": "SPI (SCK, MOSI, MISO) partagé des contrôleurs CAN MCP2515",
+                              "type": "spi", "roles": ["SCK", "MOSI", "MISO"], "materiel": bool(mcu.get("spi"))})
+    # UART matériels encore libres (une paire déjà prise par un bus CAN ou l'I2S n'est plus disponible), avec leur objet
+    objets_uart = list(mcu.get("uart_objets") or [None] * len(mcu["uart"]))
+    uarts = [(pq, ob) for pq, ob in zip(mcu["uart"], objets_uart) if not set(pq) & pris]
     for c in consommateurs:
         sig = c.get("signaux") or {}
         for k in range((sig.get("uart", 0) + (1 if sig.get("uart_bus") else 0)) * (1 if sig.get("uart_bus") else c["quantite"])):
             if any(t["usage"].startswith("bus série demi-duplex") for t in table) and sig.get("uart_bus"):
                 break
+            objet = None
             if uarts:
-                paire = uarts.pop(0)
+                paire, objet = uarts.pop(0)
                 pris.update(paire)
             else:
-                paire = [prendre("gpio"), prendre("gpio")]
-                if None in paire:
-                    manques.append(f"UART pour {c['nom']}")
-                    continue
+                # pas d'UART matériel libre : un port logiciel ne tient ni le bus des servos (1 Mbit/s) ni un capteur
+                # qui émet en continu sans perte ; la carte ne convient pas
+                manques.append(f"UART matériel pour {c['nom']}")
+                continue
             usage = "bus série demi-duplex des servos (adaptateur)" if sig.get("uart_bus") else f"UART {c['nom']}"
-            table.append({"broches": paire, "usage": usage})
+            table.append({"broches": paire, "usage": usage, "type": "bus_servo" if sig.get("uart_bus") else "uart",
+                          "composant": c["nom"], "roles": ["TX", "RX"], "objet": objet, "logiciel": objet is None})
     for cap in ("pwm", "adc", "gpio"):
         for c in consommateurs:
             n = (c.get("signaux") or {}).get(cap, 0)
             if not n or (cap == "pwm" and "pwm16" in extensions and c.get("rail") == "servo"):
                 continue
+            noms = (c.get("signaux_noms") or cat.noms_signaux(c["nom"])).get(cap) or []
             for q in range(c["quantite"]):
                 for k in range(n):
                     b = prendre(cap)
                     if b is None:
                         manques.append(f"{cap} pour {c['nom']}")
                     else:
-                        table.append({"broches": [b], "usage": f"{cap.upper()} {c['nom']}" + (f" n° {q + 1}" if c["quantite"] > 1 else "")})
+                        table.append({"broches": [b], "usage": f"{cap.upper()} {c['nom']}" + (f" n° {q + 1}" if c["quantite"] > 1 else ""),
+                                      "type": cap, "composant": c["nom"], "indice": q + 1,
+                                      "roles": [noms[k] if k < len(noms) else f"{cap.upper()}{k + 1}"],
+                                      "nature": "servo" if c.get("rail") == "servo" and cap == "pwm" else None})
     if "pwm16" in extensions:
         n = sum(c["quantite"] for c in consommateurs if c.get("rail") == "servo" and "pwm" in (c.get("signaux") or {}))
-        table.append({"broches": ["PCA9685 voies 0-" + str(n - 1)], "usage": f"{n} servos"})
+        table.append({"broches": ["PCA9685 voies 0-" + str(n - 1)], "usage": f"{n} servos", "type": "pca9685", "voies": n,
+                      "composants": sorted({c["nom"] for c in consommateurs if c.get("rail") == "servo" and "pwm" in (c.get("signaux") or {})})})
     return {"microcontroleur": mcu["ref"], "logique_V": mcu["logique_V"], "table": table, "manques": manques}
 
 
@@ -858,8 +918,9 @@ def choisir_pilotes(consommateurs: list[dict[str, Any]], v_bus: tuple[float, flo
         p = min(ok, key=lambda p: math.ceil(n / p["voies"]) * p["masse_g"])
         q = math.ceil(n / p["voies"])
         composants.append(dim.composant(f"pilote de {c['nom']}", p, q, "carte_electronique"))
-        c["signaux"] = {k: v * p["voies"] // max(1, p["voies"]) for k, v in (p["signaux"] or {}).items()}
         c["signaux"] = {k: math.ceil(v / p["voies"]) for k, v in p["signaux"].items()}
+        if p.get("signaux_noms"):
+            c["signaux_noms"] = p["signaux_noms"]      # noms par voie, dans l'ordre des broches (pour le firmware)
         v_mot = c["tension_V"][1] / 1.1
         if v_bus[1] > 1.1 * v_mot:
             composants[-1]["rapport_cyclique_max"] = round(v_mot / v_bus[1], 3)
@@ -878,6 +939,8 @@ def choisir_pilotes(consommateurs: list[dict[str, Any]], v_bus: tuple[float, flo
         p = min(sans or ok, key=lambda p: p["masse_g"])
         composants.append(dim.composant(f"pilote de {c['nom']}", p, c["quantite"], "carte_electronique",
                                         radiateur=not sans, reglage=p.get("vref")))
+        if p.get("signaux_noms"):
+            c["signaux_noms"] = p["signaux_noms"]
         verifs.append(dim.verif(f"courant du pilote ≥ courant de phase de {c['nom']} (A)",
                                 p["courant_A"] if sans else p["courant_refroidi_A"], c["courant_crete_A"]))
     return composants, verifs, ecarts
@@ -1387,7 +1450,8 @@ def organes_usage(cdc: dict[str, Any], sss: list[dict[str, Any]], arch: dict[str
         r2 = 10.0
         r1 = _e24_au_dessus(r2 * (v_max / 3.0 - 1.0))
         out.append({"organe": "mesure de la tension batterie", "ref": f"pont diviseur {r1:g} kΩ / {r2:g} kΩ",
-                    "tension_adc_max_V": round(v_max * r2 / (r1 + r2), 3),
+                    "r1_kohm": r1, "r2_kohm": r2, "tension_min_V": round(arch["tension_bus_V"][0], 2),
+                    "tension_max_V": round(v_max, 2), "tension_adc_max_V": round(v_max * r2 / (r1 + r2), 3),
                     "regle": "R1 = R2·(Vmax/3,0 − 1) arrondie au-dessus (E24) : jamais plus de 3,0 V sur l'entrée analogique",
                     "placement": "sur la carte de commande ; voyant d'état visible de l'extérieur"})
     mcu = next((ss["microcontroleur"] for ss in sss if ss.get("microcontroleur")), None)
@@ -1461,8 +1525,30 @@ def assembler_dossier(cdc: dict[str, Any], r: dict[str, Any], hyp: list[str]) ->
         "contraintes_structure": contraintes_structure(cdc, sss, r.get("architecture")),
         "organes_usage": organes_usage(cdc, sss, r.get("architecture")),
     }
+    brancher_mesure_batterie(dossier)
     dossier["resume"] = resume(dossier)
     return dossier
+
+
+def brancher_mesure_batterie(dossier: dict[str, Any]) -> None:
+    """Relie le pont diviseur de mesure de la batterie à une entrée analogique libre du microcontrôleur (ligne
+    `ADC mesure de la tension batterie`, rôle VBAT) ; sans entrée libre, une vérification échoue."""
+    pont = next((o for o in dossier.get("organes_usage") or [] if o["organe"] == "mesure de la tension batterie"), None)
+    ss = next((s for s in dossier.get("sous_systemes") or [] if s.get("brochage") and s.get("microcontroleur")), None)
+    if pont is None or ss is None:
+        return
+    mcu, b = ss["microcontroleur"], ss["brochage"]
+    pris = {x for l in b["table"] for x in l["broches"]} | set(mcu.get("i2s_reservees") or [])
+    libres = sorted((x for x in mcu["broches"] if "adc" in x["caps"] and x["nom"] not in pris), key=lambda x: len(x["caps"]))
+    ok = bool(libres)
+    if ok:
+        b["table"].append({"broches": [libres[0]["nom"]], "usage": "ADC mesure de la tension batterie", "type": "adc",
+                           "composant": "mesure de la tension batterie", "indice": 1, "roles": ["VBAT"], "nature": None})
+        pont["broche"] = libres[0]["nom"]
+    v = dim.verif("entrée analogique libre pour la mesure de la batterie", 1 if ok else 0, 1)
+    ss.setdefault("verifications", []).append(v)
+    dossier["verifications"].append({**v, "sous_systeme": ss["id"]})
+    dossier["conforme"] = dossier["conforme"] and ok
 
 
 def nomenclature_projet(sss: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1706,7 +1792,7 @@ def explorer_concepts(cdc: dict[str, Any], *, max_variantes: int = 16) -> dict[s
 
 # --------------------------------------------------------------------------- dossier écrit
 
-def ecrire_dossier(dossier: dict[str, Any], sortie: Path) -> dict[str, str]:
+def ecrire_dossier(dossier: dict[str, Any], sortie: Path, compiler_firmware: bool = False) -> dict[str, Any]:
     sortie = Path(sortie)
     sortie.mkdir(parents=True, exist_ok=True)
     (sortie / "conception.json").write_text(json.dumps(dossier, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
@@ -1722,6 +1808,16 @@ def ecrire_dossier(dossier: dict[str, Any], sortie: Path) -> dict[str, str]:
     if dossier.get("dynamique"):
         from application import engineering_dynamique as dyn
         fichiers.update(dyn.ecrire_modele(dossier, sortie))
+    # firmware de base (projet PlatformIO) depuis le brochage de chaque microcontrôleur ; compilé sur demande
+    if any(ss.get("brochage") for ss in dossier.get("sous_systemes") or []):
+        from application import engineering_firmware as fw
+        projets = fw.ecrire(dossier, sortie)
+        if compiler_firmware:
+            for p in projets:
+                p["compilation"] = fw.verifier_compilation(Path(p["dossier"]))
+        fichiers["firmware"] = projets[0]["dossier"] if len(projets) == 1 else [p["dossier"] for p in projets]
+        dossier["firmware"] = projets
+        (sortie / "conception.json").write_text(json.dumps(dossier, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     return fichiers
 
 
@@ -2167,7 +2263,7 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
     res["conception"] = dyn.reboucler(d_avant)
     if res["conception"].get("dynamique"):
         res["ok"] = bool(res["ok"]) and res["conception"]["conforme"]
-    res["fichiers"] = ecrire_dossier(res["conception"], sortie)
+    res["fichiers"] = ecrire_dossier(res["conception"], sortie, compiler_firmware=True)
     # recette finale : échelle demandée, fonctionnement vérifié, dossier complet
     from application import engineering_recette as rc
     res["recette"] = rc.recette(demande, res)

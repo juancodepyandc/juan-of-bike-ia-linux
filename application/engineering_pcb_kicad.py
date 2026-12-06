@@ -49,6 +49,8 @@ def empreinte_module(b, e: dict) -> "pcbnew.FOOTPRINT":
     """Module du commerce sur deux barrettes au pas de 2,54 mm le long de son grand côté, contour = enveloppe."""
     fp = pcbnew.FOOTPRINT(b)
     fp.SetFPID(pcbnew.LIB_ID("Aurora_Modules", re.sub(r"[^A-Za-z0-9_.-]+", "_", e["valeur"])[:60]))
+    if e.get("pastilles"):
+        return _module_reel(fp, e)
     L, H = max(e["enveloppe_mm"]), min(e["enveloppe_mm"])
     nums = list(e["broches"].keys())
     par_rangee = math.ceil(len(nums) / 2)
@@ -84,11 +86,42 @@ def empreinte_module(b, e: dict) -> "pcbnew.FOOTPRINT":
     return fp
 
 
+def _module_reel(fp, e: dict):
+    """Module au brochage du fabricant : pastilles traversantes aux positions réelles, contour = corps (accès vers −y)."""
+    for q in e["pastilles"]:
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber(q["num"])
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+        pad.SetShape(pcbnew.PAD_SHAPE_RECT if q["num"] == "1" else pcbnew.PAD_SHAPE_CIRCLE)
+        d = e.get("diametre_pastille", 1.7)
+        pad.SetSize(pcbnew.VECTOR2I(MM(d), MM(d)))
+        pad.SetDrillSize(pcbnew.VECTOR2I(MM(e.get("pas_percage", 1.0)), MM(e.get("pas_percage", 1.0))))
+        pad.SetLayerSet(pad.PTHMask())
+        local = V(q["x"], q["y"])
+        pad.SetPosition(local)
+        if hasattr(pad, "SetPos0"):
+            pad.SetPos0(local)
+        fp.Add(pad)
+    w, h = e["enveloppe_mm"]
+    for couche, marge in ((pcbnew.F_CrtYd, 0.25), (pcbnew.F_Fab, 0.0), (pcbnew.F_SilkS, 0.12)):
+        r = pcbnew.FP_SHAPE(fp) if hasattr(pcbnew, "FP_SHAPE") else pcbnew.PCB_SHAPE(fp)
+        r.SetShape(pcbnew.SHAPE_T_RECT)
+        r.SetLayer(couche)
+        r.SetStart(V(-w / 2 - marge, -h / 2 - marge))
+        r.SetEnd(V(w / 2 + marge, h / 2 + marge))
+        r.SetWidth(MM(0.05 if couche == pcbnew.F_CrtYd else 0.12))
+        if hasattr(r, "SetLocalCoord"):
+            r.SetLocalCoord()
+        fp.Add(r)
+    return fp
+
+
 def charger(b, e: dict, lib: Path):
     if e["type"] == "module":
         fp = empreinte_module(b, e)
     else:
-        fp = pcbnew.FootprintLoad(str(lib / f"{e['lib']}.pretty"), e["empreinte"])
+        base = Path(e["lib_dir"]) if e.get("lib_dir") else lib     # empreinte générée : sa bibliothèque à elle
+        fp = pcbnew.FootprintLoad(str(base / f"{e['lib']}.pretty"), e["empreinte"])
         if fp is None:
             raise RuntimeError(f"empreinte {e['lib']}:{e['empreinte']} absente")
         fp.SetFPID(pcbnew.LIB_ID(e["lib"], e["empreinte"]))
@@ -325,6 +358,54 @@ def hors_contour(b, tolerance_mm: float = 0.05) -> list[str]:
     return fautifs
 
 
+def acces_au_bord(b, plan: dict) -> list[dict]:
+    """Pour chaque module à port d'accès (USB…) : distance entre le bout « accès » de son corps et le bord de la carte
+    vers lequel il regarde (0 = affleurant), et si ce bord est bien celui que le port regarde."""
+    bb = b.GetBoardEdgesBoundingBox()
+    x0, y0, x1, y1 = (pcbnew.ToMM(v) for v in (bb.GetLeft(), bb.GetTop(), bb.GetRight(), bb.GetBottom()))
+    out = []
+    fps = {f.GetReference(): f for f in b.GetFootprints()}
+    for e in plan["empreintes"]:
+        if not e.get("acces") or e["ref"] not in fps:
+            continue
+        f = fps[e["ref"]]
+        a = math.radians(f.GetOrientationDegrees())
+        # direction du port (−y local) après rotation KiCad (sens trigonométrique, y vers le bas)
+        dx, dy = -math.sin(a), -math.cos(a)
+        h = e["enveloppe_mm"][1]
+        px = pcbnew.ToMM(f.GetPosition().x) + dx * h / 2
+        py = pcbnew.ToMM(f.GetPosition().y) + dy * h / 2
+        bords = {(-1, 0): px - x0, (1, 0): x1 - px, (0, -1): py - y0, (0, 1): y1 - py}
+        cote = (round(dx), round(dy))
+        nom_bord = {(-1, 0): "-x", (1, 0): "+x", (0, -1): "+y", (0, 1): "-y"}.get(cote)
+        out.append({"ref": e["ref"], "acces": e["acces"], "bord": nom_bord, "distance_bord_mm": round(bords.get(cote, float("inf")), 2),
+                    "vers_exterieur": cote in bords and bords[cote] == min(bords.values())})
+    return out
+
+
+def distances_decouplage(b, liens: list[dict]) -> list[dict]:
+    """Distance posée entre la pastille du condensateur et celle du composant servi sur le réseau découplé (bord à
+    bord, à vol d'oiseau : borne basse de la longueur de la liaison réelle)."""
+    fps = {f.GetReference(): f for f in b.GetFootprints()}
+    out = []
+    for li in liens:
+        fc, fs = fps.get(li["condensateur"]), fps.get(li["servi"])
+        if not fc or not fs:
+            continue
+        pc = [p for p in fc.Pads() if p.GetNetname() == li["reseau"]]
+        ps = [p for p in fs.Pads() if p.GetNetname() == li["reseau"]]
+        if not pc or not ps:
+            continue
+
+        def r(p):
+            return pcbnew.ToMM(min(p.GetSize().x, p.GetSize().y)) / 2
+
+        d = min(max(0.0, math.hypot(pcbnew.ToMM(a.GetPosition().x - c.GetPosition().x),
+                                    pcbnew.ToMM(a.GetPosition().y - c.GetPosition().y)) - r(a) - r(c)) for a in pc for c in ps)
+        out.append(dict(li, distance_mm=round(d, 3)))
+    return out
+
+
 # --------------------------------------------------------------------------- chaîne
 
 def principal(plan_path: Path, sortie: Path) -> None:
@@ -350,7 +431,7 @@ def principal(plan_path: Path, sortie: Path) -> None:
         fps[e["ref"]] = fp
         rn = e.get("ref_netlist", e["ref"])
         for pad in fp.Pads():
-            num_nl = e["broches"].get(pad.GetNumber()) if e["type"] != "module" else pad.GetNumber()
+            num_nl = e["broches"].get(pad.GetNumber()) if e["type"] != "module" or e.get("pastilles") else pad.GetNumber()
             if num_nl is not None and (rn, str(num_nl)) in noeud_net:
                 pad.SetNet(nets[noeud_net[(rn, str(num_nl))]])
         w, h, dx, dy = boite(fp)
@@ -394,11 +475,14 @@ def principal(plan_path: Path, sortie: Path) -> None:
     empreintes_place = [dict(e) for e in plan["empreintes"]]
     for k, (x, y) in enumerate(coins):
         empreintes_place.append({"ref": f"H{k + 1}", "type": "trou", "bord": False, "fixe": (x, y), "boite_mm": [tw, tw], "broches": {}})
-    poids = {n: 1.0 + 4.0 * c["largeur_mm"] for n, c in plan["regles"]["classes"].items()}
+    pp = plan["exigences"].get("poids_placement") or {}
+    poids = {n: (1.0 + 4.0 * c["largeur_mm"]) * pp.get(n, 1.0) for n, c in plan["regles"]["classes"].items()}
+    liens = pcb.liens_decouplage(plan["empreintes"], plan["empilement"], classes, plan["netlist"])
     meilleur = None
     for g in range(3):
         p = pcb.placer(empreintes_place, plan["netlist"], largeur, hauteur, marge=marge, poids_reseau=poids,
-                       graine=plan.get("graine", 1) * 10 + g, iterations=max(8000, 600 * len(empreintes_place)))
+                       graine=plan.get("graine", 1) * 10 + g, iterations=max(8000, 600 * len(empreintes_place)),
+                       liens=liens)
         if meilleur is None or (p["penalite"], p["cout"]) < (meilleur["penalite"], meilleur["cout"]):
             meilleur = p
     if meilleur["penalite"] > 1e-6:
@@ -476,7 +560,7 @@ def principal(plan_path: Path, sortie: Path) -> None:
     b.Save(str(base.with_suffix(".kicad_pcb")))
     ecrire_projet(base.with_suffix(".kicad_pro"), plan)
     ecrire_regles_drc(base.with_suffix(".kicad_dru"), plan)
-    etat = {"largeur": largeur, "hauteur": hauteur, "plans": plans, "gnd": gnd, "iso": iso, "bc": bc,
+    etat = {"largeur": largeur, "hauteur": hauteur, "plans": plans, "gnd": gnd, "iso": iso, "bc": bc, "liens_decouplage": liens,
             "placement": {"cout": meilleur["cout"], "penalite": meilleur["penalite"]}}
     (sortie / "etape1.json").write_text(json.dumps(etat))
     r = subprocess.run([sys.executable, "-I", __file__, "--suite", str(plan_path), str(sortie)])
@@ -527,7 +611,7 @@ def suite(plan_path: Path, sortie: Path) -> None:
     rpt = sortie / "drc.rpt"
     pcbnew.WriteDRCReport(b, str(rpt), pcbnew.EDA_UNITS_MILLIMETRES, True)
     idx = {l: i for i, l in enumerate(couches)}
-    mesures = {"drc": lire_drc(rpt), "reseaux": mesurer(b, idx), "hors_contour": hors_contour(b), "pistes_retablies": etat.get("pistes_retablies", 0), "carte_mm": [largeur, hauteur],
+    mesures = {"drc": lire_drc(rpt), "reseaux": mesurer(b, idx), "hors_contour": hors_contour(b), "acces": acces_au_bord(b, plan), "decouplage": distances_decouplage(b, etat.get("liens_decouplage") or []), "pistes_retablies": etat.get("pistes_retablies", 0), "carte_mm": [largeur, hauteur],
                "plan_complete": {"plans": plans}, "placement": etat["placement"]}
     mesures["fichiers"] = exporter(b, base, sortie, plan)
     (sortie / "mesures.json").write_text(json.dumps(mesures, ensure_ascii=False, indent=1))

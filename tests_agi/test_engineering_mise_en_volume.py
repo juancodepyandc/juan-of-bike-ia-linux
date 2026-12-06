@@ -174,3 +174,21 @@ def test_pose_des_cartes_pour_le_chantier_cartes(humanoide):
         dv = np.array(v["port_centre_mm"]) - np.array(p["centre_mm"])
         # le bord choisi est le plus orienté vers le port parmi les quatre
         assert np.array(v["direction"]) @ dv >= abs(x @ dv) - 1e-6
+
+
+def test_faisceau_longueurs_mesurees_sur_la_maquette(humanoide):
+    """Chaque branche de puissance a sa longueur mesurée (articulations traversées, boucles de service) et sa chute ≤ 3 %."""
+    import copy
+    from application import engineering_faisceau as fs
+    d, mq = humanoide
+    d = copy.deepcopy(d)
+    f = fs.faisceau(d, mq)
+    assert f["branches"] and not f["non_localises"]
+    par_vers = {b["vers"]: b for b in f["branches"]}
+    # plus loin dans la jambe, plus long : la cheville passe par toutes les articulations de la hanche et le genou
+    assert par_vers["actionneur cheville tangage"]["longueur_max_m"] > par_vers["actionneur genou"]["longueur_max_m"] \
+        > par_vers["actionneur hanche lacet"]["longueur_max_m"]
+    assert all(b["ok"] and b["chute_V"] <= b["chute_max_V"] for b in f["branches"])
+    fils = {x["vers"]: x for x in d["architecture_electrique"]["fils"]}
+    assert all(fils[b["vers"]]["longueur_mesuree"] for b in f["branches"])
+    assert any(v["sous_systeme"] == "faisceau" for v in d["verifications"])

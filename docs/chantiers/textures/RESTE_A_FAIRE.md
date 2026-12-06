@@ -17,12 +17,14 @@ Mis à jour le 06/12/2026 vers 21 h 30 (heure du PC). Ce fichier doit permettre 
 | `application/python-services/faces_retournees.py` + `juge_3d/envers.py` | Répare les faces retournées des coques TRELLIS.2 à deux feuillets (`AURORA_FACES_RETOURNEES`, actif par défaut). |
 | `application/python-services/texture_reference_hd.py` | Projection multivue en boucle fermée avec témoins : une vue écartée reste témoin et bloque la peinture rasante. `affiner_meilleur(..., super_resolue=)`. |
 | `application/python-services/vues_angles_qwen.py` | Vues générées (Qwen-Image-Edit-2511 + LoRA multi-angles) avec portes d'orientation et d'identité. Le seuil d'identité (0,26) est provisoire. |
-| `application/python-services/super_resolution_vues.py` | `agrandir` : SeedVR2 7B fp16 2048, avec échange de blocs sur la carte de 16 Go. |
+| `application/python-services/super_resolution_vues.py` | `agrandir` : SeedVR2 7B fp16 2048, avec échange de blocs sur la carte de 16 Go. **Poids supprimés du PC le 06/12 (refus au banc multivue, 17 Go)** : ne pas les retélécharger sans une nouvelle raison mesurée. |
 | `application/python-services/ultratex_entree.py`, `ultratex_inference.py` | UltraTex (MIT) : G-buffer de 6 vues → 6 vues 2048, albédo + MR. |
 | `juge_3d/texture.py`, `juge_3d/rendu.py` | Juge texture : structure, ΔE, rapport d'énergie HF. Mémoire bornée (49 → 6 Go). |
 | `application/python-services/aurora_3d_pipeline.py` | Étape `texture_haute_definition` (`AURORA_TEXTURE_HD=1` par défaut ; `AURORA_TEXTURE_SR=0` par défaut depuis le banc multivue du 06/12, voir « Mesures acquises »). |
 | `scripts/jobs_distants/` | Jobs pour Kaggle et Colab : ultratex, seedvr2, vues_qwen, vues_qwen_banc, atlas_juge_banc, detourage, sonde_carte. |
 | `scripts/evaluation/banc_super_resolution_vues.py` | Projette SANS puis AVEC SeedVR2 sur 4 vues (puis sur les seules vues gagnantes si partagé) ; le juge compare chaque vue à son image d'ORIGINE. ≈ 3 h 10 sur le PC (3 projections × boucle fermée, chaque tour rejuge 4 vues). |
+| `application/python-services/juge_3d/detail_local.py` | Juge de détail local : grille fine à la taille de la référence (≤ 1024), fenêtres de 1/16 classées par énergie HF de la référence, les 10 % les plus riches jugées (structure brute, structure recalée ±3 px, rapport HF ; médiane et 10e centile). `python -m juge_3d.detail_local MODELE REF --rapport X --planche Y`. Se lit en RELATIF (une copie exacte donne un rapport HF de 0,70 à cause des filtres de rendu). Test : `tests_agi/test_juge_3d_detail_local.py`. |
+| `scripts/evaluation/banc_ultratex_projection.py` | Reporte les 6 vues d'UltraTex (grille 2 × 3) sur le maillage, caméras EXACTES du G-buffer (`pose/00k.npy` → glTF, distance en rayons), détourage = alpha de `position/00k.webp` ; juge contre la référence et les vues de contrôle (jamais contre UltraTex), règle d'adoption du banc SeedVR2, plus le détail local avant/après. `--verifier-cameras` contrôle d'abord les caméras sur les vues d'albédo du G-buffer. |
 | `scripts/evaluation/etalonnage_identite_vues.py` | Étalonne la porte d'identité de `vues_angles_qwen` sur les rendus face/dos/côtés des livrables du banc (authentiques contre imposteurs). |
 
 ## Mesures acquises (personnage du banc)
@@ -47,15 +49,16 @@ Mis à jour le 06/12/2026 vers 21 h 30 (heure du PC). Ce fichier doit permettre 
 ## Reste à faire, par priorité
 
 0. ~~**Noir dans le volume de couleur TRELLIS**~~ CLOS le 06/12 vers 21 h 45 : **artefact de mesure, pas un défaut**. Le « ≈ 4,2 % noir » compte les pixels de surface à ±30 du FOND du rendu (`echantillonnage/silhouette_vraie.py`, rendu non éclairé de `rendre_couple.py`, fond Blender 0,05 linéaire = gris 63/255 en sRGB, pas noir). Les pixels ainsi comptés valent 70/255 en moyenne (minimum 33) : ce sont les mèches gris foncé de la fourrure, l'intérieur de la capuche et la fermeture. La référence elle-même a 7,8 % de ses pixels dans cette bande. Vrais noirs (< 20/255) : modèle r0_natif 0,01 / 1,19 / 1,36 / 0,84 % selon la vue (z+, x+, z-, x-), référence 1,65 %. Rien à corriger dans la génération ; un détecteur de « noir » doit comparer au noir absolu (ou à la référence), jamais à la couleur du fond.
-1. ~~**Trancher SeedVR2 en multivue.**~~ FAIT le 06/12 : refusé, voir « Mesures acquises ». Piste restante : SeedVR2 vue par vue SEULEMENT si un juge multivue l'accepte dans l'étape elle-même (aujourd'hui l'étape ne juge que la face). Banc en cours sur le PC, pid 1201924. Sorties : `/home/juan/AuroraIA/application/output/3d/juge/seedvr2_multivue_20261206/` (`rapport.json`, `modele_couleurs_sans.glb`, `modele_couleurs_avec.glb`, `rendus_f3d/`).
+1. ~~**Trancher SeedVR2 en multivue.**~~ FAIT le 06/12 : refusé, voir « Mesures acquises ». Piste restante : SeedVR2 vue par vue SEULEMENT si un juge multivue l'accepte dans l'étape elle-même (aujourd'hui l'étape ne juge que la face). Sorties gardées : `/home/juan/AuroraIA/application/output/3d/juge/seedvr2_multivue_20261206/` (`rapport.json`, `rendus_f3d/`, `modele_couleurs_par_vue.glb`). **Nettoyé le 06/12** (df 45 → 74 Go libres) : poids SeedVR2, GLB sans/avec, vues agrandies, archive d'entrées. Marigold (face_refine.py) et MoGe-2 (module 3D) gardés car utilisés.
    - Relancer : `python scripts/evaluation/banc_super_resolution_vues.py` sous `verrou_lourd.sh` (le lanceur utilisé sur le PC est `/home/juan/AuroraIA/application/output/3d/juge/seedvr2_multivue_20261206/lancer.sh`).
-2. **UltraTex** : job répartiteur `20261206-082730`, sur une carte Colab G4 ou A100 uniquement (une T4 dégrade sans bf16).
+2. **UltraTex** : Colab a refusé deux fois le job répartiteur `20261206-082730` (G4/A100 seulement, une T4 dégrade sans bf16). **Lancé sur le PC le 06/12 à 21 h 55** sous le verrou (`--ram 22G --carte 14000`, blocs déchargés `--reserve-gio 7`) : albédo puis MR, dossier `/home/juan/AuroraIA/application/output/3d/juge/ultratex_poste_20261206/` (`lancer.sh`, `albedo/`, `mr/`, `*.log`, `fini`). Poids locaux : klein-base-9B et Qwen3-8B dans `~/.cache/huggingface/hub`, AE + LoRA + decoder dans `/home/juan/AuroraIA/modele/external/UltraTex/checkpoints`.
+   - Ensuite : `banc_ultratex_projection.py` (voir la table) sur `personnage_endroit.glb` avec les 4 vues de contrôle du banc SeedVR2 ; adopter seulement si aucune vue ne perd et que le global monte.
    - Poids : miroir public HF `Comfy-Org/UltraTex` (LoRA + klein-base, mêmes SHA). `decoder.pt` est seulement sur modelscope.ai.
    - Comparer au juge avec la projection multivue actuelle, et garder seulement si le gain est net.
 3. **Porte d'identité des vues générées** : l'étalonnage sur rendus est fait (voir « Mesures acquises ») ; il montre qu'un seuil de couleur seul ne détecte pas une identité dérivée. Reste : les vues réellement générées sur 8 sujets (job répartiteur `20261206-022806-vues-qwen-banc`, en file, banc de réserve), puis une mesure d'identité plus fine que l'histogramme Lab (par exemple, des descripteurs par bande comparés au même sujet).
    - Le modèle d'angles se trompe de côté pour la vue 270° générée depuis la face.
 4. **Relief** : chercher une autre approche que Marigold, par exemple un relief de la référence projeté puis jugé par vue, sans dégrader l'angle médian.
-5. **Juge de détail local** : mesurer les doigts, les ongles et les poils sur des recadrages, pas seulement sur la vue entière.
+5. ~~**Juge de détail local**~~ ÉCRIT le 06/12 (`juge_3d/detail_local.py`, 3 tests verts). Reste : le brancher dans `verdict.py` comme critère d'adoption des étapes de texture, une fois étalonné sur des livrables réels (mesure en cours : `/home/juan/AuroraIA/application/output/3d/juge/detail_local_20261206/`).
 6. **Banc large par matière** : métal, bois, tissu, peau, fourrure et objets, pour éviter qu'un réglage gagne sur le personnage et perde ailleurs.
 7. Taches brunes à l'arrière des jambes : ce sont des anses topologiques de la coque du pantalon, confiées au chantier module 3D.
 
@@ -77,7 +80,7 @@ Mis à jour le 06/12/2026 vers 21 h 30 (heure du PC). Ce fichier doit permettre 
 - Ne pas toucher au checkout `/home/juan/AuroraIA`. Travailler dans `/home/juan/AuroraIA.worktrees/texture-hd`.
 - Rien dans `application/.venv`, pas de sudo, pas de pip dans le système.
 - Ne jamais écrire un jeton HF en clair dans un fichier envoyé.
-- Venvs : `~/venvs/ultratex` (torch 2.11 cu128). SeedVR2 : `/home/juan/AuroraIA/modele/comfyui/models/SEEDVR2/`. UltraTex : `/home/juan/AuroraIA/modele/external/UltraTex`.
+- Venvs : `~/venvs/ultratex` (torch 2.11 cu128). UltraTex : `/home/juan/AuroraIA/modele/external/UltraTex`.
 
 ## Pièges connus
 
