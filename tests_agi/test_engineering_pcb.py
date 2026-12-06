@@ -143,3 +143,17 @@ def test_decouplage_tenu_au_placement_sur_les_pastilles_reelles():
 
     d = math.dist(monde(xc, yc, ac, li["pastilles_condensateur"][0]), monde(xu, yu, au, li["pastilles_servi"][0])) - 0.4 - 0.125
     assert p["penalite"] == 0 and d <= 1.5 + 0.5      # tolérance : arrondi des positions à la grille de 0,5 mm
+
+
+def test_brochage_reel_pololu_d36v50():
+    from application import engineering_pcb_empreintes as ge
+    m = ge.module_decrit("Pololu D36V50F12 (12 V 4,5 A)")
+    g = ge.geometrie_module(m, {"1": "VIN", "2": "GND", "3": "VOUT"})
+    pos = {q["num"]: q for q in g["pastilles"]}
+    inv: dict[str, list[str]] = {}
+    for pad, num in g["broches"].items():
+        inv.setdefault(num, []).append(pad)
+    # dessin Pololu reg24d : puissance doublée sur les deux rangées, 4 trous de masse, rangées à 1,27 et 3,81 mm du bord
+    assert len(inv["1"]) == 2 and len(inv["2"]) == 4 and len(inv["3"]) == 2 and not g["manquantes"]
+    assert {round(pos[p]["y"], 2) for p in inv["1"]} == {11.43, 8.89}
+    assert max(abs(q["x"]) for q in g["pastilles"]) == 6.35
