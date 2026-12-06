@@ -150,3 +150,18 @@ def test_pertes_moteur_par_constante_publiee(dossier):
     b = d["dynamique"]["bilan"]
     assert d["conforme"] and len(d["rebouclage_dynamique"]) == 1
     assert b["origine_pertes"] == ["constante moteur publiée"] and b["pertes_reducteurs_W"] > 0
+
+
+def test_deroule_du_pied_baisse_le_cout_de_transport(dossier, monkeypatch):
+    # attaque par le talon, centre de pression du talon vers les métatarses, décollage sur la pointe : la marche tient
+    # et coûte moins d'énergie qu'à pied plat (humanoïde du banc : coût de transport 0,85 → 0,76)
+    monkeypatch.setattr(dy, "DEROULE_PIED", False)
+    plat = dy.valider_bipede(dossier)
+    monkeypatch.setattr(dy, "DEROULE_PIED", True)
+    deroule = dy.valider_bipede(dossier)
+    assert deroule["ok"] and not deroule["marche_reelle"]["chute"]
+    assert deroule["bilan"]["cout_de_transport"] < 0.95 * plat["bilan"]["cout_de_transport"]
+    sim = dy.plan_de_marche(dy.modele_bipede(next(s for s in dossier["sous_systemes"] if s["fonction"] == "locomotion_pattes"),
+                                             dossier["masse_totale_g"], 1.7), 0.8, 0.5, 0.8, 0.005, 4)
+    th = sim["tangage_pieds"]["g"]
+    assert th.max() > 0.2 and th.min() < -0.1          # pointe basse au décollage, pointe relevée à l'attaque

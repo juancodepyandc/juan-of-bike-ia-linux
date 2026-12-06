@@ -2139,6 +2139,12 @@ CubeMars la résistance phase-phase et la constante moteur Km publiées (fiches 
 au-delà) ; pertes de réducteur |τ ω| (1 − η) comptées à part (`pertes_reducteurs_W`, `origine_pertes`). Humanoïde :
 pertes 346 → 99 W, coût de transport 0,85, première conception conforme à 88 min sans rebouclage.
 `PERTES_PAR_KM = False` rend le rendement nominal (majorant).
+Déroulé du pied (6 décembre, soir) : `plan_de_marche` donne au pied un tangage (`tangage_pieds`) — talon levé de 15° en
+fin d'appui en pivotant sur la pointe, pointe relevée de 8° à l'attaque du talon puis mise à plat — et le centre de
+pression avance du talon (30 % de la semelle) vers les métatarses (65 %) pendant le simple appui (Perry & Burnfield).
+La cinématique inverse suit ce tangage ; l'appui est lu sur `appuis` (hors balancement). Humanoïde du banc à 1 m/s :
+coût de transport 0,85 → 0,76, autonomie 80 → 88 min, écart de ZMP corps entier 45 → 30 mm. `DEROULE_PIED = False`
+rend le pied plat.
 
 ### 2.1 Architecture actuelle des parcours persistants
 

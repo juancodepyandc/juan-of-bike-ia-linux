@@ -30,6 +30,7 @@ Le pipeline lance cette validation par `valider_physique`, dans `engineering_ass
 - Marche simulée dans MuJoCo 4.1 : prévision du ZMP, filtre dynamique sur le corps entier, stabilisateur d'assiette.
 - Thermique des actionneurs et bilan d'énergie. Les pertes cuivre sont calculées par (τ/Km)², avec les Km publiés dans `engineering_catalogue.RESISTANCE_KM` ; les pertes de réducteur sont comptées à part.
 - `reboucler()` : la conception est redimensionnée à partir des mesures de la marche simulée.
+- Déroulé du pied (talon → pointe, `DEROULE_PIED`) : coût de transport 0,76, autonomie 88 min. Dossier : `/mnt/project-files/simulation-humanoide/dossier_humanoide_deroule/`.
 - Film de la marche par un rendu logiciel. Le rendu MuJoCo est impossible dans le cloud (ni OSMesa ni EGL).
 
 ### Documentation
@@ -38,25 +39,20 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
 
 ## Reste à faire, par priorité
 
-1. **Déroulé du pied, du talon à la pointe.**
-   - Aujourd'hui, le pied de `modele_bipede` est une boîte plate.
-   - À faire : un pied en deux segments (talon et orteils), reliés par une articulation métatarsienne passive (ressort et amortisseur).
-   - Dans `plan_de_marche`, le ZMP doit avancer du talon vers la pointe pendant l'appui, et l'attaque doit se faire par le talon.
-   - Mesures attendues : coût de transport plus bas, et genou moins fléchi (`flexion_genou_max_deg`).
-2. **Escalier.**
+1. **Escalier.**
    - Ajouter des marches au sol du modèle MuJoCo, avec une hauteur paramétrable (par exemple 17 cm, la hauteur normale d'une marche).
    - Planifier la montée du pied (hauteur de levée supérieure à la marche) et la hauteur du bassin par pas.
    - Mesures : couples de crête du genou et de la hanche à la montée, comparés à l'actionneur choisi.
-3. **Bras et manipulation.**
+2. **Bras et manipulation.**
    - Ajouter à `modele_bipede` les bras (épaule à 3 axes, coude), à partir des sous-systèmes de bras du dossier.
    - Saisir et porter une charge (« porte 5 kg avec ses deux bras »).
    - Mesures : couples d'épaule et de coude, ZMP avec la charge, autonomie.
-4. **Seuil poussée/poids selon l'usage.**
+3. **Seuil poussée/poids selon l'usage.**
    - Aujourd'hui il vaut 2. Le rendre dépendant de l'usage : course ou voltige plus de 3, photo ou charge lourde environ 1,7.
    - Chaque valeur doit être sourcée par une recherche web avant d'être codée.
-5. **Fixation murale.**
+4. **Fixation murale.**
    - Ajouter un catalogue de chevilles (béton, brique, plaque de plâtre) avec leurs charges admissibles publiées, et les comparer à `arrachement_requis_cheville_n`.
-6. **Autres lois physiques à intégrer**, partout où un objet en relève :
+5. **Autres lois physiques à intégrer**, partout où un objet en relève :
    - fatigue des pièces vibrées (drone, moteur : courbe S-N, Goodman) ;
    - flambement des barres comprimées (Euler) ;
    - dilatation thermique ;
