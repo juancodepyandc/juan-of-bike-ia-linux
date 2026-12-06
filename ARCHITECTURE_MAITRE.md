@@ -1889,6 +1889,23 @@ Branche `suite-3d-20261205`. Ce qui suit est implémenté et testé ; les verdic
 
 Le rejeu de la loi entière sur une autre machine (Colab, 2 processeurs) donne les mêmes comptes à une face près dans l'orientation simulée (6 155 contre 6 156 faces retournées). Durée au poste : 22 min 53 s (loi entière) et 17 min 45 s (sans retrait). Limite : la perte visuelle des 1 579 faces retirées n'est pas mesurée ici.
 
+**Sortie imprimable par nombre d'enroulement (06/12/2026, `solide_imprimable.py`, `enroulement.py`, `report_de_couleur.py`, outil NON branché au pipeline).**
+- **La loi.** Un nœud de grille est matière si l'extérieur ne l'atteint pas, OU si la surface l'enveloppe : son nombre d'enroulement généralisé vaut au moins 1/2. Ce second test ne s'applique que si l'orientation est cohérente partout. Calcul : arbre de triangles et approximation lointaine, avec un recalcul exact près de 1/2 (erreur mesurée 0,020 sur r1_tri).
+- **Parois et refus.** Une paroi fermée plus mince que la grille est épaissie à 2 pas. Une feuille ouverte unique ne l'est jamais. Un nouveau refus s'applique si plus de 5 % de la surface du solide est loin de toute surface source (surface inventée) ; ce 5 % est repris de la limite de surface perdue, sans étalonnage propre.
+- **La couleur** est reportée sur un nouvel atlas xatlas, à densité de texels au moins égale à celle du fichier d'affichage. Le GLB coloré est écrit à côté du STL, jamais à la place du fichier d'affichage.
+- **Mesuré sur r1_tri** (`juge/imprimable/20261206/r1_tri_enroulement/`) :
+  - le fichier d'affichage est refusé à `imprimable` (non fermé, auto-intersection) ; le solide est accepté : fermé, 0 arête non variété, 1 510 702 faces, 57,5 l, pas de grille 1,73 mm ;
+  - 2,13 % de la surface visible est perdue ; écart médian 0,024 mm, p95 1,72 mm ;
+  - le recouvrement passe de 0,9567 à 0,9579, le hors-référence de 0,0299 à 0,0285, le ΔE de couleur de 6,395 à 6,373 ;
+  - trois mesures reculent : relief 5,47° → 6,50°, structure 0,6413 → 0,6402, référence non couverte 0,0142 → 0,0144.
+- **Limites.**
+  - Le bruit d'une exécution à l'autre n'est pas mesuré.
+  - Les arêtes et détails plus fins que 1,7 mm ne sont pas rendus, et les fentes de moins de 5,4 mm sont bouchées.
+  - Le pic mémoire est de 15 Go, surtout dû à l'atlas 8192².
+  - Un seul sujet a été mesuré.
+
+C'est pourquoi l'outil n'est pas branché au pipeline : la règle d'adoption demande qu'aucune mesure de fidélité ne recule.
+
 **Précision maximale.** Le banc du 28/11 a livré en `1024_cascade` sous `--max-precision` avec 5,4 Go de la carte tenus ; le wrapper TRELLIS.2 rend désormais chaque palier essayé avec la mémoire libre à cet instant (`essais_qualite`), le pipeline l'écrit et le dit, et une carte non rendue avant la forme nomme ses détenteurs (`_detenteurs_de_la_carte`, lecture seule).
 
 **Génération par pièces.** Champ `pieces` de la lecture structurée (chaque pièce justifiée par les mots de la demande) ; `_generer_par_pieces` (avant le rig) découpe le GLB texturé en une primitive par pièce sur le guide PartCrafter, seulement si les pièces complétées par HoloPart sont mesurées saines (`juger_les_pieces`). Testé avec des moteurs simulés uniquement.
