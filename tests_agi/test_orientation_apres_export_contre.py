@@ -277,7 +277,8 @@ def test_la_diagonale_de_l_objet_rejoue_couvre_la_grille_absolue_de_l_aval():
 
 # ============================================================================ 2. les défauts par défaut
 
-def test_les_interrupteurs_par_defaut_sont_a_zero_dans_la_decision_du_pipeline(monkeypatch):
+def test_le_tri_est_demande_par_defaut_pour_un_sujet_opaque_et_coupable(monkeypatch):
+    # Défaut basculé à 1 le 06/12/2026 sur la mesure des deux lois en 1536 (envers 20,07 % → 0,21 %, relief 28,6° → 5,5°).
     monkeypatch.delenv("AURORA_TRI_VISIBILITE", raising=False)
     monkeypatch.delenv("AURORA_PAROI_EXTERIEURE", raising=False)
     try:
@@ -286,14 +287,17 @@ def test_les_interrupteurs_par_defaut_sont_a_zero_dans_la_decision_du_pipeline(m
         pytest.skip("pipeline non importable ici : %r" % (erreur,))
     lecture = {"source": "llm", "voit_au_travers": {"present": False, "justification": "sujet opaque"}}
     decision = pipeline.decider_tri_visibilite(lecture)
-    assert decision["demande"] is False and decision["interrupteur"] == "0"
-    assert pipeline.decider_tri_visibilite(lecture, "1")["demande"] is True          # et l'interrupteur marche
+    assert decision["demande"] is True and decision["interrupteur"] == "1"
+    assert pipeline.decider_tri_visibilite(lecture, "0")["demande"] is False         # et l'interrupteur coupe
+    transparent = {"source": "llm", "voit_au_travers": {"present": True, "justification": "verre"}}
+    assert pipeline.decider_tri_visibilite(transparent)["demande"] is False          # jamais sur ce qu'on voit au travers
+    assert pipeline.decider_tri_visibilite({"source": "indisponible"})["demande"] is False   # ni sans lecture
 
 
 def test_les_defauts_dans_le_texte_des_sources_n_ont_pas_change():
     pipeline = (SERVICES / "aurora_3d_pipeline.py").read_text()
-    assert re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"0"\)', pipeline)
-    assert not re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"1"\)', pipeline)
+    assert re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"1"\)', pipeline)
+    assert not re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"0"\)', pipeline)
     assert '_tr_env["AURORA_PAROI_EXTERIEURE"] = "1" if _tri_vis["demande"] else "0"' in pipeline
     wrapper = (SERVICES / "aurora_hunyuan" / "aurora_trellis_wrapper.py").read_text()
     assert re.search(r'os\.environ\.get\("AURORA_PAROI_EXTERIEURE",\s*"0"\)\s*==\s*"1"', wrapper)

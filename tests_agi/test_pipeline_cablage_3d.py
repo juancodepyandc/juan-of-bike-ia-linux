@@ -398,9 +398,11 @@ def test_le_tri_n_est_demande_que_si_opaque_et_interrupteur_a_1(vat, interrupteu
     assert decision["demande"] is attendu and decision["raison"]
 
 
-def test_l_interrupteur_du_tri_vaut_0_par_defaut(monkeypatch):
+def test_l_interrupteur_du_tri_vaut_1_par_defaut(monkeypatch):
+    # 06/12/2026 : défaut mesuré (deux lois en 1536, application/output/3d/juge/paroi/20261206/deux_lois_a100/)
     monkeypatch.delenv("AURORA_TRI_VISIBILITE", raising=False)
-    assert pipeline.decider_tri_visibilite(lecture(voit_au_travers=OPAQUE))["demande"] is False
+    assert pipeline.decider_tri_visibilite(lecture(voit_au_travers=OPAQUE))["demande"] is True
+    assert pipeline.decider_tri_visibilite(lecture(voit_au_travers=TRANSPARENT))["demande"] is False
 
 
 def test_le_drapeau_est_pose_au_lancement_du_generateur_et_la_paroi_rangee():
