@@ -344,6 +344,7 @@ def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", re
                                                                                        "normale": plan[1].tolist()}},
                            animer=False, solides=gardees)
     relecture = export.relire(modele / "assemblage.glb")
+    formats = _exporter_formats(pieces, modele / "formats")
     apercus = export.rendre(dossier / "apercus", modele / "assemblage.glb", modele / "eclate.glb", coupe, chrono,
                             normale_coupe=None if plan is None else plan[1]) if rendre_f3d else {}
     rapport = {
@@ -359,6 +360,7 @@ def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", re
                       "cinematique": r.cinematique} for r in resultats],
         "nomenclature": nomen, "gamme": gamme["etapes"], "controles": controles, "relecture_glb": relecture,
         "chronologie_animation": chrono,
+        "formats": formats,
         "fichiers": {"assemblage": str(modele / "assemblage.glb"), "eclate": str(modele / "eclate.glb"),
                      "coupe": str(coupe) if coupe else None, "apercus": apercus, "dossier": str(dossier)},
         "limites": ["Efforts et capacités : estimations de conception (méthodes et coefficients indiqués), aucune résistance certifiée.",
@@ -369,6 +371,26 @@ def concevoir(exigences: dict[str, Any], dossier: Path, *, demande: str = "", re
     (dossier / "rapport.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=2, default=_json), encoding="utf-8")
     ecrire_dossier(dossier, rapport)
     return rapport
+
+
+FORMATS_LIVRES = ("step", "3mf", "obj", "usdz")
+
+
+def _exporter_formats(pieces: dict[str, Any], dossier: Path) -> dict[str, Any]:
+    """Ensemble livré aussi en STEP (B-rep nommé, faces planes exactes), 3MF, OBJ et USDZ ; chaque fichier est relu et
+    comparé à l'original (pièces, volume, boîte englobante). Un format qui échoue est noté, les autres restent livrés."""
+    from application import engineering_formats as fmt
+    t0 = time.time()
+    try:
+        r = fmt.aller_retour(fmt.objets_depuis_pieces(pieces), dossier, FORMATS_LIVRES)
+    except Exception as e:      # noqa: BLE001 — l'échange de formats ne doit jamais casser la conception
+        return {"ok": False, "erreur": f"{type(e).__name__}: {e}"}
+    n = r["reference"]["pieces"]
+    ok = all(v["pieces_relues"] == n and v["ecart_volume_pct"] <= 0.1 and v["ecart_boite_mm"] <= 0.01 for v in r["formats"].values())
+    faces = r.get("bilan_step") or {}
+    return {"ok": ok, "duree_s": round(time.time() - t0, 2), "fichiers": {k: v["fichier"] for k, v in r["formats"].items()},
+            "controle": {k: {x: v[x] for x in ("pieces_relues", "ecart_volume_pct", "ecart_boite_mm")} for k, v in r["formats"].items()},
+            "step_faces": sum(x["faces"] for x in faces.values()), "step_faces_planes": sum(x["planes"] for x in faces.values())}
 
 
 def _json(o):
