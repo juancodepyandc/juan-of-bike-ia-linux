@@ -1611,6 +1611,11 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   première coque, arrêtées au milieu de sa paroi. Une vis M3 ISO 4762 avec insert entre par un puits profond de la
   seconde coque, tête cachée sur la face d'appui. C'est la construction des manettes et radiocommandes du commerce : plus
   aucun composant n'est à nu.
+- **Pilotage** (`controle_pilotage`, contrôle `pilotage`) : un véhicule motorisé doit transmettre la puissance de chaque
+  moteur de propulsion à un propulseur par une chaîne de pièces liées (arbre, accouplement, roue emmanchée sur l'arbre du
+  motoréducteur), pas par le seul châssis qui les porte. Il doit aussi pouvoir tourner : différentiel (moteurs écartés
+  latéralement), surface orientable articulée reliée à un servo, ou roue directrice. Contrôle constaté (`conforme`)
+  sans refus tant que les lectures de la voiture, du bateau et de l'avion ne sont pas refaites (`PILOTAGE_EXIGE`).
 - **Trappe de batterie** (`trappes_de_batterie`, `_fixation_trappe`) : une coque vissée sur la face cachée qui couvre une
   batterie reçoit, en face d'elle, une ouverture qui découvre la batterie et sa sangle. Elle est fermée par une trappe
   découpée dans la paroi même (elle épouse le galbe, pente ≤ 35°), posée sur une feuillure de 3 mm. Deux crochets en
