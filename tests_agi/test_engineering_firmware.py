@@ -98,6 +98,12 @@ def test_configuration_betaflight_du_drone(tmp_path):
     assert "set vbat_min_cell_voltage = 330" in cli          # LiPo : 3,30 V par élément
     assert "set serialrx_provider = CRSF" in cli             # ExpressLRS
     assert "set failsafe_procedure = GPS-RESCUE" in cli and "feature GPS" in cli
+    assert "set rx_uart = UART" in cli and "set gps_uart = UART" in cli      # réglages par fonction (2026.12)
+    assert "\nserial " not in cli                                          # « serial » en lecture seule
+    rx = cli.split("set rx_uart = ")[1].split()[0]
+    assert rx != cli.split("set gps_uart = ")[1].split()[0]
+    assert "set gps_rescue_throttle_hover = 1" in cli and "set failsafe_throttle = 1" in cli
+    assert all("#" not in l for l in cli.splitlines() if not l.startswith("#"))   # pas de commentaire en fin de ligne
     assert cli.rstrip().endswith("save")
     f = ec.ecrire_dossier(d, tmp_path)
     assert (Path(f["firmware"]) / "betaflight_cli.txt").exists()
