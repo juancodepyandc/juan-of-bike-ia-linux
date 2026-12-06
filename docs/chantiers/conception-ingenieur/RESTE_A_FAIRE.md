@@ -33,11 +33,12 @@ Modules :
 ## Reste à faire, par priorité
 
 1. **Électronique réelle complète.** Aujourd'hui : rails, régulateurs, fils, brochage et schéma de principe SVG.
-   - Manque d'abord la netlist exportable (KiCad `.net` ou SKiDL), à partir de `architecture_electrique` et du brochage.
+   - Fait (06/12) : netlist exportable, `application/engineering_netlist.py` (`construire`, `kicad`, `neutre`), écrite par `ecrire_dossier` en `netlist.net` (KiCad E) et `netlist.json` (`aurora.netlist.v1`, contrat avec le chantier « cartes électroniques pro »). Tests : `tests_agi/test_engineering_netlist.py` (13 cas).
+   - Limites de la netlist : broches logiques (pas de numéro physique de module), drones sans réseaux contrôleur de vol → ESC (DShot/PWM) ni télémétrie, pas de protections.
    - Puis une carte de distribution routée (KiCad 8 et freerouting en local, sans service payant).
    - Puis les protections : TVS, diode idéale ou anti-inversion, précharge des condensateurs du bus moteur, arrêt d'urgence câblé coupant le bus.
    - Le faisceau : longueurs tirées de la maquette 3D (points d'attache des pièces), avec la chute de tension par branche.
-   - Un firmware de base généré depuis le brochage (Teensy ou ESP32 : bus CAN des actionneurs, lecture des capteurs, chien de garde).
+   - Un firmware de base généré depuis le brochage (Teensy ou ESP32, depuis `netlist.json` : bus CAN des actionneurs, lecture des capteurs, chien de garde).
    - Critères : netlist sans broche flottante, règles DRC de KiCad passées, chute de tension inférieure à 3 % par branche, firmware qui compile (`arduino-cli` ou `pio`).
 2. **Lois physiques partout.**
    - Le dimensionnement couvre les couples, le flambage des biellettes, la flexion des tubes, la batterie (crête réelle) et le vol.

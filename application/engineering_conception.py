@@ -1140,6 +1140,9 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
         v_bus = (source["tension_min_V"], source["tension_max_V"])
         pilotes, verifs_pil, ecarts_pil = choisir_pilotes(cons_tous, v_bus)
         commande = choisir_commande(cdc, cons_tous[:len(cons)], vol if vol and vol["faisable"] else None)
+        # la commande rechoisie (les pilotes ont fixé les signaux) peut changer de carte : ce sont ses consommateurs à
+        # elle que l'architecture alimente, pas ceux du premier choix
+        cons_tous = cons_tous[:len(cons)] + [dict(c) for c in commande["consommateurs"]]
         arch = architecture_electrique(cdc, cons_tous, source, commande, longueur_branche_m)
         if (source.get("type") not in ("secteur",) and not (vol and vol["faisable"]) and source.get("courant_max_A")
                 and arch["courant_crete_A"] > source["courant_max_A"] and v_est is not None):
@@ -1235,6 +1238,11 @@ def assembler_dossier(cdc: dict[str, Any], r: dict[str, Any], hyp: list[str]) ->
         reel, dimm = r["bouclage_masse_g"][-1], r.get("masse_dimensionnement_g") or 0.0
         verifs.append({**dim.verif("bouclage de masse : masse réelle au plus 1 % au-dessus de la masse de dimensionnement (%)",
                                    100 * (reel - dimm) / reel if dimm else 100.0, 1.0, "<="), "sous_systeme": "projet"})
+    if r.get("architecture"):
+        # netlist tirée de l'architecture et du brochage : aucun fil en l'air, tout alimenté, tout relié
+        from application import engineering_netlist as nl
+        for v in nl.construire({"sous_systemes": sss, "architecture_electrique": r["architecture"]})["verifications"]:
+            verifs.append({**v, "sous_systeme": "netlist"})
     ecarts = [f"{ss['id']} : {ss['ecart']}" for ss in sss if ss.get("ecart")]
     if r.get("ecart"):
         ecarts.append(r["ecart"])
@@ -1499,6 +1507,12 @@ def ecrire_dossier(dossier: dict[str, Any], sortie: Path) -> dict[str, str]:
     (sortie / "CONCEPTION.md").write_text(dossier_markdown(dossier), encoding="utf-8")
     (sortie / "schema_electrique.svg").write_text(schema_svg(dossier), encoding="utf-8")
     fichiers = {"json": str(sortie / "conception.json"), "md": str(sortie / "CONCEPTION.md"), "svg": str(sortie / "schema_electrique.svg")}
+    if dossier.get("architecture_electrique"):
+        from application import engineering_netlist as nl
+        net = nl.construire(dossier)
+        (sortie / "netlist.net").write_text(nl.kicad(net, dossier.get("titre") or ""), encoding="utf-8")
+        (sortie / "netlist.json").write_text(json.dumps(nl.neutre(net, dossier), ensure_ascii=False, indent=1), encoding="utf-8")
+        fichiers.update({"netlist_kicad": str(sortie / "netlist.net"), "netlist": str(sortie / "netlist.json")})
     if dossier.get("dynamique"):
         from application import engineering_dynamique as dyn
         fichiers.update(dyn.ecrire_modele(dossier, sortie))
