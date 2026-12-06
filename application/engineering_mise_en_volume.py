@@ -126,10 +126,38 @@ def volume_commun(a, b) -> float:
     return float(sum(getattr(x, "volume", 0.0) for x in r))
 
 
+def _boite(forme) -> np.ndarray:
+    """Boîte englobante [[xmin, ymin, zmin], [xmax, ymax, zmax]] ; mémorisée sur la forme (la boîte optimale
+    d'OpenCascade coûte cher sur une coque et `verifier` la redemande à chaque paire)."""
+    b = getattr(forme, "_boite_aurora", None)
+    if b is None:
+        bb = forme.bounding_box()
+        b = np.array([[bb.min.X, bb.min.Y, bb.min.Z], [bb.max.X, bb.max.Y, bb.max.Z]])
+        try:
+            forme._boite_aurora = b
+        except AttributeError:
+            pass
+    return b
+
+
+def _boites_disjointes(ba: np.ndarray, bb: np.ndarray, marge: float = 0.0) -> bool:
+    return bool(np.any(ba[1] + marge < bb[0]) or np.any(bb[1] + marge < ba[0]))
+
+
 def _boites_se_touchent(a, b, marge: float = 0.0) -> bool:
-    ba, bb = a.bounding_box(), b.bounding_box()
-    return not (ba.max.X + marge < bb.min.X or bb.max.X + marge < ba.min.X or ba.max.Y + marge < bb.min.Y
-                or bb.max.Y + marge < ba.min.Y or ba.max.Z + marge < bb.min.Z or bb.max.Z + marge < ba.min.Z)
+    return not _boites_disjointes(_boite(a), _boite(b), marge)
+
+
+def _boite_tournee(b: np.ndarray, point: np.ndarray, axe: np.ndarray, ang_deg: float) -> np.ndarray:
+    """Boîte alignée qui contient la boîte b tournée de ang_deg autour de (point, axe) : ses huit coins tournés
+    (enveloppe de la pièce tournée, sans tourner le B-rep)."""
+    k = np.asarray(axe, float) / np.linalg.norm(axe)
+    t = math.radians(ang_deg)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    R = np.eye(3) + math.sin(t) * K + (1 - math.cos(t)) * K @ K
+    coins = np.array([[b[i][0], b[j][1], b[l][2]] for i in (0, 1) for j in (0, 1) for l in (0, 1)])
+    c = (coins - point) @ R.T + point
+    return np.array([c.min(axis=0), c.max(axis=0)])
 
 
 # --------------------------------------------------------------------------- modèle : pièces, corps, liaisons
@@ -446,10 +474,14 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
             Lp_ = float(g["pied_mm"][0])
             xc = A[0] + Lp_ * (0.5 - float(g["cheville_dans_pied"]))
             e_patin = 4.0
-            mq.ajouter(Piece(f"patin_{cote}", pave((Lp_, Wp, e_patin), np.array([xc, A[1], e_patin / 2.0]), rayon=1.5), pied,
-                             "caoutchouc", "semelle"))
+            # contour du pied en plan : talon et pointe arrondis au demi-largeur du pied (contour oblong, comme une
+            # semelle de chaussure), même longueur hors tout que le pied du calcul
+            p_talon = np.array([xc - Lp_ / 2.0 + Wp / 2.0, A[1], 0.0])
+            p_pointe = np.array([xc + Lp_ / 2.0 - Wp / 2.0, A[1], 0.0])
+            mq.ajouter(Piece(f"patin_{cote}", flasque(p_talon + z_ * e_patin / 2.0, p_pointe + z_ * e_patin / 2.0, Wp, e_patin, z_),
+                             pied, "caoutchouc", "semelle"))
             z_sem = e_patin + e / 2.0
-            mq.ajouter(Piece(f"semelle_{cote}", pave((Lp_, Wp, e), np.array([xc, A[1], z_sem]), rayon=min(0.18 * Wp, 12.0)), pied,
+            mq.ajouter(Piece(f"semelle_{cote}", flasque(p_talon + z_ * z_sem, p_pointe + z_ * z_sem, Wp - 2.0, e, z_), pied,
                              alu, "structure"))
             for sg in (-1, 1):
                 yj = A[1] + sg * dj
@@ -516,8 +548,11 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
                 lev = lev.fuse(pave((2.0 * d_rod, abs(yl - A[1]) + e / 2.0, e),
                                     np.array([bas_b[0], (yl + A[1]) / 2.0, z_sem + e]), rayon=0.8))
                 mq.ajouter(Piece(f"levier_{nom_a}_{cote}", lev.clean(), pied, alu, "structure"))
-            x0, x1 = xc - Lp_ / 2.0, xc + Lp_ / 2.0
-            mq.appuis.append([(x0, A[1] - Wp / 2.0), (x1, A[1] - Wp / 2.0), (x1, A[1] + Wp / 2.0), (x0, A[1] + Wp / 2.0)])
+            # polygone d'appui : le contour oblong du patin (demi-cercles échantillonnés tous les 15°)
+            ang_t = np.radians(np.arange(90, 271, 15))
+            ang_p = np.radians(np.arange(-90, 91, 15))
+            mq.appuis.append([(p_talon[0] + Wp / 2.0 * math.cos(a), A[1] + Wp / 2.0 * math.sin(a)) for a in ang_t]
+                             + [(p_pointe[0] + Wp / 2.0 * math.cos(a), A[1] + Wp / 2.0 * math.sin(a)) for a in ang_p])
         else:
             r_pied = 0.8 * D_tb
             pa = np.array([A[0], y_fl, A[2]]) + z_ * r_pied
@@ -550,6 +585,8 @@ def _poser_bras(mq: Maquette, bras: dict[str, Any], mains: dict[str, Any] | None
                 lin = float(h.split(" g/mm")[0].split()[-1].replace(",", "."))
             except ValueError:
                 pass
+    if bras.get("masse_lineique_g_mm"):
+        lin = float(bras["masse_lineique_g_mm"])       # relevée au besoin par la vérification du profilé
     # profilé carré d'aluminium de la masse linéique du calcul : côté c, paroi c/15
     aire = lin / MASSE_VOLUMIQUE["aluminium 6061-T6"]
     c_prof = math.sqrt(aire / (4 / 15 - 4 / 225))
@@ -1048,9 +1085,14 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
                 h_c = 0.35 * D1
                 y_in = demi_tronc - 0.12 * larg_ext
                 y_out = abs(S[1]) + D1 / 2 + e_c
-                # coiffe bombée : congés au plus grand rayon que permet son épaisseur
-                coiffe = pave((D1 + 2 * e_c, y_out - y_in, h_c), np.array([0, s * (y_in + y_out) / 2, z1 + h_c / 2]),
-                              rayon=0.45 * h_c)
+                # coiffe en demi-ellipsoïde (galbe d'un deltoïde) posée sur le carter de l'axe 1, dans l'emprise de
+                # l'ancien pavé : demi-axes = demi-largeur et demi-portée de la coiffe, hauteur h_c ; elle se soude au
+                # montant qu'elle recouvre côté tronc
+                from build123d import Solid as _S, scale as _scale, Location as _Loc
+                a_x, a_y = (D1 + 2 * e_c) / 2, (y_out - y_in) / 2
+                dome = _scale(_S.make_sphere(1.0), by=(a_x, a_y, h_c)).moved(_Loc((0.0, s * (y_in + y_out) / 2, z1)))
+                dome = dome & pave((2 * a_x + 2, 2 * a_y + 2, h_c + 1), np.array([0, s * (y_in + y_out) / 2, z1 + (h_c + 1) / 2]))
+                coiffe = dome
                 mont = pave((D1 + 2 * e_c, demi_tronc - y_in, z1 + h_c - z_haut_tronc + e_c),
                             np.array([0, s * (y_in + demi_tronc) / 2, (z_haut_tronc - e_c + z1 + h_c) / 2]), rayon=0.3 * h_c)
                 coque = coque.fuse(coiffe.fuse(mont)).clean()
@@ -1206,12 +1248,18 @@ def verifier(mq: Maquette, pas_deg: float = 5.0) -> dict[str, Any]:
         pire = None
         lo, hi = li.plage_deg
         angles = sorted(set([*np.arange(0.0, hi + 1e-9, pas_deg), hi, *np.arange(0.0, lo - 1e-9, -pas_deg), lo]))
+        pt, axe = np.asarray(li.point, float), np.asarray(li.axe, float)
+        boites_fixes = [_boite(f.forme) for f in fixes]
         for ang in angles:
             if abs(ang) < 1e-9:
                 continue
             for m in mobiles:
+                bm = _boite_tournee(_boite(m.forme), pt, axe, float(ang))
+                proches = [f for f, bf in zip(fixes, boites_fixes) if not _boites_disjointes(bm, bf)]
+                if not proches:
+                    continue
                 fm = m.forme.rotate(ax, float(ang))
-                for f in fixes:
+                for f in proches:
                     if not _boites_se_touchent(fm, f.forme):
                         continue
                     v = volume_commun(fm, f.forme)
@@ -1474,6 +1522,15 @@ def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = Tru
         ver["controles"].append({"controle": "masse de la maquette + charge utile = masse bouclée du dossier (écart ≤ 10 %)",
                                  "ok": abs(ecart) <= 0.10, "valeur": round(m_m, 1), "seuil": round(m_d, 1),
                                  "detail": f"écart {100 * ecart:+.1f} % (fils et visserie non modélisés)"})
+    # faisceau : longueurs mesurées sur la maquette, chute de tension par branche (sections relevées si besoin)
+    from application import engineering_faisceau as fs
+    fa = fs.faisceau(d, mq)
+    ko_f = [b["vers"] for b in fa.get("branches") or [] if not b["ok"]]
+    ver["controles"].append({"controle": "faisceau : chute de tension ≤ 3 % sur chaque branche, longueurs mesurées sur la maquette",
+                             "ok": bool(fa.get("branches")) and not ko_f, "valeur": fa.get("cuivre_m"), "seuil": None,
+                             "detail": ("; ".join(ko_f) or f"{len(fa.get('branches') or [])} branches, "
+                                        f"{fa.get('cuivre_m')} m de cuivre, sections relevées : "
+                                        f"{', '.join(fa.get('sections_augmentees') or []) or 'aucune'}")[:300]})
     ver["controles"].append({"controle": "dossier toujours conforme une fois redimensionné sur la masse de la maquette",
                              "ok": bool(d.get("conforme")), "valeur": len(historique), "seuil": None,
                              "detail": "; ".join(d.get("ecarts") or [])[:300]})
@@ -1482,7 +1539,7 @@ def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = Tru
                "corps": sorted({p.corps for p in mq.pieces}), "liaisons": [li.nom + " → " + li.enfant for li in mq.liaisons],
                "hypotheses": mq.hypotheses, "verification": ver, "fichiers": exp["fichiers"],
                "masse_structure_dossier_g": d.get("masse_structure_g"), "rebouclage": historique,
-               "conception_conforme": d.get("conforme"), "resume_conception": d.get("resume"),
+               "conception_conforme": d.get("conforme"), "resume_conception": d.get("resume"), "faisceau": fa,
                "nomenclature_3d": [{"piece": p.nom, "corps": p.corps, "origine": p.origine, "matiere": p.matiere,
                                     "reference": p.reference, "masse_g": round(p.masse(), 1)} for p in mq.pieces]}
     if rendre_f3d:

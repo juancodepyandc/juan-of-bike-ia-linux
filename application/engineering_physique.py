@@ -660,13 +660,15 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
         bilan1 = equilibrer(f)
         appuis = appuis_isostatiques(M.xyz)
         cas.append({"nom": "poussée maximale (tous les moteurs à fond)", "f": f, "fixes": np.array([], dtype=int),
-                    "ressort": 0.0, "appuis_libres": appuis, "equilibre": bilan1, "champ": bilan1.pop("_champ")})
+                    "ressort": 0.0, "service": True, "appuis_libres": appuis, "equilibre": bilan1, "champ": bilan1.pop("_champ")})
         # atterrissage dur : réaction du sol de n fois le poids répartie sur les points bas, inertie partout
         f2 = np.zeros(3 * nn)
         charge_noeuds(bas, np.array([0.0, 0.0, FACTEUR_ATTERRISSAGE * m_tot * G]), f2)
         bilan2 = equilibrer(f2)
+        # situation ACCIDENTELLE : résistance seulement, pas de critère de flèche (EN 1990 §6.4.3.3 : la flèche
+        # est un état limite de service, vérifiée sous les charges de service)
         cas.append({"nom": f"atterrissage dur ({FACTEUR_ATTERRISSAGE:g} g sur les points bas)", "f": f2,
-                    "fixes": np.array([], dtype=int), "ressort": 0.0, "appuis_libres": appuis, "appuis": bas,
+                    "fixes": np.array([], dtype=int), "ressort": 0.0, "service": False, "appuis_libres": appuis, "appuis": bas,
                     "equilibre": bilan2, "champ": bilan2.pop("_champ")})
     else:
         f = np.zeros(3 * nn)
@@ -746,9 +748,9 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
             if et not in appuis_piece:             # nœuds partagés avec une autre pièce de la structure
                 autres = np.unique(M.noeuds[M.mat != et].ravel())
                 appuis_piece[et] = np.isin(nds, autres) | np.isin(nds, interface)
-            if len(nds) >= 4:
+            if len(nds) >= 4 and c.get("service", True):   # flèche : cas de service seulement
                 depl_env[nds] = np.maximum(depl_env[nds], _deformation_propre(M.xyz[nds], uu[nds], appuis_piece[et]))
-        infos.append({"cas": c["nom"], **info, **({"charges": c["charges"]} if c.get("charges") else {}),
+        infos.append({"cas": c["nom"], "service": c.get("service", True), **info, **({"charges": c["charges"]} if c.get("charges") else {}),
                       **({"equilibre": {k: round(v, 4) for k, v in c["equilibre"].items()}} if c.get("equilibre") else {})})
         ef = _efforts_aux_liaisons(M, u, liste, idx_tout, resultats, c["f"], contact, trouver, parent, centre_etiquette)
         for L, actif in zip(souples, actifs_cas.get(i, [])):
@@ -808,7 +810,8 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                 tractions.append(f_int.reshape(-1, 3)[nds])
             fin = sous_modele(p, M.xyz[nds], tractions, [c["champ"] for c in cas], rho[et], h,
                               exclus_ensemble=M.xyz[nds[exclus[nds]]],
-                              appuis_ensemble=M.xyz[nds[appuis_piece[et]]] if et in appuis_piece else None)
+                              appuis_ensemble=M.xyz[nds[appuis_piece[et]]] if et in appuis_piece else None,
+                              service=[c.get("service", True) for c in cas])
             if fin is not None:
                 smax, fleche = fin["contrainte_max_mpa"], fin["fleche_mm"]
                 r.update(contrainte_max_mpa=round(smax, 2), fleche_mm=round(fleche, 3),
@@ -881,7 +884,7 @@ def _epaisseur_piece(p: Piece) -> float:
 
 def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs: list[tuple], rho_g_cm3: float,
                 h_ens: float, exclus_ensemble: np.ndarray | None = None,
-                appuis_ensemble: np.ndarray | None = None) -> dict[str, Any] | None:
+                appuis_ensemble: np.ndarray | None = None, service: list[bool] | None = None) -> dict[str, Any] | None:
     """Calcul fin d'une pièce seule (2,5 mailles dans son épaisseur), chargée dans chaque cas par :
     - ses forces de volume (poids, inertie : même champ d'accélération que le calcul d'ensemble) ;
     - les efforts que lui transmettent ses voisines, pris aux nœuds du calcul d'ensemble (forces internes de la pièce
@@ -976,7 +979,8 @@ def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs
         appui_fin = d <= 0.75 * h_ens + hf
     for i in range(U.shape[1]):
         sig = np.maximum(sig, np.nan_to_num(Mf.contraintes(U[:, i])[:, 0], nan=0.0))
-        depl = np.maximum(depl, _deformation_propre(Mf.xyz, U[:, i].reshape(-1, 3), appui_fin))
+        if service is None or service[i]:
+            depl = np.maximum(depl, _deformation_propre(Mf.xyz, U[:, i].reshape(-1, 3), appui_fin))
     # singularités : points d'appui isostatiques et nœuds fins proches des appuis du calcul d'ensemble
     exclus = np.zeros(Mf.nn, dtype=bool)
     exclus[np.unique(appuis // 3)] = True
@@ -1423,6 +1427,8 @@ def ecarts_physiques(calcul: dict[str, Any], nom) -> tuple[list[str], list[str]]
         ep = _epaisseur_de_lecture(p, d)
         cas = " ; ".join(c["cas"] for c in res.get("cas", []))
         s = r["securite"] or 0.0
+        if s >= SECURITE_STATIQUE:              # flèche : cas de service seulement (les accidentels n'y comptent pas)
+            cas = " ; ".join(c["cas"] for c in res.get("cas", []) if c.get("service", True))
         if s < SECURITE_STATIQUE:
             facteur = math.sqrt(SECURITE_STATIQUE / max(s, 1e-6)) * 1.05      # flexion : σ ∝ 1/e²
             texte = (f"{nom(r['piece'])} ne tient pas : contrainte {r['contrainte_max_mpa']:.0f} MPa en "

@@ -471,3 +471,28 @@ def test_spi_des_mcp2515_sur_les_broches_materielles():
         assert spi and spi[0]["broches"] == list(mcu["spi"]), mcu["ref"]
         autres = [x for t in b["table"] if not t["usage"].startswith("SPI") for x in t["broches"]]
         assert not set(autres) & set(mcu["spi"]), mcu["ref"]
+
+
+def test_tube_de_patte_statique_fatigue_et_raideur():
+    """Le tube tient les trois critères : Re/2,5 en statique, Goodman ≥ 1,5 (0 → crête à chaque pas), flèche ≤ 1 % L."""
+    for M, L in ((20.0, 0.15), (60.0, 0.40), (150.0, 0.43), (400.0, 0.5)):
+        t = dim.tube_flexion(M, L)
+        assert t["contrainte_MPa"] <= dim.ALU_6061["limite_MPa"] / 2.5 + 1e-6
+        assert t["coef_fatigue"] >= dim.COEF_FATIGUE - 1e-6
+        assert t["fleche_mm"] <= dim.FLECHE_MAX * L * 1000 + 1e-6
+        assert t["critere"] in ("statique", "fatigue", "raideur", "minimum")
+    # un segment long et peu chargé est dimensionné par sa raideur, un segment court et très chargé par la fatigue
+    assert dim.tube_flexion(60.0, 0.40)["critere"] == "raideur"
+    assert dim.tube_flexion(400.0, 0.15)["critere"] in ("fatigue", "statique")
+
+
+def test_profile_des_segments_de_bras_contrainte_fatigue_et_fleche():
+    import application.engineering_dimensionnement as dm
+    leger = dm.dimensionner_articulation({"nombre_axes": 4, "portee_mm": 300, "charge_kg": 0.2, "precision_mm": 1})
+    assert leger["profile"]["tient"] and leger["masse_lineique_g_mm"] == 0.25        # l'hypothèse suffit
+    precis = dm.dimensionner_articulation({"nombre_axes": 6, "portee_mm": 800, "charge_kg": 3, "precision_mm": 0.5})
+    prof = precis["profile"]
+    assert prof["tient"] and prof["fleche_bout_mm"] <= 0.5                             # flèche tenue dans la précision
+    assert precis["masse_lineique_g_mm"] >= prof["masse_lineique_g_mm"] > 0.25          # masse relevée et bouclée
+    assert all(v["ok"] for v in precis["verifications"])
+    assert any("relevée" in h for h in precis["hypotheses"])

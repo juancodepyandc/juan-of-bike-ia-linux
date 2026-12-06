@@ -368,6 +368,22 @@ def test_radiocommande_boitier_en_coquille():
     assert quinc and all(float(q.approche[2]) < -0.9 for q in quinc if "vis" in q.id)
     batt = next(p for p in calc["controles"]["acces"]["points"] if p["piece"] == "batterie")
     assert batt["ok"] and "coque_dessous" in batt["acces"]
+    # trappe de batterie dans la coque du dessous : ouverture sans outil, crochets dimensionnés, aucun bossage dedans
+    trappe = calc["pieces"]["trappe_coque_dessous"]
+    assert trappe.parametres["habillage"] == "trappe" and "batterie" in trappe.parametres["couverts"]
+    assert batt["acces"] == "ouverture sans outil de trappe_coque_dessous"
+    clip = next(r for r in calc["resultats"] if r.id.startswith("clip_trappe_coque_dessous"))
+    assert clip.type == "clip" and len(clip.calculs["crochets"]) == 2 and len(clip.elastiques) == 2
+    assert all(c["deformation"] <= 0.7 * c["deformation_admissible"] + 1e-6 and c["effort_emboitement_N"] > 5.0
+               for c in clip.calculs["crochets"])
+    # l'ouverture découvre la batterie et sa sangle
+    from application.engineering_style import _local, _coins_locaux
+    from application.engineering_assembly import boite_englobante
+    Minv, _M = _local(calc["pieces"]["platine"], -1)
+    tb = _coins_locaux(boite_englobante(trappe.final), Minv)
+    for pid in ("batterie", "sangle_batterie_platine_sangle_1"):
+        c = _coins_locaux(boite_englobante(calc["pieces"][pid].final), Minv)
+        assert (tb.min(axis=0)[:2] < c.min(axis=0)[:2]).all() and (tb.max(axis=0)[:2] > c.max(axis=0)[:2]).all()
 
 
 def test_organes_d_usage_perces_dans_la_coque():
@@ -386,3 +402,22 @@ def test_organes_d_usage_perces_dans_la_coque():
     assert all(o["ok"] and o["centre_mm"] for o in org.values())
     assert org["arrêt d'urgence"]["face"] == "dessus"
     assert all(o["face"] not in ("dessus", "avant") for f, o in org.items() if f != "arrêt d'urgence")
+
+
+def test_pilotage_robot_differentiel_et_engins_qui_ne_tournent_pas():
+    """Chaque motoréducteur du robot entraîne sa roue (roue emmanchée sur l'arbre de sortie) et les deux côtés,
+    écartés, le font tourner par différentiel. Un moteur seulement vissé au châssis n'entraîne rien, et une voiture
+    sans roue directrice ni différentiel ne tourne pas : le contrôle le constate et donne le remède."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_style import controle_pilotage
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    pil = calc["controles"]["pilotage"]
+    assert pil["conforme"] and pil["transmission"]["entraines"] == {"motoreducteur_g": ["roue_arg"], "motoreducteur_d": ["roue_ard"]}
+    assert [m["moyen"] for m in pil["direction"]["moyens"]] == ["différentiel"]
+    # le même robot dont un moteur n'est que vissé au châssis : plus de transmission vers sa roue, plus de différentiel
+    resultats = [r for r in calc["resultats"] if not ("motoreducteur_d" in r.entre and "roue_ard" in r.entre)]
+    pil2 = controle_pilotage(calc["pieces"], resultats, "un robot mobile à quatre roues")
+    assert not pil2["conforme"] and pil2["transmission"]["entraines"]["motoreducteur_d"] == []
+    assert not pil2["direction"]["ok"] and any("ne peut pas tourner" in r for r in pil2["remedes"])

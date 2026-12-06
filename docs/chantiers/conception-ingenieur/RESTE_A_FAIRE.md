@@ -53,25 +53,30 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - Puis une carte de distribution routée (KiCad 8 et freerouting en local, sans service payant).
    - Fait (06/12) : protections (`_proteger_bus` dans engineering_conception, tests `test_protections_*` et `test_un_engin_volant_*`) : fusible par tension assignée, TVS, découplage, LM7480 + MOSFET, rampe d'appel, arrêt d'urgence (> 80 W) ou désarmement radio.
    - Reste sur les protections : coordination fusible / section du tronc (le fil doit tenir le calibre ; le catalogue AWG s'arrête à 8), capacité d'entrée réelle des pilotes (fiches), écrêtage actif (hacheur de freinage) quand la TVS dépasse la tenue des charges (remarque écrite dans le dossier), arrêt de catégorie 1 pour un bipède (s'accroupir avant de couper).
-   - Le faisceau : longueurs tirées de la maquette 3D (points d'attache des pièces), avec la chute de tension par branche.
-   - Fait (06/12) : le SPI des MCP2515 est sur le SPI matériel de chaque carte (`spi` au catalogue, test `test_spi_des_mcp2515_sur_les_broches_materielles`). Reste : l'I2S de l'ampli audio exige aussi des broches dédiées (Teensy : BCLK1 21, LRCLK1 20, TX1 7) et passe encore par des GPIO quelconques ; même travail à faire (`i2s` au catalogue).
+   - Fait (06/12) : faisceau des robots à pattes (`application/engineering_faisceau.py`) : longueurs mesurées sur la maquette (articulations traversées, boucles de service, mou), chute ≤ 3 % par branche, sections relevées si besoin ; test `test_faisceau_longueurs_mesurees_sur_la_maquette`. Fait aussi (06/12) : masse des fils recalculée sur les longueurs mesurées (masse totale mise à jour) ; bus CAN tracés (`bus_can` : actionneurs chaînés membre par membre, bus du brochage remplis dans l'ordre, longueur ≤ 40 m à 1 Mbit/s, terminaisons, `d["faisceau"]["bus_can"]` donne l'ordre des nœuds par bus pour le firmware et les cartes ; humanoïde : 5 bus de 0,8 à 1,7 m). Reste : faisceau de l'assemblage générique (moteur d'assemblages), numéros de nœud CAN dans le firmware tirés de cet ordre.
+   - Fait (06/12) : le SPI des MCP2515 est sur le SPI matériel de chaque carte (`spi` au catalogue, test `test_spi_des_mcp2515_sur_les_broches_materielles`). I2S fait aussi (Teensy I2S2 4/3/2, MCLK2 33 réservée).
    - Fait (06/12) : `pose_cartes` (mise en volume des robots à pattes) donne au fil cartes la pose de chaque carte et le bord tourné vers le port de programmation (test `test_pose_des_cartes_pour_le_chantier_cartes`). Reste : la même chose pour l'assemblage générique (`engineering_style.ports_de_service`), et tourner la carte elle-même dans son logement quand le bord USB n'est pas le plus court.
-   - Un firmware de base généré depuis le brochage (Teensy ou ESP32, depuis `netlist.json` : bus CAN des actionneurs, lecture des capteurs, chien de garde).
+   - Fait (06/12) : firmware de base généré depuis le brochage (`application/engineering_firmware.py`, projet PlatformIO dans `firmware/` du dossier, `PROTOCOLE.md`), brochage structuré (`type`, `roles`, `objet`), UART USB jamais attribué, I2S sur broches dédiées. Compilation vérifiée dans le nuage pour les cartes AVR (avr-g++ + `arduino-core-avr` via apt ; les dépôts PlatformIO et GitHub sont bloqués par le proxy du nuage).
+   - Fait (06/12) : mesure de la batterie branchée (ADC VBAT au brochage, R1/R2/100 nF dans la netlist sur VBAT_MES, désarmement firmware sous la tension minimale).
+   - Compilé sur le PC le 06/12 (`pio run`, venv /home/juan/AuroraIA.worktrees/pio-venv) : Pico W (serre_auto, robot_livreur) et Teensy 4.1 (humanoide, quadrupede) sans avertissement.
+   - ESP32 compilé aussi (quadrupède forcé sur ESP32, 06/12) ; seul avertissement : pilote TWAI historique (`driver/twai.h`) déclaré obsolète par le cœur Arduino-ESP32 3.x, à porter vers `esp_twai.h`. Les broches des UART/SPI/I2S/CAN/I2C ne sont plus prises par une ligne quelconque avant leurs appareils.
+   - Fait (06/12) : drones, configuration Betaflight générée (`generer_controleur_de_vol`, test `test_configuration_betaflight_du_drone`). Fait aussi : ports par réglages de fonction 2026.12 (rx_uart sur le port du fabricant, gps_uart sur le premier port non réservé, ports au catalogue des contrôleurs), failsafe_throttle et gps_rescue_throttle_hover tirés du gaz de stationnaire du bilan de vol. Reste : filtres RPM si variateur bidirectionnel, ports des contrôleurs de vol ajoutés plus tard au catalogue.
+   - Reste firmware : protocoles des actionneurs CAN (le firmware relaie les trames sans les interpréter) ; ruban WS2812 (FastLED) ; I2S hors Teensy  ; arrêt de catégorie 1 pour un bipède.
    - Critères : netlist sans broche flottante, règles DRC de KiCad passées, chute de tension inférieure à 3 % par branche, firmware qui compile (`arduino-cli` ou `pio`).
 2. **Lois physiques partout.**
    - Le dimensionnement couvre les couples, le flambage des biellettes, la flexion des tubes, la batterie (crête réelle) et le vol.
-   - À ajouter : la thermique des actionneurs (courant RMS sur un cycle de marche contre le couple continu, échauffement), la fatigue des pièces imprimées et des plaques (S-N), la raideur des segments (flèche sous charge), les modes propres (FEM dans `engineering_fem.py`) et l'impact (chute).
+   - Fait : thermique des actionneurs du bipède (couple efficace de la marche simulée, `engineering_dynamique`) ; fatigue (Goodman, Marin) et raideur (flèche ≤ 1 % L) des tubes de patte (06/12, `tube_flexion`).
+   - Fait (06/12) : segments de bras (`profile_de_bras`) : profilé carré 6061 vérifié en contrainte, fatigue (Goodman, Marin) et flèche au bout ≤ précision (ou 1 % de la portée), masse linéique relevée et bras redimensionné si besoin (humanoïde 0,25 → 0,26 g/mm, 19,5 mm).
+   - À ajouter : fatigue des pièces imprimées (carters PETG, S-N du PETG) et des plaques, modes propres (FEM dans `engineering_fem.py`, fil simulation) et l'impact (chute).
    - Chaque loi doit écrire une vérification dans le dossier.
 3. **Mise en volume, aspect.**
-   - Pieds anatomiques : talon, orteils articulés ou non, semelle bombée.
-   - Épaulières : la coiffe actuelle reste plate à l'œil. Il faut une coque coaxiale à l'axe 1, comme la paume.
+   - Fait (06/12, v10) : épaulière en demi-ellipsoïde (dôme sur l'axe 1, sans socle) ; patin et semelle oblongs (talon et pointe arrondis), polygone d'appui = contour échantillonné.
+   - Pieds anatomiques : orteils articulés ou non, semelle bombée.
    - Paume aux arêtes arrondies.
    - Coques de roulis de hanche raccordées au dos (elles dépassent d'environ 6 cm vers l'arrière).
    - Jour entre bras et tronc.
 4. **Débattements non balayés.** Bras (axes 1 à 5), cheville (tangage et roulis à travers la biellette), lacet et roulis de hanche. Ajouter les plages dans `Liaison` et vérifier avec `verifier`.
-5. **Vitesse.**
-   - `verifier` prend environ 6 min par humanoïde au pas de 10° dans le nuage, car les booléens OpenCascade sont lents.
-   - Pré-filtrer avec manifold3d (déjà installé) sur des maillages, et ne garder OCC que pour confirmer.
+5. **Vitesse.** Fait (06/12) : `verifier` passe de 470 s à 3 s sur l'humanoïde. Les intersections OCC ne prenaient qu'1 s : le temps partait dans les boîtes englobantes optimales recalculées à chaque paire et dans la rotation du B-rep à chaque angle. Boîtes mémorisées sur la forme (`_boite`) et pré-filtre par la boîte tournée (huit coins, `_boite_tournee`) : le B-rep n'est tourné que si une pièce fixe est proche. Tests de la mise en volume : 5 min → 18 s.
 6. **Catalogue.** Pas de motoréducteur 24 V ; régulateurs 3,3 V à large entrée ; plus de capteurs (couple, force au pied).
 7. **CAO par code et rétro-conception.**
    - Brancher `engineering_reconstruction` sur la sortie image vers 3D.
@@ -82,7 +87,7 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
 Nuage, ou tout poste Linux avec venv (`numpy scipy shapely trimesh manifold3d rtree build123d usd-core pillow pytest`) :
 
 ```bash
-PYTHONPATH=. python -m pytest -q tests_agi/test_engineering_conception.py tests_agi/test_lecture_demande_conception.py tests_agi/test_engineering_mise_en_volume.py   # ~7 min
+PYTHONPATH=. python -m pytest -q tests_agi/test_engineering_conception.py tests_agi/test_lecture_demande_conception.py tests_agi/test_engineering_mise_en_volume.py   # ~1 min
 PYTHONPATH=. python scripts/evaluation/banc_conception.py --mode cahiers --sortie <dossier>     # 110/110 attendu
 PYTHONPATH=. python -m application.engineering_mise_en_volume conception.json --sortie <dossier> [--sans-rendu]
 python3 scripts/documentation/doc_master.py --write && python3 scripts/documentation/doc_master.py   # après toute modification de ARCHITECTURE_MAITRE.md
