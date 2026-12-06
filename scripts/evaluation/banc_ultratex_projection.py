@@ -20,8 +20,9 @@ ne perd au-delà du bruit (structure −0,001, ΔE +0,3) et l'accord global mont
         --rapport-entree ultratex_entree.json --vue face:REF.png --vue dos:VUE.png:0,0,-1 ...
     python scripts/evaluation/banc_ultratex_projection.py MODELE.glb GBUFFER/ SORTIE/ --rapport-entree ultratex_entree.json --verifier-cameras
 
-`--verifier-cameras` mesure, avant toute génération, l'accord du juge entre le modèle et ses PROPRES vues d'albédo
-du G-buffer sous les caméras calculées : il doit être élevé, sinon les caméras (ou leur sens) sont fausses.
+`--verifier-cameras` vérifie, avant toute génération, que le moteur de la projection redonne sous ces caméras les
+PROPRES vues d'albédo du G-buffer (recouvrement ≈ 1, écart de couleur de quelques niveaux) ; sinon les caméras (ou
+leur sens) sont fausses.
 """
 from __future__ import annotations
 
@@ -103,20 +104,28 @@ def _vues_controle(specs: list[str]) -> list[dict[str, Any]]:
     return vues
 
 
-def verifier_cameras(glb: Path, gbuffer: Path, cams: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Accord du juge entre le modèle et ses propres vues d'albédo sous les caméras calculées (sans recherche)."""
-    from juge_3d import fidelite
+def verifier_cameras(glb: Path, gbuffer: Path, cams: list[dict[str, Any]], cote: int = 1024) -> list[dict[str, Any]]:
+    """Le moteur de la projection (`texture_reference_hd._rendre_dans_la_vue`), sous les caméras calculées, doit
+    redonner les vues d'albédo du G-buffer : recouvrement des silhouettes et écart moyen de couleur (sRGB, sur 255).
 
+    On n'utilise pas ici le juge de fidélité : il affine encore la pose et la lumière (06/12/2026 : élévation
+    −7,5° retrouvée sur la face, structure 0,71 pour une caméra pourtant exacte), alors que ce test vérifie la
+    caméra telle que la projection va l'employer. Mesuré le 06/12/2026 sur le personnage : recouvrement 0,994 à
+    0,998, écart 1,3 à 3,6 sur les six vues."""
+    import texture_reference_hd as thd
+    from juge_3d import rendu
+    from PIL import Image
+
+    modele = rendu.charger(glb)
     sortie = []
     for k, (cam, img) in enumerate(zip(cams, tuiles(None, gbuffer))):
-        t = time.time()
-        r = fidelite.mesurer(glb, img, pose={"position": cam["depuis"], "verticale": cam["verticale"],
-                                              "roulis_deg": cam["roulis_deg"],
-                                              "distance_relative": cam["distance_relative"]},
-                             camera_libre=False)
-        sortie.append({"vue": k, "structure": (r.get("structure") or {}).get("correlation_gradients"),
-                       "silhouette": (r.get("silhouette") or {}).get("recouvrement"),
-                       "duree_s": round(time.time() - t, 1)})
+        img = np.asarray(Image.fromarray(img).resize((cote, cote), Image.BILINEAR))
+        alpha = img[..., 3] > 127
+        r = thd._rendre_dans_la_vue(modele, cam, alpha.shape, alpha.astype(float))
+        commun = r["couvert"] & alpha
+        albedo = thd._lineaire_vers_srgb(r["albedo"]) * 255.0
+        sortie.append({"vue": k, "recouvrement": round(float(commun.sum() / (r["couvert"] | alpha).sum()), 4),
+                       "ecart_couleur": round(float(np.abs(albedo[commun] - img[..., :3][commun]).mean()), 2)})
         print(json.dumps(sortie[-1]), flush=True)
     return sortie
 
