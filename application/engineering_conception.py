@@ -419,11 +419,41 @@ def normaliser_cahier(cdc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                 except (TypeError, ValueError):
                     ecarts.append(f"fonctions[{i}].parametres.{k} = {v!r} n'est pas un nombre")
         f["parametres"] = params
+    if "dimensions_max_mm" in out:
+        _normaliser_dimensions(out, ecarts)
     if out.get("alimentation") not in (None, "batterie", "secteur"):
         ecarts.append(f"alimentation « {out.get('alimentation')} » : batterie ou secteur")
     if ecarts:
         raise ErreurCahier(" ; ".join(ecarts))
     return out, ecarts
+
+
+def _normaliser_dimensions(out: dict[str, Any], ecarts: list[str]) -> None:
+    """Enveloppe maximale [x, y, z] en mm. Une cote nulle, négative ou vide n'est pas une limite : la demande ne la fixe
+    pas (« 15 × 15 cm » ne dit rien de la hauteur). Les cotes étant positionnelles, on garde les cotes positives jusqu'à
+    la première cote non fixée ; avec moins de deux cotes, l'enveloppe ne contraint rien et disparaît."""
+    dims = out["dimensions_max_mm"]
+    if not isinstance(dims, list):
+        ecarts.append(f"dimensions_max_mm = {dims!r} : liste [x, y, z] en mm attendue")
+        return
+    gardees = []
+    for x in dims[:3]:
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            v = 0.0
+        if not math.isfinite(v) or v <= 0:
+            break
+        gardees.append(v)
+    if len(gardees) == len(dims):
+        out["dimensions_max_mm"] = gardees
+        return
+    if len(gardees) >= 2:
+        out["dimensions_max_mm"] = gardees
+        out["hypotheses"].append(f"dimensions_max_mm = {dims} : cote non fixée par la demande, enveloppe limitée à {gardees}")
+    else:
+        del out["dimensions_max_mm"]
+        out["hypotheses"].append(f"dimensions_max_mm = {dims} : moins de deux cotes fixées, aucune enveloppe imposée")
 
 
 class ErreurCahier(ValueError):
@@ -750,6 +780,49 @@ def _regulateur(tension: float, courant: float, entree: tuple[float, float]) -> 
     return None
 
 
+def _deriver_rail(nom: str, tension: float, charges: list[dict[str, Any]], moy: float, crete: float,
+                  v_rng: tuple[float, float], rails: dict[str, list[dict[str, Any]]], file_rails: list[str],
+                  servis: set[str], arch: dict[str, Any]) -> bool:
+    """Aucun régulateur ne tire ce rail du bus (entrée trop haute) : il est tiré d'un rail intermédiaire plus haut,
+    existant ou créé, que le bus sait servir (étage abaisseur en cascade : 42 V → 5 V → 3,3 V). Le rail intermédiaire
+    reçoit la consommation de l'étage aval, rendement compris, et passe ensuite dans la file comme tout rail. Rend
+    True si l'étage est posé."""
+    hautes = sorted({r["sortie_V"] for r in cat.REGULATEURS if r["sortie_V"] and r["sortie_V"] > tension}
+                    | {_v(n) for n in rails if _v(n) > tension})
+    for v_i in hautes:
+        n_i = f"{v_i:g}V"
+        if n_i in servis or any(n.startswith(n_i + "#") for n in servis):
+            continue
+        aval = _regulateur(tension, crete * 1.25, (0.95 * v_i, 1.05 * v_i))
+        if aval is None:
+            continue
+        eta = aval["rendement"] or tension / v_i
+        derive = {"nom": f"rail {nom} (via {aval['ref']})", "quantite": 1, "tension_V": [0.95 * v_i, 1.05 * v_i],
+                  "courant_moyen_A": tension * moy / eta / v_i, "courant_crete_A": tension * crete / eta / v_i,
+                  "signaux": {}, "pilote": None, "rail": n_i, "_rail_derive": True}
+        charge_i = rails.get(n_i, []) + [derive]
+        moy_i = sum(c["courant_moyen_A"] * c["quantite"] for c in charge_i)
+        crete_i = max(moy_i + max(c["courant_crete_A"] - c["courant_moyen_A"] for c in charge_i),
+                      0.6 * sum(c["courant_crete_A"] * c["quantite"] for c in charge_i))
+        if _regulateur(v_i, crete_i * 1.25, v_rng) is None:
+            continue
+        rails[n_i] = charge_i
+        if n_i not in file_rails:
+            file_rails.append(n_i)
+            file_rails.sort(key=lambda n: (_v(n), n))
+        arch["composants"].append(dim.composant(f"régulateur du rail {nom} (depuis le rail {n_i})", aval, 1, "carte_electronique",
+                                                reglage=None if aval["sortie_V"] else f"régler la sortie à {tension:g} V à vide"))
+        arch["rails"].append({"rail": nom, "tension_V": tension, "courant_A": round(crete, 3), "source": f"{aval['ref']} sur le rail {n_i}",
+                              "charges": [c["nom"] for c in charges], "pertes_W": round(tension * moy * (1 / eta - 1), 2)})
+        arch["verifications"].append(dim.verif(f"régulateur {nom} : courant ≥ 1,25 × crête du rail (A)", aval["courant_A"], 1.25 * crete))
+        return True
+    return False
+
+
+def _v(n: str) -> float:
+    return float(n.split(":")[-1].split("#")[0].rstrip("V"))
+
+
 def fenetre_bus(consommateurs: list[dict[str, Any]], pilotes: list[dict[str, Any]]) -> tuple[float, float, list[str]]:
     """Plage de tension du bus batterie : intersection des plages des charges branchées sur le bus et des pilotes."""
     lo, hi, raisons = 0.0, 1000.0, []
@@ -838,9 +911,13 @@ def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, A
             c["rail"] = r
         rails.setdefault(r, []).append(c)
     bec_fc = commande.get("bec_5V_A", 0.0)
-    file_rails = sorted(rails)
+
+    # tensions croissantes : un rail bas qui ne peut pas être tiré du bus se tire d'un rail plus haut, encore à servir
+    file_rails = sorted(rails, key=lambda n: (_v(n), n))
+    servis: set[str] = set()
     while file_rails:
         nom = file_rails.pop(0)
+        servis.add(nom)
         charges = rails[nom]
         tension = float(nom.split(":")[-1].split("#")[0].rstrip("V"))
         moy = sum(c["courant_moyen_A"] * c["quantite"] for c in charges)
@@ -877,6 +954,8 @@ def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, A
                     rails[f"{nom}#{k}"] = br
                     file_rails.append(f"{nom}#{k}")
                 continue
+        if reg is None and _deriver_rail(nom, tension, charges, moy, crete, v_rng, rails, file_rails, servis, arch):
+            continue
         if reg is None:
             arch["ecarts"].append(f"aucun régulateur {tension:g} V {crete * 1.25:.1f} A pour une entrée {entree[0]:.1f}-{entree[1]:.1f} V")
             continue
