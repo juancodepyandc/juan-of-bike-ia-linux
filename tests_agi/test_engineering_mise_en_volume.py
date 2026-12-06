@@ -104,3 +104,22 @@ def test_bassin_et_cou_carenes(humanoide):
     bc, bt = noms["carter_cou"].forme.bounding_box(), noms["carter_tete"].forme.bounding_box()
     assert bc.max.Y - bc.min.Y <= bt.max.Y - bt.min.Y
     assert bc.max.Y - bc.min.Y >= min(mv.DIAMETRE_COU * H, 0.8 * (bt.max.Y - bt.min.Y)) - 0.5
+
+
+def test_mains_a_l_echelle_et_serrage_du_calcul(humanoide):
+    d, mq = humanoide
+    H = mq.hauteur_attendue_mm
+    # le dimensionnement de la pince a reçu le bras de levier d'une main humaine de cette stature
+    mains = next(s for s in d["sous_systemes"] if s.get("fonction") == "prehension")
+    from application import engineering_dimensionnement as dim
+    assert abs(mains["geometrie"]["bras_levier_mm"] - dim.bras_levier_main_humaine(H)) < 0.5
+    noms = {p.nom: p for p in mq.pieces}
+    for cote in "GD":
+        paume = noms[f"carter_main_{cote}"].forme.bounding_box()
+        doigts = noms[f"doigts_{cote}"].forme.bounding_box()
+        # main (paume + doigts) de la longueur d'une main humaine, à 5 % près, et au moins aussi large
+        longueur = paume.max.Z - min(paume.min.Z, doigts.min.Z)
+        assert abs(longueur - dim.LONGUEUR_MAIN * H) <= 0.05 * dim.LONGUEUR_MAIN * H, longueur
+        assert paume.max.Y - paume.min.Y >= dim.LARGEUR_MAIN * H - 0.5
+    # la fermeture des doigts est une liaison balayée
+    assert all(li.plage_deg and max(abs(a) for a in li.plage_deg) > 5 for li in mq.liaisons if li.nom == "pince")

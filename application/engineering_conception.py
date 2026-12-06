@@ -1041,6 +1041,16 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
     hyp = list(cdc.get("hypotheses") or [])
     charge = float(cdc.get("charge_utile_kg") or 0.0) * 1000.0
     fonctions = [f for f in cdc.get("fonctions") or [] if f.get("type") in TYPES_FONCTION]
+    # mains d'un humanoïde : à l'échelle de sa stature (bras de levier du serrage tiré de la main humaine)
+    bip = next((f for f in fonctions if f["type"] == "locomotion_pattes" and f["parametres"].get("hauteur_mm")
+                and int(f["parametres"].get("nombre_pattes") or 0) == 2), None)
+    for f in fonctions:
+        if bip is not None and f["type"] == "prehension":
+            H_b = float(bip["parametres"]["hauteur_mm"])
+            if not f["parametres"].get("bras_levier_mm"):
+                f["parametres"]["bras_levier_mm"] = round(dim.bras_levier_main_humaine(H_b), 1)
+                hyp.append(f"{f['id']} : main à l'échelle d'une stature de {H_b:g} mm, serrage à "
+                           f"{f['parametres']['bras_levier_mm']:g} mm de l'articulation des doigts (½ longueur de main, 0,108 H)")
     for f in fonctions:
         if cdc.get("autonomie_min") and f["type"] in ("vol_multirotor", "roulage", "locomotion_pattes") and not f["parametres"].get("autonomie_min"):
             f["parametres"]["autonomie_min"] = cdc["autonomie_min"]
