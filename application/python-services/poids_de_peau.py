@@ -115,7 +115,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import resource
+try:
+    import resource
+except ImportError:          # Windows : pas de module resource
+    from ressource_portable import resource
 import tempfile
 import time
 from pathlib import Path
