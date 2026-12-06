@@ -74,6 +74,8 @@ KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "2"))
 # (mesuré le 06/12/2026 à 2 h 33, après trois rondes de refus) ; kaggle_lourd y essaie G4, puis A100, puis L4.
 COLAB_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_GPU_MAX", "1"))
 COLAB_G4_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_G4_GPU_MAX", "1"))
+# Sessions simultanées par compte Colab, processeur compris (mesuré le 06/12/2026 sur le compte gratuit).
+COLAB_SESSIONS_MAX = int(os.environ.get("AURORA_REPARTITEUR_COLAB_SESSIONS_MAX", "2"))
 KAGGLE_FILE_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_KAGGLE_FILE_MAX_MIN", "15"))
 FENETRE_KAGGLE_H = 13          # une session Kaggle dure 12 h au plus : au-delà de 13 h, un noyau ne peut plus tourner
 PYTHON_KAGGLE = os.environ.get("AURORA_REPARTITEUR_PYTHON", "/usr/bin/python3")   # le client kaggle vit là
@@ -389,8 +391,14 @@ def libres(o):
             en_vol = sum(1 for e in o["en_cours"] if (e.get("machine") or {}).get("cible") == cle
                          and (e.get("machine") or {}).get("gpu")
                          and not any((e.get("job") or {}).get("nom", "~") in n for n in noms))
-            places[cle + "-gpu"] = max(0, maxi - len(noms) - en_vol)
-            places[cle + "-cpu"] = 1
+            # Le compte Colab limite aussi le nombre TOTAL de sessions, processeur compris (06/12/2026 : deux sessions
+            # processeur ouvertes par des fils, et la T4 comme le processeur refusés, « too many active sessions »).
+            tous = {s["nom"] for s in c["sessions"]}
+            en_vol_tous = sum(1 for e in o["en_cours"] if (e.get("machine") or {}).get("cible") == cle
+                              and not any((e.get("job") or {}).get("nom", "~") in n for n in tous))
+            restantes = max(0, COLAB_SESSIONS_MAX - len(tous) - en_vol_tous)
+            places[cle + "-gpu"] = min(restantes, max(0, maxi - len(noms) - en_vol))
+            places[cle + "-cpu"] = restantes
     for cle in au_repos():
         if cle in places:
             places[cle] = 0
