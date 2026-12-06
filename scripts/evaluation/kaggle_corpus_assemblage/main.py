@@ -12,6 +12,13 @@ tirages sont entrelacés (tirage 1 de tous les sujets, puis tirage 2…) : une s
   lectures/<sujet>_t<k>.json journal complet de la lecture (réponse du modèle à chaque tour)
   ollama_serve.log      journal du serveur (aucun secret)
 Écrit après chaque sujet : une session coupée garde ce qui est fait.
+
+Sur le poste (--local, 06/12/2026) : le même job tourne avec l'Ollama déjà servi par le poste (OLLAMA_URL, aucun
+téléchargement) et le code de l'arbre qui contient ce script, au commit vérifié par --commit. La garde de VRAM ne
+s'applique pas : c'est le même modèle, les mêmes poids et la même quantification, que la carte de 16 Go complète par le
+processeur. Seule la durée change, et la machine est écrite dans resultats.json. Le lancer sous scripts/verrou_lourd.sh.
+--annuler-si-distant DOSSIER (la file du répartiteur) : avant chaque sujet, si une passe distante du même commit et
+d'un sujet commun est partie (en_cours/ ou faits/), le local s'arrête proprement, sans doubler la mesure.
 """
 from __future__ import annotations
 
@@ -91,9 +98,14 @@ def main() -> int:
     a.add_argument("--commit", default=os.environ.get("AURORA_COMMIT", "main"))
     a.add_argument("--sujets", default=os.environ.get("AURORA_SUJETS", ""), help="identifiants séparés par des virgules")
     a.add_argument("--tirages", type=int, default=int(os.environ.get("AURORA_TIRAGES", "3")))
+    a.add_argument("--local", action="store_true", help="poste : Ollama déjà servi, code de cet arbre")
+    a.add_argument("--machine", default=os.environ.get("AURORA_DISTANT", "?"), help="machine écrite dans les résultats")
+    a.add_argument("--annuler-si-distant", metavar="FILE_REPARTITEUR", default="")
     args = a.parse_args()
     commit = args.commit
     sujets_voulus = set(filter(None, args.sujets.split(",")))
+    if args.local:
+        return main_local(args, commit, sujets_voulus)
     # 1. Ollama : installé s'il manque, modèles dans le grand dossier temporaire, servi en local seulement
     # 0. Le modèle réel du poste (~17 Go en Q4, plus le contexte de 16 384 jetons) doit tenir en VRAM : jamais un modèle
     #    plus petit ou plus quantifié à la place (les mesures du corpus valent pour le modèle de Juan)
@@ -127,18 +139,60 @@ def main() -> int:
                         "/scripts/evaluation/corpus_fidelite_assemblage.py"], check=True)
         subprocess.run(["git", "-C", str(code), "checkout", "-q", commit], check=True)
     sha = subprocess.run(["git", "-C", str(code), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    code_ret = passe(code, sha, args.tirages, sujets_voulus, os.environ.get("AURORA_DISTANT", "?"), "")
+    serveur.terminate()
+    return code_ret
+
+
+def distant_parti(file_repartiteur: str, sha: str, sujet: str) -> str:
+    """Id d'une passe distante du même commit portant ce sujet, déjà partie (en_cours/ ou faits/), sinon ""."""
+    if not file_repartiteur:
+        return ""
+    for etat in ("en_cours", "faits"):
+        for job in sorted(Path(file_repartiteur, etat).glob("*/job.json")):
+            try:
+                arguments = json.loads(job.read_text()).get("arguments") or []
+            except (OSError, ValueError):
+                continue
+            if "--commit" not in arguments:
+                continue
+            c = str(arguments[arguments.index("--commit") + 1])
+            sujets = set(arguments[arguments.index("--sujets") + 1].split(",")) if "--sujets" in arguments else set()
+            if len(c) >= 7 and sha.startswith(c) and (not sujets or sujet in sujets):
+                return job.parent.name
+    return ""
+
+
+def main_local(args, commit: str, sujets_voulus: set) -> int:
+    code = ICI.parents[2]
+    sha = subprocess.run(["git", "-C", str(code), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    voulu = subprocess.run(["git", "-C", str(code), "rev-parse", commit], capture_output=True, text=True).stdout.strip()
+    if commit != "main" and voulu != sha:
+        etape(f"l'arbre {code} est à {sha[:7]}, pas à {commit} : arrêt")
+        return 2
+    os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
+    return passe(code, sha, args.tirages, sujets_voulus, args.machine, args.annuler_si_distant)
+
+
+def passe(code: Path, sha: str, tirages: int, sujets_voulus: set, machine: str, file_repartiteur: str) -> int:
     sys.path.insert(0, str(code))
     sys.path.insert(0, str(code / "application" / "python-services"))
-    os.environ["OLLAMA_URL"] = "http://127.0.0.1:11434"
+    os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
     from application.engineering_assembly_pipeline import depuis_demande
     corpus = json.loads((code / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text())
-    resultats = {"commit": sha, "modele": MODELE, "machine": os.environ.get("AURORA_DISTANT", "?"), "sujets": []}
-    resultats["tirages"] = args.tirages
-    for k, sujet in ((k, s) for k in range(1, args.tirages + 1) for s in corpus["sujets"]):
+    resultats = {"commit": sha, "modele": MODELE, "machine": machine, "sujets": []}
+    resultats["tirages"] = tirages
+    for k, sujet in ((k, s) for k in range(1, tirages + 1) for s in corpus["sujets"]):
         if sujets_voulus and sujet["id"] not in sujets_voulus:
             continue
+        parti = distant_parti(file_repartiteur, sha, sujet["id"])
+        if parti:
+            resultats["annule"] = f"passe distante {parti} partie sur le même commit et le sujet {sujet['id']}"
+            (SORTIES / "resultats.json").write_text(json.dumps(resultats, ensure_ascii=False, indent=1))
+            etape(f"arrêt propre : {resultats['annule']}")
+            return 0
         nom = f"{sujet['id']}_t{k}"
-        etape(f"sujet {sujet['id']}, tirage {k}/{args.tirages}")
+        etape(f"sujet {sujet['id']}, tirage {k}/{tirages}")
         t0 = time.time()
         enreg = {"sujet": sujet["id"], "tirage": k, "demande": sujet["demande"]}
         try:
@@ -171,7 +225,6 @@ def main() -> int:
         resultats["par_sujet"] = par_sujet(resultats["sujets"])
         (SORTIES / "resultats.json").write_text(json.dumps(resultats, ensure_ascii=False, indent=1))
         etape(f"{nom} : {enreg.get('verdict')} en {enreg.get('tours')} tour(s), {enreg['duree_s']} s")
-    serveur.terminate()
     return 0
 
 
