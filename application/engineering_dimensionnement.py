@@ -546,6 +546,23 @@ def dimensionner_translation(p: dict[str, Any], tension_bus: float = 24.0) -> di
 # --------------------------------------------------------------------------- bras articulé
 
 def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
+    """Bras série dimensionné, puis profilé des segments vérifié (`profile_de_bras`) : si la masse linéique supposée ne
+    tient pas la contrainte, la fatigue ou la flèche au bout, elle est relevée et le bras redimensionné (les couples
+    dépendent du poids des segments)."""
+    q = dict(p)
+    ss: dict[str, Any] = {}
+    for _ in range(6):
+        ss = _dimensionner_articulation_une_fois(q)
+        prof = ss.get("profile")
+        if not ss.get("faisable", True) or prof is None or prof["masse_lineique_g_mm"] <= ss["masse_lineique_g_mm"] + 1e-9:
+            break
+        q["masse_lineique_g_mm"] = prof["masse_lineique_g_mm"]
+    if ss.get("profile") and q is not p and q.get("masse_lineique_g_mm") != p.get("masse_lineique_g_mm"):
+        ss["hypotheses"].append(f"masse linéique relevée à {ss['masse_lineique_g_mm']:g} g/mm par le profilé des segments")
+    return ss
+
+
+def _dimensionner_articulation_une_fois(p: dict[str, Any]) -> dict[str, Any]:
     """Bras série : couple statique de chaque articulation de tangage, bras tendu à l'horizontale, de la pince à la base
     (charge, segments, actionneurs aval) × 1,5 (accélérations et frottements) ; l'actionneur doit le tenir à 50 % de son
     couple bloqué, à la vitesse demandée ; la précision au bout est L × résolution angulaire."""
@@ -643,6 +660,21 @@ def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
                                                     0.3 * a["courant_bloque_A"], a["courant_bloque_A"], {sig: 1}, rail="servo",
                                                     tension_nominale_V=a.get("tension_couple_V")))
     ss["longueurs_segments_mm"] = [round(l * 1000, 1) for l in longueurs]
+    ss["masse_lineique_g_mm"] = lin
+    tol = 0.01 * portee * 1000
+    if precision:
+        tol = min(tol, float(precision))
+    prof = profile_de_bras(longueurs, [c["tau"] for c in choix if c["k"] >= 0], tol)
+    ss["profile"] = prof
+    ss["calculs"].append(calcul("flèche au bout, bras tendu chargé", prof["fleche_bout_mm"], "mm",
+                                "Σ (F L³/3EI + M L²/2EI) + pente × longueur en aval"))
+    ss["verifications"] += [
+        verif(f"segments : contrainte ≤ Re/2,5 (MPa), profilé carré {prof['cote_mm']} mm", prof["contrainte_MPa"],
+              ALU_6061["limite_MPa"] / 2.5, "<=", "MPa"),
+        verif("segments : sécurité de Goodman en fatigue ≥ 1,5", prof["coef_fatigue"], COEF_FATIGUE),
+        verif("flèche au bout ≤ " + ("précision demandée" if precision and tol == float(precision) else "1 % de la portée")
+              + " (mm)", prof["fleche_bout_mm"], tol, "<=", "mm"),
+        verif("masse linéique des segments ≤ masse du calcul (g/mm)", prof["masse_lineique_g_mm"], lin, "<=", "g/mm")]
     ss["calculs"].append(calcul("erreur de position au bout", erreur_bout, "mm", "L × résolution × √n"))
     if precision:
         ss["verifications"].append(verif("erreur au bout ≤ précision demandée (mm)", erreur_bout, float(precision), "<="))
@@ -902,6 +934,53 @@ def tube_flexion(moment_Nm: float, longueur_m: float, coef_securite: float = 2.5
             "contrainte_MPa": sigma / 1e6, "critere": critere, "endurance_corrigee_MPa": round(se / 1e6, 1),
             "goodman": round(goodman, 4), "coef_fatigue": round(1 / goodman, 2) if goodman else None,
             "fleche_mm": round(fleche * 1000, 3), "fleche_relative": round(fleche / longueur_m, 5) if longueur_m else 0.0}
+
+
+def profile_de_bras(longueurs_m: list[float], couples_Nm: list[float], fleche_max_mm: float,
+                    facteur_dynamique: float = 1.5) -> dict[str, Any]:
+    """Profilé carré d'aluminium 6061-T6 (paroi c/15, celui que la mise en volume pose) commun aux segments d'un bras :
+    cote c la plus petite qui tient, sur le segment le plus chargé, la contrainte (Re/2,5 sous le couple dynamique), la
+    fatigue (moment de 0 à la crête à chaque mouvement, Goodman, Marin avec le diamètre équivalent 0,808 c) et la flèche
+    au bout, bras tendu sous la charge statique (couple / facteur dynamique). Chaque segment est une console qui porte à
+    son bout le moment M0 de la racine suivante et une force P = (M_racine − M0)/L (son propre poids ramené au bout, du
+    côté de la sécurité) : δ = P L³/3EI + M0 L²/2EI, et sa pente P L²/2EI + M0 L/EI fait tourner tout ce qui suit."""
+    e = ALU_6061["module_GPa"] * 1e9
+    n = len(longueurs_m)
+    m_stat = [c / facteur_dynamique for c in couples_Nm[:n]] + [0.0]
+
+    def inertie(c):
+        return (c ** 4 - (c * 13 / 15) ** 4) / 12
+
+    def fleche(c):
+        ei = e * inertie(c)
+        total = 0.0
+        for j in range(n):
+            L = longueurs_m[j]
+            m0 = m_stat[j + 1] if j + 1 < n else 0.0
+            P = max(0.0, m_stat[j] - m0) / L if L > 0 else 0.0
+            total += P * L ** 3 / (3 * ei) + m0 * L ** 2 / (2 * ei)
+            total += (P * L ** 2 / (2 * ei) + m0 * L / ei) * sum(longueurs_m[j + 1:])
+        return total * 1000.0
+
+    m_max = max(couples_Nm) if couples_Nm else 0.0
+    rm, re = ALU_6061["rupture_MPa"] * 1e6, ALU_6061["limite_MPa"] * 1e6
+
+    def tient(c):
+        w = 2 * inertie(c) / c
+        sigma = m_max / w
+        se = _marin(0.808 * c) * ALU_6061["fatigue_MPa"] * 1e6
+        good = (sigma / 2) / se + (sigma / 2) / rm
+        return sigma <= re / 2.5 and (good <= 1 / COEF_FATIGUE) and fleche(c) <= fleche_max_mm, sigma, good
+
+    c = 0.004
+    while not tient(c)[0] and c < 0.2:
+        c += 0.0001
+    ok, sigma, good = tient(c)
+    aire = c ** 2 - (c * 13 / 15) ** 2
+    lin = math.ceil(aire * ALU_6061["rho_kg_m3"] * 100 - 1e-9) / 100        # g/mm, au centième supérieur
+    return {"cote_mm": round(c * 1000, 1), "paroi_mm": round(c * 1000 / 15, 2), "masse_lineique_g_mm": lin,
+            "contrainte_MPa": round(sigma / 1e6, 2), "goodman": round(good, 4),
+            "coef_fatigue": round(1 / good, 2) if good else 99.0, "fleche_bout_mm": round(fleche(c), 3), "tient": ok}
 
 
 ARTICULATIONS_DE_PATTE = {
