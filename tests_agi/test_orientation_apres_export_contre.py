@@ -140,6 +140,11 @@ def _a_plat(d, prefixe=""):
             yield prefixe + k, v
 
 
+# Le pic mémoire du processus mesuré se lit dans /proc/self/status (VmHWM) : `ru_maxrss` hérite du pic du parent.
+PIC_MEMOIRE_LISIBLE = pytest.mark.skipif(not Path("/proc/self/status").is_file(),
+                                         reason="pic mémoire (VmHWM) lisible seulement via /proc, absent de ce système")
+
+
 # =============================================================== 1. les chiffres cités sont dans les preuves
 
 @pytest.mark.parametrize("essai,branche,paires,doubles,libres", [
@@ -701,6 +706,7 @@ def test_sur_le_rejeu_remaille_reel_les_faces_dites_d_aire_nulle_ouvrent_une_sur
     assert libres == 0, "%d faces dégénérées retirées par la règle 0 : %d arêtes libres" % (int(retirees.sum()), libres)
 
 
+@PIC_MEMOIRE_LISIBLE
 def test_la_soudure_n_a_pas_une_memoire_quadratique_sur_des_sommets_groupes():
     """Loi violée : la mémoire d'une étape de la loi est linéaire en la taille de l'entrée (la leçon de
     `trimesh.split` : des étapes dont la mémoire explose tuent des générations entières). `query_pairs` rend TOUTES
@@ -903,6 +909,7 @@ def test_une_sphere_et_sa_cavite_confondue_ne_gardent_qu_une_coque_sortante():
     assert _volume_signe(np.concatenate([s, s]), r["faces"]) > 0
 
 
+@PIC_MEMOIRE_LISIBLE
 def test_la_loi_entiere_tient_deux_cent_mille_faces_en_temps_et_en_memoire_bornes():
     """Mesuré le 28/11/2026 sur 612 000 faces (3 % retournées, 2 % copiées, 200 000 sommets inutilisés, dessin tramé
     à 8 directions et 512 pixels) : 21 s, pic 663 Mo, contre 21 s et 642 Mo pour la loi commitée. Ici 200 000 faces."""
