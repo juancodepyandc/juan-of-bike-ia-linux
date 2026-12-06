@@ -162,7 +162,7 @@ def puiser_reserve(places):
     candidats = []
     for d in RESERVE.iterdir():
         meta = lire_json(d / "reserve.json")
-        if not meta or (meta.get("dernier") or "") > limite:
+        if not meta or (meta.get("dernier") or "") > limite or int(meta.get("echecs_consecutifs", 0)) >= 2:
             continue
         try:
             _, conf = kl.lire_job(d)
@@ -483,6 +483,13 @@ def clore():
                         f"retour en file (essai {meta['essais']}/{ESSAIS_MAX})")
             continue
         res["machine"] = machine.get("cible")
+        # Un banc de réserve qui échoue deux fois de suite n'est plus relancé (il brûlerait la machine pour rien) ;
+        # une réussite remet son compteur à zéro. Le fil le ré-inscrit une fois corrigé.
+        banc = RESERVE / (meta.get("job") or {}).get("nom", "~")
+        if str(meta.get("fil", "")).endswith("(banc de réserve)") and (banc / "reserve.json").is_file():
+            r = lire_json(banc / "reserve.json") or {}
+            r["echecs_consecutifs"] = 0 if res.get("ok") else int(r.get("echecs_consecutifs", 0)) + 1
+            ecrire_json(banc / "reserve.json", r)
         # kaggle_lourd écrit ses chemins sous en_cours/ : ils pointent vers faits/ une fois la demande close.
         res = json.loads(json.dumps(res, default=str).replace(json.dumps(str(d))[1:-1], json.dumps(str(FAITS / d.name))[1:-1]))
         ecrire_json(d / "resultat.json", res)
