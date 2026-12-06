@@ -865,9 +865,12 @@ def _png_entete(largeur: int, hauteur: int) -> bytes:
             + bloc(b"IDAT", zlib.compress(b"")) + bloc(b"IEND", b""))
 
 
-def test_image_au_dela_de_la_garde_de_pil(tmp_path):
+def test_image_au_dela_de_la_garde_de_pil(tmp_path, monkeypatch):
     """20 000 × 16 000 dépasse la garde anti-bombe de PIL : dimensions lues dans l'en-tête, garde intacte."""
     from PIL import Image
+    # Plusieurs modules du dépôt coupent la garde à l'import (MAX_IMAGE_PIXELS = None) : selon ce que le même
+    # processus de test a importé avant, elle serait déjà levée. On la remet à sa valeur d'usine de PIL.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", int(1024 * 1024 * 1024 // 4 // 3))
     avant = Image.MAX_IMAGE_PIXELS
     g, _ = _modele(image=_png_entete(20000, 16000))
     r = fichier.mesurer(g.ecrire(tmp_path / "geante.glb"))
