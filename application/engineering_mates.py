@@ -302,6 +302,10 @@ def liaison_vis(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pie
         # trous de passage déclarés par le composant (carte, platine) : leur taille de vis s'impose
         serie = [_diametre_vis(a.trous_existants.get("vis"))]
         cible = serie[0]
+    elif liaison.get("_diametres"):
+        # diamètres imposés par la pièce qui loge la tête (puits d'une coque taillé pour une tête donnée)
+        serie = sorted(float(d) for d in liaison["_diametres"])
+        cible = serie[-1]
     else:
         serie = [d for d in normes.DIAMETRES if d >= 2.0]
         cible = min(12.0, max(2.5, 0.4 * t_ref))
