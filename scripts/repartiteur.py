@@ -479,6 +479,7 @@ REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session cou
 ESSAIS_MAX = int(os.environ.get("AURORA_REPARTITEUR_ESSAIS_MAX", "8"))
 REPOS_REFUS_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_REFUS_MIN", "15"))
 REPOS = BASE / "repos.json"
+DISQUE_MIN_GO = float(os.environ.get("AURORA_REPARTITEUR_DISQUE_MIN_GO", "8"))
 REPOS_MAX_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_MAX_MIN", "120"))
 
 
@@ -566,6 +567,12 @@ def ronde():
         except OSError:
             return {"ok": False, "message": "une autre ronde tourne"}
         clore()
+        # Disque du poste presque plein (06/12/2026 : 8 Ko libres) : chaque job finit par rapatrier ses sorties ici, donc
+        # rien ne part tant que l'espace libre est sous DISQUE_MIN_GO ; ce qui tourne déjà continue.
+        libre_go = shutil.disk_usage(BASE).free / 1e9
+        if libre_go < DISQUE_MIN_GO:
+            journaliser(f"ATTENTE disque du poste : {libre_go:.1f} Go libres < {DISQUE_MIN_GO} Go, aucun lancement")
+            return {"ok": True, "lances": [], "disque_go": round(libre_go, 1)}
         o = occupation()
         places = libres(o)
         lances = []
