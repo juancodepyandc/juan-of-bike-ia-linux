@@ -331,9 +331,12 @@ def point_moteur_cc(m: dict[str, Any], couple_Nm: float, tension_V: float) -> di
 
 
 def tension_moteur(m: dict[str, Any], tension_bus: float | None) -> float:
-    """Tension vue par un moteur CC : celle du bus quand elle est dans sa plage d'emploi (80 à 110 % de sa tension),
-    sinon 90 % de sa tension (le bus sera choisi pour elle : `fenetre_bus` l'impose ensuite)."""
+    """Tension vue par un moteur CC : celle du bus quand elle est dans sa plage d'emploi (80 à 110 % de sa tension) ; sur
+    un bus plus haut (jusqu'à 2 ×), le pilote limite le rapport cyclique et le moteur voit sa tension nominale ; sinon 90 %
+    de sa tension (le bus sera choisi pour elle : `fenetre_bus` l'impose ensuite)."""
     vn = m["tension_V"]
+    if tension_bus and 1.1 * vn < tension_bus <= 2.0 * vn:
+        return vn
     return tension_bus if tension_bus and 0.8 * vn <= tension_bus <= 1.1 * vn else 0.9 * vn
 
 
@@ -425,8 +428,10 @@ def dimensionner_roulage(p: dict[str, Any], masse_totale_g: float, tension_bus: 
     ss["verifications"] += [verif("vitesse en charge ≥ vitesse demandée (tr/min)", b["pc"]["vitesse_tr_min"], b["n_req"]),
                             verif("couple continu ≤ limite du réducteur (N·m)", b["tau_c"], mot["couple_continu_max_Nm"], "<="),
                             verif("régime continu ≤ 35 % du blocage", b["pc"]["fraction_bloque"], 0.35, "<=")]
+    v_m = tension_moteur(mot, tension_bus)
+    # puissance électrique du moteur (V_moteur × I) : sur un bus plus haut, le pilote découpe et le bus fournit la même puissance
     ss["consommateurs"].append(consommateur("motoréducteur de traction", n_mot, (0.0, mot["tension_V"] * 1.1), i_c, i_p,
-                                            {"pwm": 1, "gpio": 1}, pilote="cc"))
+                                            {"pwm": 1, "gpio": 1}, pilote="cc", puissance_moyenne_W=v_m * i_c, puissance_crete_W=v_m * i_p))
     ss["autonomie_min"] = autonomie
     ss["vitesse_atteinte_m_s"] = b["pc"]["vitesse_tr_min"] / 60 * math.pi * roue["diametre_mm"] / 1000
     ss["tension_moteurs_V"] = mot["tension_V"]
@@ -682,8 +687,10 @@ def dimensionner_rotation(p: dict[str, Any], tension_bus: float = 12.0) -> dict[
     ss["calculs"] += [calcul("couple requis", tau, "N·m", "P / ω si la puissance est donnée"),
                       calcul("vitesse en charge", pc["vitesse_tr_min"], "tr/min", "ω0 (1 − τ/τs)")]
     ss["verifications"].append(verif("vitesse en charge ≥ demandée (tr/min)", pc["vitesse_tr_min"], n))
-    ss["consommateurs"].append(consommateur("motoréducteur", q, (0.0, mot["tension_V"] * 1.1), pc["courant_A"],
-                                            point_moteur_cc(mot, 2 * tau, tension_moteur(mot, tension_bus))["courant_A"], {"pwm": 1, "gpio": 1}, pilote="cc"))
+    v_m = tension_moteur(mot, tension_bus)
+    i_pk = point_moteur_cc(mot, 2 * tau, v_m)["courant_A"]
+    ss["consommateurs"].append(consommateur("motoréducteur", q, (0.0, mot["tension_V"] * 1.1), pc["courant_A"], i_pk, {"pwm": 1, "gpio": 1},
+                                            pilote="cc", puissance_moyenne_W=v_m * pc["courant_A"], puissance_crete_W=v_m * i_pk))
     return ss
 
 
@@ -709,7 +716,8 @@ def dimensionner_pompage(p: dict[str, Any]) -> dict[str, Any]:
                       calcul("débit au point de fonctionnement", q_dispo, "L/min", "Q0 (1 − H/Hmax)")]
     ss["verifications"].append(verif("débit disponible ≥ demandé (L/min)", q_dispo, q))
     ss["consommateurs"].append(consommateur("pompe", int(p.get("quantite") or 1), (pm["tension_V"] * 0.9, pm["tension_V"] * 1.1),
-                                            pm["courant_A"], pm["courant_A"] * 1.5, {"pwm": 1}, pilote="cc"))
+                                            pm["courant_A"], pm["courant_A"] * 1.5, {"pwm": 1}, pilote="cc",
+                                            puissance_moyenne_W=pm["tension_V"] * pm["courant_A"], puissance_crete_W=pm["tension_V"] * pm["courant_A"] * 1.5))
     return ss
 
 
@@ -774,8 +782,10 @@ def consommateur_actionneur(nom: str, a: dict[str, Any], quantite: int, couple_c
     frac = min(1.0, max(0.2, couple_crete_Nm / max(a["couple_crete_Nm"], 1e-9)))
     if a["famille"] == "robotique":
         v = a["tension_nominale_V"]
+        # contrôleur intégré à découpage : la puissance tirée ne dépend pas de la tension du bus (donnée en W)
         return consommateur(nom, quantite, tuple(a["tension_V"]), puissance_moyenne_W / v, a["courant_crete_A"] * frac, {"can": 1},
-                            rail="bus", tension_nominale_V=v)
+                            rail="bus", tension_nominale_V=v, puissance_moyenne_W=puissance_moyenne_W,
+                            puissance_crete_W=a["courant_crete_A"] * frac * v)
     if a["famille"] == "pas_a_pas":
         m = a["pas_a_pas"]
         return consommateur(nom, quantite, (8.0, 48.0), 0.7 * m["courant_A"], m["courant_A"], {"gpio": 3}, pilote="pas_a_pas",
@@ -852,6 +862,13 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
     n_art = int(p.get("articulations_par_patte") or (6 if bipede else 3))
     n_art = min(6, max(2, n_art))
     noms = ARTICULATIONS_DE_PATTE[n_art]
+    if bipede and not {"cheville_tangage", "cheville_roulis"} <= set(noms):
+        ss["faisable"] = False
+        ss["ecart"] = (f"bipède à {n_art} articulations par jambe : sans cheville en tangage et en roulis, le centre de pression "
+                       "ne peut pas être déplacé sous le pied et l'équilibre statique est impossible (au moins 5 par jambe)")
+        return ss
+    if bipede and "hanche_lacet" not in noms:
+        hyp.append("sans lacet de hanche, le bipède ne tourne qu'en faisant glisser ses pieds (virages lents)")
     v = float(p.get("vitesse_marche_m_s") or 0.0)
     if v <= 0:
         v = 0.5 if bipede else 0.8
@@ -873,6 +890,9 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
     l = h / (2 * math.cos(theta0 / 2))               # cuisse = tibia
     if p.get("longueur_patte_mm"):
         l = float(p["longueur_patte_mm"]) / 2000.0
+    if not bipede and any(n.startswith("cheville") for n in noms):
+        pied_l, pied_w = 0.25 * l, 0.15 * l         # une cheville n'a de sens qu'avec un pied : petit pied plat
+        hyp.append("pattes à cheville : pied plat de 0,25 × 0,15 longueur de segment")
     n_appui = 1 if bipede else n_p / 2               # bipède en simple appui ; quadrupède au trot (diagonales)
     fr = v ** 2 / (G * h)
     fr_max = 0.5 if bipede else 1.0                  # transition marche-course du bipède ; trot du quadrupède
@@ -985,6 +1005,8 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
         ss["verifications"].append(verif(f"{nom} : couple continu disponible ≥ requis (N·m)", a["couple_continu_Nm"], c_["continu"]))
         ss["verifications"].append(verif(f"{nom} : 80 % de la vitesse à vide ≥ requise (°/s)", 0.8 * a["vitesse_vide_deg_s"], c_["vitesse"]))
         ss["consommateurs"].append(consommateur_actionneur(f"actionneur {nom.replace('_', ' ')}", a, n_p, c_["crete"], part))
+        # à un instant, seules les pattes en appui portent l'effort de crête : la crête du bus en tient compte
+        ss["consommateurs"][-1]["simultaneite"] = n_appui / n_p
     ss["nombre_actionneurs"] = n_act
     ss["calculs"].append(calcul("vitesse atteinte", v, "m/s", "vitesse de marche : vitesses et couples articulaires vérifiés à cette allure"))
     ss["calculs"].append(calcul("masse d'une jambe (actionneurs distaux + segments)", masse_jambe + m_seg + m_pied, "g", ""))

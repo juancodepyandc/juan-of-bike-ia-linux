@@ -294,8 +294,9 @@ def _broches(noms, *caps):
     return [{"nom": n, "caps": set(caps)} for n in noms]
 
 
+# Arduino Nano et Mega : 5 V régulés sur la broche 5V (le régulateur de bord, VIN 7-12 V, est alors contourné).
 MICROCONTROLEURS: list[dict[str, Any]] = [
-    {"ref": "Arduino Nano (ATmega328P)", "logique_V": 5.0, "alim_V": [7.0, 12.0], "courant_A": 0.05, "sans_fil": [],
+    {"ref": "Arduino Nano (ATmega328P)", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.05, "sans_fil": [],
      "masse_g": 7, "enveloppe_mm": [45, 18, 7], "calcul": 1,
      "broches": _broches(["D3", "D5", "D6", "D9", "D10", "D11"], "gpio", "pwm") + _broches(["D2", "D4", "D7", "D8", "D12", "D13"], "gpio")
      + _broches(["A0", "A1", "A2", "A3"], "gpio", "adc") + _broches(["A6", "A7"], "adc"),
@@ -311,7 +312,7 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      "broches": _broches([f"GPIO{i}" for i in [4, 13, 14, 16, 17, 18, 19, 23, 25, 26, 27, 32, 33]], "gpio", "pwm")
      + _broches([f"GPIO{i}" for i in [32, 33]], "adc") + _broches([f"GPIO{i}" for i in [34, 35, 36, 39]], "adc"),
      "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO1", "GPIO3"]], "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
-    {"ref": "Arduino Mega 2560 Rev3", "logique_V": 5.0, "alim_V": [7.0, 12.0], "courant_A": 0.08, "sans_fil": [],
+    {"ref": "Arduino Mega 2560 Rev3", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.08, "sans_fil": [],
      "masse_g": 37, "enveloppe_mm": [101.5, 53.3, 15], "calcul": 1,
      "trous": {"vis": "M3", "entraxe_mm": [82.5, 48.3], "nombre": 4},
      "broches": _broches([f"D{i}" for i in list(range(2, 14)) + [44, 45, 46]], "gpio", "pwm")
@@ -370,6 +371,10 @@ REGULATEURS: list[dict[str, Any]] = [
      "masse_g": 7, "enveloppe_mm": [25.4, 25.4, 6], "source": "pololu.com famille D36V50Fx", "verifie": False},
     {"ref": "Pololu D36V50F12 (12 V 4,5 A)", "sortie_V": 12.0, "courant_A": 4.5, "entree_V": [13.0, 50.0], "rendement": 0.92,
      "masse_g": 7, "enveloppe_mm": [25.4, 25.4, 6], "source": "pololu.com famille D36V50Fx", "verifie": False},
+    {"ref": "Mean Well DDR-30L-5 (5 V 6 A, entrée 18-75 V)", "sortie_V": 5.0, "courant_A": 6.0, "entree_V": [18.0, 75.0], "rendement": 0.86,
+     "masse_g": 120, "enveloppe_mm": [35, 90, 54.5], "source": "https://www.meanwell.com/Upload/PDF/DDR-30/DDR-30-spec.pdf", "verifie": True},
+    {"ref": "Mean Well DDR-30L-12 (12 V 2,5 A, entrée 18-75 V)", "sortie_V": 12.0, "courant_A": 2.5, "entree_V": [18.0, 75.0], "rendement": 0.89,
+     "masse_g": 120, "enveloppe_mm": [35, 90, 54.5], "source": "https://www.meanwell.com/Upload/PDF/DDR-30/DDR-30-spec.pdf", "verifie": True},
     {"ref": "Module XL4016 abaisseur réglable (8 A)", "sortie_V": None, "courant_A": 8.0, "entree_V": [8.0, 40.0], "rendement": 0.9,
      "masse_g": 45, "enveloppe_mm": [65, 37, 25], "source": "fiche XLSEMI XL4016", "verifie": False},
     {"ref": "Module XL4015 abaisseur réglable (5 A)", "sortie_V": None, "courant_A": 5.0, "entree_V": [8.0, 36.0], "rendement": 0.88,

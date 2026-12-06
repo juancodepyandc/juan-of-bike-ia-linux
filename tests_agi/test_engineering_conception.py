@@ -277,3 +277,42 @@ def test_actionneur_le_plus_leger_qui_tient_tout():
     plus_legers = [c for c in cands if c["masse_g"] < a["masse_g"]]
     assert all(c["couple_crete_Nm"] < 36.0 or c["couple_continu_Nm"] < 10.0 or 0.8 * c["vitesse_vide_deg_s"] < 120.0
                or c["vitesse_nominale_deg_s"] < 60.0 for c in plus_legers)
+
+
+# --------------------------------------------------------------------------- exploration de concepts
+
+def test_exploration_compare_les_architectures_par_le_calcul():
+    r = ec.explorer_concepts(_cas("drone_photo")["cahier"])
+    ids = [v["id"] for v in r["variantes"]]
+    assert any("nombre_rotors = 6" in i for i in ids) and any("nombre_rotors = 8" in i for i in ids)
+    ok = [v for v in r["variantes"] if v["conforme"] and not v["changement_de_principe"]]
+    rec = next(v for v in r["variantes"] if v["id"] == r["recommandee"])
+    assert rec["conforme"] and r["recommandee"] in r["front_pareto"]
+    assert not any(ec._domine(v, rec) for v in ok if v is not rec)     # la recommandée n'est dominée par aucune autre
+
+
+def test_changement_de_principe_propose_jamais_impose():
+    r = ec.explorer_concepts(_cas("quadrupede")["cahier"])
+    rec = next(v for v in r["variantes"] if v["id"] == r["recommandee"])
+    assert not rec["changement_de_principe"]                            # le quadrupède demandé reste un quadrupède
+    for p in r["propositions_innovantes"]:                              # une proposition fait mieux, chiffres à l'appui
+        v = next(x for x in r["variantes"] if x["id"] == p["id"])
+        assert v["changement_de_principe"] and ec._domine(v, rec) and "%" in p["gain"]
+
+
+def test_bipede_sans_cheville_refuse():
+    ss = dim.dimensionner_locomotion_pattes({"nombre_pattes": 2, "hauteur_mm": 1200, "articulations_par_patte": 3}, 25000, 48.0)
+    assert not ss["faisable"] and "cheville" in ss["ecart"]
+
+
+def test_cartes_temps_reel_reparties_quand_les_bus_can_debordent():
+    cdc = json.loads(json.dumps(_cas("quadrupede")["cahier"]))
+    cdc["fonctions"][0]["parametres"].update({"nombre_pattes": 6, "articulations_par_patte": 5})     # 30 actionneurs CAN
+    d = ec.concevoir_projet(cdc)
+    cmd = next(s for s in d["sous_systemes"] if s["id"] == "commande")
+    assert cmd["faisable"], cmd.get("ecart")
+    noeuds = sum(c["quantite"] for s in d["sous_systemes"] for c in s["consommateurs"] if (c.get("signaux") or {}).get("can"))
+    assert noeuds >= 18 and cmd["bus_can"] == math.ceil(noeuds * 260 * ec.F_COMMANDE_CAN / 0.7e6)
+    assert d["conforme"], d["ecarts"]
+    par_carte = math.ceil(cmd["bus_can"] / cmd["microcontroleurs_temps_reel"])
+    assert cmd["microcontroleurs_temps_reel"] >= 2 and par_carte <= cmd["microcontroleur"].get("can", 0) + ec.CAN_SPI_MAX

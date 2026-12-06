@@ -374,62 +374,86 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
     bus_can = math.ceil(noeuds_can * 2 * 130 * F_COMMANDE_CAN / (1e6 * 0.7)) if noeuds_can else 0
     # la boucle temps réel (bus CAN) ne tourne jamais sur l'ordinateur de vision (Linux) : un microcontrôleur la porte
     vision_separee = bool(cdc.get("vision") and bus_can)
+    # trop de bus pour une seule carte : plusieurs microcontrôleurs identiques se partagent les bus (un par groupe de
+    # membres), reliés en USB au calculateur principal, comme sur les robots à commande répartie
+    capacite = max((m.get("can", 0) + CAN_SPI_MAX for m in cat.MICROCONTROLEURS if not m.get("vision")), default=0)
+    n_mcu = math.ceil(bus_can / capacite) if bus_can and capacite and bus_can > capacite else 1
+    bus_total = bus_can
+    if n_mcu > 1:
+        bus_can = math.ceil(bus_can / n_mcu)
+        vision_separee = True       # un calculateur coordonne les cartes temps réel
+        ss["hypotheses"].append(f"{bus_total} bus CAN : {n_mcu} microcontrôleurs temps réel de {bus_can} bus chacun, "
+                                "coordonnés par le calculateur principal")
     if bus_can:
         ss["calculs"].append(dim.calcul("bus CAN nécessaires", bus_can, "", f"⌈nœuds × 260 bits × {F_COMMANDE_CAN} Hz / 700 kbit/s⌉"))
     servos_pwm = sig.get("pwm", 0)
     bus_servo = sig.get("uart_bus", 0)
     extensions = []
-    for mcu in sorted(cat.MICROCONTROLEURS, key=lambda m: (m.get("vision", False), m["calcul"], m["masse_g"])):
-        raisons = []
-        if any(w not in mcu["sans_fil"] for w in besoin_sans_fil):
-            raisons.append(f"pas de {'/'.join(besoin_sans_fil)}")
-        pwm_dispo = sum(1 for b in mcu["broches"] if "pwm" in b["caps"])
-        ext = []
-        pwm_besoin = servos_pwm
-        if pwm_besoin > pwm_dispo or pwm_besoin > 8:
-            ext.append("pwm16")          # au-delà de 8 servos, une carte PWM dédiée décharge les minuteries
-            pwm_besoin = sum(1 for c in consommateurs for s in (c.get("signaux") or {}) if s == "pwm" and c.get("rail") != "servo")
-        uart_besoin = sig.get("uart", 0) + (1 if bus_servo else 0)
-        if bus_servo:
-            ext.append("bus_servo")
-        can_natifs = min(bus_can, mcu.get("can", 0))
-        can_spi = bus_can - can_natifs
-        ext += ["transceiver_can"] * can_natifs + ["can_spi"] * can_spi
-        if can_spi > CAN_SPI_MAX:
-            raisons.append(f"{bus_can} bus CAN : {mcu.get('can', 0)} natifs + {can_spi} contrôleurs SPI (au plus {CAN_SPI_MAX})")
-        gpio_besoin = sig.get("gpio", 0) + pwm_besoin + (3 + 2 * can_spi if can_spi else 0) + 2 * sum(
-            1 for _ in range(can_natifs) if not mcu.get("bus_can"))
-        adc_besoin = sig.get("adc", 0)
-        gpio_dispo = sum(1 for b in mcu["broches"] if "gpio" in b["caps"])
-        adc_dispo = sum(1 for b in mcu["broches"] if "adc" in b["caps"])
-        if pwm_besoin > pwm_dispo:
-            raisons.append(f"{pwm_besoin} PWM > {pwm_dispo}")
-        if gpio_besoin + adc_besoin > gpio_dispo + sum(1 for b in mcu["broches"] if b["caps"] == {"adc"}):
-            raisons.append(f"{gpio_besoin + adc_besoin} broches > {gpio_dispo}")
-        if adc_besoin > adc_dispo:
-            raisons.append(f"{adc_besoin} entrées analogiques > {adc_dispo}")
-        if uart_besoin > len(mcu["uart"]) + (1 if mcu["ref"].startswith(("Espressif", "Raspberry Pi Pico")) else 0):
-            raisons.append(f"{uart_besoin} UART > {len(mcu['uart'])}")
-        if vision_separee and mcu.get("vision"):
-            raisons.append("boucle temps réel des bus CAN : microcontrôleur dédié, la vision à part")
-        if sig.get("csi") and not mcu.get("vision") and not vision_separee:
-            raisons.append("pas d'entrée caméra CSI")
-        if cdc.get("vision") and not mcu.get("vision") and not vision_separee:
-            raisons.append("pas assez de calcul pour la vision")
-        if raisons:
-            ss["ecartes"].append({"ref": mcu["ref"], "raison": " ; ".join(raisons)})
-            continue
-        extensions = ext
-        ss["composants"].append(dim.composant("microcontrôleur", mcu, 1, "carte_electronique"))
-        ss["consommateurs"].append(dim.consommateur(mcu["ref"], 1, tuple(mcu["alim_V"]), mcu["courant_A"] * 0.6, mcu["courant_A"],
-                                                    rail="5V" if mcu["alim_V"][0] <= 5.0 <= mcu["alim_V"][1] else "bus"))
-        ss["microcontroleur"] = mcu
-        break
-    else:
+    choisi = None
+    # premier essai : une seule carte si elle suffit ; sinon un calculateur principal (vision, sans-fil, planification)
+    # et un microcontrôleur temps réel pour les entrées-sorties
+    essais = [vision_separee] + ([True] if not vision_separee else [])
+    for vision_separee in essais:
+        for mcu in sorted(cat.MICROCONTROLEURS, key=lambda m: (m.get("vision", False), m["calcul"], m["masse_g"])):
+            raisons = []
+            # avec un calculateur principal, c'est lui qui porte le sans-fil
+            if not vision_separee and any(w not in mcu["sans_fil"] for w in besoin_sans_fil):
+                raisons.append(f"pas de {'/'.join(besoin_sans_fil)}")
+            pwm_dispo = sum(1 for b in mcu["broches"] if "pwm" in b["caps"])
+            ext = []
+            pwm_besoin = servos_pwm
+            if pwm_besoin > pwm_dispo or pwm_besoin > 8:
+                ext.append("pwm16")          # au-delà de 8 servos, une carte PWM dédiée décharge les minuteries
+                pwm_besoin = sum(1 for c in consommateurs for s in (c.get("signaux") or {}) if s == "pwm" and c.get("rail") != "servo")
+            uart_besoin = sig.get("uart", 0) + (1 if bus_servo else 0)
+            if bus_servo:
+                ext.append("bus_servo")
+            can_natifs = min(bus_can, mcu.get("can", 0))
+            can_spi = bus_can - can_natifs
+            ext += ["transceiver_can"] * can_natifs + ["can_spi"] * can_spi
+            if can_spi > CAN_SPI_MAX:
+                raisons.append(f"{bus_can} bus CAN : {mcu.get('can', 0)} natifs + {can_spi} contrôleurs SPI (au plus {CAN_SPI_MAX})")
+            gpio_besoin = sig.get("gpio", 0) + pwm_besoin + (3 + 2 * can_spi if can_spi else 0) + 2 * sum(
+                1 for _ in range(can_natifs) if not mcu.get("bus_can"))
+            adc_besoin = sig.get("adc", 0)
+            gpio_dispo = sum(1 for b in mcu["broches"] if "gpio" in b["caps"])
+            adc_dispo = sum(1 for b in mcu["broches"] if "adc" in b["caps"])
+            if pwm_besoin > pwm_dispo:
+                raisons.append(f"{pwm_besoin} PWM > {pwm_dispo}")
+            if gpio_besoin + adc_besoin > gpio_dispo + sum(1 for b in mcu["broches"] if b["caps"] == {"adc"}):
+                raisons.append(f"{gpio_besoin + adc_besoin} broches > {gpio_dispo}")
+            if adc_besoin > adc_dispo:
+                raisons.append(f"{adc_besoin} entrées analogiques > {adc_dispo}")
+            if uart_besoin > len(mcu["uart"]) + (1 if mcu["ref"].startswith(("Espressif", "Raspberry Pi Pico")) else 0):
+                raisons.append(f"{uart_besoin} UART > {len(mcu['uart'])}")
+            if vision_separee and mcu.get("vision"):
+                raisons.append("boucle temps réel des bus CAN : microcontrôleur dédié, la vision à part")
+            if sig.get("csi") and not mcu.get("vision") and not vision_separee:
+                raisons.append("pas d'entrée caméra CSI")
+            if cdc.get("vision") and not mcu.get("vision") and not vision_separee:
+                raisons.append("pas assez de calcul pour la vision")
+            if raisons:
+                ss["ecartes"].append({"ref": mcu["ref"], "raison": " ; ".join(raisons)})
+                continue
+            essai_broches = attribuer_broches(mcu, consommateurs, ext, n_mcu)
+            if essai_broches["manques"]:
+                # le décompte des broches ne suffit pas : l'attribution réelle (broches dédiées) tranche
+                ss["ecartes"].append({"ref": mcu["ref"], "raison": "brochage impossible : " + ", ".join(essai_broches["manques"][:3])})
+                continue
+            extensions = ext
+            ss["composants"].append(dim.composant("microcontrôleur" + (" temps réel (un par groupe de bus CAN)" if n_mcu > 1 else ""),
+                                                  mcu, n_mcu, "carte_electronique"))
+            ss["consommateurs"].append(dim.consommateur(mcu["ref"], n_mcu, tuple(mcu["alim_V"]), mcu["courant_A"] * 0.6, mcu["courant_A"],
+                                                        rail="5V" if mcu["alim_V"][0] <= 5.0 <= mcu["alim_V"][1] else "bus"))
+            ss["microcontroleur"] = choisi = mcu
+            break
+        if choisi:
+            break
+    if choisi is None:
         ss["faisable"], ss["ecart"] = False, "aucun microcontrôleur du catalogue n'a les broches et liaisons demandées"
         return ss
     for e in dict.fromkeys(extensions):
-        art, q = cat.EXTENSIONS[e], extensions.count(e)
+        art, q = cat.EXTENSIONS[e], extensions.count(e) * n_mcu
         ss["composants"].append(dim.composant(art["ref"].split(" (")[0], art, q, "carte_electronique"))
         ss["consommateurs"].append(dim.consommateur(art["ref"], q, (3.0, 5.5), art["courant_A"], art["courant_A"], rail="5V"))
     if vision_separee:
@@ -438,19 +462,22 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
         if vis is None:
             ss["faisable"], ss["ecart"] = False, "aucun calculateur de vision au catalogue"
             return ss
-        ss["composants"].append(dim.composant("calculateur de vision et de planification (relié en USB au microcontrôleur)", vis, 1,
+        ss["composants"].append(dim.composant("calculateur principal : vision, planification, liaison sans fil (USB vers le microcontrôleur)", vis, 1,
                                               "carte_electronique"))
         ss["consommateurs"].append(dim.consommateur(vis["ref"], 1, tuple(vis["alim_V"]), vis["courant_A"] * 0.6, vis["courant_A"],
                                                     rail=_rail_carte(vis)))
         ss["calculateur_vision"] = vis
     ss["extensions"] = extensions
-    ss["bus_can"] = bus_can
-    ss["brochage"] = attribuer_broches(ss["microcontroleur"], consommateurs, extensions)
+    ss["bus_can"] = bus_total
+    ss["microcontroleurs_temps_reel"] = n_mcu
+    ss["brochage"] = attribuer_broches(ss["microcontroleur"], consommateurs, extensions, n_mcu)
+    if n_mcu > 1:
+        ss["brochage"]["par_carte"] = f"brochage de chacune des {n_mcu} cartes temps réel (bus CAN) ; les autres liaisons sur la carte n° 1"
     ss["verifications"].append(dim.verif("broches attribuées sans manque", 0 if ss["brochage"]["manques"] else 1, 1))
     return ss
 
 
-def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], extensions: list[str]) -> dict[str, Any]:
+def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], extensions: list[str], n_mcu: int = 1) -> dict[str, Any]:
     """Brochage réel : PWM sur les broches qui en ont, analogiques sur les ADC, I2C et UART sur leurs broches dédiées."""
     libres = [dict(b) for b in mcu["broches"]]
     pris: set[str] = set()
@@ -467,7 +494,7 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
             sorted({c["nom"] for c in consommateurs if "i2c" in (c.get("signaux") or {})} | ({"PCA9685"} if "pwm16" in extensions else set())))})
         pris.update(mcu["i2c"])
     noeuds = [c for c in consommateurs if (c.get("signaux") or {}).get("can")]
-    n_noeuds = sum(c["quantite"] for c in noeuds)
+    n_noeuds = math.ceil(sum(c["quantite"] for c in noeuds) / n_mcu)     # nœuds portés par chaque carte
     n_natifs = extensions.count("transceiver_can")
     n_spi = extensions.count("can_spi")
     nb = n_natifs + n_spi
@@ -566,6 +593,7 @@ def fenetre_bus(consommateurs: list[dict[str, Any]], pilotes: list[dict[str, Any
             vmin, vmax = c["tension_V"]
             if c.get("pilote") == "cc":
                 vmin = max(vmin, 0.85 * vmax / 1.1)     # un moteur CC sous-alimenté perd sa vitesse : ≥ 85 % de sa tension
+                vmax = 2.0 * vmax / 1.1                 # au-dessus, le pilote borne le rapport cyclique à V_moteur / V_bus
             if vmin > lo:
                 lo, raisons = vmin, raisons + [f"≥ {vmin:.1f} V pour {c['nom']}"]
             if vmax < hi:
@@ -591,6 +619,11 @@ def choisir_pilotes(consommateurs: list[dict[str, Any]], v_bus: tuple[float, flo
         composants.append(dim.composant(f"pilote de {c['nom']}", p, q, "carte_electronique"))
         c["signaux"] = {k: v * p["voies"] // max(1, p["voies"]) for k, v in (p["signaux"] or {}).items()}
         c["signaux"] = {k: math.ceil(v / p["voies"]) for k, v in p["signaux"].items()}
+        v_mot = c["tension_V"][1] / 1.1
+        if v_bus[1] > 1.1 * v_mot:
+            composants[-1]["rapport_cyclique_max"] = round(v_mot / v_bus[1], 3)
+            composants[-1]["reglage"] = (f"limiter le rapport cyclique PWM à {100 * v_mot / v_bus[1]:.0f} % "
+                                         f"(moteur {v_mot:g} V sur bus de {v_bus[1]:.1f} V à pleine charge)")
         verifs.append(dim.verif(f"courant continu du pilote ≥ 1,25 × {c['nom']} (A)", p["courant_A"], 1.25 * c["courant_moyen_A"]))
         verifs.append(dim.verif(f"courant de crête du pilote ≥ crête de {c['nom']} (A)", p["courant_crete_A"], c["courant_crete_A"]))
     for c in [c for c in consommateurs if c.get("pilote") == "pas_a_pas"]:
@@ -700,7 +733,8 @@ def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, A
             im, ic = c["puissance_moyenne_W"] / v_nom, c["puissance_crete_W"] / v_rng[0]
         else:
             im, ic = c["courant_moyen_A"], c["courant_crete_A"]
-        im, ic = im * c["quantite"], ic * c["quantite"]
+        # crête simultanée : seules les unités qui forcent en même temps comptent (pattes en appui d'une allure)
+        im, ic = im * c["quantite"], ic * max(1.0, c["quantite"] * float(c.get("simultaneite", 1.0)))
         i_moy += im
         i_crete += ic
         p_moy += im * v_nom
@@ -777,6 +811,7 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
     masse_totale = charge + 500.0
     tension_bus = 12.0
     historique = []
+    relance = False
     resultat: dict[str, Any] = {}
     for tour in range(10):
         sss = []
@@ -835,6 +870,11 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
                         hyp.append("autonomie de 60 min (non fixée)")
                     source, _ = choisir_batterie_projet(lo_b, hi, arch_p["puissance_moyenne_W"] / 0.95 * minutes / 60.0,
                                                         arch_p["courant_crete_A"] * v_est / lo_b)
+        if source is None and not relance and lo > tension_bus * 1.1:
+            # bus imposé plus haut par d'autres charges (actionneurs 24-48 V) : on redimensionne les moteurs pour ce bus
+            relance, tension_bus = True, lo
+            hyp.append(f"bus relevé à {lo:g} V par les charges qui l'exigent ; moteurs choisis pour cette tension")
+            continue
         if source is None:
             resultat = {"faisable": False, "ecart": f"aucune source d'énergie pour un bus {lo_b:.1f}-{hi:.1f} V ({'; '.join(raisons_bus)})",
                         "sous_systemes": sss + [perception, commande]}
@@ -1044,6 +1084,139 @@ def resume(d: dict[str, Any]) -> dict[str, Any]:
             if c["grandeur"] == "vitesse atteinte":
                 out["vitesse_m_s"] = c["valeur"]
     return out
+
+
+# --------------------------------------------------------------------------- exploration de concepts
+
+# Espace de conception de chaque fonction : paramètres d'architecture qu'un ingénieur fait varier quand la demande ne les
+# fixe pas. Ce sont des choix d'architecture (nombre de rotors, roues motrices, articulations), jamais des performances.
+ESPACE_DE_CONCEPTION = {
+    "vol_multirotor": {"nombre_rotors": [4, 6, 8]},
+    "roulage": {"roues_motrices": [2, 4], "nombre_roues": [3, 4, 6]},
+    # bipède : 6 articulations par jambe (lacet de hanche pour tourner, cheville en deux axes pour l'équilibre statique) ;
+    # quadrupède/hexapode : 3 (abduction, hanche, genou) ou 4 (avec cheville)
+    "locomotion_pattes": lambda p: {"articulations_par_patte": [6] if int(p.get("nombre_pattes") or 2) == 2 else [3, 4]},
+    "translation": {},
+    "articulation": {},
+}
+SOLS_ACCIDENTES = ("gravier", "herbe", "terre", "sable", "neige")
+
+
+def _substitutions_de_mobilite(f: dict[str, Any], cdc: dict[str, Any]) -> list[tuple[str, dict[str, Any], str]]:
+    """Autres principes de locomotion pour la même mission : des roues à la place des pattes et inversement. La
+    substitution garde la vitesse, et dit ce qu'elle perd (une marche d'escalier ne se franchit pas avec des roues plus
+    petites que deux fois sa hauteur)."""
+    p = f["parametres"]
+    out = []
+    if f["type"] == "roulage":
+        dims = cdc.get("dimensions_max_mm") or []
+        h = float(dims[2]) if len(dims) >= 3 else 400.0
+        for n in (4, 6):
+            out.append(("locomotion_pattes", {"nombre_pattes": n, "hauteur_mm": h, "vitesse_marche_m_s": p.get("vitesse_max_m_s"),
+                                              "articulations_par_patte": 3, "autonomie_min": p.get("autonomie_min")},
+                        f"{n} pattes à la place des roues (terrain {p.get('sol') or 'non précisé'})"))
+    elif f["type"] == "locomotion_pattes":
+        # même capacité de franchissement : la marche demandée, sinon l'obstacle qu'une patte enjambe (≈ 30 % de la hauteur
+        # de hanche) ; une roue motrice franchit ≈ 0,4 × son diamètre
+        h = float(p.get("hauteur_mm") or 500.0) * (0.491 if int(p.get("nombre_pattes") or 2) == 2 else 0.9)
+        obstacle = float(p.get("hauteur_marche_mm") or 0.0) or 0.3 * h
+        d = max(100.0, obstacle / 0.4)
+        sol = {"interieur": "interieur", "exterieur": "terre", "humide": "herbe"}.get(cdc.get("environnement") or "", "dur")
+        q = {"nombre_roues": 4, "roues_motrices": 4, "vitesse_max_m_s": p.get("vitesse_marche_m_s"), "pente_max_deg": 15.0,
+             "sol": sol, "diametre_roue_mm": d, "autonomie_min": p.get("autonomie_min")}
+        out.append(("roulage", q, f"base à 4 roues motrices à la place des pattes (roues de {d:.0f} mm pour franchir "
+                                  f"{obstacle:.0f} mm, sol {sol}, pente 15°)"))
+    return out
+
+
+def _variantes(cdc: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    cdc, _ = normaliser_cahier(cdc)
+    out: list[tuple[str, dict[str, Any]]] = [("lecture du cahier", cdc)]
+    for i, f in enumerate(cdc.get("fonctions") or []):
+        espace = ESPACE_DE_CONCEPTION.get(f["type"], {})
+        if callable(espace):
+            espace = espace(f["parametres"])
+        for k, valeurs in espace.items():
+            for v in valeurs:
+                if f["parametres"].get(k) == v:
+                    continue
+                c = json.loads(json.dumps(cdc))
+                c["fonctions"][i]["parametres"][k] = v
+                pr = c["fonctions"][i]["parametres"]
+                if f["type"] == "roulage" and int(pr.get("roues_motrices") or 2) > int(pr.get("nombre_roues") or 4):
+                    continue
+                out.append((f"{f['id']} : {k} = {v}", c))
+        for t, params, texte in _substitutions_de_mobilite(f, cdc):
+            c = json.loads(json.dumps(cdc))
+            c["fonctions"][i] = {"id": f["id"], "type": t, "description": texte,
+                                 "parametres": {k: v for k, v in params.items() if v is not None}}
+            out.append((f"{f['id']} : {texte} [changement de principe]", c))
+    return out
+
+
+def _domine(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """a domine b : au moins aussi bon sur la masse, l'autonomie et le nombre de composants, strictement meilleur sur un."""
+    ka = (a["masse_g"], -a["autonomie_min"], a["composants"])
+    kb = (b["masse_g"], -b["autonomie_min"], b["composants"])
+    return all(x <= y for x, y in zip(ka, kb)) and ka != kb
+
+
+def explorer_concepts(cdc: dict[str, Any], *, max_variantes: int = 16) -> dict[str, Any]:
+    """Dimensionne plusieurs architectures pour la même mission (nombre de rotors, roues motrices, articulations, roues
+    contre pattes) et les compare par le calcul : front de Pareto masse / autonomie / nombre de composants parmi les
+    conceptions conformes, et la recommandée avec ses gains chiffrés sur la lecture directe du cahier. Une variante
+    conforme qui domine la lecture directe est un prototype nouveau justifié par le calcul, pas par l'habitude."""
+    variantes = []
+    for nom, c in _variantes(cdc)[:max_variantes]:
+        try:
+            d = concevoir_projet(c)
+        except Exception as e:      # noqa: BLE001 — une variante impossible est un résultat, pas une panne
+            variantes.append({"id": nom, "conforme": False, "ecart": f"{type(e).__name__}: {e}"})
+            continue
+        r = d["resume"]
+        variantes.append({"id": nom, "conforme": bool(d["conforme"]), "masse_g": r.get("masse_totale_g") or 0.0,
+                          "autonomie_min": r.get("autonomie_min") or 0.0, "composants": r.get("composants") or 0,
+                          "vitesse_m_s": r.get("vitesse_m_s"), "ecarts": d["ecarts"][:2],
+                          "verifications_non_tenues": [v["critere"] for v in d["verifications"] if not v["ok"]][:3],
+                          "fonctions": [f"{f['id']}:{f['type']}" for f in c.get("fonctions") or []], "dossier": d})
+    for v in variantes:
+        v["changement_de_principe"] = v["id"].endswith("[changement de principe]")
+    tous_ok = [v for v in variantes if v["conforme"]]
+    # le principe demandé (pattes, roues, rotors) est gardé pour la conception retenue ; un autre principe qui fait mieux
+    # devient une proposition innovante, chiffrée, soumise au demandeur
+    ok = [v for v in tous_ok if not v["changement_de_principe"]]
+    front = [v for v in ok if not any(_domine(w, v) for w in ok if w is not v)]
+    base = variantes[0] if variantes else None
+    rec, justification = None, "aucune architecture conforme : voir les écarts de chaque variante"
+    if front:
+        # recommandée : la plus légère du front qui garde au moins l'autonomie demandée (toutes la gardent : conformes)
+        rec = min(front, key=lambda v: (v["masse_g"], v["composants"], -v["autonomie_min"]))
+        if base and base["conforme"] and rec is not base:
+            gains = []
+            if rec["masse_g"] < base["masse_g"]:
+                gains.append(f"{100 * (1 - rec['masse_g'] / base['masse_g']):.0f} % plus léger ({rec['masse_g']:.0f} g contre {base['masse_g']:.0f})")
+            if rec["autonomie_min"] > base["autonomie_min"]:
+                gains.append(f"autonomie {rec['autonomie_min']:.0f} min contre {base['autonomie_min']:.0f}")
+            if rec["composants"] < base["composants"]:
+                gains.append(f"{base['composants'] - rec['composants']} composants de moins")
+            justification = f"« {rec['id']} » : " + (", ".join(gains) if gains else "équivalent, sur le front de Pareto")
+        elif base and not base["conforme"]:
+            justification = (f"la lecture directe n'est pas conforme ({'; '.join(base.get('ecarts') or base.get('verifications_non_tenues') or [])}) ; "
+                             f"« {rec['id']} » l'est : {rec['masse_g']:.0f} g, {rec['autonomie_min']:.0f} min")
+        else:
+            justification = "la lecture directe du cahier est déjà sur le front de Pareto et la plus légère"
+    propositions = []
+    for v in tous_ok:
+        if v["changement_de_principe"] and rec and _domine(v, rec):
+            propositions.append({"id": v["id"], "masse_g": v["masse_g"], "autonomie_min": v["autonomie_min"],
+                                 "gain": f"{100 * (1 - v['masse_g'] / rec['masse_g']):.0f} % plus léger, autonomie "
+                                         f"{v['autonomie_min']:.0f} min contre {rec['autonomie_min']:.0f}, "
+                                         f"{rec['composants'] - v['composants']} composants de moins"})
+    return {"variantes": [{k: v for k, v in x.items() if k != "dossier"} for x in variantes],
+            "propositions_innovantes": propositions,
+            "front_pareto": [v["id"] for v in front], "recommandee": rec["id"] if rec else None,
+            "innovation": bool(propositions) or bool(rec and base and rec is not base and (not base["conforme"] or _domine(rec, base))),
+            "justification": justification, "dossier_recommande": rec["dossier"] if rec else None}
 
 
 # --------------------------------------------------------------------------- dossier écrit
@@ -1352,7 +1525,8 @@ def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str
 
 
 def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | None = None, assembler: bool = True,
-                   rendre_f3d: bool = False, interroger: Callable | None = None, interroger_assemblage: Callable | None = None) -> dict[str, Any]:
+                   rendre_f3d: bool = False, interroger: Callable | None = None, interroger_assemblage: Callable | None = None,
+                   explorer: bool = True) -> dict[str, Any]:
     """Toute la chaîne d'ingénieur : cahier des charges → dimensionnement → lecture mécanique sous contrainte des
     composants dimensionnés → conception de l'assemblage → rebouclage de la masse mesurée → dossier."""
     from application import engineering_assembly_pipeline as pipe
@@ -1367,7 +1541,19 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
     if not lec.get("projet"):
         return {"ok": False, "hors_portee": True, "raison": "la demande ne décrit pas un objet technique", "dossier": str(sortie)}
     cdc, d = lec["cahier"], lec["conception"]
-    res: dict[str, Any] = {"ok": d["conforme"], "dossier": str(sortie), "conception": d, "tours_cahier": lec["tours"]}
+    concepts = None
+    if explorer:
+        # plusieurs architectures dimensionnées et comparées : la meilleure qui garde le principe demandé est retenue,
+        # les principes nouveaux qui font mieux sont rendus comme propositions chiffrées
+        concepts = explorer_concepts(cdc)
+        if concepts.get("dossier_recommande") and concepts["recommandee"] != "lecture du cahier":
+            d = concepts["dossier_recommande"]
+            cdc = d["cahier_des_charges"]
+        (sortie / "concepts.json").write_text(json.dumps({k: v for k, v in concepts.items() if k != "dossier_recommande"},
+                                                         ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    res: dict[str, Any] = {"ok": d["conforme"], "dossier": str(sortie), "conception": d, "tours_cahier": lec["tours"],
+                           "concepts": None if concepts is None else {k: concepts[k] for k in
+                                                                      ("recommandee", "front_pareto", "propositions_innovantes", "justification")}}
     if assembler and d["faisable"]:
         from application.engineering_requirements import lire_exigences
         demande_meca = demande + "\n\n" + consigne_pour_lecture(d)
