@@ -123,3 +123,18 @@ def test_mains_a_l_echelle_et_serrage_du_calcul(humanoide):
         assert paume.max.Y - paume.min.Y >= dim.LARGEUR_MAIN * H - 0.5
     # la fermeture des doigts est une liaison balayée
     assert all(li.plage_deg and max(abs(a) for a in li.plage_deg) > 5 for li in mq.liaisons if li.nom == "pince")
+
+
+def test_pulpe_reste_sur_le_doigt_meme_avec_un_levier_court():
+    """Un bras de levier de serrage plus court que la racine des doigts (gros actionneur) : la pulpe reste sur le doigt,
+    hors de la paume et de l'actionneur, et l'écart est dit."""
+    d = _dossier("humanoide")
+    mains = next(s for s in d["sous_systemes"] if s.get("fonction") == "prehension")
+    mains["geometrie"]["bras_levier_mm"] = 20.0
+    mq = mv.maquette_depuis_dossier(d)
+    noms = {p.nom: p for p in mq.pieces}
+    for cote in "GD":
+        pulpe = noms[f"pulpe_doigts_{cote}"].forme
+        for autre in (f"pince_{cote}_carter", f"carter_main_{cote}"):
+            assert mv.volume_commun(pulpe, noms[autre].forme) <= 1.0
+    assert any("au lieu de 20 mm" in h for h in mq.hypotheses)
