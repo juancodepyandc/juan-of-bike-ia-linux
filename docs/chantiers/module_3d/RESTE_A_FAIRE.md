@@ -27,6 +27,14 @@ code et les mesures font foi.
 | Verrou lourd | 8fb3e0d | file à tickets sûre face au disque plein ; ticket perdu repris à sa place |
 | Points sombres (constat) | 9886a86 | rien de corrigé ; voir § 2 |
 
+
+**Audit des branches (06/12 20:30).** Aucune PR ouverte du chantier 3D. Ouvertes mais pas à nous : #35 répartiteur, #43 CI, #48 « do not merge ». Toutes les branches locales du chantier sont déjà dans `main` (vérifié avec `git cherry`) : blender-distant-20261206, imprimable-20261206, paroi-perte-20261206, suite-3d-20261205, flux-115dc10. Il en reste trois hors de `main`, et c'est voulu :
+- `atlas-tri-20261206` : la loi « bouchons » est refusée et ses notes sont remplacées par le paragraphe du maître ;
+- `cuisson-carreaux-20261206` : refusée, elle n'est pas identique au texel ;
+- `restes-juge-20261128` : des restes non mesurés.
+
+Les branches `codex/*` appartiennent à Codex.
+
 ## 2. Ce qui reste, par priorité
 
 1. **Pic mémoire de la cuisson 8192² (porte de raffinage du personnage)** — pic mesuré : Blender 17,2 Go, arbre 19,4 Go (`…/raffinage_forme/20261206/personnage_atlas8k_memoire_avant/porte.json`), plafond local ≈ 17,9 Go → oom-kill. La CUISSON PAR TUILES a été construite et mesurée puis REFUSÉE par la règle « identique au texel » : 0,3 % des texels intérieurs diffèrent d'exactement 1/255 (arrondi simple précision de Blender relatif au coin de l'image) et la marge de Blender diffère jusqu'à 174/255 près des coutures (elle copie depuis des faces d'une autre tuile). Code gardé non poussé : branche locale `cuisson-carreaux-20261206` (ae34647) dans `/home/juan/AuroraIA-porte-memoire`, test rouge `tests_agi/test_transfert_texture_tuiles.py` = la preuve. Mesure du pic 2×2 en file sous le verrou → `…/raffinage_forme/20261206/personnage_atlas8k_memoire_tuiles2/` (informative seulement). DÉCISION (coordination, 06/12 20:10) : on garde la cuisson d'un seul bloc, identique. La porte tient au PC (pic 19,4 Go, code 0, `…/personnage_atlas8k_memoire_avant/porte.json`) quand le verrou lui laisse la mémoire : toute porte avec cuisson 8192² se déclare `verrou_lourd.sh --ram 21G`. La copie colab-g4 (`20261206-124008-porte-personnage-atlas8k-distant`) reste en file. La mesure 2×2 a été retirée de la file (option refusée). Fusionné : mesure mémoire par étape (65b2509) et lien physique au lieu de copie (63df181).
