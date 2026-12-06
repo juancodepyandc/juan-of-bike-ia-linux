@@ -154,3 +154,18 @@ def test_chaine_ne_passe_pas_par_un_exemplaire_repete():
     plateau, ceinture = pieces["plateau"], pieces["ceinture"]
     bas_plateau = float(plateau.centre[2] - plateau.dims[2] / 2)
     assert abs(float(ceinture.centre[2] + ceinture.dims[2] / 2) - bas_plateau) <= 0.5
+
+
+@pytest.mark.parametrize("id_lecture", ["ref_0612_tour1", "consigne_0612_tour1", "colab_0612_tour1"])
+def test_sangle_autour_du_bac_serre_traverse_la_piece_porteuse(id_lecture):
+    """Passes réelles 27B du 06/12 : batterie logée dans un bac à 2 à 5 mm de ses parois, sanglée au bac. Le fond du
+    bac n'offre aucune face libre pour les fentes : la boucle embrasse la batterie et le bac, et traverse la pièce sur
+    laquelle le bac repose (le châssis). Aucune réalisation de la sangle n'est plus impossible (la lecture colab reste
+    refusée pour une autre raison : une tête de vis bombée sous la batterie, dans un fond de 3 mm trop mince pour
+    une tête fraisée, l'empêche d'entrer, et la sangle n'est alors jamais posée)."""
+    from application.engineering_assembly_pipeline import verifier_fidele
+    sujet = _sujet("voiture_rc_10")
+    lecture = copy.deepcopy(next(l["lecture"] for l in sujet["lectures"] if l["id"] == id_lecture))
+    ecart = verifier_fidele(sujet["demande"])(lecture) or ""
+    import re
+    assert not re.search(r"liaison sangle entre [^;]*impossible", ecart)

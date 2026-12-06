@@ -1810,8 +1810,13 @@ viennent :
   La consigne est fusionnée : aucun sujet ne baisse. Les 16 premières lectures de ces passes entrent au corpus. Avec
   les lois ci-dessus, le moteur actuel rend aussi conformes l'étagère (×2) et la table (consigne) : 17 lectures
   conformes sur 33, aucune régression.
+- **Sangle autour d'un bac serré** (`liaison_sangle`) : quand la pièce porteuse B n'offre aucune face libre autour de
+  la pièce tenue A (batterie logée à 2 à 5 mm des parois de son bac), la boucle embrasse A et B ensemble. Elle traverse
+  la pièce fabriquée C sur laquelle B repose, du côté opposé à A (le châssis). Ni A ni B ne sont entamés, et la
+  décision est tracée. Voiture réelle : la sangle est réalisée sur les trois lectures du 06/12.
 - Encore refusés, sur les lectures réelles : boîte sans consigne (loquet entre deux organes du loquet), voiture
-  (sangle sans face libre dans un bac serré ; coque contre porte-moyeux), table sans consigne (ceinture-plaque qui
+  (tête bombée sous la batterie dans un fond de 3 mm trop mince pour une tête fraisée ; carte posée sur le bac ;
+  charnière de roue sur un bord hors de l'interface), table sans consigne (ceinture-plaque qui
   croise les pieds), support mural (boulon à travers l'enceinte ; tablette de 150 × 4 pour une enceinte de 140 × 140),
   pince (sortie d'axe mal nommée ; ligament de 3,5 mm autour de l'axe), boîtier (entretoises chant contre chant ; carte
   à 36 mm de son entretoise). Chacun est refusé honnêtement, avec un écart chiffré renvoyé au modèle.
