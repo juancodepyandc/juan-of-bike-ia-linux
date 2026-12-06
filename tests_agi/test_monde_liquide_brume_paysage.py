@@ -35,6 +35,10 @@ import animation_multi_sujets as ams  # noqa: E402
 import echantillon_animation as ea  # noqa: E402
 import glb_io  # noqa: E402
 import milieu_scene as ms  # noqa: E402
+
+# Rendus réels : f3d (et Blender pour les cibles de forme) sont des outils du poste, pas des dépendances Python.
+AVEC_F3D = unittest.skipUnless(Path(ms.F3D).is_file(), "f3d absent de cette machine : rendu réel impossible")
+AVEC_BLENDER = unittest.skipUnless(shutil.which("blender"), "Blender absent de cette machine")
 import sculpted_water_animator as swa  # noqa: E402
 from monde import composer, emetteurs, export_gltf, gaz, geometrie as g  # noqa: E402
 from monde import liquides_contenus, meubles, paysage, rendu, volume_gltf  # noqa: E402
@@ -756,6 +760,7 @@ class TestVolumeGltfTranslucide(unittest.TestCase):
             p_t = verts + math.cos(ang) * d0 + math.sin(ang) * d1
             self.assertTrue(np.all(p_t[:, 1] >= rel_h(p_t[:, 0], p_t[:, 2]) + 0.019))
 
+    @AVEC_F3D
     def test_injection_preserve_aurora_volume_et_rend_dans_f3d(self):
         with tempfile.TemporaryDirectory() as tmp:
             tasse = Path(tmp) / "tasse.glb"
@@ -819,6 +824,7 @@ class TestLiquidesContenusPBR(unittest.TestCase):
         self.assertIn("KHR_materials_ior", doc["extensionsUsed"])
         self.assertIn("KHR_materials_volume", doc["extensionsUsed"])
 
+    @AVEC_F3D
     def test_remplissage_geometrique_cree_liquide_ferme_translucide_f3d(self):
         with tempfile.TemporaryDirectory() as tmp:
             brute = Path(tmp) / "carafe.glb"
@@ -922,6 +928,7 @@ class TestPaysageOndulationsEtRivage(unittest.TestCase):
             noms_mat = [m.get("name") for m in doc.get("materials", [])]
             self.assertIn("sol_continu", noms_mat)
 
+    @AVEC_F3D
     def test_exporter_glb_eau_graduee_beer_lambert_et_f3d(self):
         racine, rel = paysage.terrain(120.0, "collines", "foret_temperee", eau="lac", graine=2, vegetation=False)
         with tempfile.TemporaryDirectory() as tmp:
@@ -978,6 +985,7 @@ class TestEmetteursVeineBalistique(unittest.TestCase):
 
 
 class TestSculptedWaterAnimator(unittest.TestCase):
+    @AVEC_BLENDER
     def test_quadrature_quatre_cibles_max_avec_blender(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)

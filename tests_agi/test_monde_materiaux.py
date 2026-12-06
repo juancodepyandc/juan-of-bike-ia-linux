@@ -103,9 +103,15 @@ class Textures(unittest.TestCase):
         materiaux._calculer.cache_clear()
         lent = []
         for cle in CLES:
-            debut = time.perf_counter()
-            materiaux.textures(cle, 512)
-            duree = time.perf_counter() - debut
+            # Meilleur de trois calculs à froid : une machine partagée (CI, autres tests en parallèle) ajoute des
+            # attentes qui ne sont pas le coût du calcul ; le minimum les écarte sans relâcher le seuil.
+            essais = []
+            for _ in range(3):
+                materiaux._calculer.cache_clear()
+                debut = time.perf_counter()
+                materiaux.textures(cle, 512)
+                essais.append(time.perf_counter() - debut)
+            duree = min(essais)
             if duree > 0.6:
                 lent.append((cle, round(duree, 2)))
         self.assertEqual(lent, [])

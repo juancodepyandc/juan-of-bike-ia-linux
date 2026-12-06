@@ -1008,7 +1008,10 @@ def test_grande_valeur_de_cellules_est_refusee_ou_bornee_en_temps_et_en_memoire(
             "t=time.process_time()\n"
             "r=G.en_blocs(%r,%r,cellules=260)\n"
             "print(json.dumps({'ecrit':r['ecrit'],'motif':r.get('motif'),'cpu_s':time.process_time()-t,"
-            "'pic_mo':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024.0}))\n" % (str(src), str(tmp_path / "o.glb")))
+            # VmHWM : pic de CE processus. ru_maxrss garde, sous Linux, le pic du processus qui l'a lancé (6,8 Go
+            # relevés en CI le 06/12/2026 sous un ouvrier pytest chargé, au-dessus même du plafond de 6 Gio).
+            "'pic_mo':[int(l.split()[1])/1024.0 for l in open('/proc/self/status') if l.startswith('VmHWM')][0]}))\n"
+            % (str(src), str(tmp_path / "o.glb")))
     p, rapport = _lancer_borne(code, cpu_s=120, memoire_mo=6144, delai_s=280)
     assert p is not None, "temps non borné : plus de 280 s de délai à 260 cellules"
     cause = {-24: "temps de calcul au-delà de 120 s de processeur (SIGXCPU)", -9: "tué (mémoire ?)",

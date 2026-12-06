@@ -21,6 +21,7 @@ Fournit un moteur de raffinement haute précision 100 % CPU (`@numba.njit(fastma
 """
 from __future__ import annotations
 
+import os
 import tempfile
 from typing import Any
 
@@ -905,6 +906,20 @@ def _fit_landmark_similarity(
     return M.astype(np.float32), scale_est, angle_deg, rel_rmse
 
 
+def _detecter_visage_sur_image(rgb: np.ndarray):
+    """Détecteur de visage sur une image en mémoire, via un fichier PNG temporaire.
+
+    Le fichier est fermé avant d'être relu : sous Windows, un NamedTemporaryFile ouvert ne peut pas être rouvert
+    par son nom, et l'ancienne écriture `delete=True` faisait échouer la détection en silence (cas A jamais
+    déclenché, constaté en CI Windows le 06/12/2026)."""
+    import face_restore
+
+    with tempfile.TemporaryDirectory() as dossier:
+        chemin = os.path.join(dossier, "vue.png")
+        Image.fromarray(rgb).save(chemin)
+        return face_restore.detect_face_bbox(chemin, allow_silhouette=False)
+
+
 def _apply_surgical_face_case_a(
     verts: np.ndarray,
     v_norms: np.ndarray,
@@ -926,9 +941,7 @@ def _apply_surgical_face_case_a(
 
     hit_ref = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp_f:
-            Image.fromarray(ref_rgb).save(tmp_f.name)
-            hit_ref = face_restore.detect_face_bbox(tmp_f.name, allow_silhouette=False)
+        hit_ref = _detecter_visage_sur_image(ref_rgb)
     except Exception:
         hit_ref = None
 
@@ -955,9 +968,7 @@ def _apply_surgical_face_case_a(
     )
     hit_mesh_full = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp_m:
-            Image.fromarray(img_full).save(tmp_m.name)
-            hit_mesh_full = face_restore.detect_face_bbox(tmp_m.name, allow_silhouette=False)
+        hit_mesh_full = _detecter_visage_sur_image(img_full)
     except Exception:
         hit_mesh_full = None
 
@@ -982,9 +993,7 @@ def _apply_surgical_face_case_a(
     )
     hit_head_m = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp_h:
-            Image.fromarray(img_m_h).save(tmp_h.name)
-            hit_head_m = face_restore.detect_face_bbox(tmp_h.name, allow_silhouette=False)
+        hit_head_m = _detecter_visage_sur_image(img_m_h)
     except Exception:
         hit_head_m = None
 
