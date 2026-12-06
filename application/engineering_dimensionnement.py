@@ -948,6 +948,7 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
         cas_genou["relevé d'accroupi (genoux à 90°, deux pattes)"] = 1.2 * M * G / 2 * l * math.sin(math.radians(45))
     else:
         cas_genou["relevé depuis le sol (genoux à 120°, toutes les pattes)"] = 1.2 * M * G / n_p * l * math.sin(math.radians(60))
+    genou_max = theta_k
     if p.get("hauteur_marche_mm"):
         hm = float(p["hauteur_marche_mm"]) / 1000.0
         ck = math.cos(theta0 / 2) - hm / (2 * l)
@@ -956,6 +957,7 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
             ss["ecart"] = f"marche de {hm * 1000:.0f} mm plus haute que ce que la patte ({2 * l * 1000:.0f} mm) peut franchir"
             return ss
         th = 2 * math.acos(ck)
+        genou_max = max(genou_max, th)
         cas_genou[f"montée d'une marche de {hm * 1000:.0f} mm (genou à {math.degrees(th):.0f}°)"] = 1.2 * M * G * l * math.sin(th / 2)
     tau_genou = max(cas_genou.values())
     for k, t in cas_genou.items():
@@ -1019,8 +1021,15 @@ def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, ten
     t_cuisse = tube_flexion(max(choix["genou"]["crete"], choix.get("hanche_tangage", choix["genou"])["crete"]), l)
     t_tibia = tube_flexion(max(choix["genou"]["crete"], choix.get("cheville_tangage", {"crete": 0})["crete"]), l)
     m_seg = (t_cuisse["masse_g"] + t_tibia["masse_g"]) * 1.4         # tubes + flasques et chapes d'articulation (× 1,4)
-    m_pied = ALU_6061["rho_kg_m3"] * pied_l * pied_w * 0.006 * 1000.0 if bipede else 30.0
+    m_pied = ALU_6061["rho_kg_m3"] * pied_l * pied_w * 0.006 * 1000.0 if bipede else 30.0   # semelle de 6 mm
     ss["masse_segments_g"] = round(n_p * (m_seg + m_pied), 1)
+    # géométrie retenue par le calcul : la mise en volume la reprend telle quelle (aucune cote redevinée)
+    ss["geometrie"] = {"nombre_pattes": n_p, "bipede": bipede, "hauteur_mm": round(H * 1000, 1), "articulations": list(noms),
+                       "genou_repos_deg": round(math.degrees(theta0), 3), "hanche_cheville_mm": round(h * 1000, 1),
+                       "ecart_hanches_mm": round(2 * demi_hanches * 1000, 1), "longueur_segment_mm": round(l * 1000, 1),
+                       "pied_mm": [round(pied_l * 1000, 1), round(pied_w * 1000, 1)], "cheville_dans_pied": 0.25,
+                       "epaisseur_semelle_mm": 6.0, "debattement_hanche_deg": round(math.degrees(d_hanche), 2),
+                       "genou_max_deg": round(math.degrees(genou_max), 2)}
     ss["segments"] = {"cuisse": t_cuisse, "tibia": t_tibia, "longueur_mm": round(l * 1000, 1), "matiere": ALU_6061["nom"],
                       "pied_mm": [round(pied_l * 1000), round(pied_w * 1000)] if bipede else None}
     ss["calculs"].append(calcul("tube de cuisse (Ø extérieur)", t_cuisse["diametre_mm"], "mm", "W = M s / Re, s = 2,5"))
