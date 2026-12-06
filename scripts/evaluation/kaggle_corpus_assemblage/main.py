@@ -81,7 +81,9 @@ def main() -> int:
                           capture_output=True, text=True).stdout.split()
     vram_mo = sum(int(x) for x in vram if x.isdigit())
     etape(f"VRAM totale {vram_mo} Mio sur {len(vram)} carte(s)")
-    if vram_mo < int(os.environ.get("AURORA_VRAM_MIN_MO", "24000")):
+    # poids du modèle réel : 17 Go (orcarouter/Qwen3.8-27B, `ollama list`) + 3 Go de contexte et de tampons. Une L4
+    # (23 Go) le porte entier ; un T4 seul (15 Go) non — jamais de repli sur un modèle réduit.
+    if vram_mo < int(os.environ.get("AURORA_VRAM_MIN_MO", "20000")):
         etape("VRAM insuffisante pour le modèle réel : arrêt (aucun repli sur un modèle réduit)")
         (SORTIES / "resultats.json").write_text(json.dumps({"erreur": "vram insuffisante", "vram_mo": vram_mo}))
         return 3
