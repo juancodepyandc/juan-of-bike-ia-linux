@@ -61,6 +61,7 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
    - Le carénage (fil « Rendre les objets réalistes ») doit le noyer dans une découpe affleurante.
 5. **Fixation murale.**
    - Ajouter un catalogue de chevilles (béton, brique, plaque de plâtre) avec leurs charges admissibles publiées, et les comparer à `arrachement_requis_cheville_n`.
+7. **Semi-rigide sans PARDISO** : préconditionneur adapté aux ressorts d'interface (voir les pièges).
 6. **Autres lois physiques à intégrer**, partout où un objet en relève :
    - fatigue des pièces vibrées (drone, moteur : courbe S-N, Goodman) ;
    - flambement des barres comprimées (Euler) ;
@@ -91,6 +92,13 @@ PYTHONPATH=application/python-services:application:. python -m pytest -q -p no:c
 
 - **Mémoire du cloud** : la machine a 15 Go. Un calcul fin non borné l'a déjà tuée, d'où la borne de 1,25 × 120 k mailles.
 - **Durée des calculs dans le cloud** : le conteneur redémarre entre deux tours. Aucun calcul en arrière-plan ne survit ; lance les calculs au premier plan, 10 minutes au plus par commande.
+- **Sans PARDISO (macOS, CI)** : les ressorts d'interface des liaisons semi-rigides rendent le système trop mal
+  conditionné pour le gradient conjugué + multigrille (plafond de 800 itérations dès la première résolution, test du
+  drone au-delà de 45 min). Garder la hiérarchie entre itérations de contact (`resoudre(..., cache=)`) ne suffit pas.
+  Au-delà de 40 000 ddl, sans pypardiso, les liaisons restent donc collées, et le rapport le dit (`liaisons_vissees`).
+  Le test du drone en PLA passe alors en 7 min environ. Pour retrouver le semi-rigide partout : installer pypardiso, ou
+  écrire un préconditionneur qui traite les ressorts d'interface à part (multigrille par bloc, ou complément de Schur
+  sur les nœuds dédoublés). C'est la piste 7 ci-dessous.
 - **CI GitHub « runtime »** : elle est rouge à la collecte (cv2, numba, shapely absents), sans lien avec ce chantier. flask est absent dans le cloud, donc `test_engineering_api` et `test_route_du_pont…` ne tournent pas.
 - **Contact des liaisons** : une liaison par vis dans une lecture est regroupée par paire de pièces (`_dedoubler_liaisons_vissees`). `_vis_de` exclut les inserts, écrous et rondelles.
 - **Stabilisateur d'assiette du bipède** : un gain supérieur à 0,5 fait tomber le robot. Le bassin ne doit être bas qu'en double appui.
