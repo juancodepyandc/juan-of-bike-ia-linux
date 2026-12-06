@@ -211,6 +211,50 @@ def test_bateau_carene_en_v_et_pont_au_plan():
     assert bp[0][0] >= b[0][0] - 1.0 and bp[1][0] <= b[1][0] + 1.0
     assert pont.final.slice(float((bp[0][2] + bp[1][2]) / 2)).area() < 0.95 * float((bp[1][0] - bp[0][0]) * (bp[1][1] - bp[0][1]))
 
+    # fond en V à relevé constant (~20°) : de la quille au bouchain, le fond monte de tan 20° par mm de largeur
+    tranche = carene.final.slice(float(b[0][2]) + 0.25 * float(b[1][2] - b[0][2])).bounds()
+    demi = 0.5 * (tranche[2] - tranche[0])
+    assert 0.2 < 0.25 * float(b[1][2] - b[0][2]) / demi < 0.65
+
+
+def test_bateau_propulsion_reelle_et_flottaison():
+    """Le bateau avance : moteur accouplé à un arbre qui tourne dans le palier de la chaise, traverse le tableau
+    arrière, et porte l'hélice serrée par un écrou autofreiné ; l'hélice est entièrement sous la ligne de flottaison
+    calculée par Archimède. Sans hélice, ou avec une hélice qui sort de l'eau, la conception est refusée avec un remède."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_assembly import boite_englobante
+    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
+    demande = "une vedette radiocommandée de 40 cm avec moteur et batterie"
+    calc = calculer(copy.deepcopy(bateau), demande)
+    prop = calc["controles"]["propulsion"]
+    assert prop["ok"] and prop["milieu"] == "eau" and prop["propulseurs"] == ["helice"]
+    eau = prop["flottaison"]
+    assert not eau["coule"] and eau["reserve_flottabilite"] > 0.5 and 10.0 < eau["tirant_eau_mm"] < 80.0
+    h = boite_englobante(calc["pieces"]["helice"].final)
+    assert float(h[1][2]) < eau["plan_eau_z_mm"]
+    types = {r.type for r in calc["resultats"]}
+    assert {"ecrou_arbre", "accouplement"} <= types
+    quinc = [p.article["designation"] for p in calc["pieces"].values() if p.est_quincaillerie]
+    assert any("ISO 10511" in q for q in quinc)
+    # il traverse la carène dans un tube d'étambot ajusté (pas une lumière ouverte sous la flottaison)
+    assert any("tube d'étambot" in d["decision"] for d in calc["decisions"])
+    # l'arbre sort de la coque par le tableau arrière : il est monté après la carène, par l'arrière
+    etapes = [e["texte"] for e in calc["gamme"]["etapes"]]
+    i_coque = next(i for i, t in enumerate(etapes) if "Coque dessous" in t and t.startswith("Monter"))
+    i_arbre = next(i for i, t in enumerate(etapes) if "Arbre d'hélice" in t and t.startswith("Monter"))
+    assert i_arbre > i_coque
+    # sans hélice : refus, le remède nomme l'organe manquant
+    sans = copy.deepcopy(bateau)
+    sans["pieces"] = [p for p in sans["pieces"] if p["id"] != "helice"]
+    sans["liaisons"] = [l for l in sans["liaisons"] if "helice" not in l["entre"]]
+    refus = calculer(sans, demande)["controles"]["propulsion"]
+    assert not refus["ok"] and "hélice" in refus["remede"]
+    # hélice trop grande, qui sortirait de l'eau : refus
+    grande = copy.deepcopy(bateau)
+    h_ = next(p for p in grande["pieces"] if p["id"] == "helice")
+    h_.update(dimensions_mm=[60, 8], nom="Hélice marine bipale 60 mm")
+    refus = calculer(grande, demande)["controles"]["propulsion"]
+    assert not refus["ok"] and "flottaison" in refus["remede"]
 
 def test_avion_surfaces_portantes_profilees():
     """Aile, stabilisateur et dérive d'un avion : section profilée (bord d'attaque arrondi vers l'avant, épaisseur
