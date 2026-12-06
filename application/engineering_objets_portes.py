@@ -96,6 +96,37 @@ def ecarts_de_lecture(demande: str, exigences: dict[str, Any]) -> list[str]:
     return ecarts
 
 
+class EcartChiffre(str):
+    """Écart rendu au modèle, qui peut porter la seule réparation déterministe possible (`remede`, voir
+    engineering_assembly.ErreurConception)."""
+    remede: dict[str, Any] | None = None
+
+
+MARGE_TABLETTE_MM = 10.0
+
+
+def remede_tablette(hote: Any, env) -> dict[str, Any] | None:
+    """Tablette horizontale (pavé fabriqué dont la plus petite cote est verticale, tourné d'un multiple de 90°) plus
+    petite que l'empreinte de l'objet porté : son plan est porté à l'empreinte plus 10 mm de marge de chaque côté
+    (grande cote de l'empreinte sur la grande cote du plan). Une plaque verticale n'a pas ce remède : la retourner ou
+    ajouter une tablette sont deux remèdes, le modèle choisit."""
+    dims = [float(x) for x in (hote.dims or [])]
+    if hote.forme != "bloc" or hote.origine != "fabrique" or len(dims) < 3 or dims[2] > min(dims[0], dims[1]):
+        return None
+    ang = float(hote.orientation_deg) % 90.0
+    if min(ang, 90.0 - ang) > 1e-6:
+        return None
+    grand, petit = sorted((float(env[0]), float(env[1])), reverse=True)
+    i_grand = 0 if dims[0] >= dims[1] else 1
+    cible = {i_grand: grand + 2 * MARGE_TABLETTE_MM, 1 - i_grand: petit + 2 * MARGE_TABLETTE_MM}
+    cotes = {i: math.ceil(v) for i, v in cible.items() if v > dims[i] + 1e-6}
+    if not cotes:
+        return None
+    return {"piece": hote.base_id or hote.id, "cotes": cotes,
+            "raison": f"la tablette doit couvrir l'empreinte de l'objet porté ({grand:.0f} × {petit:.0f} mm) plus "
+                      f"{MARGE_TABLETTE_MM:g} mm de marge"}
+
+
 def ecarts_de_conception(demande: str, exigences: dict[str, Any], pieces_placees: dict[str, Any]) -> list[str]:
     """L'objet déclaré est-il réellement porté ? Appui horizontal sous son empreinte, ou liaison, et aucune
     traversée."""
@@ -144,7 +175,9 @@ def ecarts_de_conception(demande: str, exigences: dict[str, Any], pieces_placees
             b = boite_englobante(hotes[0].solide)
             face = float((b[1][0] - b[0][0]) * (b[1][1] - b[0][1]))
             if face < 0.5 * float(env[0]) * float(env[1]):
-                ecarts.append(f"charge « {o['objet']} » : {itf} offre {b[1][0] - b[0][0]:.0f} × {b[1][1] - b[0][1]:.0f} mm "
-                              f"en plan pour une enveloppe de {float(env[0]):.0f} × {float(env[1]):.0f} mm : agrandis-la "
-                              f"ou ajoute une tablette d'au moins {float(env[0]):.0f} × {float(env[1]):.0f} mm")
+                e = EcartChiffre(f"charge « {o['objet']} » : {itf} offre {b[1][0] - b[0][0]:.0f} × {b[1][1] - b[0][1]:.0f} mm "
+                                 f"en plan pour une enveloppe de {float(env[0]):.0f} × {float(env[1]):.0f} mm : agrandis-la "
+                                 f"ou ajoute une tablette d'au moins {float(env[0]):.0f} × {float(env[1]):.0f} mm")
+                e.remede = remede_tablette(hotes[0], env)
+                ecarts.append(e)
     return ecarts

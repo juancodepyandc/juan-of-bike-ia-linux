@@ -93,7 +93,48 @@ TOL = 1e-4
 
 
 class ErreurConception(ValueError):
-    """Exigence inexploitable ou conception impossible : le message dit pourquoi, en français."""
+    """Exigence inexploitable ou conception impossible : le message dit pourquoi, en français.
+
+    `remede` (facultatif) : la seule réparation possible quand elle ne fait qu'agrandir des cotes d'une pièce
+    fabriquée pour respecter une règle de conception ({"piece", "cotes": {indice: valeur}, "raison"}). Le vérificateur
+    l'applique comme hypothèse tracée si la demande ne fixe pas ces cotes (réparation déterministe)."""
+
+    def __init__(self, message: str = "", remede: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.remede = remede
+
+
+def remede_chape(q: "Piece", o: np.ndarray, a: np.ndarray, r_b: float, lig: float) -> dict[str, Any] | None:
+    """Paroi trop mince autour d'un alésage d'axe a passant par o : les cotes de q (pavé fabriqué, tourné d'un
+    multiple de 90° autour de z) qui portent l'axe en leur milieu sont portées à 2 (r_b + lig), arrondi au 0,5 mm
+    supérieur. Un axe excentré dans une direction trop mince n'a pas de remède unique (agrandir de quel côté ?)."""
+    if q.forme != "bloc" or q.origine != "fabrique" or len(q.dims) < 3:
+        return None
+    ang = float(q.orientation_deg) % 90.0
+    if min(ang, 90.0 - ang) > 1e-6:
+        return None
+    R = rotation_z(q.orientation_deg)[:3, :3]
+    a_loc = R.T @ np.asarray(a, dtype=float)
+    k = int(np.argmax(np.abs(a_loc)))
+    if abs(float(a_loc[k])) < 0.9999:
+        return None
+    taille = q.taille_locale()
+    d_loc = R.T @ (np.asarray(o, dtype=float) - np.asarray(q.centre, dtype=float))
+    besoin = 2.0 * (r_b + lig)
+    cotes: dict[int, float] = {}
+    for i in range(3):
+        if i == k:
+            continue
+        mur = float(taille[i]) / 2.0 - abs(float(d_loc[i])) - r_b
+        if mur + 1e-6 >= lig:
+            continue
+        if abs(float(d_loc[i])) > 0.5:
+            return None
+        cotes[i] = math.ceil((besoin + 0.2) * 2.0) / 2.0
+    if not cotes:
+        return None
+    return {"piece": q.base_id or q.id, "cotes": cotes,
+            "raison": f"paroi de {lig:.1f} mm exigée autour de l'alésage Ø{2 * r_b:.2f} mm (ligament minimal du procédé)"}
 
 
 # --------------------------------------------------------------------------- géométrie de base
@@ -2947,7 +2988,8 @@ def _traversees(graphe: dict[str, Any], pieces: dict[str, Piece], decisions: lis
             raise ErreurConception(
                 f"{t.id} traverse {q.id} : alésage Ø{2 * r_b:.2f} mm, il ne reste que {mur:.1f} mm de matière autour "
                 f"(≥ {lig:.1f} mm exigés : paroi minimale du procédé ou proportion du diamètre, engineering_mates.ligament_min) : "
-                f"agrandis {q.id}, éloigne l'axe de son bord (decalage_mm) ou réduis le diamètre de {t.id}")
+                f"agrandis {q.id}, éloigne l'axe de son bord (decalage_mm) ou réduis le diamètre de {t.id}",
+                remede=remede_chape(q, o, a, r_b, lig))
         q.solide = q.solide - alesage
         info = {"tige": t.id, "piece": q.id, "liaison": l["id"], "type": l["type"], "nature": nature,
                 "axe": a.tolist(), "point": o.tolist(), "intervalle_tige": [t0, t1], "intervalle_alesage": [b0, b1],
