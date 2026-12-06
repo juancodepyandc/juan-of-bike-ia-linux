@@ -195,10 +195,32 @@ def type_de_carte(passage: dict) -> str:
     return (str(passage.get("carte") or "").split(",")[0].strip()) or "inconnue"
 
 
-def comparer_deux(avant: dict, apres: dict) -> dict:
+def tolerances_par_carte(resultats: list[dict]) -> dict[str, dict[str, float]]:
+    """Bruit mesuré, jamais fixé à la main : pour chaque type de carte et chaque mesure, le plus grand écart observé
+    entre deux passages de la MÊME tête sur cette carte (même code, même graine : seul le tirage diffère). Sans
+    répétition sur une carte, la tolérance est nulle (règle stricte). Avec peu de répétitions l'écart observé
+    sous-estime le bruit : il ne peut que grandir avec de nouvelles répétitions, jamais être inventé."""
+    groupes: dict[tuple[str, str], list[dict]] = {}
+    for r in resultats:
+        groupes.setdefault((type_de_carte(r), str(r.get("tete"))), []).append(r)
+    tol: dict[str, dict[str, float]] = {}
+    for (carte, _), passages in groupes.items():
+        if len(passages) < 2:
+            continue
+        cles = set().union(*[set((p.get("controles") or {})) for p in passages])
+        for cle in cles:
+            vals = [(p.get("controles") or {}).get(cle, {}).get("mesure") for p in passages]
+            vals = [v for v in vals if isinstance(v, (int, float))]
+            if len(vals) >= 2:
+                t = tol.setdefault(carte, {})
+                t[cle] = max(t.get(cle, 0.0), max(vals) - min(vals))
+    return tol
+
+
+def comparer_deux(avant: dict, apres: dict, tolerance: dict[str, float] | None = None) -> dict:
     """Écarts de mesure entre deux passages. Une mesure qui recule n'est une régression que sur la même carte."""
     meme_carte = type_de_carte(avant) == type_de_carte(apres)
-    reculs, progres, disparus = [], [], []
+    reculs, progres, disparus, dans_le_bruit = [], [], [], []
     ca, cp = avant.get("controles") or {}, apres.get("controles") or {}
     for cle in sorted(set(ca) | set(cp)):
         a, p = ca.get(cle), cp.get(cle)
@@ -211,14 +233,21 @@ def comparer_deux(avant: dict, apres: dict) -> dict:
                 reculs.append({"cle": cle, "avant": ma, "apres": mp, "statut": p.get("statut")})
             continue
         ligne = {"cle": cle, "sens": sens, "avant": ma, "apres": mp, "statut_apres": p.get("statut")}
-        (progres if (mp > ma if sens == "min" else mp < ma) else reculs).append(ligne)
+        if mp > ma if sens == "min" else mp < ma:
+            progres.append(ligne)
+        elif abs(mp - ma) <= (tolerance or {}).get(cle, 0.0):
+            ligne["bruit_mesure"] = (tolerance or {})[cle]
+            dans_le_bruit.append(ligne)
+        else:
+            reculs.append(ligne)
     ea, ep = avant.get("empreinte") or {}, apres.get("empreinte") or {}
     return {"avant": {"tete": avant.get("tete"), "carte": avant.get("carte"), "demande": avant.get("_demande")},
             "apres": {"tete": apres.get("tete"), "carte": apres.get("carte"), "demande": apres.get("_demande")},
             "meme_carte": meme_carte, "geometrie_identique": ea.get("geometrie_sha256") == ep.get("geometrie_sha256"),
             "verdicts": [avant.get("verdict"), apres.get("verdict")],
             "regressions": reculs if meme_carte else [], "ecarts_indicatifs": [] if meme_carte else reculs,
-            "progres": progres, "mesures_absentes_d_un_cote": disparus}
+            "progres": progres, "reculs_dans_le_bruit": dans_le_bruit, "tolerance_du_bruit": tolerance or {},
+            "mesures_absentes_d_un_cote": disparus}
 
 
 def references_par_carte(resultats: list[dict]) -> tuple[dict[str, dict], list[tuple[dict, dict | None, dict | None]]]:
@@ -227,14 +256,16 @@ def references_par_carte(resultats: list[dict]) -> tuple[dict[str, dict], list[t
     accepté par le juge et sans régression contre elle."""
     refs: dict[str, dict] = {}
     derniere_acceptee: dict | None = None
+    tol = tolerances_par_carte(resultats)
     jugements = []
     for r in resultats:
         carte = type_de_carte(r)
         ref = refs.get(carte) or derniere_acceptee
-        c = comparer_deux(ref, r) if ref is not None else None
+        c = comparer_deux(ref, r, tol.get(carte) if carte in refs else None) if ref is not None else None
         if c is not None:
             c["reference"] = "meme_carte" if carte in refs else "autre_carte_indicative"
-        if r.get("verdict") == "accepte" and (c is None or not c["regressions"]):
+        # La barre ne descend pas : un recul, même dans le bruit, ne devient jamais la référence de sa carte.
+        if r.get("verdict") == "accepte" and (c is None or not (c["regressions"] or c["reculs_dans_le_bruit"])):
             refs[carte] = r
             derniere_acceptee = r
         jugements.append((r, ref, c))
@@ -261,6 +292,7 @@ def comparer() -> list[dict]:
                 f"reference={c['reference']} reculs={len(c['regressions'])} progres={len(c['progres'])} -> {nom}")
         rapports.append(c)
     etat["compares"] = sorted(deja)
+    etat["tolerances_du_bruit"] = tolerances_par_carte(resultats)
     etat["references"] = {carte: {"tete": r.get("tete"), "demande": r["_demande"]} for carte, r in sorted(refs.items())}
     ecrire_etat(etat)
     return rapports
