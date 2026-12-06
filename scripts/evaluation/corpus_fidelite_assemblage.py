@@ -10,6 +10,10 @@ voiture RC, table, étagère, support mural, pince, boîtier vissé), chacune av
         vérificateur ne renvoie aucun écart. Comparé à la référence (corpus_fidelite_reference.json) : une lecture
         conforme dans la référence et refusée maintenant est une RÉGRESSION → code de sortie 1. Une correction du
         moteur ou de la consigne qui fait baisser un sujet est refusée.
+        Deux cliquets : la GÉOMÉTRIE (référence corpus_fidelite_reference.json : une lecture conforme ne doit jamais
+        redevenir refusée pour une raison géométrique) et la PHYSIQUE (corpus_fidelite_reference_physique.json :
+        éléments finis, vol, imprimabilité, roulage). Une lecture refusée par la seule physique est marquée PHY : un
+        vrai défaut vu, pas une régression, sauf si la référence physique la donnait conforme.
     --enregistrer : sans régression, la référence prend les nouveaux états (elle ne peut que monter).
     --lire MODELE : interroge le modèle local, un tour sans réparation, pour les sujets demandés (--sujets) ou ceux
         sans lecture réelle, et ajoute la lecture au corpus (nature « reelle »). À lancer SOUS le verrou lourd commun
@@ -32,6 +36,11 @@ sys.path.insert(0, str(RACINE))
 
 CORPUS = RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json"
 REFERENCE = RACINE / "tests_agi" / "fixtures" / "corpus_fidelite_reference.json"
+# validation physique (éléments finis, vol, imprimabilité, roulage) : son propre cliquet. Une lecture conforme en
+# géométrie mais refusée par la physique pour un VRAI défaut (poussée insuffisante, pièce qui casse) n'est pas une
+# régression du moteur : c'est un défaut que le moteur voit enfin. Elle le devient si la référence physique la
+# donnait conforme.
+REFERENCE_PHYSIQUE = RACINE / "tests_agi" / "fixtures" / "corpus_fidelite_reference_physique.json"
 SORTIES = RACINE / "application" / "output" / "3d" / "assemblages" / "corpus_fidelite"
 
 
@@ -52,13 +61,27 @@ def rejouer(corpus: dict, sujets: set[str] | None = None) -> dict:
                 ecart = verifier(copy.deepcopy(lecture["lecture"]))
             except Exception as exc:  # noqa: BLE001 — une panne du moteur est un refus, dite telle quelle
                 ecart = f"panne du moteur : {exc!r}"[:500]
+            geometrie = not ecart
+            if ecart:                                       # refus : la géométrie seule passait-elle ?
+                import os
+                os.environ["AURORA_SANS_PHYSIQUE"] = "1"
+                try:
+                    geometrie = not verifier(copy.deepcopy(lecture["lecture"]))
+                except Exception:  # noqa: BLE001
+                    geometrie = False
+                finally:
+                    os.environ.pop("AURORA_SANS_PHYSIQUE", None)
             resultats[cle(sujet, lecture)] = {"sujet": sujet["id"], "nature": lecture["nature"], "conforme": not ecart,
+                                              "conforme_geometrie": geometrie, "refus_physique": bool(ecart) and geometrie,
                                               "ecart": (ecart or "")[:600], "duree_s": round(time.time() - t0, 1)}
     return resultats
 
 
-def bilan(resultats: dict, reference: dict) -> dict:
-    regressions = sorted(k for k, r in resultats.items() if reference.get(k) is True and not r["conforme"])
+def bilan(resultats: dict, reference: dict, reference_physique: dict | None = None) -> dict:
+    reference_physique = reference_physique or {}
+    regressions = sorted(k for k, r in resultats.items()
+                         if (reference.get(k) is True and not r.get("conforme_geometrie", r["conforme"]))
+                         or (reference_physique.get(k) is True and not r["conforme"]))
     progres = sorted(k for k, r in resultats.items() if reference.get(k) is False and r["conforme"])
     reelles = [r for r in resultats.values() if r["nature"] == "reelle"]
     par_sujet: dict[str, dict] = {}
@@ -69,6 +92,8 @@ def bilan(resultats: dict, reference: dict) -> dict:
     return {"taux_premier_passage_reel": (round(sum(r["conforme"] for r in reelles) / len(reelles), 3) if reelles else None),
             "lectures_reelles": len(reelles), "lectures": len(resultats),
             "conformes": sum(r["conforme"] for r in resultats.values()),
+            "conformes_geometrie": sum(r.get("conforme_geometrie", r["conforme"]) for r in resultats.values()),
+            "refus_physiques": sorted(k for k, r in resultats.items() if r.get("refus_physique")),
             "par_sujet": par_sujet, "regressions": regressions, "progres": progres}
 
 
@@ -110,13 +135,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.lire:
         print("lectures ajoutées :", ", ".join(lire(corpus, args.lire, sujets)) or "aucune")
     reference = json.loads(REFERENCE.read_text()) if REFERENCE.exists() else {}
+    reference_physique = json.loads(REFERENCE_PHYSIQUE.read_text()) if REFERENCE_PHYSIQUE.exists() else {}
     resultats = rejouer(corpus, sujets)
-    b = bilan(resultats, reference)
+    b = bilan(resultats, reference, reference_physique)
     SORTIES.mkdir(parents=True, exist_ok=True)
     rapport = SORTIES / f"{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     rapport.write_text(json.dumps({"bilan": b, "resultats": resultats}, ensure_ascii=False, indent=1))
     for k, r in resultats.items():
-        print(f"{'OK ' if r['conforme'] else 'NON'} {k:40s} {r['duree_s']:6.1f} s  {r['ecart'][:150]}")
+        print(f"{'OK ' if r['conforme'] else ('PHY' if r.get('refus_physique') else 'NON')} {k:40s} {r['duree_s']:6.1f} s  {r['ecart'][:150]}")
     print(json.dumps({k: v for k, v in b.items() if k != "par_sujet"}, ensure_ascii=False))
     print("rapport :", rapport)
     if b["regressions"]:
@@ -124,8 +150,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.enregistrer:
         nouvelle = dict(reference)
-        nouvelle.update({k: r["conforme"] for k, r in resultats.items()})
+        nouvelle.update({k: r.get("conforme_geometrie", r["conforme"]) for k, r in resultats.items()})
         REFERENCE.write_text(json.dumps(dict(sorted(nouvelle.items())), ensure_ascii=False, indent=1) + "\n")
+        phys = dict(reference_physique)
+        phys.update({k: r["conforme"] for k, r in resultats.items()})
+        REFERENCE_PHYSIQUE.write_text(json.dumps(dict(sorted(phys.items())), ensure_ascii=False, indent=1) + "\n")
         print("référence enregistrée :", REFERENCE)
     return 0
 

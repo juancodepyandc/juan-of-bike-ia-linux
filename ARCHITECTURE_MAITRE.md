@@ -1875,6 +1875,42 @@ Branche `claude/project-thread-59cigl`, fusionnée dans `main`. Implémenté et 
 - Extrusion : profil = union des sections à 7 hauteurs ; chaque arête refaite sur les points mesurés des flancs (`_affiner_par_points` : suites de segments libres → arc ; arcs réajustés), calée sur les faces planes détectées (`_caler_sur_primitives` : droites exactes, raccords parasites supprimés, tangences exactes, rayon d'un congé ajusté sur son secteur), longueur prise sur les faces d'extrémité ; perçages transverses débouchants quand le vide le dit. Acceptation : maillage 3 tol et 1 % de volume, scan 6 tol (99,9e centile) et 3 %. Sinon solide à facettes, déclaré non exact.
 - Mesures (`tests_agi/test_engineering_reconstruction.py`, pièce build123d 80 × 50 × 8 à coins R6, 4 × Ø6,6, lumière de 8, transverse Ø4) : depuis le maillage, 20 faces (8 plans, 12 cylindres, la vraie topologie), écart max 0,013 mm ; depuis un scan de 60 000 points bruité à 20 µm, même topologie, écart max 0,077 mm et moyen 0,003 mm à la pièce d'origine, volume à 0,011 %, en 56 s. - Révolution (`reconstruire_revolution`, axes portés par les cylindres, ≥ 95 % des surfaces plans ⟂ axe ou cylindres coaxiaux) : demi-profil = intersection des coupes par 6 plans contenant l'axe (un détail qui n'existe que sous certains angles n'est pas de révolution) ; tous les points mesurés ramenés en (rayon, hauteur), mêmes outils de calage, plus les droites mesurées des flancs obliques (chanfreins → cônes) et la suppression des coins vifs que le maillage avait arrondis ; arcs construits par trois points sur le cercle exact. Arbre Ø40/Ø16 à congé R2 et chanfrein : 7 faces (3 plans, 2 cylindres, tore, cône), écart max 0,023 mm depuis le maillage, 0,10 mm depuis un scan bruité à 20 µm. Assemblages de primitives quelconques : non faits (solide à facettes).
 
+### 1.57 Module 3D : validation physique des assemblages (éléments finis, vol, imprimabilité, roulage) — 6 décembre 2026
+
+Implémenté et mesuré (cloud, sans modèle). Après les contrôles géométriques, `engineering_assembly_pipeline.valider_physique`
+appelle `engineering_physique.valider` ; chaque échec devient un écart et un remède chiffré pour le modèle (même voie que
+le vérificateur complet du §1.51). Rien n'est propre à un sujet : charges déduites de la fonction, données de matières et
+de composants lues dans les tables.
+
+- `engineering_fem.py` : éléments finis voxels, hexaèdres à 8 nœuds à modes incompatibles (exacts en flexion), cellules
+  finies (fraction pleine φ, raideur E·φ^1,5 étalonnée sur la console), solveur direct PARDISO (pypardiso) sinon AMG,
+  appuis isostatiques 3-2-1 pour les corps libres (relâchement inertiel exact).
+- `engineering_physique.py` : contexte de service (vol / posé au sol / fixé), masses réalistes (déclarée, fiche, article
+  du catalogue, densité d'enveloppe mesurée sur le catalogue), poussée (essai au banc du catalogue, sinon quantité de
+  mouvement bornée par le moteur et la vitesse en bout de pale), cas de charge (poussée maximale, atterrissage 4 g,
+  poids × 2 et charges de service, ou charges normatives EN 1730 / 1728 / 16122 pour un objet PASSIF seulement : un
+  engin qui porte actionneur, énergie ou électronique n'est pas un meuble), masse FDM réaliste (parois 1,2 mm +
+  remplissage 20 %), vol reconnu pour un vrai multirotor (≥ 2 rotors portants, ou un rotor et un anticouple), modèle
+  d'ensemble puis sous-modèle fin (borné à 1,25 × 120 k mailles)
+  par pièce (nombre entier de mailles dans l'épaisseur, efforts d'interface transférés avec résultante et moment),
+  flèche propre mesurée par rapport aux appuis, vis (somme des forces nodales qui ouvrent l'interface : la compression
+  passe par le contact ; arrachement Eurocode 5 dans le bois), stabilité au repos exigée des objets passifs posés, bilan de vol (poussée/poids ≥ 2, centre de gravité ≤ 10 % du rayon rotor, autonomie).
+- `engineering_fabrication.py` : six orientations d'impression, surplombs > 45° (ponts ≤ 10 mm tolérés), volume de
+  support (avertissement, pas un refus), plateau (`AURORA_PLATEAU_MM`, défaut Prusa MK4 250×210×220), parois sous 95 % du minimum du procédé, slicer PrusaSlicer en option ;
+  roulage (toutes les roues au sol, garde au sol, centre de gravité dans le polygone des roues).
+- Nuances `aluminium_7075` et `aluminium_2024` (une lecture « 7075-T6 » n'est plus un 6061).
+
+Preuves (`tests_agi/test_engineering_physique.py`, 18 tests) : console à 2, 3, 4 mailles dans l'épaisseur à 3 % de
+F L³/3EI ; étagère en contreplaqué de 6 mm refusée (flèche 13,1 mm, calcul bi-encastré à la main 13,2 mm), remède
+« épaissis à 8 mm », 8 mm conforme ; drone à bras PLA de 1,2 mm, drone trop lourd, batterie décentrée : refusés avec
+remède. Corpus (`scripts/evaluation/corpus_fidelite_assemblage.py`) : deux cliquets, géométrie et physique
+(`corpus_fidelite_reference_physique.json`) ; une lecture refusée par la seule physique est marquée PHY, un défaut vu et
+non une régression. Tests existants revus : les refus restants sont de vrais défauts (lamages d'un support Ø 30 mm à
+0,5 mm du bord, coque de 40 cm et aile d'un mètre d'un seul tenant plus grandes que le plateau).
+
+Limites : liaisons collées dans le modèle (une liaison vissée réelle est semi-rigide : flèche sous-estimée près des
+liaisons) ; pas encore de dynamique multicorps, de thermique des actionneurs ni de bilan d'énergie d'un robot à pattes.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.

@@ -869,11 +869,13 @@ def masse_piece(p: Piece) -> float:
     return volume(p.final) * normes.MATIERES[p.matiere]["densite"] * 1e-3
 
 
-def masse_et_stabilite(pieces: dict[str, Piece]) -> dict[str, Any]:
+def masse_et_stabilite(pieces: dict[str, Piece], masses_g: dict[str, float] | None = None) -> dict[str, Any]:
+    """Masse, centre de gravité et marge de stabilité au repos. `masses_g` : masses retenues par la validation physique
+    (engineering_physique, qui ajoute les masses déclarées et les hélices) ; sinon `masse_piece`."""
     from shapely.geometry import MultiPoint, Point
     masses, centres = [], []
     for p in pieces.values():
-        m = masse_piece(p)
+        m = masses_g[p.id] if masses_g and p.id in masses_g else masse_piece(p)
         mesh = vers_trimesh(p.final)
         masses.append(m)
         centres.append(np.asarray(mesh.center_mass if mesh.is_volume else mesh.bounds.mean(axis=0)))

@@ -600,7 +600,7 @@ def _essayer_vis(liaison, a: Piece, b: Piece, itf: Interface, d: float, mode: st
         e_min, e_cible = 2.0 * d, 2.5 * d
         e_max = disponible_b - pb["paroi_min"]
     elif mode == "taraudage":
-        coef = 1.5 if b.matiere == "aluminium" else 1.0
+        coef = 1.5 if b.matiere.startswith("aluminium") else 1.0
         e_min, e_cible = coef * d, coef * d + 2 * normes.FILETAGE[d][0]
         e_max = disponible_b - pb["paroi_min"]
     else:

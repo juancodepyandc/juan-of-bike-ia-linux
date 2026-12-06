@@ -646,6 +646,12 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             if usuel:
                 piece["trous_existants"] = usuel[0]
                 hypotheses_moteur.append(f"{pid} : trous de fixation non déclarés, {usuel[1]}")
+        # masse réelle déclarée (objet porté, composant pesé) : prime sur volume × densité dans les calculs physiques
+        for cle_m, facteur in (("masse_kg", 1000.0), ("masse_g", 1.0)):
+            v = brut.get(cle_m)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:
+                piece["masse_g"] = float(v) * facteur
+                break
         orient = brut.get("orientation_deg")
         if isinstance(orient, (int, float)) and math.isfinite(orient):
             piece.setdefault("position", {})["orientation_deg"] = float(orient)
@@ -982,8 +988,36 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
             "hypotheses": [str(h)[:240] for h in (exigences.get("hypotheses") or []) if isinstance(h, str)][:20] + hypotheses_moteur,
             "contraintes": [str(c)[:240] for c in (exigences.get("contraintes") or []) if isinstance(c, str)][:20],
             "racine": racine["id"], "pieces": pieces, "liaisons": liaisons,
+            "charges": _normaliser_charges(exigences.get("charges"), resoudre),
             # la phrase de l'utilisateur : ce qu'elle fixe (une taille d'hélice) ne se change pas sans le dire
             "demande": str(exigences.get("_demande") or "")[:2000]}
+
+
+DIRECTIONS_CHARGE = {"bas": (0, 0, -1), "haut": (0, 0, 1), "avant": (-1, 0, 0), "arriere": (1, 0, 0),
+                     "gauche": (0, -1, 0), "droite": (0, 1, 0)}
+
+
+def _normaliser_charges(brutes: Any, resoudre) -> list[dict[str, Any]]:
+    """Charges de service déclarées par la lecture : [{"sur": pièce, "masse_kg" | "force_n", "direction", "nature"}].
+
+    Une masse devient son poids (9,81 N/kg), vers le bas par défaut. Une entrée illisible est ignorée (la lecture
+    reste valable ; la validation physique applique alors les charges d'usage de son contexte)."""
+    sortie: list[dict[str, Any]] = []
+    for c in brutes if isinstance(brutes, list) else []:
+        if not isinstance(c, dict):
+            continue
+        cible = resoudre(c.get("sur") or c.get("piece"))
+        force = c.get("force_n")
+        if not isinstance(force, (int, float)) or isinstance(force, bool):
+            m = c.get("masse_kg")
+            force = 9.81 * float(m) if isinstance(m, (int, float)) and not isinstance(m, bool) else None
+        if cible is None or force is None or not math.isfinite(force) or force <= 0:
+            continue
+        d = DIRECTIONS_CHARGE.get(normaliser_cote(c.get("direction")) or _slug(str(c.get("direction") or "bas")),
+                                  DIRECTIONS_CHARGE["bas"])
+        sortie.append({"sur": cible, "force_n": round(float(force), 2), "direction": list(d),
+                       "nature": str(c.get("nature") or c.get("description") or "charge de service")[:120]})
+    return sortie[:24]
 
 
 # --------------------------------------------------------------------------- motifs et décomposition
