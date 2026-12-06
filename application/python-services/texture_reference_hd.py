@@ -67,6 +67,9 @@ class Vue:
     camera: dict[str, Any] | None = None
     nom: str = "vue"
     rapport: dict[str, Any] = field(default_factory=dict)
+    # Témoin : vue dont le contenu n'est pas reporté (écartée par le juge ou par le hasard), mais qui reste la
+    # mieux placée pour la surface qu'elle regarde de face — aucune autre vue ne vient y peindre en rasant.
+    temoin: bool = False
 
 
 # ----------------------------------------------------------------------------------------------- outils
@@ -652,7 +655,7 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
     rapport["longueur_d_onde_resolue_par_l_atlas"] = longueur_resolue
 
     # 1. Chaque vue : caméra, rendu, recalage, composition.
-    preparees = []
+    preparees, temoins = [], []
     for vue in vues:
         image = _lire_rgba(vue.image)
         r_cam: dict[str, Any] = {}
@@ -694,6 +697,11 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
             r["camera_du_juge"] = r_cam
         r["camera"] = camera
         rv = _rendre_dans_la_vue(modele, camera, alpha.shape, alpha)
+        if vue.temoin:
+            r["role"] = "temoin"
+            rapport["vues"].append(r)
+            temoins.append(rv)
+            continue
         lmax = None if longueur_resolue is None else longueur_resolue * float(rv["echelle"])
         rc = _recaler(rv, ref_lin, alpha)
         cp = _composer(rv, ref_lin, alpha, rc, lmax)
@@ -711,6 +719,7 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
             # endroit — un dos généré qui invente d'autres motifs que ceux du modèle (−0,09 le 06/12/2026). Ses
             # octaves fines seraient un détail sans rapport avec la surface.
             r["panne"] = "aucune structure partagée avec le modèle après recalage : vue écartée"
+            temoins.append(rv)
             continue
         if cp["rapport"]["octaves_prises"] == 0:
             r["panne"] = "aucune octave de la vue n'est plus riche que l'ancienne texture : rien à reporter"
@@ -740,24 +749,41 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
         ri: dict[str, Any] = {"image": int(cle), "taille": [w, h], "texels_couverts": int(len(tx["texel"])),
                               "facteur_de_resolution_effective": facteur_eff,
                               "octaves_de_l_atlas": oct_.get("octaves"), "par_vue": []}
-        for rv, cp, r in preparees:
+        def regard(rv: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            """Position dans la vue, cosinus d'incidence et visibilité (profondeur) de chaque texel."""
             u, v, p = _projeter_points(tx["point"], rv["centre"], rv["rayon"], rv["axes"], rv["distance_relative"])
             x, y = rv["vers_pixel"](u, v)
             hh, ww = rv["couvert"].shape
             dedans = (x >= 0) & (x <= ww - 1) & (y >= 0) & (y <= hh - 1)
             xi = np.clip(np.rint(x).astype(np.int64), 0, ww - 1)
             yi = np.clip(np.rint(y).astype(np.int64), 0, hh - 1)
-            regard = rv["axes"][0]
+            regard_ = rv["axes"][0]
             if rv["distance_relative"] is None:
-                vers_cam = np.broadcast_to(-regard, tx["normale"].shape)
+                vers_cam = np.broadcast_to(-regard_, tx["normale"].shape)
             else:
-                oeil = rv["centre"] - float(rv["distance_relative"]) * rv["rayon"] * regard
+                oeil = rv["centre"] - float(rv["distance_relative"]) * rv["rayon"] * regard_
                 vers_cam = oeil - tx["point"]
                 vers_cam = vers_cam / np.maximum(np.linalg.norm(vers_cam, axis=1, keepdims=True), 1e-300)
             cos = np.einsum("ij,ij->i", tx["normale"], vers_cam)
             tol = EMPREINTES_PROFONDEUR * rv["taille_pixel"] / np.maximum(np.abs(cos), 1e-3)
             zbuf = rv["profondeur"][yi, xi]
-            vu = dedans & (cos > 0) & (p <= zbuf + tol) & ~exclu
+            return x, y, cos, dedans & (cos > 0) & (p <= zbuf + tol) & ~exclu
+
+        # Angle d'incidence de chaque témoin : un texel que regarde de plus face une vue témoin n'est pas repeint
+        # par une vue qui le voit en rasant. Rampe sur un demi-pas d'azimut (les vues générées sont espacées de
+        # 45°) : poids ½ à angles égaux, 0 quand le témoin est mieux placé d'un demi-pas, 1 quand il l'est moins.
+        angles_temoins = []
+        for rt in temoins:
+            _, _, cos_t, vu_t = regard(rt)
+            angles_temoins.append((np.degrees(np.arccos(np.clip(cos_t, -1.0, 1.0))), vu_t))
+        for rv, cp, r in preparees:
+            x, y, cos, vu = regard(rv)
+            w_temoins = np.ones_like(cos)
+            if angles_temoins:
+                theta = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+                for theta_t, vu_t in angles_temoins:
+                    w_temoins *= np.where(vu_t, np.clip((theta_t - theta) / DEMI_PAS_AZIMUT_DEG + 0.5, 0.0, 1.0),
+                                          1.0)
             # Densité de la vue sur la surface (pixels par unité de longueur) ∝ cos θ ; densité effective de
             # l'atlas = densité nominale / facteur de résolution effective. La vue l'emporte d'une octave au plus.
             rho_vue = float(rv["echelle"]) * np.clip(cos, 0.0, 1.0)
@@ -767,7 +793,7 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
                 rho_atlas = tx["densite"] / facteur_eff
                 w_res = np.clip(rho_vue / np.maximum(rho_atlas, 1e-12) - 1.0, 0.0, 1.0)
             w_pix = _bilineaire(cp["poids_pixel"], x, y)
-            wt = np.where(vu, w_res * w_pix * diffus, 0.0)
+            wt = np.where(vu, w_res * w_pix * diffus * w_temoins, 0.0)
             haut = _bilineaire(cp["haut"], x, y) / np.maximum(facteurs, 1e-6)
             bas = _bilineaire(cp["bas"], x, y) / np.maximum(facteurs, 1e-6)
             somme += wt[:, None] * haut
@@ -775,6 +801,7 @@ def projeter(entree: str | Path, vues: list[Vue], sortie: str | Path) -> dict[st
             poids += wt
             ri["par_vue"].append({"vue": r["nom"], "texels_vus": int(vu.sum()),
                                   "texels_repeints": int((wt > 0).sum()),
+                                  "texels_laisses_aux_temoins": int((vu & (w_temoins <= 0)).sum()),
                                   "poids_moyen_sur_vus": round(float(wt[vu].mean()) if vu.any() else 0.0, 4)})
         wtot = np.clip(poids, 0.0, 1.0)
         haut = somme / np.maximum(poids, 1e-12)[:, None]
@@ -838,25 +865,41 @@ def projeter_controle(entree: str | Path, vues: list[Vue], sortie: str | Path,
     images = {v.nom: _lire_rgba(v.image) for v in vues}
     avant = {nom: accord(mesurer(entree, img)) for nom, img in images.items()}
     gardees = list(vues)
+    temoins: list[Vue] = []
     tours: list[dict[str, Any]] = []
+    rapport: dict[str, Any] = {}
     while gardees:
         cameras = {v.nom: (dict(v.camera) if v.camera else None) for v in gardees}
-        rapport = projeter(entree, gardees, sortie)
+        rapport = projeter(entree, gardees + temoins, sortie)
+        retenues = {v.nom: v.camera for v in gardees}
         for v in gardees:  # projeter() remplace la caméra cherchée par la caméra retenue : on repart de la donnée
             v.camera = cameras[v.nom]
         if not rapport.get("ecrit"):
             tours.append({"vues": [v.nom for v in gardees], "ecrit": False})
             break
-        apres = {v.nom: accord(mesurer(sortie, images[v.nom])) for v in gardees}
+        # Toutes les vues sont rejugées, témoins compris : une vue écartée peut encore baisser si les autres
+        # repeignent en rasant la surface qu'elle regarde de face (06/12/2026 : côté 90° écarté, 0,178 → 0,115).
+        apres = {nom: accord(mesurer(sortie, img)) for nom, img in images.items()}
         baisses = [v.nom for v in gardees if avant[v.nom] is not None and apres[v.nom] is not None
                    and apres[v.nom] < avant[v.nom]]
-        tours.append({"vues": [v.nom for v in gardees], "accord_apres": apres, "baisses": baisses})
+        tours.append({"vues": [v.nom for v in gardees], "temoins": [t.nom for t in temoins],
+                      "accord_apres": apres, "baisses": baisses})
         if not baisses:
             break
+        for v in gardees:
+            if v.nom in baisses:
+                # Témoin à la caméra retenue au tour qui l'a jugée, sans recherche ni recalage.
+                cam = retenues.get(v.nom) or cameras[v.nom]
+                cam = {k: c for k, c in cam.items() if k != "chercher"} if cam else None
+                temoins.append(Vue(image=images[v.nom], camera=cam, nom=v.nom, temoin=True))
         gardees = [v for v in gardees if v.nom not in baisses]
     if tours and not tours[-1].get("ecrit", True) or not gardees:
         Path(sortie).unlink(missing_ok=True)
-    rapport["controle"] = {"accord_avant": avant, "tours": tours, "vues_gardees": [v.nom for v in gardees]}
+    final = tours[-1].get("accord_apres", {}) if tours and gardees else {}
+    degradees = sorted(n for n, a in final.items() if a is not None and avant.get(n) is not None and a < avant[n])
+    rapport["controle"] = {"accord_avant": avant, "tours": tours, "vues_gardees": [v.nom for v in gardees],
+                           "temoins": [t.nom for t in temoins], "vues_degradees": degradees,
+                           "sans_degradation": bool(gardees) and not degradees}
     return rapport
 
 

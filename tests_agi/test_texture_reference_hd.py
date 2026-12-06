@@ -207,4 +207,38 @@ def test_controle_retire_la_vue_qui_fait_baisser_son_accord(tmp_path):
     assert c["tours"][0]["baisses"] == ["mauvaise"]
     assert c["vues_gardees"] == ["bonne"] and c["tours"][-1]["baisses"] == []
     assert rapport.get("ecrit") and (tmp_path / "s.glb").exists()
-    assert [v["nom"] for v in rapport["vues"]] == ["bonne"]
+    # La vue retirée reste témoin (sans recalage) et elle est rejugée : elle baisse encore, c'est dit.
+    assert [(v["nom"], v.get("role")) for v in rapport["vues"]] == [("bonne", None), ("mauvaise", "temoin")]
+    assert c["temoins"] == ["mauvaise"] and set(c["tours"][-1]["accord_apres"]) == {"bonne", "mauvaise"}
+    assert c["vues_degradees"] == ["mauvaise"] and c["sans_degradation"] is False
+
+
+def _changement(entree: Path, sortie: Path) -> float:
+    return float(np.abs(_images(sortie)[0].astype(np.int32) - _images(entree)[0].astype(np.int32)).mean())
+
+
+def test_un_temoin_mieux_place_garde_sa_surface(tmp_path):
+    """Un texel que regarde de plus face une vue témoin n'est pas repeint par une vue qui le voit en rasant ; à
+    angle égal le poids est moitié ; un témoin plus rasant que la vue peinte ne change rien."""
+    vrai = _motif()
+    entree = _scene(tmp_path / "e.glb", _flou(vrai, 3.0), _motif(7))
+    face = lambda: hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "face")  # noqa: E731
+    oblique = {"depuis": [float(np.sin(np.radians(40))), 0.0, float(np.cos(np.radians(40)))], "verticale": "Y",
+               "roulis_deg": 0.0, "distance_relative": None}
+    seule = hd.projeter(entree, [face()], tmp_path / "seule.glb")
+    temoin_rasant = hd.projeter(entree, [face(), hd.Vue(_rgba(vrai), oblique, "t", temoin=True)],
+                                tmp_path / "rasant.glb")
+    temoin_egal = hd.projeter(entree, [face(), hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "t", temoin=True)],
+                              tmp_path / "egal.glb")
+    assert seule.get("ecrit") and temoin_rasant.get("ecrit") and temoin_egal.get("ecrit")
+    assert np.array_equal(_images(tmp_path / "rasant.glb")[0], _images(tmp_path / "seule.glb")[0])
+    d_seule, d_egal = _changement(entree, tmp_path / "seule.glb"), _changement(entree, tmp_path / "egal.glb")
+    assert 0.2 * d_seule < d_egal < 0.9 * d_seule
+    assert [v.get("role") for v in temoin_egal["vues"]] == [None, "temoin"]
+    # Témoin de face, vue peinte oblique de 40° : plus d'un demi-pas d'écart, la surface reste au témoin.
+    vue_oblique = hd.Vue(_rgba(vrai), dict(oblique), "o")
+    r = hd.projeter(entree, [vue_oblique, hd.Vue(_rgba(vrai), dict(CAMERA_FACE), "t", temoin=True)],
+                    tmp_path / "garde.glb")
+    for im in r.get("images", []):
+        for pv in im["par_vue"]:
+            assert pv["texels_repeints"] == 0
