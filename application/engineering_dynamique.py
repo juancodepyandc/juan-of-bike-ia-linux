@@ -52,6 +52,10 @@ ITERATIONS_RECHERCHE_VITESSE = 4      # dichotomie sur [0, v] : précision v / 1
 IMAGES_PAR_S_FILM = 30.0
 TOURS_REBOUCLAGE = 4                   # conceptions successives sur les mesures de marche
 MARGE_COUPLE = 1.2                     # marge de couple de crête au choix d'un actionneur
+FLEXION_GENOU_REPOS_DEG = 35.0        # genoux fléchis à l'arrêt : marche accroupie des humanoïdes, loin de la jambe tendue (singulière)
+RETOUR_POINT_DE_CAPTURE = True        # couple de cheville qui ramène le bassin sur sa consigne (dérive des pas)
+POIDS_VITESSE_CAPTURE = 1.0
+GAIN_POINT_DE_CAPTURE = 0.2           # déplacement du ZMP / écart du point de capture
 PORTEE_JAMBE = 0.97                    # part de la jambe tendue utilisable (marge avant la singularité du genou)
 
 
@@ -62,8 +66,10 @@ def _actionneur(ref: str, tension_bus: float) -> dict[str, Any] | None:
 
 # --------------------------------------------------------------------------- modèle
 
-def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, tension_bus: float = 48.0) -> dict[str, Any]:
-    """MJCF d'un bipède à 6 articulations par jambe tiré de la conception, et la fiche de chaque actionneur."""
+def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, tension_bus: float = 48.0,
+                  bras: dict[str, Any] | None = None) -> dict[str, Any]:
+    """MJCF d'un bipède à 6 articulations par jambe tiré de la conception, et la fiche de chaque actionneur. Avec
+    bras (bras_du_dossier) : deux bras articulés aux épaules, actionneurs aux articulations, main et charge au bout."""
     seg = ss["segments"]
     l = seg["longueur_mm"] / 1000.0
     pied_l, pied_w = (x / 1000.0 for x in (seg.get("pied_mm") or [0.152 * hauteur_m * 1000, 0.055 * hauteur_m * 1000]))
@@ -85,7 +91,11 @@ def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, t
     m_cuisse = m_tube["cuisse"] + m_act.get("genou", 0.0)
     m_tibia = m_tube["tibia"] + m_act.get("cheville_tangage", 0.0) + m_act.get("cheville_roulis", 0.0)
     m_jambe = m_cuisse + m_tibia + m_pied
-    m_haut = M - 2 * m_jambe
+    xml_bras, m_bras_mobile, info_bras = ("", "") , 0.0, None
+    if bras is not None:
+        xml_bras, m_bras_mobile, info_bras = _xml_bras(bras, H, 2 * l + h_cheville, tension_bus)
+        acts.update(info_bras["actionneurs"])
+    m_haut = M - 2 * m_jambe - 2 * m_bras_mobile
     if m_haut <= 0:
         raise ValueError("masse des jambes supérieure à la masse totale")
     # haut du corps (tronc, bras, tête, batterie, actionneurs de hanche) : centre de masse à 0,147 H au-dessus des hanches
@@ -131,7 +141,7 @@ def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, t
                   <inertial pos="{0.25 * pied_l:.4f} 0 {-h_cheville:.4f}" mass="{m_pied:.4f}" diaginertia="{ip[0]:.5f} {ip[1]:.5f} {ip[2]:.5f}"/>
                   <joint name="cheville_roulis_{s}" axis="1 0 0" range="-0.6 0.6" damping="0.5" armature="0.02"/>
                   <geom name="semelle_{s}" type="box" pos="{0.25 * pied_l:.4f} 0 {-h_cheville + 0.005:.4f}" size="{pied_l / 2:.4f} {pied_w / 2:.4f} 0.005" friction="{frot} 0.02 0.001" rgba=".2 .2 .2 1"/>
-                  <site name="pied_{s}" pos="0 0 {-h_cheville:.4f}"/>
+                  <site name="pied_{s}" pos="0 0 0"/>
                 </body>
               </body>
             </body>
@@ -149,6 +159,8 @@ def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, t
         return (f'    <general name="{n}_{s}" joint="{n}_{s}" gainprm="{kp:.3f}" biastype="affine" '
                 f'biasprm="0 {-kp:.3f} {-kv:.3f}" forcelimited="true" forcerange="{-a["couple_crete_Nm"]:.3f} {a["couple_crete_Nm"]:.3f}"/>')
     moteurs = "\n".join(servo(n, s) for s in ("g", "d") for n in noms)
+    if info_bras is not None:
+        moteurs += "\n" + "\n".join(servo(n, s) for s in ("g", "d") for n in info_bras["articulations"])
     xml = f"""<mujoco model="bipede">
   <compiler angle="radian"/>
   <option timestep="{PAS_SIMULATION_S}" gravity="0 0 -9.81" integrator="implicitfast"/>
@@ -158,7 +170,7 @@ def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, t
       <freejoint name="racine"/>
       <inertial pos="0 0 {z_cdm_haut:.4f}" mass="{m_haut:.4f}" diaginertia="{ih[0]:.4f} {ih[1]:.4f} {ih[2]:.4f}"/>
       <geom type="box" pos="0 0 {z_cdm_haut:.4f}" size="{tronc[0] / 2:.4f} {tronc[1] / 2:.4f} {tronc[2] / 2:.4f}" contype="0" conaffinity="0" rgba=".7 .7 .75 .6"/>
-      <site name="bassin"/>{jambe("g", demi_hanches)}{jambe("d", -demi_hanches)}
+      <site name="bassin"/>{jambe("g", demi_hanches)}{jambe("d", -demi_hanches)}{xml_bras[0]}{xml_bras[1]}
     </body>
   </worldbody>
   <actuator>
@@ -167,7 +179,103 @@ def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, t
 </mujoco>"""
     return {"xml": xml, "actionneurs": acts, "articulations": noms, "l": l, "h_cheville": h_cheville,
             "demi_hanches": demi_hanches, "pied": (pied_l, pied_w), "masse_kg": M, "masse_jambe_kg": m_jambe,
-            "limites": lim}
+            "limites": lim, "bras": info_bras, "masse_robot_kg": M, "hauteur_m": H}
+
+
+# --------------------------------------------------------------------------- bras
+
+# Épaule (Winter, Biomechanics and Motor Control of Human Movement, fig. 4.1) : hauteur 0,818 H, largeur biacromiale 0,259 H
+HAUTEUR_EPAULE = 0.818
+DEMI_LARGEUR_EPAULES = 0.1295
+
+
+def bras_du_dossier(dossier: dict[str, Any], tension_bus: float = 48.0) -> dict[str, Any] | None:
+    """Bras d'un dossier de conception (sous-système « articulation » à deux bras, segments et actionneurs par axe) et
+    mains (« prehension ») : ce qu'il faut pour les simuler. None si le projet n'a pas deux bras d'actionneurs connus."""
+    ss = next((s for s in dossier.get("sous_systemes", []) if s.get("fonction") == "articulation"
+               and s.get("longueurs_segments_mm") and int(s.get("quantite") or 1) == 2), None)
+    if ss is None:
+        return None
+    q = 2
+    longueurs = [float(x) / 1000.0 for x in ss["longueurs_segments_mm"]]
+    axes = sorted((c for c in ss.get("composants", []) if c.get("axe")), key=lambda c: c["axe"])
+    if len(axes) not in (len(longueurs), len(longueurs) + 1):
+        return None
+    fiches = [_actionneur(c["ref"], tension_bus) for c in axes]
+    if any(f is None for f in fiches):
+        return None
+    cdc = dossier.get("cahier_des_charges", {})
+    par = next((f.get("parametres", {}) for f in cdc.get("fonctions", []) if f.get("id") == ss["id"]), {})
+    mains = next((s for s in dossier.get("sous_systemes", []) if s.get("fonction") == "prehension"), None)
+    m_main = 0.0
+    if mains is not None:
+        m_main = sum(float(c.get("masse_g") or 0.0) * float(c.get("quantite") or 1) for c in mains.get("composants", [])) / q / 1000.0
+    return {"id": ss["id"], "longueurs_m": longueurs, "lacet": len(axes) == len(longueurs) + 1, "actionneurs": fiches,
+            "masse_segments_kg": float(ss.get("masse_segments_g") or 0.0) / q / 1000.0, "masse_main_kg": m_main,
+            "charge_kg": float(par.get("charge_kg") or 0.0), "vitesse_deg_s": float(par.get("vitesse_deg_s") or 90.0),
+            "id_mains": mains["id"] if mains else None}
+
+
+def _xml_bras(b: dict[str, Any], H: float, z_hanches: float, tension_bus: float) -> tuple[tuple[str, str], float, dict]:
+    """MJCF des deux bras accrochés au bassin (corps qui porte le tronc). Axe de lacet (z) à l'épaule s'il existe, puis
+    un axe de tangage (y) par segment ; l'actionneur de chaque axe est porté par le segment qui le précède (celui du
+    premier axe par le tronc) ; main et charge au bout du dernier segment. Bras pendant à q = 0 ; angle négatif = vers
+    l'avant. Rend les deux XML, la masse mobile d'un bras (hors charge) et les fiches des actionneurs."""
+    L = b["longueurs_m"]
+    fiches = b["actionneurs"]
+    lacet = b["lacet"]
+    noms = [f"bras{i + 1}" for i in range(len(fiches))]
+    m_act = [f["masse_g"] / 1000.0 for f in fiches]
+    m_lin = b["masse_segments_kg"] / max(sum(L), 1e-9)
+    r = 0.025
+    z_ep = HAUTEUR_EPAULE * H - z_hanches
+    y_ep = DEMI_LARGEUR_EPAULES * H
+    mobile = 0.0
+
+    def inertiel(masses: list[tuple[float, float]]) -> str:
+        """Masses ponctuelles ou réparties le long de -z : [(masse, z)] → élément inertial (cylindre fin équivalent)."""
+        mt = sum(mm for mm, _ in masses) or 1e-3
+        zc = sum(mm * z for mm, z in masses) / mt
+        iz = sum(mm * (z - zc) ** 2 for mm, z in masses) + mt * r * r / 4 + 1e-4     # cylindre : Ix = Iy ≥ Iz / 2
+        ir = mt * r * r / 2 + 1e-5
+        return f'<inertial pos="0 0 {zc:.4f}" mass="{mt:.4f}" diaginertia="{iz:.5f} {iz:.5f} {ir:.5f}"/>'
+
+    def chaine(s: str) -> str:
+        nonlocal mobile
+        mobile = 0.0
+        tangages = noms[1:] if lacet else noms
+        idx = 1 if lacet else 0                 # actionneur porté par le corps courant : celui de l'axe suivant
+        out, ferme = "", ""
+        if lacet:
+            m_e = m_act[1] if len(m_act) > 1 else 0.0
+            mobile += m_e
+            out += (f'\n      <body name="epaule_{s}" pos="0 {y_ep if s == "g" else -y_ep:.4f} {z_ep:.4f}">'
+                    f'\n        {inertiel([(m_e, 0.0)])}'
+                    f'\n        <joint name="{noms[0]}_{s}" axis="0 0 1" range="-1.6 1.6" damping="0.3" armature="0.02"/>')
+            ferme = "\n      </body>" + ferme
+            pos = "0 0 0"
+        else:
+            pos = f"0 {y_ep if s == 'g' else -y_ep:.4f} {z_ep:.4f}"
+        for i, (n, li) in enumerate(zip(tangages, L)):
+            suivant = idx + i + 1
+            m_bout = m_act[suivant] if suivant < len(m_act) else b["masse_main_kg"] + b.get("charge_portee_kg", 0.0)
+            m_seg = m_lin * li
+            mobile += m_seg + (m_act[suivant] if suivant < len(m_act) else b["masse_main_kg"])
+            plage = "-3.0 0.8" if i == 0 else ("-2.6 0.05" if i == 1 else "-1.8 1.8")
+            out += (f'\n      <body name="{n}_{s}" pos="{pos}">'
+                    f'\n        {inertiel([(m_seg, -li / 2), (m_bout, -li)])}'
+                    f'\n        <joint name="{n}_{s}" axis="0 1 0" range="{plage}" damping="0.3" armature="0.02"/>'
+                    f'\n        <geom type="capsule" fromto="0 0 0 0 0 {-li:.4f}" size="{r:.4f}" contype="0" conaffinity="0" rgba=".55 .6 .7 1"/>')
+            ferme = "\n      </body>" + ferme
+            pos = f"0 0 {-li:.4f}"
+        out += (f'\n      <site name="main_{s}" pos="{pos}"/>'
+                f'\n      <geom type="sphere" pos="{pos}" size="0.04" contype="0" conaffinity="0" rgba=".3 .3 .35 1"/>')
+        return out + ferme
+
+    xg, xd = chaine("g"), chaine("d")
+    return (xg, xd), mobile, {"articulations": noms, "actionneurs": dict(zip(noms, fiches)), "lacet": lacet,
+                              "longueurs_m": L, "charge_kg": b.get("charge_portee_kg", 0.0),
+                              "vitesse_deg_s": b["vitesse_deg_s"], "epaule": (z_ep, y_ep)}
 
 
 # --------------------------------------------------------------------------- planification de la marche
@@ -213,19 +321,31 @@ def previsee_zmp(zmp_ref: np.ndarray, zc: float, dt: float, horizon_s: float = 1
 
 
 def avec_escalier(m: dict[str, Any], hauteur: float = HAUTEUR_MARCHE_M, giron: float = GIRON_M,
-                  n_marches: int = NOMBRE_DE_PAS + 2) -> dict[str, Any]:
-    """Le même robot devant un escalier droit : la première contremarche est placée pour que chaque pas pose le talon
-    2 cm après la contremarche (pas = giron)."""
+                  n_marches: int = NOMBRE_DE_PAS + 2, sens: str = "montee") -> dict[str, Any]:
+    """Le même robot devant un escalier droit. Montée : la première contremarche est placée pour que chaque pas pose le
+    talon 2 cm après la contremarche (pas = giron). Descente : le robot part du palier haut, pointe des pieds 2 cm
+    avant le premier nez de marche ; chaque pas pose le pied sur la marche suivante, talon sur la marche."""
     pied_l = m["pied"][0]
     if pied_l + 0.02 > giron:
         raise ValueError(f"pied de {pied_l * 1000:.0f} mm : trop long pour un giron de {giron * 1000:.0f} mm")
-    x0 = giron - (0.25 * pied_l + 0.02)
-    boites = "\n".join(
-        f'    <geom name="marche_{k}" type="box" pos="{x0 + (k - 1) * giron + (n_marches - k + 1) * giron / 2 + 0.5:.4f} 0 '
-        f'{k * hauteur / 2:.4f}" size="{(n_marches - k + 1) * giron / 2 + 0.5:.4f} 1 {k * hauteur / 2:.4f}" '
-        f'rgba=".55 .5 .45 1"/>' for k in range(1, n_marches + 1))
+    if sens == "descente":
+        x0 = 0.75 * pied_l + 0.02
+        H = n_marches * hauteur
+        boites = [f'    <geom name="palier" type="box" pos="{(x0 - 5) / 2:.4f} 0 {H / 2:.4f}" size="{(x0 + 5) / 2:.4f} 1 '
+                  f'{H / 2:.4f}" rgba=".55 .5 .45 1"/>']
+        boites += [f'    <geom name="marche_{k}" type="box" pos="{x0 + (k - 0.5) * giron:.4f} 0 {(n_marches - k) * hauteur / 2:.4f}" '
+                   f'size="{giron / 2:.4f} 1 {(n_marches - k) * hauteur / 2:.4f}" rgba=".55 .5 .45 1"/>'
+                   for k in range(1, n_marches)]
+        boites = "\n".join(boites)
+    else:
+        x0 = giron - (0.25 * pied_l + 0.02)
+        boites = "\n".join(
+            f'    <geom name="marche_{k}" type="box" pos="{x0 + (k - 1) * giron + (n_marches - k + 1) * giron / 2 + 0.5:.4f} 0 '
+            f'{k * hauteur / 2:.4f}" size="{(n_marches - k + 1) * giron / 2 + 0.5:.4f} 1 {k * hauteur / 2:.4f}" '
+            f'rgba=".55 .5 .45 1"/>' for k in range(1, n_marches + 1))
     xml = m["xml"].replace('<geom name="sol"', boites + '\n    <geom name="sol"', 1)
-    return {**m, "xml": xml, "escalier": {"hauteur_m": hauteur, "giron_m": giron, "n_marches": n_marches, "x0_m": x0}}
+    return {**m, "xml": xml, "escalier": {"hauteur_m": hauteur, "giron_m": giron, "n_marches": n_marches, "x0_m": x0,
+                                          "sens": sens}}
 
 
 def hauteur_sol(m: dict[str, Any], x) -> np.ndarray:
@@ -235,6 +355,8 @@ def hauteur_sol(m: dict[str, Any], x) -> np.ndarray:
     if not e:
         return np.zeros_like(x)
     k = np.clip(np.floor((x - e["x0_m"]) / e["giron_m"]) + 1, 0, e["n_marches"])
+    if e.get("sens") == "descente":
+        return (e["n_marches"] - k) * e["hauteur_m"]
     return k * e["hauteur_m"]
 
 
@@ -273,8 +395,8 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
     # positions des pieds au cours du temps
     xg = np.zeros(N)
     xd = np.zeros(N)
-    zg = np.zeros(N)
-    zd = np.zeros(N)
+    zg = np.full(N, float(hauteur_sol(m, 0.0)))       # pieds posés au départ (palier haut d'une descente)
+    zd = zg.copy()
     cur = {"g": 0.0, "d": 0.0}
     for (t0, cote, xa, xb) in pas:
         i0 = int((t0 + t_ds) / dt)
@@ -292,6 +414,14 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
             haut = zb + GARDE_NEZ_DE_MARCHE_M
             Z[i0:i1] = np.where(ph < 0.85, za + (haut - za) * (1 - np.cos(np.pi * monte)) / 2,
                                 zb + (haut - zb) * (1 + np.cos(np.pi * (ph - 0.85) / 0.15)) / 2)
+        elif zb < za - 1e-6:
+            # descente : le pied se lève un peu, avance au-dessus de sa marche jusqu'au-delà du nez, puis descend
+            avance = np.clip(ph / 0.6, 0, 1)
+            descend = np.clip((ph - 0.5) / 0.5, 0, 1)
+            X[i0:i1] = xa + (xb - xa) * (1 - np.cos(np.pi * avance)) / 2
+            garde = GARDE_NEZ_DE_MARCHE_M
+            Z[i0:i1] = np.where(ph < 0.5, za + garde * np.sin(np.pi * np.clip(ph / 0.5, 0, 1) / 2),
+                                zb + (za + garde - zb) * (1 + np.cos(np.pi * descend)) / 2)
         else:
             X[i0:i1] = xa + (xb - xa) * (1 - np.cos(np.pi * ph)) / 2
             Z[i0:i1] = za + (zb - za) * (1 - np.cos(np.pi * ph)) / 2 + lever * np.sin(np.pi * ph)
@@ -372,6 +502,7 @@ class CinematiqueInverse:
         self.mj = mujoco
         self.m = model
         self.d = mujoco.MjData(model)
+        # site à la cheville : les cibles sont les points d'appui prévus + h_cheville (la semelle est h_cheville dessous)
         self.sites = {c: model.site(f"pied_{c}").id for c in ("g", "d")}
         self.dofs = {c: [model.joint(f"{n}_{c}").dofadr[0] for n in ("hanche_lacet", "hanche_roulis", "hanche_tangage",
                                                                        "genou", "cheville_tangage", "cheville_roulis")]
@@ -442,8 +573,14 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
     cibles0 = {"g": np.array([0, m["demi_hanches"], hc]), "d": np.array([0, -m["demi_hanches"], hc])}
     dt = PAS_SIMULATION_S
 
+    noms_bras = [f"{n}_{c}" for c in ("g", "d") for n in (m.get("bras") or {}).get("articulations", [])]
+    qadr_b = np.array([model.joint(n).qposadr[0] for n in noms_bras], dtype=int)
+    dadr_b = np.array([model.joint(n).dofadr[0] for n in noms_bras], dtype=int)
+
     def posture(theta):
         q0 = model.qpos0.copy()
+        for n, a in (m.get("posture_bras") or {}).items():       # bras tenus (le long du corps ou en portage)
+            q0[model.joint(n).qposadr[0]] = a
         for c in ("g", "d"):                          # genou plié au départ : jambe tendue = jacobien singulier
             q0[model.joint(f"hanche_tangage_{c}").qposadr[0]] = -theta / 2
             q0[model.joint(f"genou_{c}").qposadr[0]] = theta
@@ -452,12 +589,12 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
         qq = ik.resoudre(np.array([0, 0, z]), cibles0, q0, iterations=40)
         return z, qq, ik.centre_de_masse(qq)
 
-    # hauteur du bassin : genoux fléchis de 20° à l'arrêt ; en marche, le bassin descend là où les pieds sont écartés
+    # hauteur du bassin : genoux fléchis à l'arrêt (FLEXION_GENOU_REPOS_DEG) ; en marche, le bassin descend là où les pieds sont écartés
     # (double appui, comme le centre de masse humain) juste assez pour que la jambe atteigne le pied le plus éloigné
     # (hanche-cheville ≤ 97 % de la jambe tendue). Hauteur du pendule = hauteur moyenne ; le filtre dynamique corrige
     # l'effet de la montée et de la descente sur le ZMP.
     from scipy.ndimage import minimum_filter1d, uniform_filter1d
-    theta0 = math.radians(20.0)
+    theta0 = math.radians(FLEXION_GENOU_REPOS_DEG)
     z_haut, q, cdm0 = posture(theta0)
     zc = float(cdm0[2])
     larg = max(3, int(0.25 * T_pas / dt))
@@ -486,15 +623,17 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
     qadr = np.array([model.joint(n).qposadr[0] for n in noms])
     dadr = np.array([model.joint(n).dofadr[0] for n in noms])
     acts = [m["actionneurs"].get(n[:-2]) for n in noms]
+    acts_b = [m["actionneurs"].get(n[:-2]) for n in noms_bras]
+    nl = len(noms)
     echelle = 1.0 if limites_reelles else 20.0
     if not limites_reelles:
         # robot aux actionneurs suffisants : la raideur d'asservissement ne doit pas rester celle d'un actionneur faible
         # (raideur = crête / 3°) ; plancher = couple d'appui d'une jambe fléchie, m g l, sur 3°
         plancher = m["masse_kg"] * G * l / math.radians(3.0)
-        g = np.maximum(model.actuator_gainprm[:, 0], plancher)
-        model.actuator_gainprm[:, 0] = g
-        model.actuator_biasprm[:, 1] = -g
-        model.actuator_biasprm[:, 2] = -0.05 * g
+        g = np.maximum(model.actuator_gainprm[:nl, 0], plancher)       # jambes seulement
+        model.actuator_gainprm[:nl, 0] = g
+        model.actuator_biasprm[:nl, 1] = -g
+        model.actuator_biasprm[:nl, 2] = -0.05 * g
     kp = model.actuator_gainprm[:, 0].copy()
     kv = -model.actuator_biasprm[:, 2].copy()
     # trajectoire articulaire planifiée
@@ -507,7 +646,7 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
             cdm = cible_cdm[k]
             bassin = np.array([cdm[0] + e[0], cdm[1] + e[1], z_bassin[k]])
             cib = {c: plan["pieds"][c][k] + np.array([0, 0, hc]) for c in ("g", "d")}
-            qk = ik.resoudre(bassin, cib, qk, iterations=3,
+            qk = ik.resoudre(bassin, cib, qk, iterations=3 if k else 40,     # départ : posture convergée
                              tangages={c: plan["tangage_pieds"][c][k] for c in ("g", "d")})
             # recalage continu bassin − centre de masse (constante de temps 0,1 s : pas de saut de consigne)
             e += (dt / 0.1) * (cdm - ik.d.subtree_com[1][:2])
@@ -551,11 +690,15 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
         ecart_zmp_mm.append(round(1000 * float(np.abs(err).max()), 1))
         cible_cdm = cible_cdm + np.stack([previsee_zmp(err[:, 0], zc, dt), previsee_zmp(err[:, 1], zc, dt)], axis=1)
     Qd = _derivee(Q, dt)
+    Bd = _derivee(B, dt)
+    omega0 = math.sqrt(G / zc)
     # simulation
     jambes = {c: (noms.index(f"hanche_roulis_{c}"), noms.index(f"hanche_tangage_{c}")) for c in ("g", "d")}
+    chevilles = {c: noms.index(f"cheville_tangage_{c}") for c in ("g", "d")}
     appui = plan["appuis"]
     data.qpos[:] = q
     data.qpos[qadr] = Q[0]
+    data.qpos[0:3] = B[0]                             # bassin à sa consigne (palier haut d'une descente compris)
     mujoco.mj_forward(model, data)
     couples = np.zeros((N, len(noms)))
     vitesses = np.zeros((N, len(noms)))
@@ -564,12 +707,21 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
     hauteur0 = float(data.qpos[2])
     sat = np.zeros(len(noms))
     x_hist = np.zeros(N)
+    nb = len(noms_bras)
+    q_bras = q[qadr_b].copy()
+    couples_b = np.zeros((N, nb))
+    vitesses_b = np.zeros((N, nb))
     images: list[np.ndarray] = []
     for k in range(N):
         wj = data.qvel[dadr]
         tmax = _enveloppe_vec(acts, np.degrees(wj), echelle)
-        model.actuator_forcerange[:, 0] = -tmax
-        model.actuator_forcerange[:, 1] = tmax
+        model.actuator_forcerange[:nl, 0] = -tmax
+        model.actuator_forcerange[:nl, 1] = tmax
+        if nb:
+            tb = _enveloppe_vec(acts_b, np.degrees(data.qvel[dadr_b]), echelle)
+            model.actuator_forcerange[nl:, 0] = -tb
+            model.actuator_forcerange[nl:, 1] = tb
+            data.ctrl[nl:] = q_bras + data.qfrc_bias[dadr_b] / kp[nl:]
         # consigne : position planifiée, avance de vitesse et compensation de gravité et de Coriolis
         ff = data.qfrc_bias[dadr]
         qd = Q[k].copy()
@@ -586,9 +738,24 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
             else:
                 qd[jr] -= roul
                 qd[jt] -= tang
-        data.ctrl[:] = qd + (kv * Qd[k] + ff) / kp
+        if RETOUR_POINT_DE_CAPTURE and m.get("escalier"):
+            # stratégie de cheville : le bassin en avance (ou en retard) sur sa consigne, vitesse comprise (point de
+            # capture, ξ = e + ė / ω), est ramené par un couple de cheville qui déplace le ZMP d'une part de ξ sous
+            # les pieds d'appui (bornée au tiers de la semelle). Sur un escalier seulement : les marches sont fixes,
+            # une dérive de quelques centimètres par pas s'y accumule et pose les pieds au bord des marches ; à plat,
+            # la dérive est sans effet et le retour rend la marche des robots lourds moins robuste
+            xi = (data.qpos[0] - B[k][0]) + POIDS_VITESSE_CAPTURE * (data.qvel[0] - Bd[k][0]) / omega0
+            xi = max(-m["pied"][0] / 3, min(m["pied"][0] / 3, xi))
+            portes = [c for c in ("g", "d") if appui[c][k]]
+            for c in portes:
+                j = chevilles[c]
+                qd[j] += GAIN_POINT_DE_CAPTURE * m["masse_kg"] * G * xi / len(portes) / kp[j]
+        data.ctrl[:nl] = qd + (kv[:nl] * Qd[k] + ff) / kp[:nl]
         mujoco.mj_step(model, data)
-        tau = data.actuator_force.copy()
+        tau = data.actuator_force[:nl].copy()
+        if nb:
+            couples_b[k] = data.actuator_force[nl:]
+            vitesses_b[k] = data.qvel[dadr_b]
         sat += np.abs(tau) >= tmax - 1e-6
         couples[k], vitesses[k] = tau, data.qvel[dadr]
         x_hist[k] = data.qpos[0]
@@ -596,7 +763,8 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
             images.append(data.qpos.copy())
         puissance[k] = tau * data.qvel[dadr]
         R = data.xmat[1].reshape(3, 3)
-        if data.qpos[2] < 0.7 * hauteur0 or R[2, 2] < math.cos(math.radians(35)):
+        # chute : bassin descendu sous 70 % de sa hauteur de départ au-dessus du plan d'appui prévu, ou tronc penché
+        if data.qpos[2] - z_appui[k] < 0.7 * (hauteur0 - z_appui[0]) or R[2, 2] < math.cos(math.radians(35)):
             chute_t = k * dt
             break
     n = k + 1
@@ -627,8 +795,27 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
     t_marche = plan["pas"][-1][0] + T_pas - plan["pas"][0][0]
     if images_par_s:
         res["_images_qpos"] = np.array(images)
-    res["_series"] = {"couples": couples[:n], "vitesses": vitesses[:n], "puissance": puissance[:n], "regime": reg, "noms": noms}
+    res["_series"] = {"couples": np.hstack([couples[:n], couples_b[:n]]), "vitesses": np.hstack([vitesses[:n], vitesses_b[:n]]),
+                      "puissance": puissance[:n], "regime": reg, "noms": noms + noms_bras}
+    if nb:
+        res["bras"] = _releve_bras(noms_bras, couples_b[:n], vitesses_b[:n], acts_b, slice(i_pose, n))
     return res
+
+
+def _releve_bras(noms: list[str], couples: np.ndarray, vitesses: np.ndarray, acts: list[dict], fen: slice) -> dict[str, Any]:
+    """Par articulation de bras : crête utile (99,5e centile), couple efficace, vitesse maximale, part du temps en
+    saturation, comparés à la fiche de l'actionneur."""
+    out = {}
+    for j, nom in enumerate(noms):
+        a = acts[j]
+        c = np.abs(couples[fen, j]) if couples[fen].size else np.zeros(1)
+        cr = a["couple_crete_Nm"]
+        out[nom] = {"couple_crete_utile_Nm": round(float(np.percentile(c, 99.5)), 2),
+                    "couple_efficace_Nm": round(float(np.sqrt(np.mean(c ** 2))), 2),
+                    "vitesse_max_deg_s": round(float(np.degrees(np.abs(vitesses[fen, j]).max())) if c.size > 1 else 0.0, 1),
+                    "saturation_part": round(float(np.mean(c >= cr - 1e-6)), 4),
+                    "couple_crete_actionneur_Nm": round(cr, 1), "couple_continu_actionneur_Nm": round(a["couple_continu_Nm"], 1)}
+    return out
 
 
 def _derivee(X: np.ndarray, dt: float) -> np.ndarray:
@@ -641,6 +828,296 @@ def _derivee(X: np.ndarray, dt: float) -> np.ndarray:
 
 def _enveloppe_vec(acts, omega_deg_s, echelle):
     return np.array([_enveloppe(a, np.array([w]), echelle)[0] for a, w in zip(acts, omega_deg_s)])
+
+
+# --------------------------------------------------------------------------- bras : prise, levée et portage
+
+HAUTEUR_PLAN_DE_TRAVAIL = 0.53          # plan de travail de cuisine 90 cm pour 1,70 m (NF D 61-001 / stature)
+PORTEE_BRAS_UTILE = 0.9                 # part de la longueur du bras utilisée à la prise (marge avant le bras tendu)
+MAINTIEN_AVANT_S = 0.5
+MAINTIEN_APRES_S = 1.0
+MARGE_ZMP_MIN_MM = 20.0                 # ZMP à au moins 2 cm du bord du polygone d'appui
+
+
+def ik_bras(model, mujoco, cote: str, noms: list[str], cible_epaule: np.ndarray, q0: np.ndarray,
+            q_nominal: np.ndarray, iterations: int = 200) -> tuple[np.ndarray, float]:
+    """Angles d'un bras qui portent la main (site main_<côté>) à la cible donnée dans le repère de l'épaule (bassin à
+    l'origine, droit). Moindres carrés amortis ; la redondance (plus d'axes que 3) ramène vers la posture nominale.
+    Rend les angles et l'erreur restante (m)."""
+    d = mujoco.MjData(model)
+    d.qpos[:] = q0
+    d.qpos[0:3] = 0.0
+    d.qpos[3:7] = [1, 0, 0, 0]
+    adr = [model.joint(f"{n}_{cote}").qposadr[0] for n in noms]
+    dof = [model.joint(f"{n}_{cote}").dofadr[0] for n in noms]
+    bas = np.array([model.jnt_range[model.joint(f"{n}_{cote}").id][0] for n in noms])
+    haut = np.array([model.jnt_range[model.joint(f"{n}_{cote}").id][1] for n in noms])
+    sid = model.site(f"main_{cote}").id
+    corps = model.jnt_bodyid[model.joint(f"{noms[0]}_{cote}").id]       # le corps qui porte le premier axe
+    jp = np.zeros((3, model.nv))
+    mujoco.mj_kinematics(model, d)
+    epaule = d.xpos[corps].copy()
+    cible = epaule + cible_epaule
+    err = 1.0
+    for _ in range(iterations):
+        mujoco.mj_kinematics(model, d)
+        mujoco.mj_comPos(model, d)
+        e = cible - d.site_xpos[sid]
+        err = float(np.linalg.norm(e))
+        if err < 1e-5:
+            break
+        mujoco.mj_jacSite(model, d, jp, None, sid)
+        J = jp[:, dof]
+        Jp = J.T @ np.linalg.inv(J @ J.T + 1e-4 * np.eye(3))
+        q = d.qpos[adr]
+        dq = Jp @ e + (np.eye(len(adr)) - Jp @ J) @ (0.2 * (q_nominal - q))
+        d.qpos[adr] = np.clip(q + dq, bas, haut)
+    return d.qpos[adr].copy(), err
+
+
+def postures_de_manipulation(m: dict[str, Any], model, mujoco, z_epaule_abs: float) -> dict[str, Any]:
+    """Postures de prise (main au plan de travail devant le robot, bras presque tendu) et de portage (main devant, à
+    hauteur du coude), pour les deux bras ; et la durée de la levée qui respecte la vitesse articulaire demandée
+    (profil à secousse minimale : vitesse de crête = 1,875 × amplitude / durée)."""
+    b = m["bras"]
+    R = sum(b["longueurs_m"])
+    H = m["hauteur_m"]
+    noms = b["articulations"]
+    q0 = model.qpos0.copy()
+    nominal = np.array([0.0] * (1 if b["lacet"] else 0) + [-0.3, -1.2] + [-0.3] * (len(noms) - (3 if b["lacet"] else 2)))
+    nominal = nominal[:len(noms)]
+    # main au plan de travail ; si le bras n'y descend pas (plus de 80 % de sa portée utile à la verticale), le robot
+    # fléchit les genoux de la différence (bornée à un tiers de la jambe) et se relève en levant
+    dz_p = min(z_epaule_abs - HAUTEUR_PLAN_DE_TRAVAIL * H, 0.8 * PORTEE_BRAS_UTILE * R)
+    flexion = min(max(z_epaule_abs - HAUTEUR_PLAN_DE_TRAVAIL * H - dz_p, 0.0), 2 * m["l"] / 3)
+    dx_p = math.sqrt(max((PORTEE_BRAS_UTILE * R) ** 2 - dz_p ** 2, 0.0))
+    cibles = {"prise": np.array([dx_p, 0.0, -dz_p]), "portage": np.array([0.5 * R, 0.0, -0.35 * R])}
+    out: dict[str, Any] = {"cibles_epaule_m": {k: [round(float(x), 3) for x in v] for k, v in cibles.items()},
+                           "hauteur_prise_m": round(z_epaule_abs - dz_p - flexion, 3), "flexion_m": flexion}
+    for nom, c in cibles.items():
+        qs, errs = {}, []
+        for cote in ("g", "d"):
+            q, e = ik_bras(model, mujoco, cote, noms, c, q0, nominal)
+            qs[cote] = q
+            errs.append(e)
+        out[nom] = qs
+        out[f"erreur_{nom}_mm"] = round(1000 * max(errs), 1)
+    amp = max(float(np.abs(out["portage"][c] - out["prise"][c]).max()) for c in ("g", "d"))
+    out["duree_levee_s"] = round(max(0.3, 1.875 * amp / math.radians(b["vitesse_deg_s"])), 3)
+    return out
+
+
+def simuler_manipulation(m: dict[str, Any], *, limites_reelles: bool = True,
+                         images_par_s: float | None = None) -> dict[str, Any]:
+    """Prise d'une charge sur un plan de travail et levée jusqu'à la posture de portage, debout, pieds à plat : bras
+    asservis sur une trajectoire à secousse minimale (vitesse articulaire demandée), le bassin recule ou avance pour que
+    le centre de masse du corps entier (charge comprise) reste au-dessus du milieu des pieds ; ZMP corps entier
+    (dynamique inverse) comparé au polygone d'appui ; simulation MuJoCo avec les couples bornés par l'enveloppe des
+    actionneurs : chute, couples des bras et des jambes, écart de la main à sa trajectoire."""
+    import mujoco
+    model = mujoco.MjModel.from_xml_string(m["xml"])
+    data = mujoco.MjData(model)
+    ik = CinematiqueInverse(model, mujoco)
+    l, hc = m["l"], m["h_cheville"]
+    pied_l, pied_w = m["pied"]
+    dt = PAS_SIMULATION_S
+    b = m["bras"]
+    noms = [f"{n}_{c}" for c in ("g", "d") for n in m["articulations"]]
+    noms_b = [f"{n}_{c}" for c in ("g", "d") for n in b["articulations"]]
+    qadr = np.array([model.joint(n).qposadr[0] for n in noms])
+    dadr = np.array([model.joint(n).dofadr[0] for n in noms])
+    qadr_b = np.array([model.joint(n).qposadr[0] for n in noms_b])
+    dadr_b = np.array([model.joint(n).dofadr[0] for n in noms_b])
+    nl = len(noms)
+    cibles0 = {"g": np.array([0, m["demi_hanches"], hc]), "d": np.array([0, -m["demi_hanches"], hc])}
+    theta = math.radians(FLEXION_GENOU_REPOS_DEG)
+    q0 = model.qpos0.copy()
+    for c in ("g", "d"):
+        q0[model.joint(f"hanche_tangage_{c}").qposadr[0]] = -theta / 2
+        q0[model.joint(f"genou_{c}").qposadr[0]] = theta
+        q0[model.joint(f"cheville_tangage_{c}").qposadr[0]] = -theta / 2
+    z_b = 2 * l * math.cos(theta / 2) + hc
+    poses = postures_de_manipulation(m, model, mujoco, z_b + b["epaule"][0])
+    A0 = np.concatenate([poses["prise"]["g"], poses["prise"]["d"]])
+    A1 = np.concatenate([poses["portage"]["g"], poses["portage"]["d"]])
+    T = poses["duree_levee_s"]
+    n0, n1, n2 = int(MAINTIEN_AVANT_S / dt), int(T / dt), int(MAINTIEN_APRES_S / dt)
+    N = n0 + n1 + n2
+    s_ = np.concatenate([np.zeros(n0), np.linspace(0, 1, n1), np.ones(n2)])
+    s_ = 10 * s_ ** 3 - 15 * s_ ** 4 + 6 * s_ ** 5
+    A = A0 + s_[:, None] * (A1 - A0)
+    # milieu du polygone d'appui (semelles de x = −0,25 à +0,75 longueur de pied autour de la cheville)
+    centre = np.array([0.25 * pied_l, 0.0])
+    Q = np.zeros((N, nl))
+    B = np.zeros((N, 3))
+    mains_prevues = np.zeros((N, 2, 3))
+    bassin = np.array([0.0, 0.0, z_b])
+    z_bassin = z_b - poses["flexion_m"] * (1.0 - s_)
+    qk = q0.copy()
+    sid = [model.site(f"main_{c}").id for c in ("g", "d")]
+    for k in range(N):
+        qk[qadr_b] = A[k]
+        bassin[2] = z_bassin[k]
+        for _ in range(3 if k else 12):
+            qk = ik.resoudre(bassin, cibles0, qk, iterations=3)
+            bassin[:2] += centre - ik.d.subtree_com[1][:2]
+        Q[k], B[k] = qk[qadr], bassin
+        mains_prevues[k] = [ik.d.site_xpos[i] for i in sid]
+    Qd, Ad, Bd = _derivee(Q, dt), _derivee(A, dt), _derivee(B, dt)
+    # ZMP corps entier du mouvement prévu (dynamique inverse sans contact)
+    mi = mujoco.MjModel.from_xml_string(m["xml"])
+    mi.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+    di = mujoco.MjData(mi)
+    zmp = np.zeros((N, 2))
+    vel = np.zeros(model.nv)
+    acc_Q, acc_A, acc_B = _derivee(Qd, dt), _derivee(Ad, dt), _derivee(Bd, dt)
+    for k in range(N):
+        di.qpos[:] = qk
+        di.qpos[0:3], di.qpos[3:7] = B[k], [1, 0, 0, 0]
+        di.qpos[qadr], di.qpos[qadr_b] = Q[k], A[k]
+        vel[:] = 0.0
+        vel[0:3], vel[dadr], vel[dadr_b] = Bd[k], Qd[k], Ad[k]
+        di.qvel[:] = vel
+        vel[:] = 0.0
+        vel[0:3], vel[dadr], vel[dadr_b] = acc_B[k], acc_Q[k], acc_A[k]
+        di.qacc[:] = vel
+        mujoco.mj_inverse(mi, di)
+        F, Tq = di.qfrc_inverse[0:3], di.qfrc_inverse[3:6]
+        o = B[k]
+        fz = max(F[2], 1e-6)
+        zmp[k] = [o[0] - (Tq[1] + o[2] * F[0]) / fz, o[1] + (Tq[0] - o[2] * F[1]) / fz]
+    xmin, xmax = -0.25 * pied_l, 0.75 * pied_l
+    ymax = m["demi_hanches"] + pied_w / 2
+    marge = np.minimum.reduce([zmp[:, 0] - xmin, xmax - zmp[:, 0], ymax - np.abs(zmp[:, 1])])
+    # simulation
+    acts = [m["actionneurs"][n[:-2]] for n in noms]
+    acts_b = [m["actionneurs"][n[:-2]] for n in noms_b]
+    echelle = 1.0 if limites_reelles else 20.0
+    kp = model.actuator_gainprm[:, 0].copy()
+    kv = -model.actuator_biasprm[:, 2].copy()
+    data.qpos[:] = qk
+    data.qpos[0:3], data.qpos[3:7] = B[0], [1, 0, 0, 0]
+    data.qpos[qadr], data.qpos[qadr_b] = Q[0], A[0]
+    mujoco.mj_forward(model, data)
+    # pose au sol : le robot est placé pieds au contact (hauteur de la semelle) avant de commencer
+    jambes = {c: (noms.index(f"hanche_roulis_{c}"), noms.index(f"hanche_tangage_{c}")) for c in ("g", "d")}
+    hauteur0 = float(data.qpos[2])
+    cl = np.zeros((N, nl))
+    cb = np.zeros((N, len(noms_b)))
+    vb = np.zeros((N, len(noms_b)))
+    err_main = np.zeros(N)
+    chute_t = None
+    images: list[np.ndarray] = []
+    for k in range(N):
+        tl = _enveloppe_vec(acts, np.degrees(data.qvel[dadr]), echelle)
+        tb = _enveloppe_vec(acts_b, np.degrees(data.qvel[dadr_b]), echelle)
+        model.actuator_forcerange[:, 0] = -np.concatenate([tl, tb])
+        model.actuator_forcerange[:, 1] = np.concatenate([tl, tb])
+        qd = Q[k].copy()
+        qw = data.qpos[3:7]
+        roul = math.atan2(2 * (qw[0] * qw[1] + qw[2] * qw[3]), 1 - 2 * (qw[1] ** 2 + qw[2] ** 2))
+        tang = math.asin(max(-1.0, min(1.0, 2 * (qw[0] * qw[2] - qw[3] * qw[1]))))
+        ka, kd = GAIN_ASSIETTE, GAIN_ASSIETTE * AMORTISSEMENT_ASSIETTE_S
+        for c, (jr, jt) in jambes.items():
+            qd[jr] += ka * roul + kd * data.qvel[3]
+            qd[jt] += ka * tang + kd * data.qvel[4]
+        data.ctrl[:nl] = qd + (kv[:nl] * Qd[k] + data.qfrc_bias[dadr]) / kp[:nl]
+        data.ctrl[nl:] = A[k] + (kv[nl:] * Ad[k] + data.qfrc_bias[dadr_b]) / kp[nl:]
+        mujoco.mj_step(model, data)
+        cl[k] = data.actuator_force[:nl]
+        cb[k], vb[k] = data.actuator_force[nl:], data.qvel[dadr_b]
+        # écart de la main à sa trajectoire, dans le repère du bassin (le bassin lui-même suit sa consigne)
+        dp = (data.qpos[0:3] - B[k])
+        err_main[k] = max(float(np.linalg.norm((data.site_xpos[i] - dp) - mains_prevues[k][j])) for j, i in enumerate(sid))
+        if images_par_s and k % max(1, int(round(1.0 / (images_par_s * dt)))) == 0:
+            images.append(data.qpos.copy())
+        R = data.xmat[1].reshape(3, 3)
+        if data.qpos[2] < 0.7 * hauteur0 or R[2, 2] < math.cos(math.radians(35)):
+            chute_t = k * dt
+            break
+    n = k + 1
+    fen = slice(int(0.3 / dt), n)
+    bras = _releve_bras(noms_b, cb[:n], vb[:n], acts_b, fen)
+    jamb = _releve_bras(noms, cl[:n], np.zeros((n, nl)), acts, fen)
+    res = {"limites_reelles": limites_reelles, "chute": chute_t is not None, "instant_chute_s": chute_t,
+           "charge_par_main_kg": b["charge_kg"], "hauteur_prise_m": poses["hauteur_prise_m"],
+           "cibles_main_epaule_m": poses["cibles_epaule_m"], "duree_levee_s": T,
+           "erreur_posture_mm": max(poses["erreur_prise_mm"], poses["erreur_portage_mm"]),
+           "marge_zmp_min_mm": round(1000 * float(marge.min()), 1),
+           "recul_bassin_mm": round(1000 * float(B[:, 0].min()), 1),
+           "ecart_main_max_mm": round(1000 * float(err_main[int(0.3 / dt):n].max()) if n > int(0.3 / dt) else 0.0, 1),
+           "bras": bras, "jambes": {k: {c: v[c] for c in ("couple_crete_utile_Nm", "saturation_part",
+                                                           "couple_crete_actionneur_Nm")} for k, v in jamb.items()},
+           "posture_portage": {f"{n}_{c}": float(a) for c in ("g", "d") for n, a in zip(b["articulations"], poses["portage"][c])}}
+    if images_par_s:
+        res["_images_qpos"] = np.array(images)
+    return res
+
+
+def manipuler(dossier: dict[str, Any], m_nu: dict[str, Any], v: float, T_pas: float, puissance_autres_W: float,
+              energie_Wh: float | None) -> dict[str, Any] | None:
+    """Manipulation avec les bras de la conception : prise et levée de la charge utile (charge_kg par main), puis
+    marche en la portant à la vitesse demandée (ou la plus haute tenue). Écarts : chute, saturation d'un axe de bras
+    plus de 2 % du temps, échauffement d'un axe au maintien en portage, ZMP à moins de 2 cm du bord des pieds, marche
+    chargée qui tombe ; avec le remède chiffré (actionneur, contrepoids, vitesse)."""
+    b = bras_du_dossier(dossier)
+    if b is None or not b["charge_kg"]:
+        return None
+    ss = next(s for s in dossier["sous_systemes"] if s.get("fonction") == "locomotion_pattes")
+    b["charge_portee_kg"] = b["charge_kg"]
+    m = modele_bipede(ss, dossier["masse_totale_g"], m_nu["hauteur_m"], bras=b)
+    m["hauteur_m"] = m_nu["hauteur_m"]
+    m["masse_kg"] = m["masse_robot_kg"] + 2 * b["charge_kg"]
+    lev = simuler_manipulation(m)
+    ecarts, remedes, avertissements = [], [], []
+    if lev["chute"]:
+        ecarts.append(f"le robot tombe à {lev['instant_chute_s']:.1f} s en levant {2 * b['charge_kg']:g} kg")
+    for nom, a in lev["bras"].items():
+        if nom.endswith("_g") and a["saturation_part"] > 0.02:
+            ecarts.append(f"{nom[:-2]} sature {100 * a['saturation_part']:.0f} % du temps à la levée")
+            remedes.append(f"{nom[:-2]} : actionneur d'au moins {a['couple_crete_utile_Nm'] * MARGE_COUPLE:.0f} N·m de crête")
+    if lev["marge_zmp_min_mm"] < MARGE_ZMP_MIN_MM:
+        ecarts.append(f"ZMP à {lev['marge_zmp_min_mm']:.0f} mm du bord des pieds pendant la levée "
+                      f"(au moins {MARGE_ZMP_MIN_MM:.0f} mm)")
+        remedes.append("pieds plus longs, levée plus lente ou charge tenue plus près du corps")
+    # portage en marchant : bras en posture de portage, charge dans les mains
+    m["posture_bras"] = lev["posture_portage"]
+    marche = simuler_marche(m, v, T_pas, limites_reelles=True)
+    v_tenue = v
+    if marche["chute"]:
+        bas, haut, ok_r = 0.0, v, None
+        for _ in range(ITERATIONS_RECHERCHE_VITESSE):
+            essai = 0.5 * (bas + haut)
+            r = simuler_marche(m, essai, T_pas, limites_reelles=True)
+            if r["chute"]:
+                haut = essai
+            else:
+                bas, ok_r = essai, r
+        v_tenue = bas if ok_r is not None else 0.0
+        # porter plus lentement qu'on ne marche à vide est admis (avertissement) ; ne pas pouvoir marcher chargé, non
+        (ecarts if v_tenue <= 0 else avertissements).append(f"en portant {2 * b['charge_kg']:g} kg le bipède tombe à {marche['instant_chute_s']:.1f} s à "
+                      f"{v:g} m/s ; vitesse tenue chargé : {v_tenue:.2f} m/s")
+        (remedes if v_tenue <= 0 else avertissements).append(
+            f"limite la vitesse en portant à {v_tenue:.2f} m/s, ou actionneurs de jambes plus forts")
+        marche = ok_r if ok_r is not None else marche
+    bilan = None
+    if not marche["chute"]:
+        bilan = thermique_et_energie(m, marche, v_tenue, puissance_autres_W, energie_Wh)
+        bilan["vitesse_m_s"] = round(v_tenue, 3)
+        for nom, t in bilan["thermique"].items():
+            if not t["ok"] and nom.endswith("_g"):
+                ecarts.append(f"{nom[:-2]} chauffe en portant : couple efficace {t['couple_efficace_Nm']:.1f} N·m pour "
+                              f"{t['couple_continu_Nm']:.1f} continus")
+                remedes.append(f"{nom[:-2]} : actionneur d'au moins {t['couple_efficace_Nm'] * 1.1:.0f} N·m continus")
+    marche.pop("_series", None)
+    return {"methode": "MuJoCo : prise au plan de travail, levée à secousse minimale à la vitesse articulaire "
+                       "demandée, centre de masse recalé au-dessus des pieds, couples bornés par l'enveloppe des "
+                       "actionneurs ; puis marche en portant",
+            "charge_totale_kg": 2 * b["charge_kg"], "levee": lev, "vitesse_portage_m_s": round(v_tenue, 3),
+            "marche_chargee": {k: marche.get(k) for k in ("chute", "instant_chute_s", "vitesse_moyenne_m_s",
+                                                           "distance_m", "articulations", "bras")},
+            "bilan_portage": bilan, "ok": not ecarts, "ecarts": ecarts, "remedes": remedes,
+            "avertissements": avertissements}
 
 
 # --------------------------------------------------------------------------- thermique et énergie
@@ -716,18 +1193,31 @@ def _energie_batterie_wh(c: dict[str, Any]) -> float | None:
 
 def monter_escalier(m: dict[str, Any], hauteur: float = HAUTEUR_MARCHE_M, giron: float = GIRON_M,
                     n_pas: int = 6) -> dict[str, Any]:
+    return franchir_escalier(m, hauteur, giron, n_pas, "montee")
+
+
+def descendre_escalier(m: dict[str, Any], hauteur: float = HAUTEUR_MARCHE_M, giron: float = GIRON_M,
+                       n_pas: int = 6) -> dict[str, Any]:
+    """Descente marche après marche depuis un palier : le pied avance au-dessus de sa marche au-delà du nez, puis
+    descend se poser à plat sur la suivante ; la jambe d'appui fléchie retient le corps (travail excentrique du genou)."""
+    return franchir_escalier(m, hauteur, giron, n_pas, "descente")
+
+
+def franchir_escalier(m: dict[str, Any], hauteur: float, giron: float, n_pas: int, sens: str) -> dict[str, Any]:
     """Montée d'un escalier normal (17 × 29 cm) avec les actionneurs choisis : marche après marche, pied posé à plat,
     levé au-dessus du nez de marche avant d'avancer, bassin qui monte avec le pied d'appui. Rend la chute éventuelle,
     les couples de crête utiles comparés à la crête des actionneurs et la part du temps en saturation."""
     try:
-        me = avec_escalier(m, hauteur, giron, n_marches=n_pas + 2)
+        me = avec_escalier(m, hauteur, giron, n_marches=n_pas + 2, sens=sens)
     except ValueError as exc:
         return {"ok": False, "raison": str(exc), "hauteur_marche_m": hauteur, "giron_m": giron,
                 "remedes": [f"pied d'au plus {(giron - 0.02) * 1000:.0f} mm de long"]}
     T = DUREE_PAS_ESCALIER_S
     r = simuler_marche(me, giron / T, T, n_pas=n_pas, limites_reelles=True)
     r.pop("_series", None)
-    marches = int(round(float(hauteur_sol(me, r["distance_m"])) / hauteur)) if not r["chute"] else None
+    z_fin = float(hauteur_sol(me, r["distance_m"]))
+    franchies = z_fin if sens == "montee" else me["escalier"]["n_marches"] * hauteur - z_fin
+    marches = int(round(franchies / hauteur)) if not r["chute"] else None
     couples = {}
     for nom, a in r["articulations"].items():
         if nom.endswith("_g"):
@@ -739,8 +1229,8 @@ def monter_escalier(m: dict[str, Any], hauteur: float = HAUTEUR_MARCHE_M, giron:
     raison = (f"chute à {r['instant_chute_s']:.1f} s" if r["chute"] else
               f"{len(sature)} articulation(s) saturée(s) plus de 2 % du temps" if sature else "")
     remedes = [f"{k} : actionneur d'au moins {v['crete_utile_Nm'] * 1.2:.0f} N·m de crête" for k, v in sature.items()]
-    return {"ok": ok, "raison": raison, "hauteur_marche_m": hauteur, "giron_m": giron, "duree_pas_s": T,
-            "marches_montees": marches, "chute": r["chute"], "flexion_genou_max_deg": r["flexion_genou_max_deg"],
+    return {"ok": ok, "raison": raison, "sens": sens, "hauteur_marche_m": hauteur, "giron_m": giron, "duree_pas_s": T,
+            "marches_franchies": marches, **({"marches_montees": marches} if sens == "montee" else {}), "chute": r["chute"], "flexion_genou_max_deg": r["flexion_genou_max_deg"],
             "couples": couples, "saturees": sorted(sature), "remedes": remedes}
 
 
@@ -762,13 +1252,16 @@ def valider_bipede(dossier: dict[str, Any]) -> dict[str, Any] | None:
     calc = {c["grandeur"]: c["valeur"] for c in ss.get("calculs", []) if isinstance(c, dict) and "grandeur" in c}
     T_cycle = float(calc.get("période du cycle") or 1.0)
     T_pas = T_cycle / 2
-    m = modele_bipede(ss, dossier["masse_totale_g"], H)
+    bras = bras_du_dossier(dossier)
+    m = modele_bipede(ss, dossier["masse_totale_g"], H, bras=bras)
+    if bras is not None:            # bras simulés le long du corps : leur maintien est compté par la simulation
+        m["posture_bras"] = {}
     autres = 0.0
     energie = None
     for s in dossier.get("sous_systemes", []):
         if s is ss:
             continue
-        for c in s.get("consommateurs", []):
+        for c in ([] if bras is not None and s.get("id") == bras["id"] else s.get("consommateurs", [])):
             autres += float(c.get("puissance_moyenne_W") or 0.0) * float(c.get("quantite") or 1)
         for c in s.get("composants", []):
             if c.get("categorie") == "batterie_lipo":
@@ -829,15 +1322,25 @@ def valider_bipede(dossier: dict[str, Any]) -> dict[str, Any] | None:
             ecarts.append(f"autonomie en marche continue {bilan['autonomie_marche_min']:.0f} min pour {duree:.0f} "
                           f"demandées ({bilan['puissance_totale_W']:.0f} W mesurés en simulation)")
             remedes.append(f"batterie d'au moins {besoin_wh:.0f} Wh")
-    escalier = monter_escalier(m)
+    # escalier : hauteur de marche du cahier (sinon 17 cm), giron de Blondel 2h + g = 63 cm, au moins 28 cm (logement)
+    h_m = float(par.get("hauteur_marche_mm") or HAUTEUR_MARCHE_M * 1000) / 1000.0
+    g_m = GIRON_M if not par.get("hauteur_marche_mm") else min(0.32, max(0.28, 0.63 - 2 * h_m))
+    escalier = monter_escalier(m, h_m, g_m)
+    descente = descendre_escalier(m, h_m, g_m)
     import json as _json
-    if "escalier" in _json.dumps(cdc, ensure_ascii=False).lower() and not escalier["ok"]:
-        ecarts.append(f"le bipède ne monte pas l'escalier demandé : {escalier['raison']}")
-        remedes.extend(escalier.get("remedes", []))
+    if "escalier" in _json.dumps(cdc, ensure_ascii=False).lower() or par.get("hauteur_marche_mm"):
+        for e, verbe in ((escalier, "monte"), (descente, "descend")):
+            if not e["ok"]:
+                ecarts.append(f"le bipède ne {verbe} pas l'escalier demandé : {e['raison']}")
+                remedes.extend(e.get("remedes", []))
+    manip = manipuler(dossier, m, v, T_pas, autres, energie) if bras is not None else None
+    if manip is not None:
+        ecarts.extend(f"manipulation : {e}" for e in manip["ecarts"])
+        remedes.extend(manip["remedes"])
     for r in (reel, ideal, marche_validee):
         if r is not None:
             r.pop("_series", None)
-    return {"escalier": escalier,
+    return {"escalier": escalier, "descente_escalier": descente, "manipulation": manip,
             "methode": "MuJoCo, pré-visée du ZMP, cinématique inverse, couples bornés par l'enveloppe des actionneurs",
             "vitesse_m_s": v, "duree_pas_s": round(T_pas, 3), "vitesse_validee_m_s": round(v_validee, 3),
             "marche_reelle": reel, "marche_ideale": ideal,
@@ -869,6 +1372,19 @@ def appliquer_au_dossier(dossier: dict[str, Any]) -> dict[str, Any] | None:
     if duree and b.get("autonomie_marche_min") is not None:
         v.append({**_verif("autonomie en marche simulée ≥ demandée (min)", b["autonomie_marche_min"], duree),
                   "sous_systeme": ss["id"]})
+    mp = r.get("manipulation")
+    if mp:
+        bid = (bras_du_dossier(dossier) or {}).get("id", ss["id"])
+        lev = mp["levee"]
+        v.append({**_verif(f"levée de {mp['charge_totale_kg']:g} kg sans chute (1 = oui)", 0.0 if lev["chute"] else 1.0, 1.0),
+                  "sous_systeme": bid})
+        v.append({**_verif("ZMP à la levée : distance au bord des pieds (mm)", lev["marge_zmp_min_mm"], MARGE_ZMP_MIN_MM),
+                  "sous_systeme": bid})
+        bp = mp.get("bilan_portage") or {}
+        for nom, t in (bp.get("thermique") or {}).items():
+            if nom.startswith("bras") and nom.endswith("_g"):
+                v.append({**_verif(f"{nom[:-2]} : couple efficace en portant ≤ couple continu (N·m)",
+                                   t["couple_efficace_Nm"], t["couple_continu_Nm"], "<="), "sous_systeme": bid})
     dossier["dynamique"] = r
     dossier["verifications"] = list(dossier.get("verifications") or []) + v
     dossier["ecarts"] = list(dossier.get("ecarts") or []) + [f"dynamique : {e}" for e in r["ecarts"]]
@@ -893,7 +1409,10 @@ def ecrire_modele(dossier: dict[str, Any], sortie) -> dict[str, str]:
         return {}
     cdc = dossier.get("cahier_des_charges", {})
     par = next((f.get("parametres", {}) for f in cdc.get("fonctions", []) if f.get("id") == ss["id"]), {})
-    m = modele_bipede(ss, dossier["masse_totale_g"], float(par.get("hauteur_mm") or 1000.0) / 1000.0)
+    bras = bras_du_dossier(dossier)
+    m = modele_bipede(ss, dossier["masse_totale_g"], float(par.get("hauteur_mm") or 1000.0) / 1000.0, bras=bras)
+    if bras is not None:
+        m["posture_bras"] = {}
     sortie = Path(sortie)
     sortie.mkdir(parents=True, exist_ok=True)
     (sortie / "bipede.xml").write_text(m["xml"], encoding="utf-8")
@@ -908,7 +1427,35 @@ def ecrire_modele(dossier: dict[str, Any], sortie) -> dict[str, str]:
         f = filmer(m, sim["_images_qpos"], sortie / "marche.mp4", IMAGES_PAR_S_FILM)
         out.update({k: f[k] for k in ("film", "planche") if k in f})
         r["film"] = {"moteur": f["moteur"], "images": f["images"], "vitesse_m_s": v}
+        out.update(filmer_essais(dossier, m, sortie))
     return out
+
+
+def filmer_essais(dossier: dict[str, Any], m: dict[str, Any], sortie) -> dict[str, str]:
+    """Films de la montée et de la descente d'escalier et de la manipulation (prise, levée) validées dans le dossier."""
+    from pathlib import Path
+    sortie = Path(sortie)
+    r = dossier["dynamique"]
+    out: dict[str, str] = {}
+    for cle, sens in (("escalier", "montee"), ("descente_escalier", "descente")):
+        e = r.get(cle)
+        if not e or not e.get("ok"):
+            continue
+        me = avec_escalier(m, e["hauteur_marche_m"], e["giron_m"], n_marches=8, sens=sens)
+        sim = simuler_marche(me, e["giron_m"] / e["duree_pas_s"], e["duree_pas_s"], n_pas=6, images_par_s=IMAGES_PAR_S_FILM)
+        f = filmer(me, sim["_images_qpos"], sortie / f"escalier_{sens}.mp4", IMAGES_PAR_S_FILM)
+        out.update({f"escalier_{sens}": f.get("film"), f"escalier_{sens}_planche": f.get("planche")})
+    mp = r.get("manipulation")
+    b = bras_du_dossier(dossier)
+    if mp and b is not None:
+        b["charge_portee_kg"] = b["charge_kg"]
+        ss = next(s for s in dossier["sous_systemes"] if s.get("fonction") == "locomotion_pattes")
+        mm = modele_bipede(ss, dossier["masse_totale_g"], m["hauteur_m"], bras=b)
+        mm["masse_kg"] = mm["masse_robot_kg"] + 2 * b["charge_kg"]
+        sim = simuler_manipulation(mm, images_par_s=IMAGES_PAR_S_FILM)
+        f = filmer(mm, sim["_images_qpos"], sortie / "manipulation.mp4", IMAGES_PAR_S_FILM)
+        out.update({"manipulation": f.get("film"), "manipulation_planche": f.get("planche")})
+    return {k: v for k, v in out.items() if v}
 
 
 def mesures_pour_conception(r: dict[str, Any]) -> dict[str, Any] | None:
@@ -1050,15 +1597,39 @@ def filmer(m: dict[str, Any], qpos: np.ndarray, chemin, images_par_s: float = 30
     return {"moteur": moteur, "images": len(images), **sorties}
 
 
+def _boite_quadrillee(sz, pas: float = 0.2, max_cases: int = 12) -> tuple[np.ndarray, np.ndarray]:
+    """Boîte dont chaque face est découpée en cases d'au plus `pas` : l'algorithme du peintre trie des triangles de
+    petite taille, sans qu'une grande face (marche, palier) passe devant une jambe qui est devant elle."""
+    V: list[np.ndarray] = []
+    F: list[list[int]] = []
+    for a in range(3):
+        b, c = (a + 1) % 3, (a + 2) % 3                                # e_b × e_c = e_a
+        nb = max(1, min(max_cases, int(math.ceil(2 * sz[b] / pas))))
+        nc = max(1, min(max_cases, int(math.ceil(2 * sz[c] / pas))))
+        for s in (-1, 1):
+            i0 = len(V)
+            for i in range(nb + 1):
+                for j in range(nc + 1):
+                    p = np.zeros(3)
+                    p[a], p[b], p[c] = s * sz[a], -sz[b] + 2 * sz[b] * i / nb, -sz[c] + 2 * sz[c] * j / nc
+                    V.append(p)
+            for i in range(nb):
+                for j in range(nc):
+                    q00 = i0 + i * (nc + 1) + j
+                    q10, q01 = q00 + nc + 1, q00 + 1
+                    q11 = q10 + 1
+                    tri = [[q00, q10, q11], [q00, q11, q01]]                 # normale sortante pour s = +1
+                    F += tri if s > 0 else [t[::-1] for t in tri]
+    return np.array(V), np.array(F)
+
+
 def _maillages_geoms(model) -> list[tuple[int, np.ndarray, np.ndarray]]:
     """(géométrie, sommets locaux, triangles) des boîtes, capsules, cylindres et sphères du modèle (le sol à part)."""
     out = []
     for g in range(model.ngeom):
         t, sz = model.geom_type[g], model.geom_size[g]
-        if t == 6:                                                     # boîte
-            c = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=float) * sz
-            f = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],
-                          [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+        if t == 6:                                                     # boîte : faces quadrillées (peintre)
+            c, f = _boite_quadrillee(sz)
         elif t in (2, 3, 5):                                           # sphère, capsule, cylindre : anneaux en z
             n = 14
             r, hl = sz[0], (0.0 if t == 2 else sz[1])
@@ -1086,7 +1657,10 @@ def _maillages_geoms(model) -> list[tuple[int, np.ndarray, np.ndarray]]:
 def _rendu_logiciel(model, data, maillages, W: int, H: int) -> np.ndarray:
     from PIL import Image, ImageDraw
     cible = data.xpos[1].copy()
-    cible[2] *= 0.6
+    # visée aux 60 % de la hauteur du bassin au-dessus des pieds (le robot peut être sur un palier d'escalier)
+    pieds = [i for i in range(model.nbody) if (model.body(i).name or "").startswith("pied_")]
+    sol = min(float(data.xpos[i][2]) for i in pieds) if pieds else 0.0
+    cible[2] = sol + 0.6 * (cible[2] - sol)
     az, el, dist = math.radians(120.0), math.radians(-15.0), 3.0
     avant = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])   # el < 0 : vue plongeante
     oeil = cible - avant * dist
