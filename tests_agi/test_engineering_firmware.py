@@ -87,3 +87,17 @@ def test_mesure_batterie_branchee_et_convertie():
     assert "VBAT_MIN_MV" in main and "vbat_mV" in main
     # pleine charge ramenée sous 3,0 V par le pont, quelle que soit la Vréf de la carte
     assert pont["tension_adc_max_V"] <= 3.0
+
+
+def test_configuration_betaflight_du_drone(tmp_path):
+    d = _dossier("drone_photo")
+    fc = fw.generer_controleur_de_vol(d)
+    cli = fc["fichiers"]["betaflight_cli.txt"]
+    assert "mixer QUADX" in cli and "set motor_poles = 14" in cli
+    assert "set motor_pwm_protocol = DSHOT600" in cli         # variateur DShot, gyroscope ICM-42688-P à 8 kHz
+    assert "set vbat_min_cell_voltage = 330" in cli          # LiPo : 3,30 V par élément
+    assert "set serialrx_provider = CRSF" in cli             # ExpressLRS
+    assert "set failsafe_procedure = GPS-RESCUE" in cli and "feature GPS" in cli
+    assert cli.rstrip().endswith("save")
+    f = ec.ecrire_dossier(d, tmp_path)
+    assert (Path(f["firmware"]) / "betaflight_cli.txt").exists()

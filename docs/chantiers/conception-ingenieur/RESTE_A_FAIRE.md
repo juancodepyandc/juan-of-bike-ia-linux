@@ -60,6 +60,7 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - Fait (06/12) : mesure de la batterie branchée (ADC VBAT au brochage, R1/R2/100 nF dans la netlist sur VBAT_MES, désarmement firmware sous la tension minimale).
    - Compilé sur le PC le 06/12 (`pio run`, venv /home/juan/AuroraIA.worktrees/pio-venv) : Pico W (serre_auto, robot_livreur) et Teensy 4.1 (humanoide, quadrupede) sans avertissement.
    - ESP32 compilé aussi (quadrupède forcé sur ESP32, 06/12) ; seul avertissement : pilote TWAI historique (`driver/twai.h`) déclaré obsolète par le cœur Arduino-ESP32 3.x, à porter vers `esp_twai.h`. Les broches des UART/SPI/I2S/CAN/I2C ne sont plus prises par une ligne quelconque avant leurs appareils.
+   - Fait (06/12) : drones, configuration Betaflight générée (`generer_controleur_de_vol`, test `test_configuration_betaflight_du_drone`). Reste : affectation des UART par les réglages par fonction de Betaflight 2026.12 (noms à relire dans la doc CLI), failsafe_throttle de vol stationnaire tiré du bilan de vol, filtres RPM si variateur bidirectionnel.
    - Reste firmware : protocoles des actionneurs CAN (le firmware relaie les trames sans les interpréter) ; ruban WS2812 (FastLED) ; I2S hors Teensy  ; arrêt de catégorie 1 pour un bipède.
    - Critères : netlist sans broche flottante, règles DRC de KiCad passées, chute de tension inférieure à 3 % par branche, firmware qui compile (`arduino-cli` ou `pio`).
 2. **Lois physiques partout.**

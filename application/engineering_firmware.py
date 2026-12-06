@@ -811,10 +811,88 @@ def generer(d: dict[str, Any]) -> list[dict[str, Any]]:
     return projets
 
 
+# --------------------------------------------------------------------------- contrôleur de vol (Betaflight)
+
+MIXEURS = {3: "TRI", 4: "QUADX", 6: "HEX6X", 8: "OCTOFLATX"}
+# seuils par élément (centivolts) : LiPo 3,30 V coupure, 3,50 V alerte ; Li-ion 2,80 et 3,00 V (fiches des éléments)
+SEUILS_CELLULE = {"lipo": (430, 330, 350), "li-ion": (420, 280, 300)}
+# DShot600 suppose une boucle gyroscopique à 8 kHz (ICM-42688-P, MPU-6000) ; DShot300 sinon (BMI270 à 3,2 kHz)
+GYROS_8K = ("ICM-42688-P", "MPU-6000")
+
+
+def generer_controleur_de_vol(d: dict[str, Any]) -> dict[str, Any] | None:
+    """Configuration Betaflight (lignes CLI) tirée du dossier d'un multirotor : mixeur, protocole moteur, pôles,
+    seuils de batterie par élément, récepteur, GNSS et procédure de perte de liaison."""
+    sss = d.get("sous_systemes") or []
+    cmd = next((ss for ss in sss if ss.get("controleur")), None)
+    vol = next((ss for ss in sss if ss.get("fonction") == "vol_multirotor"), None)
+    if cmd is None or vol is None:
+        return None
+    fc = {**(next((f for f in cat.CONTROLEURS_DE_VOL if f["ref"] == cmd["controleur"].get("ref")), {}) or {}),
+          **cmd["controleur"]}
+    comps = [c for ss in sss for c in ss.get("composants") or []]
+    moteur = next((c for c in comps if c.get("role") == "moteur de propulsion"), {})
+    esc = next((c for c in comps if "ESC" in (c.get("role") or "")), {})
+    esc = {**(next((e for e in cat.ESC if e["ref"] == esc.get("ref")), {}) or {}), **esc}     # fiche du catalogue
+    batt = next((c for c in comps if c.get("role") == "batterie"), {})
+    gnss = any("GNSS" in (c.get("ref") or "") for c in comps)
+    rx = next((c for c in comps if c.get("role") == "récepteur radio"), {})
+    notes = []
+    n_rot = int(vol.get("rotors") or moteur.get("quantite") or 4)
+    mixeur = MIXEURS.get(n_rot)
+    if mixeur is None:
+        notes.append(f"{n_rot} rotors : pas de mixeur Betaflight standard, mixeur personnalisé à écrire")
+    proto = (esc.get("protocole") or "").upper()
+    if proto == "DSHOT":
+        proto_bf = "DSHOT600" if fc.get("gyro") in GYROS_8K else "DSHOT300"
+    else:
+        proto_bf = "PWM"
+        notes.append(f"variateur {esc.get('ref')} sans DShot : protocole PWM (étalonner les variateurs avant le premier vol)")
+    chimie = "lipo" if "LiPo" in (batt.get("ref") or "") else "li-ion"
+    vmax, vmin, valerte = SEUILS_CELLULE[chimie]
+    lignes = [f"# Configuration Betaflight générée par Aurora (engineering_firmware v{VERSION}) — {d.get('titre') or ''}",
+              f"# contrôleur : {fc['ref']} ; variateur : {esc.get('ref')} ; moteurs : {moteur.get('ref')} ; batterie : {batt.get('ref')}",
+              "# coller dans l'onglet CLI du Configurator, puis vérifier le sens des moteurs (onglet Moteurs, hélices démontées)"]
+    if mixeur:
+        lignes.append(f"mixer {mixeur}")
+    lignes.append(f"set motor_pwm_protocol = {proto_bf}")
+    poles = (next((m for m in cat.MOTEURS_BRUSHLESS if m["ref"] == moteur.get("ref")), {}) or {}).get("poles")
+    if poles:
+        lignes.append(f"set motor_poles = {poles}")
+    else:
+        notes.append("nombre de pôles du moteur inconnu au catalogue : motor_poles laissé par défaut (14)")
+    lignes.append("set dshot_bidir = OFF   # à passer à ON seulement si le variateur a un firmware bidirectionnel (Bluejay, AM32)")
+    lignes += [f"set vbat_max_cell_voltage = {vmax}", f"set vbat_min_cell_voltage = {vmin}",
+               f"set vbat_warning_cell_voltage = {valerte}"]
+    if "ExpressLRS" in (rx.get("ref") or "") or "CRSF" in (rx.get("ref") or ""):
+        lignes.append("set serialrx_provider = CRSF")
+    elif rx:
+        notes.append(f"récepteur {rx.get('ref')} : protocole série à choisir à la main")
+    if gnss:
+        lignes += ["feature GPS", "set gps_provider = UBLOX", "set failsafe_procedure = GPS-RESCUE"]
+        notes.append("GPS-RESCUE exige un failsafe_throttle de vol stationnaire, à régler après le premier vol (poussée/poids mesurée)")
+    else:
+        lignes.append("set failsafe_procedure = DROP")
+    lignes += ["set failsafe_delay = 15", "save"]
+    notes.append("ports série : affecter l'UART du récepteur et celui du GNSS dans l'onglet Ports (depuis Betaflight 2026.12, "
+                 "les affectations sont des réglages par fonction ; la commande « serial » n'écrit plus)")
+    doc = [f"# Contrôleur de vol — {d.get('titre') or ''}", "", f"Carte : {fc['ref']} ; firmware : Betaflight.", "",
+           "`betaflight_cli.txt` se colle dans l'onglet CLI. Réglages tirés du dossier : mixeur selon le nombre de rotors, "
+           "protocole moteur selon le variateur et le gyroscope, pôles du moteur, seuils de batterie par élément "
+           f"({chimie} : coupure {vmin / 100:.2f} V, alerte {valerte / 100:.2f} V), récepteur, GNSS et procédure de perte de liaison.",
+           "", "## À faire à la main", ""] + [f"- {n}" for n in notes] + [""]
+    return {"env": "betaflight", "mcu": fc["ref"], "sous_systeme": cmd.get("id"), "cartes": 1, "ecarts": notes,
+            "fichiers": {"betaflight_cli.txt": "\n".join(lignes) + "\n", "CONTROLEUR_DE_VOL.md": "\n".join(doc)},
+            "sorties": 0, "moteurs": n_rot, "pas_a_pas": 0, "bus_can": 0, "plafonds": {}}
+
+
 def ecrire(d: dict[str, Any], dossier: Path) -> list[dict[str, Any]]:
     """Écrit chaque projet dans dossier/firmware[_n]/ et renvoie leur description (sans le texte des fichiers)."""
     out = []
     projets = generer(d)
+    fc = generer_controleur_de_vol(d)
+    if fc:
+        projets.append(fc)
     for k, p in enumerate(projets):
         racine = Path(dossier) / ("firmware" if len(projets) == 1 else f"firmware_{k + 1}")
         for chemin, texte in p["fichiers"].items():
@@ -873,6 +951,8 @@ def _compiler_avr(racine: Path, board: str) -> dict[str, Any]:
 def verifier_compilation(racine: Path) -> dict[str, Any]:
     """Compile le projet : PlatformIO s'il est installé et joignable, sinon avr-g++ pour les cartes AVR."""
     racine = Path(racine)
+    if not (racine / "platformio.ini").exists():
+        return {"ok": None, "outil": None, "detail": "configuration de contrôleur de vol : rien à compiler"}
     ini = (racine / "platformio.ini").read_text(encoding="utf-8")
     board = re.search(r"^board = (\S+)", ini, re.M).group(1)
     pio = shutil.which("pio") or shutil.which("platformio")

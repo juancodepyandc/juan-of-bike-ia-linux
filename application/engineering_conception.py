@@ -1809,11 +1809,13 @@ def ecrire_dossier(dossier: dict[str, Any], sortie: Path, compiler_firmware: boo
         from application import engineering_dynamique as dyn
         fichiers.update(dyn.ecrire_modele(dossier, sortie))
     # firmware de base (projet PlatformIO) depuis le brochage de chaque microcontrôleur ; compilé sur demande
-    if any(ss.get("brochage") for ss in dossier.get("sous_systemes") or []):
+    if any(ss.get("brochage") or ss.get("controleur") for ss in dossier.get("sous_systemes") or []):
         from application import engineering_firmware as fw
         projets = fw.ecrire(dossier, sortie)
         if compiler_firmware:
             for p in projets:
+                if p["env"] == "betaflight":
+                    continue
                 p["compilation"] = fw.verifier_compilation(Path(p["dossier"]))
         fichiers["firmware"] = projets[0]["dossier"] if len(projets) == 1 else [p["dossier"] for p in projets]
         dossier["firmware"] = projets

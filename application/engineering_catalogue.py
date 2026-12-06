@@ -18,7 +18,7 @@ KGCM = 0.0980665          # 1 kg·cm en N·m
 # Essais au banc du fabricant : (gaz %, courant A, tr/min, poussée g) à la tension d'essai, hélice donnée.
 MOTEURS_BRUSHLESS: list[dict[str, Any]] = [
     {"ref": "T-Motor F60 Pro V 2207.5 1950KV", "kv": 1950, "masse_g": 33.9, "enveloppe_mm": [28.0, 33.0],
-     "stator": "2207.5", "cellules": [4, 6], "courant_max_A": 49.3, "courant_vide_A": 1.1, "arbre_mm": 4.0,
+     "stator": "2207.5", "poles": 14, "cellules": [4, 6], "courant_max_A": 49.3, "courant_vide_A": 1.1, "arbre_mm": 4.0,
      "trous": {"vis": "M3", "entraxe_mm": [16.0, 16.0], "nombre": 4, "profondeur_mm": 4.0, "degagement_central_mm": 8.0},
      "essais": [
          {"helice": "T-Motor T5147 tripale", "tension_V": 25.2, "cellules": 6, "points": [
@@ -29,7 +29,7 @@ MOTEURS_BRUSHLESS: list[dict[str, Any]] = [
              (80, 28.2, 28763, 1530.8), (100, 46.9, 33163, 1958.3)]}],
      "source": "https://www.ligpower.com/product/f60prov-kv1950-fpv-motor.html", "verifie": True},
     {"ref": "T-Motor F60 Pro V 2207.5 2550KV", "kv": 2550, "masse_g": 33.3, "enveloppe_mm": [28.0, 33.0],
-     "stator": "2207.5", "cellules": [4, 4], "courant_max_A": 50.7, "courant_vide_A": 1.6, "arbre_mm": 4.0,
+     "stator": "2207.5", "poles": 14, "cellules": [4, 4], "courant_max_A": 50.7, "courant_vide_A": 1.6, "arbre_mm": 4.0,
      "trous": {"vis": "M3", "entraxe_mm": [16.0, 16.0], "nombre": 4, "profondeur_mm": 4.0, "degagement_central_mm": 8.0},
      "essais": [
          {"helice": "T-Motor T5147 tripale", "tension_V": 16.8, "cellules": 4, "points": [
@@ -40,7 +40,7 @@ MOTEURS_BRUSHLESS: list[dict[str, Any]] = [
              (80, 29.0, 25404, 1151.2), (100, 47.6, 29502, 1610.7)]}],
      "source": "https://www.ligpower.com/product/f60prov-kv1950-fpv-motor.html", "verifie": True},
     {"ref": "T-Motor MN3110 KV700", "kv": 700, "masse_g": 99.0, "enveloppe_mm": [37.7, 28.5],
-     "stator": "3110", "cellules": [3, 4], "courant_max_A": 21.0, "courant_vide_A": 0.3, "arbre_mm": 4.0,
+     "stator": "3110", "poles": 14, "cellules": [3, 4], "courant_max_A": 21.0, "courant_vide_A": 0.3, "arbre_mm": 4.0,
      "resistance_ohm": 0.092, "trous": None,
      "essais": [
          {"helice": "T-Motor 11x3.7 carbone", "tension_V": 11.1, "cellules": 3, "points": [
@@ -364,10 +364,10 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      "i2c": ["GPIO2", "GPIO3"], "uart": [["GPIO14", "GPIO15"]], "source": "datasheet Raspberry Pi 5", "verifie": False},
 ]
 CONTROLEURS_DE_VOL: list[dict[str, Any]] = [
-    {"ref": "SpeedyBee F405 V4 (contrôleur de vol)", "sorties_moteur": 8, "uart": 6, "cellules": [3, 6], "bec_5V_A": 2.0,
+    {"ref": "SpeedyBee F405 V4 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 8, "uart": 6, "cellules": [3, 6], "bec_5V_A": 2.0,
      "masse_g": 10.5, "enveloppe_mm": [41.6, 39.4, 7.8], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},
      "source": "fiche SpeedyBee F405 V4", "verifie": False},
-    {"ref": "Matek H743-SLIM V3 (contrôleur de vol)", "sorties_moteur": 12, "uart": 7, "cellules": [2, 8], "bec_5V_A": 2.0,
+    {"ref": "Matek H743-SLIM V3 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 12, "uart": 7, "cellules": [2, 8], "bec_5V_A": 2.0,
      "masse_g": 8, "enveloppe_mm": [36, 36, 7], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},
      "source": "mateksys.com H743-SLIM", "verifie": False},
 ]
