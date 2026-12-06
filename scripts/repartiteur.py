@@ -364,14 +364,10 @@ def libres(o):
     places = {}
     k = o.get("kaggle", {})
     if "sessions" in k:
-        suivis_k = {"aurora-lourd-" + str((e.get("job") or {}).get("nom", "")) for e in o["en_cours"]}
-        # Un noyau GPU que plus personne ne suit et que l'API dit « queued » depuis plus d'une heure n'apparaît pas
-        # sur le site (06/12/2026 : Juan ne voyait que les noyaux réellement lancés, l'API en listait deux de plus
-        # « queued » depuis 2 et 7 h) : il ne compte pas. Si Kaggle refuse quand même, le refus remet la machine au
-        # repos, et la série de repos double.
-        fantomes = {s["reference"] for s in k["sessions"] if s["gpu"] and s["statut"] == "queued"
-                    and s.get("attente_min", 0) > 60 and s["reference"].split("/")[-1] not in suivis_k}
-        gpu = sum(1 for s in k["sessions"] if s["gpu"] and s["reference"] not in fantomes)
+        # Un noyau GPU « queued » compte toujours, même si plus personne ne le suit et que le site ne le montre pas
+        # dans les noyaux actifs : Kaggle le compte dans sa limite de deux (mesuré le 06/12/2026 à 13 h : deux envois
+        # refusés « Maximum batch GPU session count of 2 reached » avec deux noyaux en file depuis 2 et 7 h).
+        gpu = sum(1 for s in k["sessions"] if s["gpu"])
         cpu = sum(1 for s in k["sessions"] if not s["gpu"])
         # Ce que le répartiteur vient d'envoyer peut ne pas encore apparaître côté Kaggle : on le compte aussi.
         vus = {s["reference"].split("/")[-1] for s in k["sessions"]}
