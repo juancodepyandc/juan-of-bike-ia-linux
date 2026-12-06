@@ -19,8 +19,22 @@ Chaîne, et pourquoi chaque étape :
      face à +Z (direction avant = haut × (hanches + épaules) moyennées). Le corps garde sa propre taille (pas de mise à
      l'échelle), sa trajectoire et ses rotations au sol.
   4. Ré-échantillonnage à 20 images/s (cadence de HumanML3D et de MoMask) par interpolation linéaire des POSITIONS.
-  5. BVH au gabarit de MoMask par visualization/joints2bvh.py (cinématique inverse, pieds recalés : variante « ik »
-     de hymotion_to_bvh.py et de mouvement_source.py), dans l'environnement conda de MoMask.
+  5. BVH au gabarit de MoMask, deux candidats jugés :
+     - « rotations » (ajout du 06/12/2026) : les rotations de l'extracteur (SMPL-X global_orient + body_pose, chaîne
+       cinématique de SMPL), recalées sur la pose de repos du gabarit et ré-échantillonnées par interpolation
+       sphérique. Cause racine corrigée : la voie « ik » JETAIT ces rotations et les recalculait depuis les seules
+       positions ; or les positions ne déterminent ni la torsion d'un segment qui n'a qu'un enfant (pied : 63° en une
+       image au tennis, quand GVHMR ne tourne le pied que de 33° au plus) ni l'orientation du bassin quand le corps
+       passe la tête en bas (saltos : 135° en une image, quand l'orientation globale de GVHMR ne tourne que de 46° au
+       plus, à 30 images/s). Recalage : pour chaque os j, A_j est la rotation qui porte les directions de repos du
+       gabarit vers ses enfants sur celles du corps SMPL au repos (Kabsch ; arc le plus court pour un seul enfant ;
+       celle du parent pour une extrémité) ; la rotation monde du gabarit est W_j = G_j·A_j, si bien que chaque
+       segment du gabarit prend exactement la direction mesurée, torsion comprise ;
+     - « ik » : visualization/joints2bvh.py (cinématique inverse, pieds recalés : variante « ik » de
+       hymotion_to_bvh.py et de mouvement_source.py), dans l'environnement conda de MoMask. Seule voie quand
+       l'extracteur ne rend que des positions.
+     Le juge de la source tranche après les appuis : utilisable d'abord, puis le moins de défauts francs, puis le plus
+     petit saut par image.
   6. Le BVH passe par appuis_mouvement.nettoyer_appuis (appuis plantés, juge de la source avant/après) et, si une
      phrase est donnée, par juge_3d.phrase_mouvement (distance texte↔mouvement contre des phrases témoins).
 
@@ -53,6 +67,10 @@ CADENCE_SORTIE = 20.0    # images/s : cadence de HumanML3D et de MoMask (le gaba
 ARTICULATIONS = 22       # corps de SMPL / SMPL-X (les 22 premières de SMPL-X, ordre de SMPL)
 # indices dans l'ordre de SMPL : hanche droite, hanche gauche, épaule droite, épaule gauche (HumanML3D, face_joint_indx)
 HANCHE_D, HANCHE_G, EPAULE_D, EPAULE_G = 2, 1, 17, 16
+# chaîne cinématique de SMPL (22 articulations du corps), et ordre des articulations du gabarit de MoMask
+# (visualization/joints2bvh.py, re_order) : articulation i du BVH = articulation SMPL_DU_GABARIT[i]
+PARENTS_SMPL = (-1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18, 19)
+SMPL_DU_GABARIT = (0, 1, 4, 7, 10, 2, 5, 8, 11, 3, 6, 9, 12, 15, 13, 16, 18, 20, 14, 17, 19, 21)
 CAMERAS = ("statique", "simplevo", "dpvo")
 DELAI_EXTRACTION_S = 4 * 3600.0   # s : la partie processeur (ViT-H deux fois) est lente ; borne de garde seulement
 
@@ -61,8 +79,11 @@ DELAI_EXTRACTION_S = 4 * 3600.0   # s : la partie processeur (ViT-H deux fois) e
 # 1. préparation de la vidéo
 # --------------------------------------------------------------------------------------------------------------------
 def preparer_video(video: str | Path, sortie: str | Path, *, debut_s: float | None = None,
-                   duree_s: float | None = None, cadence: float = CADENCE_GVHMR) -> dict[str, Any]:
-    """Coupe (option) et ré-échantillonne `video` à `cadence` images/s, sans son. Rend la description de la sortie."""
+                   duree_s: float | None = None, cadence: float = CADENCE_GVHMR,
+                   recadrage: tuple[float, float, float, float] | None = None) -> dict[str, Any]:
+    """Coupe (option) et ré-échantillonne `video` à `cadence` images/s, sans son. Rend la description de la sortie.
+    `recadrage` (x, y, largeur, hauteur en fractions de l'image) : garde la seule personne à reconstruire quand la
+    vidéo en montre plusieurs (le suivi de GVHMR et de FlowHMR ne garde qu'une piste, pas forcément la bonne)."""
     sortie = Path(sortie)
     sortie.parent.mkdir(parents=True, exist_ok=True)
     cmd = ["ffmpeg", "-v", "error", "-y"]
@@ -71,11 +92,15 @@ def preparer_video(video: str | Path, sortie: str | Path, *, debut_s: float | No
     cmd += ["-i", str(video)]
     if duree_s:
         cmd += ["-t", "%.3f" % float(duree_s)]
-    cmd += ["-vf", "fps=%g" % cadence, "-an", "-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", str(sortie)]
+    filtre = "fps=%g" % cadence
+    if recadrage:
+        x, y, w, h = (float(v) for v in recadrage)
+        filtre = "crop=trunc(iw*%g/2)*2:trunc(ih*%g/2)*2:iw*%g:ih*%g,%s" % (w, h, x, y, filtre)
+    cmd += ["-vf", filtre, "-an", "-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", str(sortie)]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0 or not sortie.is_file():
         raise RuntimeError("ffmpeg n'a pas préparé la vidéo : %s" % (p.stderr or "").strip()[-800:])
-    return {"video": str(sortie), "cadence": cadence, "debut_s": debut_s, "duree_s": duree_s,
+    return {"video": str(sortie), "cadence": cadence, "debut_s": debut_s, "duree_s": duree_s, "recadrage": recadrage,
             "source": _decrire_video(video), "preparee": _decrire_video(sortie)}
 
 
@@ -307,6 +332,156 @@ def reechantillonner(positions: np.ndarray, cadence: float, cible: float = CADEN
 # --------------------------------------------------------------------------------------------------------------------
 # 5. BVH au gabarit de MoMask
 # --------------------------------------------------------------------------------------------------------------------
+def _rotvec(v: np.ndarray) -> np.ndarray:
+    from scipy.spatial.transform import Rotation
+    return Rotation.from_rotvec(np.asarray(v, dtype=np.float64).reshape(-1, 3)).as_matrix().reshape(
+        *np.shape(v)[:-1], 3, 3)
+
+
+def rotations_extracteur(extraction: dict[str, Any]) -> np.ndarray | None:
+    """Rotations MONDE (T, 22, 3, 3) des articulations de SMPL que l'extracteur a prédites (SMPL-X : global_orient,
+    body_pose des 21 articulations suivantes, chaîne de SMPL), dans le repère de ses articulations ; None si
+    l'extracteur ne rend que des positions."""
+    npz = extraction.get("npz")
+    if not npz or not Path(npz).is_file():
+        return None
+    d = np.load(npz)
+    if "smplx_global_orient" not in d or "smplx_body_pose" not in d:
+        return None
+    go = np.asarray(d["smplx_global_orient"], dtype=np.float64)
+    bp = np.asarray(d["smplx_body_pose"], dtype=np.float64).reshape(len(go), -1, 3)
+    if bp.shape[1] < ARTICULATIONS - 1:
+        return None
+    locales = np.concatenate([_rotvec(go)[:, None], _rotvec(bp[:, :ARTICULATIONS - 1])], axis=1)
+    monde = np.empty_like(locales)
+    for j, q in enumerate(PARENTS_SMPL):
+        monde[:, j] = locales[:, j] if q < 0 else monde[:, q] @ locales[:, j]
+    return monde
+
+
+def lacet(angle_deg: float) -> np.ndarray:
+    """Rotation autour de +Y appliquée par convention_humanml3d (p ← p·Rᵀ) pour un lacet initial donné."""
+    a = -np.radians(angle_deg)
+    c, s = np.cos(a), np.sin(a)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+
+def _arc(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Rotation la plus courte qui porte la direction a sur la direction b."""
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    v, c = np.cross(a, b), float(np.dot(a, b))
+    if c < -1.0 + 1e-9:
+        axe = np.cross(a, [1.0, 0.0, 0.0])
+        if np.linalg.norm(axe) < 1e-6:
+            axe = np.cross(a, [0.0, 1.0, 0.0])
+        axe /= np.linalg.norm(axe)
+        return 2.0 * np.outer(axe, axe) - np.eye(3)
+    vx = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    return np.eye(3) + vx + vx @ vx / (1.0 + c)
+
+
+def recalage_de_repos(articulations: np.ndarray, monde: np.ndarray, decalages: np.ndarray,
+                      parents_gabarit: list[int]) -> np.ndarray:
+    """A_j (22, 3, 3), indexé dans l'ordre du gabarit : porte les directions de repos du gabarit vers ses enfants sur
+    celles du corps au repos, lues dans la vidéo (Gⱼ(t)ᵀ·(p_enfant − p_j), moyennées sur le clip)."""
+    n = len(parents_gabarit)
+    enfants = [[c for c in range(n) if parents_gabarit[c] == j] for j in range(n)]
+    sm = np.array(SMPL_DU_GABARIT)
+    a = np.repeat(np.eye(3)[None], n, axis=0)
+    for j in range(n):
+        if not enfants[j]:
+            a[j] = a[parents_gabarit[j]] if parents_gabarit[j] >= 0 else np.eye(3)
+            continue
+        cibles, sources = [], []
+        for c in enfants[j]:
+            d = np.einsum("tji,tj->ti", monde[:, sm[j]], articulations[:, sm[c]] - articulations[:, sm[j]])
+            d = d.mean(axis=0)
+            cibles.append(d / np.linalg.norm(d))
+            sources.append(decalages[c] / np.linalg.norm(decalages[c]))
+        if len(enfants[j]) == 1:
+            a[j] = _arc(sources[0], cibles[0])
+        else:
+            h = np.array(sources).T @ np.array(cibles)
+            u, _, vt = np.linalg.svd(h)
+            dd = np.sign(np.linalg.det(vt.T @ u.T))
+            a[j] = vt.T @ np.diag([1.0, 1.0, dd]) @ u.T
+    # une extrémité prend le recalage de son parent, déjà calculé (l'ordre du gabarit range un parent avant ses enfants)
+    for j in range(n):
+        if not enfants[j] and parents_gabarit[j] >= 0:
+            a[j] = a[parents_gabarit[j]]
+    return a
+
+
+def reechantillonner_rotations(monde: np.ndarray, cadence: float, cible: float = CADENCE_SORTIE) -> np.ndarray:
+    """Interpolation sphérique (slerp) des rotations (T, J, 3, 3) de `cadence` à `cible` images/s, mêmes instants que
+    `reechantillonner`."""
+    from scipy.spatial.transform import Rotation, Slerp
+    if abs(cadence - cible) < 1e-9 or len(monde) < 2:
+        return monde.copy()
+    t = np.arange(len(monde)) / float(cadence)
+    tn = np.arange(0.0, t[-1] + 1e-9, 1.0 / float(cible))
+    sortie = np.empty((len(tn),) + monde.shape[1:])
+    for j in range(monde.shape[1]):
+        sortie[:, j] = Slerp(t, Rotation.from_matrix(monde[:, j]))(tn).as_matrix()
+    return sortie
+
+
+def ecrire_bvh_rotations(positions: np.ndarray, monde: np.ndarray, recalage: np.ndarray, bvh: str | Path, *,
+                         cadence: float = CADENCE_SORTIE, gabarit: str | Path | None = None) -> dict[str, Any]:
+    """BVH au gabarit de MoMask depuis les rotations monde de SMPL (T, 22, 3, 3, ordre SMPL, déjà dans la convention
+    du module) : Wⱼ = Gⱼ·Aⱼ, rotations locales Wₚᵀ·Wⱼ, racine au bassin, sol mesuré ramené à celui des positions."""
+    import mouvement_source as ms
+    from juge_3d import source_mouvement as sm
+    import transfert_mouvement as tm
+    bvh = Path(bvh).resolve()
+    bvh.parent.mkdir(parents=True, exist_ok=True)
+    modele = tm.lire_bvh(Path(gabarit) if gabarit else ms.MOMASK / "visualization" / "data" / "template.bvh")
+    parents = list(modele["parents"])
+    if len(parents) != ARTICULATIONS:
+        return {"ok": False, "motif": "gabarit de %d articulations (22 attendues)" % len(parents)}
+    w = monde[:, list(SMPL_DU_GABARIT)] @ recalage[None]
+    locales = np.empty_like(w)
+    for j, q in enumerate(parents):
+        locales[:, j] = w[:, j] if q < 0 else np.swapaxes(w[:, q], -1, -2) @ w[:, j]
+    racine = parents.index(-1)
+    # Échelle de la racine : les segments ont les longueurs du gabarit, la trajectoire du bassin celles du corps filmé.
+    # Sans mise à l'échelle, un pas du corps filmé n'est pas un pas des jambes du gabarit et les appuis glissent
+    # (macarena du 06/12/2026 : glissement 0,044 taille/s contre 0,014 pour la cinématique inverse, qui plante ses
+    # pieds). Loi du transfert de mouvement : le déplacement de la racine suit le rapport des longueurs de jambe
+    # (hanche → genou → cheville, moyenne gauche / droite), le sol restant au sol.
+    pos = np.asarray(positions, dtype=np.float64)
+    dec = np.asarray(modele["decalages"], dtype=np.float64)
+    jambe_gabarit, jambe_corps = [], []
+    for j, q in enumerate(parents):
+        enfants = [c for c, r in enumerate(parents) if r == j]
+        if q >= 0 and parents[q] == racine and len(enfants) == 1 and \
+                len([c for c, r in enumerate(parents) if r == enfants[0]]) == 1:
+            genou = enfants[0]
+            cheville = [c for c, r in enumerate(parents) if r == genou][0]
+            if np.dot(dec[genou], [0.0, 1.0, 0.0]) < 0:       # une jambe descend de la hanche
+                jambe_gabarit.append(np.linalg.norm(dec[genou]) + np.linalg.norm(dec[cheville]))
+                sj, sg, sc = (SMPL_DU_GABARIT[x] for x in (j, genou, cheville))
+                jambe_corps.append(float(np.mean(np.linalg.norm(pos[:, sg] - pos[:, sj], axis=1)
+                                                 + np.linalg.norm(pos[:, sc] - pos[:, sg], axis=1))))
+    echelle = float(np.mean(jambe_gabarit) / np.mean(jambe_corps)) if jambe_gabarit and np.mean(jambe_corps) > 0 \
+        else 1.0
+    pos_racine = pos[:, SMPL_DU_GABARIT[racine]] * echelle
+    ms.ecrire_bvh({**modele, "chemin": modele["chemin"]}, locales, pos_racine, bvh)
+    ms._corriger_cadence_bvh(bvh, cadence)
+    # proportions du gabarit ≠ celles du corps filmé : le sol du fichier écrit est ramené à celui des positions
+    haut = np.array([0.0, 1.0, 0.0])
+    h = float(np.max(np.ptp(positions @ haut, axis=1))) if len(positions) else 0.0
+    b = tm.lire_bvh(bvh)
+    cin = tm.cinematique_bvh(b)
+    ecart = sm.hauteur_du_sol(positions, 1.0 / float(cadence), h) - sm.hauteur_du_sol(cin["positions"],
+                                                                                       float(b["pas_s"]), h)
+    if abs(ecart) > 1e-6 * max(h, 1e-9):
+        ms.ecrire_bvh(b, tm.locales_depuis_monde(cin["rotations"], b["parents"]),
+                      cin["positions"][:, racine] + ecart * haut, bvh)
+        ms._corriger_cadence_bvh(bvh, cadence)
+    return {"ok": True, "bvh": str(bvh), "sol_ramene_m": round(float(ecart), 5), "echelle_racine": round(echelle, 5)}
+
+
 _PROGRAMME_BVH = r'''
 import json, sys
 import numpy as np
@@ -362,7 +537,7 @@ def ecrire_bvh_momask(positions: np.ndarray, bvh: str | Path, *, cadence: float 
 # --------------------------------------------------------------------------------------------------------------------
 def extraire(video: str | Path, dossier: str | Path, *, appareil: str = "cpu", camera: str = "statique",
              debut_s: float | None = None, duree_s: float | None = None, phrase: str | None = None,
-             temoins: list[str] | None = None, controle: bool = False,
+             recadrage: tuple[float, float, float, float] | None = None, temoins: list[str] | None = None, controle: bool = False,
              extracteur: Callable[..., dict[str, Any]] | None = None,
              convertisseur: Callable[..., dict[str, Any]] | None = None,
              evaluateur: Any | None = None) -> dict[str, Any]:
@@ -374,7 +549,7 @@ def extraire(video: str | Path, dossier: str | Path, *, appareil: str = "cpu", c
     rapport: dict[str, Any] = {"schema": SCHEMA, "video": str(video), "appareil": appareil, "camera": camera,
                                "ok": False, "motif": None, "temps_s": {}}
     t0 = time.time()
-    prep = preparer_video(video, dossier / "entree_30ips.mp4", debut_s=debut_s, duree_s=duree_s)
+    prep = preparer_video(video, dossier / "entree_30ips.mp4", debut_s=debut_s, duree_s=duree_s, recadrage=recadrage)
     rapport["video_preparee"] = prep
     rapport["temps_s"]["preparation"] = round(time.time() - t0, 1)
 
@@ -388,36 +563,67 @@ def extraire(video: str | Path, dossier: str | Path, *, appareil: str = "cpu", c
         _ecrire(dossier / "rapport.json", rapport)
         return rapport
 
-    pos, conv = convention_humanml3d(ext["articulations"])
+    brutes = np.asarray(ext["articulations"], dtype=np.float64)[:, :ARTICULATIONS]
+    pos, conv = convention_humanml3d(brutes)
     pos = reechantillonner(pos, float(ext["cadence"]))
     rapport["convention"] = {**conv, "images": int(len(pos)), "cadence": CADENCE_SORTIE,
                              "taille_m": round(float(np.ptp(pos[0, :, 1])), 4)}
 
+    # Candidats : les rotations de l'extracteur (si elles existent), puis la cinématique inverse des positions.
     t2 = time.time()
-    bvh = dossier / ("%s_ik.bvh" % Path(video).stem)
-    b = (convertisseur or ecrire_bvh_momask)(pos, bvh)
+    produits: dict[str, dict[str, Any]] = {}
+    monde = rotations_extracteur(ext)
+    if monde is not None and convertisseur is None:
+        try:
+            import mouvement_source as ms
+            import transfert_mouvement as tm
+            gabarit = tm.lire_bvh(ms.MOMASK / "visualization" / "data" / "template.bvh")
+            recalage = recalage_de_repos(brutes, monde, np.asarray(gabarit["decalages"], dtype=np.float64),
+                                         list(gabarit["parents"]))
+            monde_c = reechantillonner_rotations(lacet(conv["lacet_initial_deg"])[None, None] @ monde,
+                                                 float(ext["cadence"]))
+            produits["rotations"] = ecrire_bvh_rotations(
+                pos, monde_c, recalage, dossier / ("%s_rotations.bvh" % Path(video).stem))
+        except Exception as erreur:  # noqa: BLE001 - une voie en panne est rapportée, l'autre continue
+            produits["rotations"] = {"ok": False, "motif": "%s: %s" % (type(erreur).__name__, erreur)}
+    produits["ik"] = (convertisseur or ecrire_bvh_momask)(pos, dossier / ("%s_ik.bvh" % Path(video).stem))
     rapport["temps_s"]["bvh"] = round(time.time() - t2, 1)
-    if not b.get("ok"):
-        rapport["motif"] = b.get("motif")
+    rapport["candidats"] = {}
+    for nom, b in produits.items():
+        if not b.get("ok"):
+            rapport["candidats"][nom] = {"ok": False, "motif": b.get("motif")}
+            continue
+        plante = Path(b["bvh"]).with_name(Path(b["bvh"]).stem + "_appuis.bvh")
+        ap = am.nettoyer_appuis(b["bvh"], plante)
+        final = Path(ap["sortie"]) if ap.get("adopte") and ap.get("sortie") else Path(b["bvh"])
+        rapport["candidats"][nom] = {"ok": True, "bvh": b["bvh"], "appuis": ap, "bvh_final": str(final),
+                                     "juge_final": am._resume(sm.mesurer(final))}
+    valides = {n: c for n, c in rapport["candidats"].items() if c.get("ok")}
+    if not valides:
+        rapport["motif"] = "; ".join("%s : %s" % (n, c.get("motif")) for n, c in rapport["candidats"].items())
         _ecrire(dossier / "rapport.json", rapport)
         return rapport
-    rapport["bvh"] = b["bvh"]
 
-    t3 = time.time()
-    plante = dossier / ("%s_ik_appuis.bvh" % Path(video).stem)
-    ap = am.nettoyer_appuis(b["bvh"], plante)
-    rapport["appuis"] = ap
-    rapport["temps_s"]["appuis"] = round(time.time() - t3, 1)
-    final = Path(ap["sortie"]) if ap.get("adopte") and ap.get("sortie") else Path(b["bvh"])
-    rapport["bvh_final"] = str(final)
-    rapport["juge_final"] = am._resume(sm.mesurer(final))
+    def rang(n: str) -> tuple:
+        j = valides[n]["juge_final"]
+        return (not j.get("utilisable"), len(j.get("francs") or []), j.get("saut_max_deg") or 0.0)
+
+    voie = min(valides, key=rang)
+    rapport["voie"] = voie
+    rapport["bvh"] = valides[voie]["bvh"]
+    rapport["appuis"] = valides[voie]["appuis"]
+    rapport["bvh_final"] = valides[voie]["bvh_final"]
+    rapport["juge_final"] = valides[voie]["juge_final"]
+    final = Path(rapport["bvh_final"])
 
     if phrase:
         from juge_3d import phrase_mouvement as pm
         textes = [phrase] + [t for t in (temoins or []) if t != phrase]
-        bvhs = {"ik": b["bvh"]}
-        if final != Path(b["bvh"]):
-            bvhs["appuis"] = str(final)
+        bvhs = {}
+        for n, c in valides.items():
+            bvhs[n] = c["bvh"]
+            if c["bvh_final"] != c["bvh"]:
+                bvhs[n + "_appuis"] = c["bvh_final"]
         t4 = time.time()
         m = pm.mesurer(bvhs, textes, evaluateur)
         rapport["temps_s"]["phrase"] = round(time.time() - t4, 1)
@@ -450,13 +656,15 @@ def main(arguments: list[str] | None = None) -> int:
                    help="gvhmr (local) ou flowhmr (Espace des auteurs, voir flowhmr_espace.py)")
     a.add_argument("--debut", type=float, default=None, help="début de la coupe (s)")
     a.add_argument("--duree", type=float, default=None, help="durée de la coupe (s)")
+    a.add_argument("--recadrage", type=float, nargs=4, default=None, metavar=("X", "Y", "L", "H"),
+                   help="garde ce rectangle (fractions de l'image) : une seule personne à reconstruire")
     a.add_argument("--phrase", default=None, help="phrase que le mouvement doit porter (anglais, évaluateur HumanML3D)")
     a.add_argument("--temoin", action="append", default=[], help="phrase témoin (répétable)")
     a.add_argument("--controle", action="store_true",
                    help="rendre aussi la vidéo de contrôle (corps reconstruit sur la vidéo ; demande le modèle SMPL)")
     x = a.parse_args(arguments)
     r = extraire(x.video, x.dossier, appareil=x.appareil, camera=x.camera, debut_s=x.debut, duree_s=x.duree,
-                 phrase=x.phrase, temoins=x.temoin, controle=x.controle, extracteur=_extracteur(x.extracteur))
+                 recadrage=x.recadrage, phrase=x.phrase, temoins=x.temoin, controle=x.controle, extracteur=_extracteur(x.extracteur))
     resume = {k: r.get(k) for k in ("ok", "motif", "temps_s", "convention", "bvh_final", "juge_final")}
     if r.get("appuis"):
         resume["appuis_avant"] = r["appuis"].get("avant")

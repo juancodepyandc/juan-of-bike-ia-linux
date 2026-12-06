@@ -1310,7 +1310,8 @@ def vision_par_defaut(images: list[str], question: str) -> Any:
     """Le modèle de vision local du pipeline (vlm_judge.ask_vlm), par memoire_gpu.avec_reprise."""
     import memoire_gpu
     import vlm_judge
-    return memoire_gpu.avec_reprise(lambda: vlm_judge.ask_vlm(images, question, timeout=DELAI_VISION_S))
+    delai = float(os.environ.get("AURORA_VISION_DELAI_S") or DELAI_VISION_S)
+    return memoire_gpu.avec_reprise(lambda: vlm_judge.ask_vlm(images, question, timeout=delai))
 
 
 def fiabilite_du_juge(planches: dict[str, dict[str, Any]], actions: dict[str, dict[str, Any]], dossier: str | Path,
@@ -1355,6 +1356,31 @@ def fiabilite_du_juge(planches: dict[str, dict[str, Any]], actions: dict[str, di
                 "le juge de vision accepte %.0f %% des planches d'AUTRES demandes (et %.0f %% des siennes ; témoins "
                 "figé et inversé %s) : il ne sépare pas les mouvements ; il faudrait un modèle d'appariement "
                 "texte/mouvement" % (100 * acc_hors, 100 * acc_diag, "tenus" if temoins_tenus else "non tenus"))}
+
+
+def fiabilite_comparative(planches: dict[str, dict[str, Any]], textes: dict[str, str], dossier: str | Path,
+                          vision: Callable[[list[str], str], Any], ordres: int = 2) -> dict[str, Any]:
+    """Fiabilité du juge de vision en CHOIX FORCÉ (ajout du 06/12/2026) : la planche de chaque demande est jugée
+    contre les phrases de toutes les demandes, sous `ordres` permutations circulaires. Le juge sépare s'il désigne
+    la phrase de sa demande pour TOUTES les planches et sous tous les ordres (exactitude 1 ; hasard = 1/n)."""
+    sm = _sm()
+    dossier = Path(dossier)
+    noms = list(planches)
+    lignes, justes, total = {}, 0, 0
+    for d in noms:
+        rendu = sm.planche(planches[d]["source"], dossier / d / ("%s_planche.png" % d))
+        ordre_textes = [d] + [x for x in noms if x != d]
+        r = sm.choisir_phrase(rendu, [textes[x] for x in ordre_textes], vision, ordres=ordres)
+        r["choix_demandes"] = [None if c is None else ordre_textes[c] for c in r["choix"]]
+        lignes[d] = r
+        justes += sum(1 for c in r["choix"] if c == 0)
+        total += len(r["choix"])
+    exactitude = justes / max(1, total)
+    separe = total > 0 and justes == total
+    return {"schema": SCHEMA + ".fiabilite_comparative", "lignes": lignes, "exactitude": round(exactitude, 3),
+            "hasard": round(1.0 / max(1, len(noms)), 3), "ordres": ordres, "separe": separe,
+            "motif": None if separe else "choix forcé juste %d fois sur %d (hasard : %.0f %%)" % (
+                justes, total, 100.0 / max(1, len(noms)))}
 
 
 # --------------------------------------------------------------------------- orchestration
@@ -1635,6 +1661,9 @@ def main(arguments: list[str] | None = None) -> int:
     s = sous.add_parser("fiabilite", help="matrice d'appariement planches × demandes (sous le verrou)")
     s.add_argument("--plan", required=True, help="JSON {demande: {source: BVH, actions: ACTIONS.json}}")
     s.add_argument("--dossier", required=True)
+    s = sous.add_parser("fiabilite_comparative", help="exactitude du choix forcé planche → phrase (sous le verrou)")
+    s.add_argument("--plan", required=True, help="JSON {demande: {source: BVH, actions: ACTIONS.json}}")
+    s.add_argument("--dossier", required=True)
     s = sous.add_parser("plan", help="plan de la matrice de fiabilité : le meilleur candidat mesuré de chaque demande")
     s.add_argument("dossiers", nargs="+")
     s.add_argument("--sortie", required=True)
@@ -1784,11 +1813,23 @@ def main(arguments: list[str] | None = None) -> int:
         _ecrire_json(dossier / "mesures.json", mesures)
         _ecrire_json(dossier / "memoire_avant_vision.json", memoire_avant_vision)
         return 0
-    if a.etape == "fiabilite":
+    if a.etape in ("fiabilite", "fiabilite_comparative"):
         import memoire_gpu
         plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
         memoire_avant_vision = memoire_gpu.faire_place(dire=lambda m: print("memoire:", m, flush=True))
         actions = {d: json.loads(Path(v["actions"]).read_text(encoding="utf-8")) for d, v in plan.items()}
+        if a.etape == "fiabilite_comparative":
+            textes = {d: x.get("texte_en") or x.get("texte") for d, x in actions.items()}
+            r = fiabilite_comparative({d: {"source": v["source"]} for d, v in plan.items()}, textes, a.dossier,
+                                      vision_par_defaut)
+            r["memoire"] = memoire_avant_vision
+            import vlm_judge
+            r["modele"] = vlm_judge.modele_sans_reflexion(os.environ.get("AURORA_VISION_MODEL",
+                                                                         vlm_judge.DEFAULT_MODEL))
+            _ecrire_json(Path(a.dossier) / "fiabilite_comparative.json", r)
+            print(json.dumps({k: r[k] for k in ("exactitude", "hasard", "separe", "motif", "modele")},
+                             ensure_ascii=False))
+            return 0
         r = fiabilite_du_juge({d: {"source": v["source"]} for d, v in plan.items()}, actions, a.dossier,
                               vision_par_defaut)
         r["memoire"] = memoire_avant_vision

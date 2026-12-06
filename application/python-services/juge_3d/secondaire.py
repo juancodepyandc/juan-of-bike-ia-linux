@@ -56,6 +56,15 @@ x = Σ wᵢ·Gᵢ·IBMᵢ·v) :
 - *pénétration* dans le corps : capsules inscrites dans le corps (segment de chaque os du corps, rayon : 10ᵉ
   centile des distances des sommets vus qu'il porte, donc dedans), posées à chaque instant ; un point qui y entre
   plus profond que la tolérance de contact du juge, et n'y était pas au premier instant, pénètre ;
+- *tenue contre la gravité* (ajout du 06/12/2026) : un pan suspendu n'a qu'une attache pour le tenir ; sans appui,
+  il ne peut se trouver AU-DESSUS du point le plus haut de son attache que lancé, en vol balistique, et un vol qui
+  culmine à H au-dessus d'un niveau n'y reste que 2·√(2H/g) (la traînée et la tension du tissu, tirées vers
+  l'attache plus basse, ne font que l'abréger). Un point de la partie est TENU contre la gravité pendant toute une
+  excursion au-dessus de ce niveau (au-delà de la tolérance de contact) qui dure plus que ce vol, plus une image,
+  sans appui sur le corps (aucun point du corps posé à moins de l'espacement des points du corps plus la tolérance
+  de contact). Défaut mesuré qui l'a fait ajouter : pendant des pompes, la peau du rig colle la cape aux bras et
+  la tend des mains jusqu'au-dessus de la tête, comme un drap porté par des perches ; aucune autre mesure ne le
+  voyait ;
 - *étirement* des arêtes de la partie, |ℓ/ℓ₀ − 1| depuis le premier instant, centile pondéré par la longueur ;
 - *énergie et tremblement* : plus grande vitesse d'un point de la partie rapportée à la plus grande vitesse d'un
   point du corps ; rapport d'énergie haute fréquence Σ|x(t+1) − 2x(t) + x(t−1)|² / Σ|x(t+1) − x(t)|² de la
@@ -114,6 +123,7 @@ MELANGE_SUSPECT = 0.25              # part de l'aire dont les poids mêlent deux
 #                                     la partie est suspecte (définition : un quart de l'aire, borne des constats)
 INFLUENCES_MAX = 8                  # influences lues par sommet (deux jeux JOINTS/WEIGHTS)
 CENTILES = (50.0, 95.0, 99.0)
+GRAVITE = 9.80665                   # m/s², pesanteur normale (3ᵉ CGPM, 1901) ; glTF 2.0 : +Y est le haut
 
 
 def _r(v: Any, chiffres: int = 6) -> Any:
@@ -630,8 +640,9 @@ def _haute_frequence(x: np.ndarray) -> float | None:
 
 def mesurer_partie(peau: dict[str, Any], p: dict[str, Any], animation: dict[str, Any] | None,
                    instants: np.ndarray, k: np.ndarray, corps: np.ndarray, caps: list[dict[str, Any]],
-                   os_du_corps: np.ndarray) -> dict[str, Any]:
-    """Mesures d'une partie pendant le clip (matrices de peau `k` : (T, n_art, 4, 4) déjà calculées)."""
+                   os_du_corps: np.ndarray, espacement_corps: float | None = None) -> dict[str, Any]:
+    """Mesures d'une partie pendant le clip (matrices de peau `k` : (T, n_art, 4, 4) déjà calculées) ;
+    `espacement_corps` : distance typique entre deux points du corps tirés (√(aire du corps / nombre de points))."""
     s, j, w, diag = peau["sommets"], peau["j"], peau["w"], peau["diag"]
     contact = CONTACT_RELATIF * diag
     nt = len(instants)
@@ -690,6 +701,7 @@ def mesurer_partie(peau: dict[str, Any], p: dict[str, Any], animation: dict[str,
         sortie["dynamique"] = {"mesurable": False, "motif": "pas de clip (pose fixe) : seule la pose est mesurée"}
         return sortie
     h = float(np.median(np.diff(instants)))
+    sortie["tenue_contre_gravite"] = tenue_contre_gravite(x, xa, corps, h, contact, espacement_corps)
 
     # Repère de l'attache et suivi rigide.
     r, tr, residu = kabsch(xa[0], xa)
@@ -759,10 +771,35 @@ def mesurer_partie(peau: dict[str, Any], p: dict[str, Any], animation: dict[str,
     poids_pts = peau["aire"][pts[extremite]]
     total = float(poids_pts[mesurables].sum()) or 1.0
     u, c = np.unique(meilleurs_os[rigide_pt], return_counts=True)
+    # Le suivi d'un membre éloigné se rapporte au mouvement du point RELATIF au repère de son attache, et non à son
+    # déplacement absolu. Sur un clip qui voyage (marche), le déplacement absolu est dominé par le trajet commun du
+    # corps : n'importe quel os l'explique à 10 % près. Mesuré le 06/12/2026 : cape de la marche (demande 3),
+    # mouvement propre absolu médian 3,2 contre 0,05 à 0,13 relatif ; part « suit un bras » 0,08 → 0,75 à 0,87
+    # en absolu, 0 en relatif. Sur le pan cousu aux deux bras du banc (vrai défaut), la part relative vaut 0,54
+    # sur place comme en marchant, l'absolue passe de 0,54 à 0,80 dès que le corps avance. C'est la part relative
+    # qui juge ; l'absolue reste rapportée (`part_rigide_membre_eloigne_absolu`).
+    propre_relatif = np.sqrt(np.mean(np.sum((xe - rigide[:, extremite]) ** 2, axis=-1), axis=0))
+    mesurables_rel = propre_relatif > MOUVEMENT_PROPRE_MIN * diag
+    rel_res = np.where(mesurables_rel, meilleurs_res / np.maximum(propre_relatif, 1e-30), np.inf)
+    rigide_rel = mesurables_rel & (rel_res < RESIDU_RIGIDE)
+    eloigne_rel = rigide_rel & np.array([b not in lignee for b in meilleurs_os])
+    total_rel = float(poids_pts[mesurables_rel].sum()) or 1.0
+    u_r, c_r = np.unique(meilleurs_os[eloigne_rel], return_counts=True)
+    sortie["suivi_rigide_hors_attache"] = {
+        "part_rigide_membre_eloigne": _r(float(poids_pts[eloigne_rel].sum()) / total_rel),
+        "part_mesurable": _r(float(mesurables_rel.mean())),
+        "os_eloignes": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u_r, c_r), key=lambda z: -z[1])[:6]},
+        "mouvement_propre_absolu_median": _r(float(np.median(propre))) if len(propre) else None,
+        "mouvement_propre_relatif_median": _r(float(np.median(propre_relatif))) if len(propre_relatif) else None}
+    u_e, c_e = np.unique(meilleurs_os[eloigne_pt], return_counts=True)
     sortie["suivi_rigide"] = {
+        "os_eloignes": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u_r, c_r), key=lambda z: -z[1])[:6]},
+        "os_eloignes_absolu": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u_e, c_e),
+                                                                             key=lambda z: -z[1])[:6]},
         "porteur_de_l_attache": peau["noms"][porteur] if porteur >= 0 else None,
         "part_rigide": _r(float(poids_pts[rigide_pt].sum()) / total),
-        "part_rigide_membre_eloigne": _r(float(poids_pts[eloigne_pt].sum()) / total),
+        "part_rigide_membre_eloigne": _r(float(poids_pts[eloigne_rel].sum()) / total_rel),
+        "part_rigide_membre_eloigne_absolu": _r(float(poids_pts[eloigne_pt].sum()) / total),
         "os_suivis_rigidement": {peau["noms"][int(b)]: int(n) for b, n in sorted(zip(u, c), key=lambda z: -z[1])[:6]},
         "part_mesurable": _r(float(mesurables.mean())),
         "residu_relatif_median": _r(float(np.median(relatif_res[mesurables]))) if mesurables.any() else None}
@@ -780,6 +817,41 @@ def mesurer_partie(peau: dict[str, Any], p: dict[str, Any], animation: dict[str,
         "inversions_acceleration_suivi_rigide": _r(_inversions(rigide, diag)),
     }
     return sortie
+
+
+def tenue_contre_gravite(x: np.ndarray, xa: np.ndarray, corps: np.ndarray, h: float, contact: float,
+                         espacement_corps: float | None) -> dict[str, Any]:
+    """Points de la partie tenus au-dessus du point le plus haut de l'attache plus longtemps qu'un vol balistique,
+    sans appui sur le corps. `x` (T, N, 3) : partie ; `xa` (T, A, 3) : attache ; `corps` (T, C, 3) : corps."""
+    from scipy.spatial import cKDTree
+
+    nt, n = x.shape[:2]
+    niveau = xa[:, :, 1].max(axis=1)
+    dessus = x[:, :, 1] - niveau[:, None]
+    appui = np.zeros((nt, n), dtype=bool)
+    if corps.shape[1]:
+        portee = (espacement_corps or 0.0) + contact
+        for t in range(nt):
+            d, _ = cKDTree(corps[t]).query(x[t], distance_upper_bound=portee)
+            appui[t] = np.isfinite(d)
+    libre_haut = (dessus > contact) & ~appui
+    tenu = np.zeros_like(libre_haut)
+    duree_max, hauteur_max = 0.0, 0.0
+    for i in np.flatnonzero(libre_haut.any(axis=0)):
+        col = np.concatenate([[False], libre_haut[:, i], [False]]).astype(np.int8)
+        debuts = np.flatnonzero(np.diff(col) == 1)
+        fins = np.flatnonzero(np.diff(col) == -1)
+        for a, b in zip(debuts, fins):
+            haut = float(dessus[a:b, i].max())
+            duree = (b - a) * h
+            if duree > 2.0 * math.sqrt(2.0 * haut / GRAVITE) + h:
+                tenu[a:b, i] = True
+                duree_max = max(duree_max, duree)
+                hauteur_max = max(hauteur_max, haut)
+    return {"part_point_instant": _r(float(tenu.mean())), "part_des_points": _r(float(tenu.any(axis=0).mean())),
+            "duree_max_s": _r(duree_max), "hauteur_max": _r(hauteur_max),
+            "part_au_dessus_sans_appui": _r(float(libre_haut.mean())),
+            "portee_d_appui": _r((espacement_corps or 0.0) + contact)}
 
 
 def _inversions(x: np.ndarray, diag: float) -> float:
@@ -804,7 +876,7 @@ def _constats(mesure: dict[str, Any], description: dict[str, Any]) -> list[str]:
     sr = mesure.get("suivi_rigide") or {}
     if sr.get("part_rigide_membre_eloigne") is not None and sr["part_rigide_membre_eloigne"] > 0.0:
         dits.append("%.0f %% de l'extrémité suit rigidement un membre éloigné (%s)"
-                    % (100 * sr["part_rigide_membre_eloigne"], ", ".join(sr["os_suivis_rigidement"])))
+                    % (100 * sr["part_rigide_membre_eloigne"], ", ".join(sr["os_eloignes"])))
     rt = mesure.get("retard") or {}
     if rt.get("retard_s") is not None:
         if rt["retard_s"] == 0 and (rt.get("correlation_sans_retard") or 0) > 0.95:
@@ -815,6 +887,10 @@ def _constats(mesure: dict[str, Any], description: dict[str, Any]) -> list[str]:
     pe = mesure.get("penetration") or {}
     if pe.get("part_des_points"):
         dits.append("%.1f %% des points entrent dans le corps à un instant du clip" % (100 * pe["part_des_points"]))
+    tg = mesure.get("tenue_contre_gravite") or {}
+    if tg.get("part_des_points"):
+        dits.append("%.1f %% des points tenus au-dessus de l'attache contre la gravité, sans appui (jusqu'à %.2f s, "
+                    "%.2f m plus haut)" % (100 * tg["part_des_points"], tg["duree_max_s"], tg["hauteur_max"]))
     en = mesure.get("energie") or {}
     if en.get("part_inversions_acceleration") is not None and en.get("inversions_acceleration_suivi_rigide") is not None \
             and en["part_inversions_acceleration"] > 2 * en["inversions_acceleration_suivi_rigide"] + 0.05:
@@ -855,6 +931,7 @@ def mesurer(source: str | Path, cadence: float = CADENCE) -> dict[str, Any]:
     os_du_corps = np.flatnonzero((w_tout > outils_rig.PRECISION_POIDS) & (w_corps >= 0.5 * w_tout)
                                  & ~secondaires(peau))
     corps = _tirer(peau, np.flatnonzero(~tout_libre), POINTS_DU_CORPS)
+    espacement_corps = math.sqrt(float(peau["aire"][~tout_libre].sum()) / max(len(corps), 1))
     clips = peau["animations"] or [None]
     rapport["parties"] = []
     for i, p in enumerate(parties["parties"]):
@@ -865,7 +942,7 @@ def mesurer(source: str | Path, cadence: float = CADENCE) -> dict[str, Any]:
             k = matrices_de_peau(peau, animation, instants)
             xc = np.stack([poser(peau["sommets"][corps], peau["j"][corps], peau["w"][corps], k[t])
                            for t in range(len(instants))])
-            m = mesurer_partie(peau, p, animation, instants, k, xc, caps, os_du_corps)
+            m = mesurer_partie(peau, p, animation, instants, k, xc, caps, os_du_corps, espacement_corps)
             m["clip"] = None if animation is None else (animation["nom"] or animation["rang"])
             m["constats"] = _constats(m, description)
             entree["clips"].append(m)
@@ -884,12 +961,15 @@ def _definitions() -> dict[str, str]:
                     "l'extrémité et celle qu'elle aurait si ses chaînes de physique secondaire étaient soudées à "
                     "l'os du corps qui les porte (sans physique secondaire : retard nul, corrélation 1)",
         "part_rigide_membre_eloigne": "aire de l'extrémité qu'un os du corps hors de la lignée du porteur de "
-                                      "l'attache explique à moins de %.0f %% de son propre mouvement"
-                                      % (100 * RESIDU_RIGIDE),
+                                      "l'attache explique à moins de %.0f %% de son propre mouvement, mouvement "
+                                      "pris relativement au repère de l'attache (le trajet commun du corps ne "
+                                      "compte pas)" % (100 * RESIDU_RIGIDE),
         "penetration": "points entrés de plus que la tolérance de contact (%.1f %% de la diagonale) dans une "
                        "capsule inscrite du corps (rayon : %g e centile), absents au premier instant"
                        % (100 * CONTACT_RELATIF, CENTILE_INSCRIT),
         "etirement": "|ℓ/ℓ₀ − 1| des arêtes de la partie depuis le premier instant",
+        "tenue_contre_gravite": "points de la partie restés au-dessus du point le plus haut de l'attache, sans "
+                                "appui sur le corps, plus longtemps qu'un vol balistique 2·√(2H/g) (+ une image)",
         "haute_frequence_relative": "rapport Σ|Δ²x|²/Σ|Δx|² de la partie à celui de son suivi rigide",
     }
 

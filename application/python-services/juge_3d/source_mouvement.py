@@ -882,6 +882,60 @@ QUESTION_PHRASE = (
 )
 
 
+QUESTION_COMPARATIVE = (
+    "These images show ONE person as a 3D stick-figure skeleton at {n} successive instants numbered 1 to {n} in "
+    "reading order (left to right on the top row, then left to right on the bottom row). Image 1 is the FRONT view "
+    "and image 2 the SIDE view of the same instants. The brown horizontal line is the floor; its small tick marks "
+    "are FIXED on the ground, so ticks that shift between instants mean the person travels. The two sides of the "
+    "body are drawn in red and blue. Image 3 is a top view of the path of the pelvis, with the same numbers.\n"
+    "Exactly ONE of the following descriptions is the motion drawn:\n{options}\n"
+    "Compare the drawings with EACH description, then choose the one that matches best.\n"
+    'Reply STRICTLY in JSON: {{"choix": "<letter>"}}'
+)
+LETTRES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def question_comparative(textes: list[str], instants: int) -> str:
+    """Choix forcé entre plusieurs phrases (ajout du 06/12/2026). Mesuré le 05/12/2026 : à la question « l'action
+    est-elle visible ? » le juge de vision répond oui à 35 % des planches des AUTRES demandes ; un choix entre
+    phrases ne peut pas tout accepter, et sa fiabilité se mesure comme celle du juge de phrase (matrice, hasard
+    = 1/nombre de phrases)."""
+    options = "\n".join("%s) %s" % (LETTRES[i], " ".join(str(t).split())) for i, t in enumerate(textes))
+    return QUESTION_COMPARATIVE.format(n=instants, options=options)
+
+
+def lire_choix(reponse: Any, nombre: int) -> int | None:
+    """Indice de la phrase choisie (0..nombre-1), ou None si la réponse n'est pas au contrat."""
+    if not isinstance(reponse, dict):
+        return None
+    c = str(reponse.get("choix", "")).strip().strip(")").strip().upper()
+    if len(c) == 1 and c in LETTRES[:nombre]:
+        return LETTRES.index(c)
+    return None
+
+
+def choisir_phrase(rendu: dict[str, Any], textes: list[str], vision: Callable[[list[str], str], Any],
+                   ordres: int = 2) -> dict[str, Any]:
+    """La planche `rendu` (de `planche`) jugée par choix forcé entre `textes`, sous `ordres` permutations
+    circulaires (un juge qui choisit par position et non par contenu change de réponse) ; `textes[0]` est la phrase
+    demandée. Rend les choix (indices dans `textes`) et si tous désignent la phrase demandée."""
+    n = len(textes)
+    images = [rendu["planche"], rendu["profil"], rendu["dessus"]]
+    choix, reponses = [], []
+    for k in range(max(1, min(ordres, n))):
+        ordre = [(i + k) % n for i in range(n)]
+        q = question_comparative([textes[i] for i in ordre], len(rendu["instants_images"]))
+        try:
+            brut = vision(images, q)
+        except Exception as exc:  # noqa: BLE001 - une vision en panne : choix non lu
+            brut = {"erreur": "%s: %s" % (type(exc).__name__, exc)}
+        reponses.append(brut)
+        i = lire_choix(brut, n)
+        choix.append(None if i is None else ordre[i])
+    return {"choix": choix, "reponses": reponses, "respecte": bool(choix) and all(c == 0 for c in choix),
+            "lus": sum(c is not None for c in choix)}
+
+
 def question_phrase(texte: str, actions: list[str], instants: int) -> str:
     lignes = "\n".join("%d) %s" % (i + 1, a) for i, a in enumerate(actions))
     return QUESTION_PHRASE.format(n=instants, texte=" ".join(str(texte).split()), actions=lignes)
