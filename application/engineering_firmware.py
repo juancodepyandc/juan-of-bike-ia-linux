@@ -101,7 +101,7 @@ def _modele(d: dict[str, Any], ss: dict[str, Any]) -> dict[str, Any]:
 
     m: dict[str, Any] = {"mcu": mcu, "constantes": [], "sorties": [], "entrees": [], "analogiques": [], "can": [],
                          "uarts": [], "moteurs": [], "pas": [], "i2c": None, "spi": None, "i2s": None, "pca9685": None,
-                         "ecarts": [], "plafonds": {}, "vbat": None}
+                         "ecarts": [], "plafonds": {}, "vbat": None, "noeuds_can": []}
     pont = next((o for o in d.get("organes_usage") or [] if o["organe"] == "mesure de la tension batterie"), None)
     groupes: dict[tuple[str, int], dict[str, str]] = {}
     for ligne in b["table"]:
@@ -130,6 +130,13 @@ def _modele(d: dict[str, Any], ss: dict[str, Any]) -> dict[str, Any]:
                 m["constantes"].append((nom, _numero(x), ligne["usage"]))
                 bus[r.lower()] = nom
             m["can"].append(bus)
+            # ordre des nœuds tracé sur la maquette (faisceau) : identifiant 1…n le long de la chaîne
+            trace = next((x for x in ((d.get("faisceau") or {}).get("bus_can") or {}).get("bus") or []
+                          if x.get("indice") == k), None)
+            if trace:
+                for i, piece in enumerate(trace["ordre"], 1):
+                    m["noeuds_can"].append({"bus": k, "id": i, "piece": piece,
+                                            "nom": nommer("NOEUD_" + _ident(piece.removesuffix("_carter")))})
             continue
         if t == "i2s":
             noms = []
@@ -243,6 +250,10 @@ def _broches_h(m: dict[str, Any], titre: str) -> str:
             out.append(f"constexpr uint8_t SPI_{r} = {x};")
     for nom, num, libelle in m["constantes"]:
         out.append(f"constexpr uint8_t {nom} = {num};  // {libelle}")
+    if m.get("noeuds_can"):
+        out += ["", "// Nœuds CAN : identifiant à programmer dans chaque actionneur (ordre de la chaîne sur la maquette)",
+                "struct NoeudCan { uint8_t bus; uint8_t id; };"]
+        out += [f"constexpr NoeudCan {n['nom']} = {{{n['bus']}, {n['id']}}};  // {n['piece']}" for n in m["noeuds_can"]]
     return "\n".join(out) + "\n"
 
 
@@ -788,6 +799,12 @@ def _protocole_md(m: dict[str, Any], titre: str) -> str:
         L += [f"| {b['indice']} | {b['objet'] or b['controleur']} | {b['debit']} bit/s | ≤ {b['noeuds']} |" for b in m["can"]]
         L += ["", "Les trames des actionneurs suivent le protocole de leur fabricant ; le firmware les relaie sans les interpréter "
               "(le calculateur principal ou un module dédié fabrique les consignes).", ""]
+        if m.get("noeuds_can"):
+            L += ["### Nœuds (ordre de la chaîne, de la carte au bout du membre)", "",
+                  "Programmer cet identifiant dans chaque actionneur avant le montage ; la terminaison de 120 Ω va sur le "
+                  "dernier nœud de chaque bus.", "", "| Bus | Id | Actionneur (pièce de la maquette) | Constante |", "|---|---|---|---|"]
+            L += [f"| {n['bus']} | {n['id']} | {n['piece']} | `{n['nom']}` |" for n in m["noeuds_can"]]
+            L.append("")
     if m["ecarts"]:
         L += ["## Limites", ""] + [f"- {e}" for e in m["ecarts"]] + [""]
     return "\n".join(L)

@@ -236,7 +236,7 @@ def bus_can(d: dict[str, Any], mq) -> dict[str, Any]:
             longueur += abs(b_["chemin_mm"] - a_["chemin_mm"]) if meme else a_["chemin_mm"] + b_["chemin_mm"]
         l_m = round(longueur * (1 + MOU) / 1000.0, 3)
         l_max = next((v for deb, v in sorted(LONGUEUR_CAN_MAX_M.items()) if debit <= deb), 40.0)
-        bus.append({"bus": k, "broches": ligne.get("broches"), "debit_bit_s": debit, "noeuds": len(pris),
+        bus.append({"bus": k, "indice": int(ligne.get("indice") or k), "broches": ligne.get("broches"), "debit_bit_s": debit, "noeuds": len(pris),
                     "ordre": [n["piece"] for n in pris], "longueur_m": l_m, "longueur_max_m": l_max,
                     "talon_max_m": 0.0, "terminaisons": ["carte de commande", pris[-1]["piece"]],
                     "ok": l_m <= l_max})
