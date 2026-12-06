@@ -169,7 +169,7 @@ def sha256(chemin):
 # ----------------------------------------------------------------------------------------------------- noyau distant
 
 AMORCE = r'''# Aurora — exécuteur de calcul lourd, généré, PRIVÉ. Aucun identifiant n'est stocké ici.
-import base64, hashlib, io, json, os, platform, shutil, subprocess, sys, tarfile, threading, time
+import base64, hashlib, io, json, os, platform, shutil, signal, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 JOB = __JOB__
@@ -314,7 +314,8 @@ try:
     etape("lancement", entree=JOB["entree"])
     with open(SORTIES / "_aurora_journal.txt", "w") as journal:
         processus = subprocess.Popen([sys.executable, "-u", JOB["entree"], *JOB.get("arguments", [])], cwd=str(CODE),
-                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                     start_new_session=True)
         # Le job est arrêté ICI, avant la limite de la plateforme : Kaggle tue tout le noyau à son délai, et le poste
         # tuait seulement sa connexion à Colab pendant que le job continuait (06/12/2026 : rendus 4K, sept objets
         # rendus, archive des sorties tronquée et rien de rapatrié). Arrêté ici, le job laisse ses sorties partielles
@@ -323,21 +324,42 @@ try:
             recu["arret_duree_max"] = True
             print(f"AURORA_DELAI durée maximale atteinte ({JOB['duree_max_s']} s) : arrêt du job, sorties conservées",
                   flush=True)
-            processus.terminate()
+            # Tout le GROUPE du job, pas seulement son processus direct : ses sous-processus gardaient le tuyau de sortie
+            # ouvert, la lecture ne finissait jamais et aucun reçu n'était écrit (06/12/2026 : porte-fauteuil-distant,
+            # 4 h 30 muet après un manque de mémoire de la carte, délai atteint, rien rendu).
+            for sig, attente in ((signal.SIGTERM, 90), (signal.SIGKILL, 30)):
+                try:
+                    os.killpg(processus.pid, sig)
+                except ProcessLookupError:
+                    break
+                try:
+                    processus.wait(timeout=attente)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            time.sleep(30)
+            # Un descendant sorti du groupe (setsid) peut encore tenir le tuyau : on le ferme pour que le reçu s'écrive.
             try:
-                processus.wait(timeout=90)
-            except subprocess.TimeoutExpired:
-                processus.kill()
+                processus.stdout.close()
+            except Exception:
+                pass
         garde = None
         if JOB.get("duree_max_s"):
             marge = min(900, max(60, JOB["duree_max_s"] // 10))
             garde = threading.Timer(max(60, JOB["duree_max_s"] - marge - (time.time() - debut)), arreter_au_delai)
             garde.daemon = True
             garde.start()
-        for ligne in processus.stdout:
-            sys.stdout.write(ligne)
-            journal.write(ligne)
-        code = processus.wait()
+        try:
+            for ligne in processus.stdout:
+                sys.stdout.write(ligne)
+                journal.write(ligne)
+        except (ValueError, OSError):      # tuyau fermé par l'arrêt au délai
+            pass
+        try:
+            code = processus.wait(timeout=180)
+        except subprocess.TimeoutExpired:
+            processus.kill()
+            code = processus.wait()
         if garde:
             garde.cancel()
     etape("termine", code=code, arret_duree_max=bool(recu.get("arret_duree_max")))
