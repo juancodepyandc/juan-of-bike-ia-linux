@@ -33,6 +33,7 @@ from typing import Any
 
 from application import engineering_catalogue as cat
 from application import engineering_pcb_calculs as calc
+from application.engineering_pcb_empreintes import generer as generer_empreinte, geometrie_module, module_decrit
 
 RACINE = Path(__file__).resolve().parents[1]
 
@@ -145,8 +146,13 @@ def empreinte_discrete(c: dict[str, Any], tension_max_V: float) -> dict[str, Any
             hyp = f"{c['ref']} : céramique {boitier} ({vr:g} V assignés)"
     if not lib:
         return None
+    gen = None
     if not _fichier_empreinte(lib, nom):
-        return {"manque": f"{lib}:{nom}"}
+        # absente de la bibliothèque installée : générée depuis le dessin du fabricant si le boîtier est décrit
+        gen = generer_empreinte(f"{lib}:{nom}")
+        if not gen:
+            return {"manque": f"{lib}:{nom}"}
+        lib, nom = gen["lib"], gen["empreinte"]
     br = next((b for b in BROCHAGES_BOITIERS if re.search(b["motif"], nom)), None)
     par_nom = {b["nom"]: b["num"] for b in c["broches"]}
     pads: dict[str, str] = {}
@@ -155,10 +161,18 @@ def empreinte_discrete(c: dict[str, Any], tension_max_V: float) -> dict[str, Any
             for pad in br["broches"].get(nom_b, []):
                 pads[pad] = num
     if len(pads) < len(par_nom):
-        # repli : broches dans l'ordre de la netlist (composant à deux bornes)
-        pads = {str(k + 1): b["num"] for k, b in enumerate(c["broches"])} if len(par_nom) <= 2 else pads
-    return {"lib": lib, "empreinte": nom, "broches": pads, "hypothese": hyp, "source": br["source"] if br else None,
-            "complet": len(set(pads.values())) == len(par_nom)}
+        if c["ref"][:1] == "U" and c.get("empreinte"):
+            # circuit intégré : la netlist numérote ses broches comme la fiche du fabricant, donc comme les pastilles
+            pads = {b["num"]: b["num"] for b in c["broches"]}
+        elif len(par_nom) <= 2:
+            # repli : broches dans l'ordre de la netlist (composant à deux bornes)
+            pads = {str(k + 1): b["num"] for k, b in enumerate(c["broches"])}
+    r = {"lib": lib, "empreinte": nom, "broches": pads, "hypothese": hyp,
+         "source": gen["source"] if gen else br["source"] if br else None,
+         "complet": len(set(pads.values())) == len(par_nom)}
+    if gen:
+        r["lib_dir"] = gen["lib_dir"]
+    return r
 
 
 # Les listes du catalogue dont les articles sont des modules électroniques soudés sur la carte de commande.
@@ -244,7 +258,8 @@ def implanter(netlist: dict[str, Any]) -> dict[str, Any]:
                     hyp.append(d["hypothese"])
                 empreintes.append({"ref": c["ref"], "type": "bibliotheque", "lib": d["lib"], "empreinte": d["empreinte"],
                                    "valeur": c["valeur"], "role": c["role"], "source": d["source"], "bord": False,
-                                   "broches": d["broches"], "decouple": c.get("decouple")})
+                                   "broches": d["broches"], "decouple": c.get("decouple"),
+                                   **({"lib_dir": d["lib_dir"]} if d.get("lib_dir") else {})})
                 continue
         if c["ref"].startswith("U") and liste is None:
             ecarts.append(f"{c['ref']} ({c['valeur'][:40]}) : circuit intégré sans empreinte dans la netlist ni le catalogue "
@@ -264,6 +279,20 @@ def implanter(netlist: dict[str, Any]) -> dict[str, Any]:
             continue
         if liste in _LISTES_EMBARQUEES:
             env = (art or {}).get("enveloppe_mm") or [max(10.0, 2.54 * (len(pins) // 2 + 1)), 10.0, 3.0]
+            md = module_decrit(c["valeur"])
+            if md:
+                g = geometrie_module(md, {b["num"]: b["nom"] for b in pins})
+                if not g["manquantes"]:
+                    # brochage réel du fabricant ; un module à port d'accès (USB) va au bord, port tourné vers l'extérieur
+                    empreintes.append({"ref": c["ref"], "type": "module", "valeur": c["valeur"], "role": c["role"],
+                                       "enveloppe_mm": list(md["corps"]), "hauteur_mm": float(env[2]) if len(env) > 2 else 5.0,
+                                       "broches": g["broches"], "pastilles": g["pastilles"], "pas_percage": md["percage"],
+                                       "diametre_pastille": md["pastille"], "bord": bool(md.get("acces")),
+                                       "acces": md.get("acces"), "source": md["source"], "brochage_physique": True})
+                    if md.get("acces"):
+                        hyp.append(f"{c['ref']} : {md['acces']} au bord de la carte, tourné vers l'extérieur")
+                    continue
+                ecarts.append(f"{c['ref']} : broches {', '.join(g['manquantes'])} absentes du brochage {md['nom']}")
             empreintes.append({"ref": c["ref"], "type": "module", "valeur": c["valeur"], "role": c["role"],
                                "enveloppe_mm": [float(env[0]), float(env[1])], "hauteur_mm": float(env[2]) if len(env) > 2 else 5.0,
                                "broches": {b["num"]: b["nom"] for b in pins}, "bord": False,
@@ -359,7 +388,8 @@ def _boite(e: dict[str, Any]) -> tuple[float, float]:
 
 
 def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: float, hauteur: float, *,
-           marge: float, poids_reseau: dict[str, float], graine: int = 1, iterations: int = 20000) -> dict[str, Any]:
+           marge: float, poids_reseau: dict[str, float], graine: int = 1, iterations: int = 20000,
+           liens: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Recuit simulé. Coût = Σ réseaux poids × demi-périmètre de la boîte des broches + pénalité de chevauchement
     des encombrements (espacés de l'isolement de courtoisie `marge`) + pénalité hors carte. Les connecteurs restent
     collés au bord, tournés vers l'extérieur. Rend {ref: (x, y, angle)}."""
@@ -371,7 +401,7 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
     for e in empreintes:
         rn = e.get("ref_netlist", e["ref"])
         for num_fp, num_nl in e["broches"].items():
-            porte[(rn, str(num_nl) if e["type"] != "module" else str(num_fp))] = e["ref"]
+            porte[(rn, str(num_nl) if e["type"] != "module" or e.get("pastilles") else str(num_fp))] = e["ref"]
     nets = []
     for n in netlist["nets"]:
         fps = sorted({porte[(r, str(num))] for r, num in n["noeuds"] if (r, str(num)) in porte})
@@ -384,8 +414,8 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
         return (h, w) if int(round(ang / 90)) % 2 else (w, h)
 
     def sur_bord(r: str) -> list[float]:
-        """Position aléatoire sur le bord, angle tel que l'ouverture regarde vers l'extérieur."""
-        cote = rnd.randrange(4)
+        """Position aléatoire sur le bord (celui imposé s'il y en a un), angle tel que l'ouverture regarde dehors."""
+        cote = par_ref[r]["cote_impose"] if par_ref[r].get("cote_impose") is not None else rnd.randrange(4)
         ang = [90.0, 0.0, 270.0, 180.0][cote]       # gauche, haut, droite, bas
         w, h = dims(r, ang)
         if cote in (0, 2):
@@ -430,13 +460,28 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
         ys = [pos[f][1] for f in fps]
         return wgt * (max(xs) - min(xs) + max(ys) - min(ys))
 
+    liens_de: dict[str, list[tuple[str, float]]] = {r: [] for r in refs}
+    for li in liens or []:
+        if li["condensateur"] in liens_de and li["servi"] in liens_de:
+            liens_de[li["condensateur"]].append((li["servi"], li["distance_max_mm"]))
+            liens_de[li["servi"]].append((li["condensateur"], li["distance_max_mm"]))
+
+    def ecart_decouplage(a: str, b: str, dmax: float) -> float:
+        """Jour entre les deux encombrements (Manhattan) au-delà de la distance permise : contrainte, pas préférence."""
+        wa, ha = dims(a, pos[a][2])
+        wb, hb = dims(b, pos[b][2])
+        g = max(0.0, abs(pos[a][0] - pos[b][0]) - (wa + wb) / 2) + max(0.0, abs(pos[a][1] - pos[b][1]) - (ha + hb) / 2)
+        return max(0.0, g - dmax)
+
     def cout_local(r: str) -> float:
         """Part du coût qui dépend de r : ses réseaux, ses chevauchements, son débord (recalcul incrémental)."""
-        return sum(cout_net(k) for k in nets_de[r]) + 1000.0 * (sum(chevauchement(r, b) for b in refs if b != r) + hors(r))
+        return sum(cout_net(k) for k in nets_de[r]) + 1000.0 * (sum(chevauchement(r, b) for b in refs if b != r) + hors(r)
+                                                                + sum(ecart_decouplage(r, b, d) for b, d in liens_de[r]))
 
     def cout() -> float:
         pen = sum(chevauchement(a, b) for i, a in enumerate(refs) for b in refs[i + 1:]) + sum(hors(a) for a in refs)
-        return sum(cout_net(k) for k in range(len(nets))) + 1000.0 * pen
+        dec = sum(ecart_decouplage(a, b, d) for a in refs for b, d in liens_de[a]) / 2
+        return sum(cout_net(k) for k in range(len(nets))) + 1000.0 * (pen + dec)
 
     c_act = cout()
     t0 = max(largeur, hauteur)
@@ -473,7 +518,10 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
             ancien, meilleur_c = list(pos[r]), None
             if par_ref[r]["bord"]:
                 cands = []
-                for ang in (90.0, 0.0, 270.0, 180.0):
+                angles = (90.0, 0.0, 270.0, 180.0)
+                if par_ref[r].get("cote_impose") is not None:
+                    angles = (angles[par_ref[r]["cote_impose"]],)
+                for ang in angles:
                     w, h = dims(r, ang)
                     if ang in (90.0, 270.0):
                         x = marge + w / 2 if ang == 90.0 else largeur - marge - w / 2
@@ -488,7 +536,7 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
                 pos[r] = cnd
                 if conflit(r) > 1e-9:
                     continue
-                c = sum(cout_net(k) for k in nets_de[r])
+                c = sum(cout_net(k) for k in nets_de[r]) + 1000.0 * sum(ecart_decouplage(r, b, d) for b, d in liens_de[r])
                 if meilleur_c is None or c < meilleur_c[0]:
                     meilleur_c = (c, cnd)
             pos[r] = meilleur_c[1] if meilleur_c else ancien
@@ -500,6 +548,42 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
     pas = EXIGENCES_DEFAUT["pas_grille_mm"]
     return {"positions": {r: (round(p[0] / pas) * pas, round(p[1] / pas) * pas, p[2]) for r, p in pos.items()},
             "cout": c_act, "penalite": pen}
+
+
+# bord de la carte (repère de la pose fournie par la mise en volume : x = plus grande cote, y = normale × x, vu depuis
+# la normale) → côté du placement (0 gauche, 1 haut, 2 droite, 3 bas, y de KiCad vers le bas)
+COTE_DE_BORD = {"-x": 0, "+y": 1, "+x": 2, "-y": 3}
+
+
+def liens_decouplage(empreintes: list[dict[str, Any]], empilement: dict[str, Any], classes: dict[str, Any],
+                     netlist: dict[str, Any]) -> list[dict[str, Any]]:
+    """Paires (condensateur de découplage céramique, composant servi posé sur la carte) et distance maximale entre leurs
+    pastilles : d = ESL / L' (l'inductance de la liaison ne dépasse pas celle du condensateur). L' est celle d'une piste
+    externe de la largeur de classe du réseau découplé au-dessus de son plan de retour. Les réservoirs (électrolytiques,
+    actionneurs déportés) n'entrent pas : leur rôle est basse fréquence, la distance n'y fixe pas l'impédance."""
+    par_ref = {e["ref"]: e for e in empreintes}
+    geo = calc.geometrie_couche(empilement, 0)
+    nets_de: dict[tuple[str, str], str] = {(r, str(n)): x["nom"] for x in netlist["nets"] for r, n in x["noeuds"]}
+    liens = []
+    for e in empreintes:
+        m = re.match(r"C_(\d{4})_", e.get("empreinte") or "")
+        if not (e.get("decouple") and m and m.group(1) in calc.ESL_BOITIER_NH):
+            continue
+        rn = e.get("ref_netlist", e["ref"])
+        reseaux = {nets_de.get((rn, str(num))) for num in e["broches"].values()} - {None}
+        alim = [n for n in reseaux if n.upper() not in ("GND", "MASSE", "0V")]
+        if not alim:
+            continue
+        w = classes.get(alim[0], {}).get("largeur_mm", 0.2)
+        z = calc.impedance_microruban(w, geo["h_mm"], geo["t_mm"], geo["er"])
+        d = calc.distance_max_decouplage_esl(m.group(1), z["z0_ohm"], z["eps_eff"])
+        for servi in e["decouple"]:
+            f = par_ref.get(servi)
+            if f and not f.get("bord") and f["type"] != "trou":
+                liens.append({"condensateur": e["ref"], "servi": servi, "reseau": alim[0],
+                              "distance_max_mm": round(d["distance_max_mm"], 3), "esl_nH": d["esl_nH"],
+                              "L_lineique_nH_mm": round(d["L_lineique_nH_mm"], 4)})
+    return liens
 
 
 def _plage(a: float, b: float, pas: float) -> list[float]:
@@ -573,7 +657,7 @@ def chute_reseau(net: dict[str, Any], mes_net: dict[str, Any], plan: dict[str, A
     for e in plan["empreintes"]:
         rn = e.get("ref_netlist", e["ref"])
         for pad_num, num_nl in e["broches"].items():
-            pad_nl[(e["ref"], str(pad_num) if e["type"] != "module" else str(pad_num))] = (rn, str(num_nl) if e["type"] != "module" else str(pad_num))
+            pad_nl[(e["ref"], str(pad_num))] = (rn, str(num_nl) if e["type"] != "module" or e.get("pastilles") else str(pad_num))
     nc = plan["empilement"]["couches"]
     oz = plan["empilement"]["cuivre_oz"]
     noeuds: dict[tuple, int] = {}
@@ -655,6 +739,26 @@ def juger(plan: dict[str, Any], mesures: dict[str, Any], ex: dict[str, Any]) -> 
     drc = mesures["drc"]
     crit("DRC : violations de règles (erreurs)", drc["erreurs"], 0, "<=", "KiCad DRC", "; ".join(drc["exemples"][:5]))
     crit("connexions manquantes", drc["non_connectes"], 0, "<=", "KiCad DRC (unconnected items)")
+    # ports d'accès (USB de programmation…) : au bord, tournés vers l'extérieur, à moins de la marge de placement du bord
+    ac = mesures.get("acces") or []
+    # tolérance : marge de placement au bord (isolement ou bord cuivre du fabricant, + 0,5 mm), excès de cour du
+    # module (0,25 mm, IPC-7351B) et demi-pas de grille
+    tol = max(plan["regles"]["isolement"]["retenu_mm"], calc.FABRICANTS[ex["fabricant"]]["bord_cuivre_min_mm"]) + 0.5 \
+        + 0.25 + EXIGENCES_DEFAUT["pas_grille_mm"] / 2
+    impose = {e["ref"]: e.get("bord_impose") for e in plan["empreintes"]}
+    loin = [f"{a['ref']} à {a['distance_bord_mm']} mm" + ("" if a["vers_exterieur"] else " (tourné vers l'intérieur)")
+            + (f" sur le bord {a.get('bord')} au lieu de {impose[a['ref']]}" if impose.get(a["ref"]) and a.get("bord") != impose[a["ref"]] else "")
+            for a in ac if not a["vers_exterieur"] or a["distance_bord_mm"] > tol + 1e-6
+            or (impose.get(a["ref"]) and a.get("bord") != impose[a["ref"]])]
+    if ac:
+        crit("ports d'accès loin du bord ou tournés vers l'intérieur", len(loin), 0, "<=",
+             "position du bout « accès » du module contre Edge.Cuts", "; ".join(loin))
+    dec = mesures.get("decouplage") or []
+    if dec:
+        trop = [f"{x['condensateur']}→{x['servi']} {x['distance_mm']:.2f} > {x['distance_max_mm']:.2f} mm" for x in dec
+                if x["distance_mm"] > x["distance_max_mm"] + 1e-6]
+        crit("condensateurs de découplage trop loin de leur broche", len(trop), 0, "<=",
+             "d = ESL / L' (L' = Z0 √εeff / c, Hammerstad-Jensen sur la piste de la classe)", "; ".join(trop[:6]))
     hors = mesures.get("hors_contour") or []
     crit("empreintes hors du contour de la carte", len(hors), 0, "<=", "boîte des empreintes contre Edge.Cuts", ", ".join(hors[:8]))
     classes = plan["regles"]["classes"]
@@ -713,11 +817,20 @@ def _choisir_empilement(regles_2c: dict[str, Any], netlist: dict[str, Any], ex: 
 
 
 def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[str, Any] | None = None,
-                    essais_max: int = 4, graine: int = 1) -> dict[str, Any]:
+                    essais_max: int = 4, graine: int = 1, pose: dict[str, Any] | None = None) -> dict[str, Any]:
     """Netlist neutre → carte routée, vérifiée, avec ses fichiers de fabrication. Boucle jusqu'à un verdict conforme
-    (la carte grandit de 20 % en surface, puis passe à 4 couches) ou jusqu'à essais_max."""
+    (la carte grandit de 20 % en surface, puis passe à 4 couches) ou jusqu'à essais_max. `pose` : pose de la carte de
+    commande dans la maquette (`pose_cartes` de la mise en volume) ; son `vers_programmation.bord` fixe le bord où
+    sort le port de programmation, face à l'ouverture de la coque."""
     ex = {**EXIGENCES_DEFAUT, **(exigences or {})}
     imp = implanter(netlist)
+    bord_prog = ((pose or {}).get("vers_programmation") or {}).get("bord")
+    if bord_prog in COTE_DE_BORD:
+        for e in imp["empreintes"]:
+            if e.get("acces"):
+                e["cote_impose"], e["bord_impose"] = COTE_DE_BORD[bord_prog], bord_prog
+                imp["hypotheses"].append(f"{e['ref']} : port d'accès sur le bord {bord_prog} de la carte, face à l'ouverture "
+                                         f"« programmation » de la coque ({pose['vers_programmation'].get('distance_mm')} mm)")
     hyp = list(imp["hypotheses"]) + [f"échauffement admis des pistes {ex['echauffement_K']:g} K, ambiance {ex['temperature_ambiante_C']:g} °C",
                                      f"isolement IPC-2221B {ex['isolement']}"]
     forcer_4, echelle = False, 1.0
@@ -756,12 +869,18 @@ def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[st
         echecs = " ".join(historique[-1]["echecs"])
         chute = next((c for c in verdict["criteres"] if c["critere"].startswith("chute") and not c["ok"]), None)
         if chute and not ("manquantes" in echecs or "DRC" in echecs or "hors du contour" in echecs):
-            # R ∝ 1/w : chaque réseau trop résistif est élargi du rapport (chute mesurée / chute admise), marge de 5 %
+            # R ∝ L / w : le rapport (chute mesurée / chute admise, marge de 5 %) se partage à parts égales entre
+            # l'élargissement (w) et le raccourcissement (L, par le poids du réseau au placement) : élargir seul
+            # encombre la carte et le routage échoue (humanoïde, 06/12 : 22 liaisons non routées)
             el = dict(ex.get("elargir") or {})
+            pp = dict(ex.get("poids_placement") or {})
             for net, pct in chute["par_reseau"].items():
                 if pct > ex["chute_max_pct"]:
-                    el[net] = el.get(net, 1.0) * pct / ex["chute_max_pct"] * 1.05
+                    k = math.sqrt(pct / ex["chute_max_pct"] * 1.05)
+                    el[net] = el.get(net, 1.0) * k
+                    pp[net] = pp.get(net, 1.0) * k
             ex["elargir"] = el
+            ex["poids_placement"] = pp
             continue
         if "manquantes" in echecs or "DRC" in echecs or "hors du contour" in echecs:
             if emp["couches"] == 2 and echelle >= 1.44:
@@ -799,8 +918,14 @@ def main() -> int:
     a.add_argument("--sortie", required=True)
     a.add_argument("--graine", type=int, default=1)
     a.add_argument("--essais", type=int, default=4)
+    a.add_argument("--pose", help="mise_en_volume.json (pose_cartes) : bord du port de programmation face à la coque")
     o = a.parse_args()
-    r = concevoir_carte(json.loads(Path(o.netlist).read_text()), Path(o.sortie), graine=o.graine, essais_max=o.essais)
+    pose = None
+    if o.pose:
+        poses = json.loads(Path(o.pose).read_text()).get("pose_cartes") or []
+        pose = next((p for p in poses if p.get("commande")), None)
+    r = concevoir_carte(json.loads(Path(o.netlist).read_text()), Path(o.sortie), graine=o.graine, essais_max=o.essais,
+                        pose=pose)
     print(json.dumps({k: r[k] for k in ("titre", "conforme", "empilement", "carte_mm", "historique")}, ensure_ascii=False, indent=1))
     return 0 if r["conforme"] else 1
 

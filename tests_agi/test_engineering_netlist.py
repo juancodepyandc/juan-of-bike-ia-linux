@@ -107,7 +107,12 @@ def test_controleur_lm7480_broches_de_la_fiche():
     u = next(c for c in j["composants"] if c["role"] == "anti-inversion et coupure")
     num = {b["nom"]: b["num"] for b in u["broches"]}
     assert num["DGATE"] == "1" and num["VS"] == "10" and num["C"] == "12" and len(num) == 12
-    assert {b["nom"] for b in u["broches"] if b["type_elec"] == "no_connect"} == {"VSNS", "SW"}
+    # fiche TI, tableau 6-1 : VSNS et SW inutilisés sont reliés ensemble à VS ; 100 nF entre VS et GND
+    nets = {n["nom"]: n for n in j["nets"]}
+    vs = next(n for n in nets.values() if [u["ref"], "10"] in n["noeuds"])
+    assert [u["ref"], "3"] in vs["noeuds"] and [u["ref"], "4"] in vs["noeuds"]
+    assert not [b for b in u["broches"] if b["type_elec"] == "no_connect"]
+    assert any(c["role"].startswith("découplage de VS") and c.get("decouple") == [u["ref"]] for c in j["composants"])
     assert u["empreinte"].startswith("Package_SON:WSON-12")
     # VS alimenté et CAP sur sa pompe de charge
     nets = {n["nom"]: n for n in j["nets"]}
