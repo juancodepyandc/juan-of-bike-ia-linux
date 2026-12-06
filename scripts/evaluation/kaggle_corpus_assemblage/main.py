@@ -101,9 +101,17 @@ def main() -> int:
     a.add_argument("--local", action="store_true", help="poste : Ollama déjà servi, code de cet arbre")
     a.add_argument("--machine", default=os.environ.get("AURORA_DISTANT", "?"), help="machine écrite dans les résultats")
     a.add_argument("--annuler-si-distant", metavar="FILE_REPARTITEUR", default="")
+    a.add_argument("--commits", default=os.environ.get("AURORA_COMMITS", ""),
+                   help="comparaison A/B sur la même machine : deux commits ou plus, tirages entrelacés")
+    a.add_argument("--code", default="", help=argparse.SUPPRESS)          # interne : arbre déjà extrait
+    a.add_argument("--tirage", type=int, default=0, help=argparse.SUPPRESS)  # interne : numéro du tirage unique
     args = a.parse_args()
     commit = args.commit
     sujets_voulus = set(filter(None, args.sujets.split(",")))
+    if args.code:                         # un tirage d'un commit de la comparaison, dans son propre processus
+        os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
+        sha = subprocess.run(["git", "-C", args.code, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        return passe(Path(args.code), sha, 1, sujets_voulus, args.machine, "", premier=args.tirage)
     if args.local:
         return main_local(args, commit, sujets_voulus)
     # 1. Ollama : installé s'il manque, modèles dans le grand dossier temporaire, servi en local seulement
@@ -129,8 +137,23 @@ def main() -> int:
         return 2
     etape(f"téléchargement de {MODELE}")
     subprocess.run([binaire, "pull", MODELE], env=env, check=True, stdout=subprocess.DEVNULL)
-    # 2. code : clone superficiel de main, seulement ce que la conception utilise
-    code = TEMP / "depot"
+    commits = [c for c in args.commits.split(",") if c] or [commit]
+    codes = [extraire(c, TEMP / ("depot" if len(commits) == 1 else f"depot_{c}")) for c in commits]
+    machine = os.environ.get("AURORA_DISTANT", "?")
+    if len(commits) == 1:
+        code_ret = passe(codes[0], rev(codes[0]), args.tirages, sujets_voulus, machine, "")
+    else:
+        code_ret = comparer(commits, codes, args.tirages, args.sujets, machine)
+    serveur.terminate()
+    return code_ret
+
+
+def rev(code: Path) -> str:
+    return subprocess.run(["git", "-C", str(code), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def extraire(commit: str, code: Path) -> Path:
+    """Clone superficiel du dépôt public au commit voulu, seulement ce que la conception utilise."""
     if not code.exists():
         etape(f"clone du dépôt public ({commit})")
         subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout", DEPOT, str(code)], check=True)
@@ -138,10 +161,31 @@ def main() -> int:
                         "/application/python-services/memoire_gpu.py", "/tests_agi/fixtures/corpus_fidelite.json",
                         "/scripts/evaluation/corpus_fidelite_assemblage.py"], check=True)
         subprocess.run(["git", "-C", str(code), "checkout", "-q", commit], check=True)
-    sha = subprocess.run(["git", "-C", str(code), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    code_ret = passe(code, sha, args.tirages, sujets_voulus, os.environ.get("AURORA_DISTANT", "?"), "")
-    serveur.terminate()
-    return code_ret
+    return code
+
+
+def comparer(commits: list[str], codes: list[Path], tirages: int, sujets: str, machine: str) -> int:
+    """A/B à machine égale : le tirage k de chaque commit, puis le tirage k + 1… Chaque tirage tourne dans son propre
+    processus (deux versions du moteur ne se chargent pas dans le même interpréteur) et écrit sous SORTIES/<commit>/.
+    Une session coupée garde des comparaisons équilibrées : chaque commit a le même nombre de tirages, à une près."""
+    bilan = {"machine": machine, "modele": MODELE, "commits": {}}
+    for k in range(1, tirages + 1):
+        for c, code in zip(commits, codes):
+            sortie = SORTIES / c
+            sortie.mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ, AURORA_SORTIES=str(sortie / f"t{k}"), AURORA_TEMP=str(TEMP / f"travail_{c}"))
+            etape(f"comparaison : commit {c}, tirage {k}/{tirages}")
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--code", str(code), "--tirage", str(k),
+                            "--sujets", sujets, "--machine", machine], env=env)
+            enregs = []
+            for f in sorted(sortie.glob("t*/resultats.json")):
+                try:
+                    enregs += json.loads(f.read_text()).get("sujets") or []
+                except (OSError, ValueError):
+                    pass
+            bilan["commits"][c] = {"sha": rev(code), "par_sujet": par_sujet(enregs), "tirages_faits": k}
+            (SORTIES / "comparaison.json").write_text(json.dumps(bilan, ensure_ascii=False, indent=1))
+    return 0
 
 
 def distant_parti(file_repartiteur: str, sha: str, sujet: str) -> str:
@@ -174,7 +218,8 @@ def main_local(args, commit: str, sujets_voulus: set) -> int:
     return passe(code, sha, args.tirages, sujets_voulus, args.machine, args.annuler_si_distant)
 
 
-def passe(code: Path, sha: str, tirages: int, sujets_voulus: set, machine: str, file_repartiteur: str) -> int:
+def passe(code: Path, sha: str, tirages: int, sujets_voulus: set, machine: str, file_repartiteur: str,
+          premier: int = 0) -> int:
     sys.path.insert(0, str(code))
     sys.path.insert(0, str(code / "application" / "python-services"))
     os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
@@ -182,7 +227,8 @@ def passe(code: Path, sha: str, tirages: int, sujets_voulus: set, machine: str, 
     corpus = json.loads((code / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text())
     resultats = {"commit": sha, "modele": MODELE, "machine": machine, "sujets": []}
     resultats["tirages"] = tirages
-    for k, sujet in ((k, s) for k in range(1, tirages + 1) for s in corpus["sujets"]):
+    numeros = [premier] if premier else list(range(1, tirages + 1))
+    for k, sujet in ((k, s) for k in numeros for s in corpus["sujets"]):
         if sujets_voulus and sujet["id"] not in sujets_voulus:
             continue
         parti = distant_parti(file_repartiteur, sha, sujet["id"])
@@ -192,7 +238,7 @@ def passe(code: Path, sha: str, tirages: int, sujets_voulus: set, machine: str, 
             etape(f"arrêt propre : {resultats['annule']}")
             return 0
         nom = f"{sujet['id']}_t{k}"
-        etape(f"sujet {sujet['id']}, tirage {k}/{tirages}")
+        etape(f"sujet {sujet['id']}, tirage {k}")
         t0 = time.time()
         enreg = {"sujet": sujet["id"], "tirage": k, "demande": sujet["demande"]}
         try:
