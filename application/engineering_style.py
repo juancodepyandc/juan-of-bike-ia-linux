@@ -786,6 +786,146 @@ JEU_ETAMBOT = 0.15
 PAROI_ETAMBOT = 2.5
 
 
+# Sources de chaleur qu'une coque fermée doit aérer : moteurs sans balais et pas à pas, et les cartes de puissance
+# (variateur/ESC, driver de moteur, régulateur, alimentation, chargeur) reconnues à leur nom ou à leur fonction.
+CHAUDES = {"moteur_brushless", "moteur_pas_a_pas"}
+_MOTS_PUISSANCE = ("variateur", "esc", "driver", "pont en h", "regulateur", "alimentation", "chargeur", "convertisseur",
+                   "controleur moteur", "contrôleur moteur", "puissance")
+FENTE_LARGEUR = 2.0          # mm : laisse passer l'air, arrête un doigt et la plupart des vis tombées
+FENTE_PAS = 4.0
+
+
+def est_source_de_chaleur(q: Piece) -> bool:
+    if q.categorie in CHAUDES:
+        return True
+    t = _texte(q.nom, q.fonction, q.id.replace("_", " "))
+    return q.categorie == "carte_electronique" and any(f" {m} " in t for m in _MOTS_PUISSANCE)
+
+
+def aerations(coque, sens: int, couverts: list[str], pieces: dict[str, Piece], nautique: bool,
+              paroi: float) -> tuple[list, list[dict[str, Any]]]:
+    """Fentes d'aération d'une coque en face de chaque source de chaleur qu'elle couvre (est_source_de_chaleur).
+
+    Face la plus discrète : une coque de dessous s'ouvre vers le bas (sous le composant) ; une coque de dessus par le
+    flanc le plus proche du composant (jamais le dessus, la face qu'on regarde). Une carène ou un fuseau n'est jamais
+    percé (eau, écoulement) : leur aération passe par le pont ou l'écoutille. Une fente qui rencontrerait une autre
+    pièce ou un bossage (plus de matière que la paroi) est abandonnée."""
+    m3 = manifold()
+    if nautique:
+        return [], []
+    bc = boite_englobante(coque)
+    portee = float(np.linalg.norm(bc[1] - bc[0])) + 10.0
+    fentes, bilan = [], []
+    for x in couverts:
+        q = pieces[x]
+        if q.solide is None or not est_source_de_chaleur(q):
+            continue
+        bq = boite_englobante(q.solide)
+        cq = 0.5 * (bq[0] + bq[1])
+        cote = 1.0 if cq[0] >= 0.5 * (bc[0][0] + bc[1][0]) else -1.0
+        flancs = [(np.array([cote, 0.0, 0.0]), "flanc " + ("droit" if cote > 0 else "gauche"), 1, 2),
+                  (np.array([0.0, 1.0, 0.0]), "arrière", 0, 2),
+                  (np.array([-cote, 0.0, 0.0]), "flanc " + ("gauche" if cote > 0 else "droit"), 1, 2)]
+        # de la plus discrète à la plus visible ; le dessus d'une coque de dessus en dernier recours, jamais l'avant
+        candidats = ([(np.array([0.0, 0.0, -1.0]), "dessous", 1, 0)] + flancs) if sens < 0 else \
+            flancs + [(np.array([0.0, 0.0, 1.0]), "dessus", 1, 0)]
+        for u, face, axe_long, axe_pas in candidats:
+            k = int(np.argmax(np.abs(u)))
+            depart = (bq[1][k] if u[k] > 0 else bq[0][k]) + u[k] * 0.5 * JEU_COQUE
+            L = 0.7 * float(bq[1][axe_long] - bq[0][axe_long])
+            W = 0.7 * float(bq[1][axe_pas] - bq[0][axe_pas])
+            n = min(int(W // FENTE_PAS) + 1, 8)
+            if L < 6.0 or n < 2:
+                continue
+            retenues = []
+            for i in range(n):
+                c = cq.copy()
+                c[axe_pas] += (i - (n - 1) / 2.0) * FENTE_PAS
+                taille = np.zeros(3)
+                taille[axe_long], taille[axe_pas], taille[k] = L, FENTE_LARGEUR, portee
+                c[k] = depart + u[k] * portee / 2.0
+                prisme = m3.Manifold.cube(tuple(float(t) for t in taille), True).translate(tuple(float(v) for v in c))
+                if any(p.id != q.id and p.solide is not None and not (p.solide ^ prisme).is_empty()
+                       for p in pieces.values() if not p.est_quincaillerie):
+                    continue
+                v = volume(coque ^ prisme)
+                # seulement la paroi (oblique comprise) : un bossage, une lèvre ou une nervure donnerait plus de matière
+                if v < 1e-6 or v > L * FENTE_LARGEUR * paroi * 3.0:
+                    continue
+                retenues.append(prisme)
+            # une grille d'au moins 2 fentes, et au moins la moitié de ce qui était prévu : sinon la face suivante
+            if len(retenues) >= max(2, n // 2):
+                fentes.extend(retenues)
+                bilan.append({"piece": q.id, "fentes": len(retenues), "largeur_mm": FENTE_LARGEUR, "longueur_mm": L,
+                              "face": face})
+                break
+    return fentes, bilan
+
+
+# Liaisons qu'on défait sans casser (une coque ou une trappe qu'on dépose pour atteindre ce qu'elle couvre)
+LIAISONS_DEMONTABLES = {"vis", "boulon_ecrou", "clip", "aimant", "sangle", "loquet", "charniere", "fournisseur",
+                        "ecrou_arbre"}
+# Composants qu'on doit pouvoir atteindre en usage : la batterie (débrancher, charger, remplacer)
+A_ATTEINDRE = {"batterie_lipo"}
+
+
+def controle_acces(pieces: dict[str, Piece], resultats) -> dict[str, Any]:
+    """Chaque point de service reste accessible à l'utilisateur, sans rien casser.
+
+    - Batterie : soit à l'air libre, soit sous des coques qu'on dépose (toutes leurs liaisons démontables) ; et
+      elle-même tenue par une liaison démontable (sangle, vis, clip) pour être remplacée.
+    - Composant affleurant (manche, écran, interrupteur, bouton, caméra) : son ouverture dans la coque existe (le
+      rayon de sa face d'usage sort sans toucher de coque).
+    - Source de chaleur enfermée dans une coque non nautique : la coque porte des aérations face à elle.
+    Rend ok, la liste des points et un remède par point manquant."""
+    coques = [p for p in pieces.values() if (p.parametres or {}).get("habillage") == "coque"]
+    par_piece: dict[str, list[Any]] = {}
+    for r in resultats or []:
+        for x in r.entre:
+            par_piece.setdefault(x, []).append(r)
+    demontable = lambda pid: all(r.type in LIAISONS_DEMONTABLES for r in par_piece.get(pid, []))
+    points, manques = [], []
+    for q in pieces.values():
+        if q.est_quincaillerie or q.final is None:
+            continue
+        sous = [c for c in coques if q.id in (c.parametres.get("couverts") or [])]
+        if q.categorie in A_ATTEINDRE:
+            fermees = [c.id for c in sous if not demontable(c.id)]
+            ok = not fermees and demontable(q.id)
+            acces = "à l'air libre" if not sous else "dépose de " + ", ".join(c.id for c in sous)
+            points.append({"piece": q.id, "service": "remplacer et charger", "acces": acces, "ok": ok})
+            if not ok:
+                manques.append(f"{q.id} : inaccessible ({'coque non démontable ' + ', '.join(fermees) if fermees else 'fixée à demeure'})"
+                               " ; fixe la coque par vis ou clips, ou ménage une trappe, et tiens la batterie par une sangle")
+        if q.categorie in AFFLEURANTES_DESSUS | AFFLEURANTES_AVANT and sous:
+            if q.categorie in AFFLEURANTES_DESSUS:
+                u = np.array([0.0, 0.0, 1.0])
+            else:
+                u = -np.asarray(q.repere())[:3, 1]
+            b = boite_englobante(q.final)
+            c = 0.5 * (b[0] + b[1])
+            k = int(np.argmax(np.abs(u)))
+            c[k] = b[1][k] if u[k] > 0 else b[0][k]
+            libre = True
+            for co in sous:
+                bb = boite_englobante(co.final)
+                fin = c + u * (float(np.linalg.norm(bb[1] - bb[0])) + 10.0)
+                if co.final.ray_cast(tuple(map(float, c + u * 0.01)), tuple(map(float, fin))):
+                    libre = False
+            points.append({"piece": q.id, "service": "manœuvrer ou voir", "acces": "ouverture de la coque", "ok": libre})
+            if not libre:
+                manques.append(f"{q.id} : sa face d'usage est fermée par la coque ; ouvre la coque en face de lui")
+        if est_source_de_chaleur(q) and sous:
+            aere = [c.id for c in sous if c.parametres.get("forme") in ("carene", "fuseau")
+                    or any(a["piece"] == q.id for a in c.parametres.get("aerations") or [])]
+            ok = len(aere) == len(sous)
+            points.append({"piece": q.id, "service": "évacuer sa chaleur", "acces": "aérations" if ok else "aucune", "ok": ok})
+            if not ok:
+                manques.append(f"{q.id} chauffe enfermé sans aération : rapproche-le d'une paroi libre (dessous, flanc) "
+                               "pour que la coque y porte des fentes")
+    return {"ok": not manques, "points": points, **({"remedes": manques} if manques else {})}
+
+
 def _est_arbre(q: Piece) -> bool:
     """Arbre de transmission fabriqué : cylindre plein, élancé (longueur ≥ 6 diamètres)."""
     return q.origine == "fabrique" and q.forme == "cylindre" and q.categorie is None \
@@ -1295,6 +1435,14 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             f"{t['arbre']} Ø{t['diametre_arbre_mm']:g}, alésage Ø{t['alesage_mm']:g} sur {t['longueur_mm']:.0f} mm" for t in etambots),
             "raison": "un arbre qui traverse la carène sous la flottaison passe dans un tube d'étambot ajusté, garni de "
                       "graisse marine, et non dans une lumière ouverte : sinon l'eau entre et la coque coule"})
+    # aérations : fentes dans la paroi la plus discrète en face de chaque source de chaleur couverte
+    fentes, aerees = aerations(coque, sens, couverts, pieces, nautique, e)
+    if fentes:
+        coque = coque - m3.Manifold.batch_boolean(fentes, m3.OpType.Add)
+        decisions.append({"sujet": "carénage", "decision": "aérations : " + " ; ".join(
+            f"{a['piece']} ({a['fentes']} fentes {a['largeur_mm']:g} × {a['longueur_mm']:.0f} mm, {a['face']})" for a in aerees),
+            "raison": "un composant qui chauffe (variateur, moteur) enfermé dans une coque doit évacuer sa chaleur : "
+                      "fentes face à lui, sur la face la moins visible (dessous, sinon flanc), jamais sur une carène"})
     # les arêtes quasi confondues (paroi intérieure qui rejoint la lèvre, voûtes tangentes) laissent des triangles
     # d'aire nulle : on les fond au micromètre, sans changer la forme
     coque = coque.simplify(1e-3)
@@ -1308,7 +1456,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
                               "raison": f"elle couperait {q.id}"})
             return None
     return coque, {"face": nom_face, "forme": forme, "a": a, "b": b, "H": H, "n": n, "m": m, "paroi": e, "bossages": bossages,
-                   "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts}
+                   "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts, "aerations": aerees}
 
 
 def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, Any],

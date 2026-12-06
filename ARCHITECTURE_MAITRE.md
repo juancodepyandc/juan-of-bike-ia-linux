@@ -1596,6 +1596,15 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   ≥ 12 mm vers l'intérieur, graisse marine) et non dans une lumière ouverte. Bateau de référence
   (`lecture_bateau_rc.json`) : flasque moteur, chaise-palier (pivot sans arrêt axial : tenu par l'accouplement et
   l'hélice), arbre inox Ø4 par le tableau arrière, hélice Ø27 ; la gamme pose la carène puis l'arbre par l'arrière.
+- **Détails fonctionnels discrets** (loi générale, aucune liste par objet). *Aérations* (`aerations`, dans
+  `_coque_sur_face`) : chaque source de chaleur couverte (moteur sans balais ou pas à pas, carte de puissance reconnue
+  à son nom : variateur, ESC, driver, régulateur, alimentation, chargeur) reçoit une grille de fentes de 2 mm au pas
+  de 4 mm face à elle, sur la face la plus discrète où au moins 2 fentes passent : dessous, sinon flanc proche,
+  arrière, flanc opposé, et le dessus en dernier recours, jamais l'avant. Une fente qui toucherait une pièce ou un
+  bossage est abandonnée ; une carène ou un fuseau n'est jamais percé. *Contrôle `acces`* (`controle_acces`) :
+  batterie atteignable sans rien casser (à l'air libre ou sous des coques à liaisons démontables, elle-même tenue de
+  façon démontable), face d'usage des composants affleurants dégagée (rayon libre hors de la coque), source de
+  chaleur enfermée aérée ; remède par point manquant, repris par le vérificateur.
 - **Carène en V à relevé constant** : le fond monte de 20° (V profond de vedette) de la quille au bouchain, quel
   que soit le creux (`bouchain_relatif`, bouchain borné à 45–90 % du creux) ; auparavant le bouchain à hauteur
   relative fixe raidissait le V à 45°+ quand la coque devait s'approfondir. La hauteur requise d'une carène ou d'un
