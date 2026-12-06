@@ -140,3 +140,23 @@ def test_une_grandeur_proche_de_zero_ne_l_emporte_pas_sur_l_etirement():
     moins_etiree = dict(avant, penetration=0.002, etirement_p99=0.401)
     sans_penetration = dict(avant, penetration=0.0, etirement_p99=0.481)
     assert ps._gain(avant, moins_etiree, False) > ps._gain(avant, sans_penetration, False)
+
+
+def test_les_sous_pas_suivent_la_vitesse_des_epingles(tmp_path):
+    """Condition de type CFL : une épingle qui avance de d par image demande au moins d / (CFL × pas) sous-pas,
+    jamais moins que le défaut ni plus que le plafond."""
+    source = cape_sur_deux_bras(tmp_path / "cape.glb")
+    peau = secondaire.lire_peau(source)
+    partie = secondaire.parties_libres(peau)["parties"][0]
+    matiere = ps.parametres_matiere(ps.FORME_VERS_MATIERE[partie["forme"]], partie)
+    nappe = pn.construire_nappe(peau, partie, 0, matiere)
+    anim = peau["animations"][0]
+    t = secondaire.instants_du_clip(anim)
+    k = secondaire.matrices_de_peau(peau, anim, t)
+    lent = pn.sous_pas_cfl(peau, nappe, k, ps.SOUS_PAS)
+    assert ps.SOUS_PAS <= lent <= pn.SOUS_PAS_MAX
+    # le même clip lu une image sur quatre : les épingles avancent quatre fois plus par image
+    rapide = pn.sous_pas_cfl(peau, nappe, k[::4], ps.SOUS_PAS)
+    assert rapide >= lent
+    immobile = pn.sous_pas_cfl(peau, nappe, np.repeat(k[:1], 5, axis=0), ps.SOUS_PAS)
+    assert immobile == ps.SOUS_PAS

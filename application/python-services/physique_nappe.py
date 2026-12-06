@@ -80,6 +80,11 @@ SUPPORTS = ("attache", "tronc")   # hypothèses d'attache essayées dans l'ordre
 #   « attache » : tout le pied qui supporte ; « tronc » : réduit au tronc commun quand l'attache couvre plusieurs
 #   branches. Banc distant du 06/12/2026 : le tronc fait adopter la cape du personnage du banc (suivi rigide d'un
 #   bras 0,05 → 0) mais fait refuser la seconde pièce de l'escrimeuse (0,94 → 1,04 ; adoptée à 0,79 avec l'attache).
+CFL_EPINGLES = 0.5                # une épingle avance d'au plus un demi-pas de treillis par sous-pas (condition de type
+#                                   Courant-Friedrichs-Lewy : une contrainte ne rattrape qu'un pas de treillis par
+#                                   projection ; plus vite, la nappe décroche et s'étire). Mesuré le 06/12/2026 : capes
+#                                   des mouvements vifs (macarena, tennis, saltos) à 1,2–1,5 au p99 contre 0,24–0,71.
+SOUS_PAS_MAX = 64                 # plafond de coût (×4 le défaut) ; le rapport dit quand il est atteint
 ANNEAU_RIGIDE = True              # épingles portées par le mouvement rigide le plus proche de leurs peaux
 HYPOTHESES = tuple((support, iterations) for iterations in ITERATIONS_HYPOTHESES for support in SUPPORTS)
 
@@ -263,6 +268,19 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
             "os_locaux": idx, "poids": w, "matiere": matiere}
 
 
+def sous_pas_cfl(peau: dict[str, Any], nappe: dict[str, Any], k_images: np.ndarray, sous_pas: int) -> int:
+    """Sous-pas par image pour que les épingles avancent d'au plus `CFL_EPINGLES` pas de treillis par sous-pas :
+    au moins `sous_pas`, au plus `SOUS_PAS_MAX`."""
+    if len(k_images) < 2:
+        return sous_pas
+    pos, _ = _poses_epingles(peau, nappe, k_images)
+    if not pos.size:
+        return sous_pas
+    d_max = float(np.linalg.norm(np.diff(pos, axis=0), axis=-1).max())
+    besoin = int(math.ceil(d_max / max(CFL_EPINGLES * float(nappe["pas"]), 1e-9)))
+    return int(min(SOUS_PAS_MAX, max(sous_pas, besoin)))
+
+
 def _poses_epingles(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Positions (T, e, 3) et rotations (T, e, 3, 3) des épingles sous les matrices de peau k (T, n_art, 4, 4)."""
     from physique_secondaire import orthonormer
@@ -324,7 +342,7 @@ def _contacts(x: np.ndarray, ep: np.ndarray, a: np.ndarray, b: np.ndarray, r_eff
 
 
 def simuler_nappe(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray, caps: dict[str, np.ndarray] | None,
-                  h: float, pre_roulement: int) -> np.ndarray:
+                  h: float, pre_roulement: int, sous_pas: int | None = None) -> np.ndarray:
     """Positions des particules à chaque instant d'échantillonnage (même contrat que `simuler` des chaînes)."""
     from physique_secondaire import CX_PLAQUE, GRAVITE, RHO_AIR, SOUS_PAS, _colorier, _projeter_distances
     from juge_3d import secondaire
@@ -392,7 +410,7 @@ def simuler_nappe(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray, ca
             _contacts(x, ep, *caps_t)
         x[ep] = pos_ep[t]
         vit = (x - x_prec) / h
-        if t >= pre_roulement and (t - pre_roulement) % SOUS_PAS == 0:
+        if t >= pre_roulement and (t - pre_roulement) % (sous_pas or SOUS_PAS) == 0:
             sorties.append(x.copy())
     return np.array(sorties)
 
@@ -610,19 +628,25 @@ def essayer_nappes(peau: dict[str, Any], parties: list[dict[str, Any]], retenus:
 
     caps_par_nappe = [_capsules_effectives(peau, tout_libre, nappe["repos"]) for nappe in nappes]
     mondes, instants, repos_mondes = {}, {}, None
+    sous_pas_utilises: list[int] = []
     if peau["animations"]:
         for anim in peau["animations"]:
             t_images = secondaire.instants_du_clip(anim)
             h_image = float(np.median(np.diff(t_images))) if len(t_images) > 1 else 1.0 / secondaire.CADENCE
-            h = h_image / SOUS_PAS
-            pre = int(round(PRE_ROULEMENT_S / h))
-            t_sous = np.concatenate([np.full(pre, t_images[0]),
-                                     np.linspace(t_images[0], t_images[-1], (len(t_images) - 1) * SOUS_PAS + 1)])
-            k = secondaire.matrices_de_peau(peau, anim, t_sous)
             k_img = secondaire.matrices_de_peau(peau, anim, t_images)
             par_nappe = []
+            grilles: dict[int, tuple[np.ndarray, float, int]] = {}
             for nappe, caps in zip(nappes, caps_par_nappe):
-                x = simuler_nappe(peau, nappe, k, capsules_posees(caps, k), h, pre)[:len(t_images)]
+                n_sous = sous_pas_cfl(peau, nappe, k_img, SOUS_PAS)
+                sous_pas_utilises.append(n_sous)
+                if n_sous not in grilles:
+                    h = h_image / n_sous
+                    pre = int(round(PRE_ROULEMENT_S / h))
+                    t_sous = np.concatenate([np.full(pre, t_images[0]),
+                                             np.linspace(t_images[0], t_images[-1], (len(t_images) - 1) * n_sous + 1)])
+                    grilles[n_sous] = (secondaire.matrices_de_peau(peau, anim, t_sous), h, pre)
+                k, h, pre = grilles[n_sous]
+                x = simuler_nappe(peau, nappe, k, capsules_posees(caps, k), h, pre, n_sous)[:len(t_images)]
                 _, rot_ep = _poses_epingles(peau, nappe, k_img)
                 r0 = orthonormer(k_img[0, nappe["parent"], :3, :3])
                 par_nappe.append(_mondes(rotations_nappe(nappe, x, rot_ep, r0), x))
@@ -640,7 +664,9 @@ def essayer_nappes(peau: dict[str, Any], parties: list[dict[str, Any]], retenus:
             repos_mondes.append(_mondes(rotations_nappe(nappe, x, rot_ep, r0), x)[0])
     simulation = {"voie": "nappe", "particules": int(sum(len(x["repos"]) for x in nappes)),
                   "liens": int(sum(len(x["liens"]) for x in nappes)),
-                  "sous_pas_par_image": SOUS_PAS, "pre_roulement_s": PRE_ROULEMENT_S,
+                  "sous_pas_par_image": SOUS_PAS, "sous_pas_par_nappe_cfl": sous_pas_utilises,
+                  "plafond_sous_pas_atteint": bool(sous_pas_utilises) and max(sous_pas_utilises) >= SOUS_PAS_MAX,
+                  "pre_roulement_s": PRE_ROULEMENT_S,
                   "statique": not peau["animations"]}
     try:
         ecriture = cuire_nappes(peau, nappes, mondes, instants, repos_mondes, candidat)
