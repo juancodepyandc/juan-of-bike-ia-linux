@@ -250,6 +250,12 @@ try:
         etape("entrees", dossier=str(entrees), fichiers=len(attendu))
     elif JOB.get("archive_entrees"):                # Colab : archive téléversée par le poste, vérifiée ici
         archive_entrees = Path(JOB["archive_entrees"])
+        if JOB.get("parties_entrees"):              # téléversée en morceaux : recollée dans l'ordre
+            with open(archive_entrees, "wb") as recolle:
+                for morceau in JOB["parties_entrees"]:
+                    with open(morceau, "rb") as m:
+                        shutil.copyfileobj(m, recolle, 1 << 22)
+                    os.remove(morceau)
         if not archive_entrees.is_file():
             raise RuntimeError(f"archive des entrées {archive_entrees} absente")
         entrees = TEMP / "entrees"
@@ -569,6 +575,7 @@ def verifier_sorties(execution, racine, *, statut=None, verbeux=print):
 # l'amorce y tourne dans le noyau, puis la VM est rendue. La connexion Google est faite une fois (jeton au trousseau).
 # Les chemins de upload/download sont relatifs à la RACINE du serveur Jupyter de la VM (« / », mesuré le 06/12/2026),
 # pas à /content ; un dossier parent absent fait échouer le téléversement (erreur 500).
+COLAB_MORCEAU = int(os.environ.get("AURORA_COLAB_MORCEAU_MO", "24")) * 1024 * 1024
 COLAB_GPU = {"t4x2": "T4", "t4": "T4", "p100": "T4", "l4": "L4", "aucun": None}
 
 
@@ -633,6 +640,17 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
             info.size = len(marque)
             archive.addfile(info, io.BytesIO(marque))
         entete["archive_entrees"] = "/content/aurora_entrees.tar"
+        taille = archive_locale.stat().st_size
+        if taille > COLAB_MORCEAU:
+            morceaux_entrees = []
+            with open(archive_locale, "rb") as f:
+                for i in range((taille + COLAB_MORCEAU - 1) // COLAB_MORCEAU):
+                    local = execution / f"entrees.tar.{i:04d}"
+                    local.write_bytes(f.read(COLAB_MORCEAU))
+                    morceaux_entrees.append((local, f"content/aurora_entrees.tar.{i:04d}"))
+            entete["parties_entrees"] = [f"/{d}" for _, d in morceaux_entrees]
+        else:
+            morceaux_entrees = [(archive_locale, "content/aurora_entrees.tar")]
     source = (AMORCE.replace("__JOB__", repr(entete)).replace("__PLATEFORME__", repr("colab"))
               .replace("__SHA__", repr(empreinte)).replace("__CODE__", repr(base64.b64encode(code).decode())))
     amorce = execution / "noyau" / "aurora_lourd_colab.py"
@@ -659,9 +677,19 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
         (execution / "envoi.json").write_text(json.dumps(envoi, indent=1, ensure_ascii=False), encoding="utf-8")
         verbeux(f"kaggle_lourd: VM Colab {gpu or 'CPU'} allouée ({session})")
         if archive_locale:
-            r = colab("upload", "-s", session, str(archive_locale), "content/aurora_entrees.tar", timeout=7200, profil=profil)
-            if r.returncode:
-                raise SystemExit(f"kaggle_lourd: téléversement des entrées refusé : {(r.stdout + r.stderr).strip()[-400:]}")
+            # Un seul envoi de 138 Mo vers la T4 a coupé en SSLEOFError (06/12/2026) et deux vers l'A100 ont expiré : les
+            # entrées partent en morceaux de COLAB_MORCEAU octets, chacun réessayé, recollés par l'amorce sur la VM.
+            for i, (local, distant) in enumerate(morceaux_entrees):
+                for essai in range(4):
+                    r = colab("upload", "-s", session, str(local), distant, timeout=1800, profil=profil)
+                    if r.returncode == 0:
+                        break
+                    verbeux(f"kaggle_lourd: morceau {i + 1}/{len(morceaux_entrees)} refusé (essai {essai + 1}), nouvel essai")
+                    time.sleep(10 * (essai + 1))
+                else:
+                    raise SystemExit(f"kaggle_lourd: téléversement des entrées refusé : {(r.stdout + r.stderr).strip()[-400:]}")
+                if local != archive_locale:
+                    local.unlink()
         processus = colab("exec", "-s", session, "-f", str(amorce), "--timeout", "0", flux=True, profil=profil)
         with open(execution / "journal_distant.txt", "w") as journal_local:
             for ligne in processus.stdout:
