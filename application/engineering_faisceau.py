@@ -16,7 +16,15 @@ Le dimensionnement électrique (`engineering_conception.architecture_electrique`
   nominale, la section monte jusqu'à tenir, et le dossier le dit.
 
 Le résultat va dans `d["faisceau"]`, les fils de l'architecture prennent les longueurs et sections mesurées, et chaque
-branche écrit une vérification (`sous_systeme: faisceau`).
+branche écrit une vérification (`sous_systeme: faisceau`). La masse des fils et connecteurs du dossier est recalculée
+sur ces longueurs (même formule que le dimensionnement), et la masse totale suit.
+
+Bus CAN (`bus_can`) : les actionneurs CAN sont chaînés membre par membre, de la racine vers le bout (chaque actionneur
+a une entrée et une sortie CAN : pas de talon), et les membres remplissent les bus du brochage dans l'ordre, au plus
+`noeuds_max` nœuds par bus. Longueur d'un bus : carte de commande → premier nœud, puis nœud à nœud le long du membre
+(différence des chemins mesurés depuis la carte) ; un passage d'un membre à l'autre repasse par la racine. Contrôles :
+longueur ≤ `LONGUEUR_CAN_MAX_M` au débit du bus (ISO 11898-2 : 40 m à 1 Mbit/s, retard de propagation), talons ≤
+0,3 m, terminaison 120 Ω à la carte et au dernier nœud.
 """
 from __future__ import annotations
 
@@ -32,6 +40,9 @@ from application import engineering_catalogue as cat
 MOU = 0.10                    # 10 % de longueur en plus : attaches, rayons de courbure, sorties de connecteurs
 CHUTE_MAX = 0.03              # chute admise par branche, en fraction de la tension nominale (critère du chantier)
 DEBATTEMENT_DEFAUT_RAD = math.pi / 2
+# longueur de bus CAN admise selon le débit (ISO 11898-2, retard de propagation aller-retour ≤ un bit) : 40 m à 1 Mbit/s
+LONGUEUR_CAN_MAX_M = {1_000_000: 40.0, 500_000: 100.0, 250_000: 250.0, 125_000: 500.0}
+TALON_CAN_MAX_M = 0.3
 
 
 def _cle(texte: str) -> str:
@@ -127,14 +138,109 @@ def faisceau(d: dict[str, Any], mq) -> dict[str, Any]:
         verifs.append({"critere": f"faisceau : chute vers {f['vers']} sur {l_max:.2f} m mesurés ≤ 3 % (V)",
                        "valeur": round(chute(s), 3), "seuil": round(CHUTE_MAX * v_nom, 3), "sens": "<=", "unite": "V",
                        "ok": ok, "sous_systeme": "faisceau"})
+    # masse des fils et connecteurs recalculée sur les longueurs mesurées (même formule que le dimensionnement)
+    masse_fils = None
+    for ss in d.get("sous_systemes") or []:
+        for c in ss.get("composants") or []:
+            if c.get("role") == "fils et connecteurs":
+                avant = float(c.get("masse_g") or 0.0)
+                fils_g = sum(float(f.get("longueur_m", 0)) * f.get("quantite", 1) * 2
+                             * next(x["section_mm2"] for x in sections if x["awg"] == f["awg"]) * 8.96 * 1.3
+                             for f in a["fils"])
+                c["masse_g"] = round(fils_g + 15.0, 1)
+                c["source"] = "masse du cuivre des fils mesurés sur la maquette × 1,3 (isolant) + connecteurs"
+                masse_fils = {"avant_g": avant, "mesuree_g": c["masse_g"]}
+                if d.get("masse_totale_g"):
+                    d["masse_totale_g"] = round(float(d["masse_totale_g"]) + c["masse_g"] - avant, 1)
+    can = bus_can(d, mq)
+    for b in can.get("bus") or []:
+        verifs.append({"critere": f"faisceau : bus CAN n° {b['bus']} ({b['noeuds']} nœuds), longueur ≤ {b['longueur_max_m']:g} m "
+                                  f"à {b['debit_bit_s'] // 1000} kbit/s (m)", "valeur": b["longueur_m"],
+                       "seuil": b["longueur_max_m"], "sens": "<=", "unite": "m", "ok": b["ok"], "sous_systeme": "faisceau"})
+    if can.get("non_places"):
+        verifs.append({"critere": "faisceau : chaque actionneur CAN sur un bus du brochage (nœuds hors bus)",
+                       "valeur": len(can["non_places"]), "seuil": 0, "sens": "<=", "unite": "", "ok": False,
+                       "sous_systeme": "faisceau"})
     cuivre = sum(2 * i["longueur_m"] for b in branches for i in b["instances"])
     masse_g = sum(2 * i["longueur_m"] * next(x["section_mm2"] for x in sections if x["awg"] == b["awg"]) * 8.96
                   for b in branches for i in b["instances"])
     out = {"distribution_mm": [round(float(x), 1) for x in dist], "mou": MOU, "branches": branches,
            "non_localises": non_localises, "cuivre_m": round(cuivre, 2), "masse_cuivre_g": round(masse_g, 1),
-           "sections_augmentees": [b["vers"] for b in branches if b["awg"] != b["awg_avant"]]}
+           "sections_augmentees": [b["vers"] for b in branches if b["awg"] != b["awg_avant"]],
+           "masse_fils": masse_fils, "bus_can": can}
     d["faisceau"] = out
     d.setdefault("verifications", [])
     d["verifications"] = [v for v in d["verifications"] if v.get("sous_systeme") != "faisceau"] + verifs
     d["conforme"] = bool(d.get("conforme")) and all(v["ok"] for v in verifs)
     return out
+
+
+def _carte_de_commande(d: dict[str, Any], mq):
+    ref = next((ss["brochage"].get("microcontroleur") for ss in d.get("sous_systemes") or []
+                if isinstance(ss.get("brochage"), dict)), None)
+    cartes = [p for p in mq.pieces if p.categorie == "carte_electronique"]
+    return next((p for p in cartes if ref and p.reference == ref), None) or (cartes[0] if cartes else None)
+
+
+def bus_can(d: dict[str, Any], mq) -> dict[str, Any]:
+    """Tracé des bus CAN des actionneurs sur la maquette (voir l'en-tête du module)."""
+    lignes = [l for ss in d.get("sous_systemes") or [] if isinstance(ss.get("brochage"), dict)
+              for l in ss["brochage"].get("table") or [] if l.get("can")]
+    noms_can = [c["nom"] for ss in d.get("sous_systemes") or [] for c in ss.get("consommateurs") or []
+                if "can" in (c.get("signaux") or {})]
+    if not lignes or not noms_can:
+        return {"bus": [], "non_places": []}
+    carte = _carte_de_commande(d, mq)
+    if carte is None:
+        return {"bus": [], "non_places": [], "note": "carte de commande absente de la maquette"}
+    depart = _centre(carte)
+    # nœuds : carters des actionneurs CAN, avec leur chemin depuis la carte et leur membre (première articulation)
+    noeuds = []
+    for nom in noms_can:
+        cle = _cle(nom)
+        cands = [p for p in mq.pieces if cle and cle in _cle(p.nom)]
+        portes = [p for p in cands if p.nom.endswith("_carter")] or cands
+        if portes:
+            rang = min(_cle(p.nom).index(cle) for p in portes)
+            portes = [p for p in portes if _cle(p.nom).index(cle) == rang]
+        for p in portes:
+            l_mm, trav = _chemin(mq, p, depart)
+            noeuds.append({"piece": p.nom, "chemin_mm": l_mm, "membre": trav[0] if trav else p.corps, "profondeur": len(trav)})
+    membres: dict[str, list[dict[str, Any]]] = {}
+    for n in noeuds:
+        membres.setdefault(n["membre"], []).append(n)
+    ordre = [sorted(v, key=lambda n: (n["profondeur"], n["chemin_mm"])) for _, v in sorted(membres.items())]
+    bus = []
+    non_places = []
+    k = 0
+    for ligne in lignes:
+        cap = int(ligne["can"].get("noeuds_max") or 0)
+        debit = int(ligne["can"].get("debit_bit_s") or 1_000_000)
+        pris = []
+        while ordre and cap:
+            membre = ordre[0]
+            place = cap - len(pris)
+            if place <= 0:
+                break
+            pris += membre[:place]
+            if len(membre) > place:
+                ordre[0] = membre[place:]
+            else:
+                ordre.pop(0)
+        if not pris:
+            continue
+        k += 1
+        longueur = pris[0]["chemin_mm"]
+        for a_, b_ in zip(pris, pris[1:]):
+            meme = a_["membre"] == b_["membre"]
+            longueur += abs(b_["chemin_mm"] - a_["chemin_mm"]) if meme else a_["chemin_mm"] + b_["chemin_mm"]
+        l_m = round(longueur * (1 + MOU) / 1000.0, 3)
+        l_max = next((v for deb, v in sorted(LONGUEUR_CAN_MAX_M.items()) if debit <= deb), 40.0)
+        bus.append({"bus": k, "broches": ligne.get("broches"), "debit_bit_s": debit, "noeuds": len(pris),
+                    "ordre": [n["piece"] for n in pris], "longueur_m": l_m, "longueur_max_m": l_max,
+                    "talon_max_m": 0.0, "terminaisons": ["carte de commande", pris[-1]["piece"]],
+                    "ok": l_m <= l_max})
+    for membre in ordre:
+        non_places += [n["piece"] for n in membre]
+    return {"bus": bus, "non_places": non_places, "talon_max_admis_m": TALON_CAN_MAX_M,
+            "hypothese": "actionneurs à deux connecteurs CAN (entrée, sortie) : chaînage sans talon"}

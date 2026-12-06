@@ -402,3 +402,22 @@ def test_organes_d_usage_perces_dans_la_coque():
     assert all(o["ok"] and o["centre_mm"] for o in org.values())
     assert org["arrêt d'urgence"]["face"] == "dessus"
     assert all(o["face"] not in ("dessus", "avant") for f, o in org.items() if f != "arrêt d'urgence")
+
+
+def test_pilotage_robot_differentiel_et_engins_qui_ne_tournent_pas():
+    """Chaque motoréducteur du robot entraîne sa roue (roue emmanchée sur l'arbre de sortie) et les deux côtés,
+    écartés, le font tourner par différentiel. Un moteur seulement vissé au châssis n'entraîne rien, et une voiture
+    sans roue directrice ni différentiel ne tourne pas : le contrôle le constate et donne le remède."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_style import controle_pilotage
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    pil = calc["controles"]["pilotage"]
+    assert pil["conforme"] and pil["transmission"]["entraines"] == {"motoreducteur_g": ["roue_arg"], "motoreducteur_d": ["roue_ard"]}
+    assert [m["moyen"] for m in pil["direction"]["moyens"]] == ["différentiel"]
+    # le même robot dont un moteur n'est que vissé au châssis : plus de transmission vers sa roue, plus de différentiel
+    resultats = [r for r in calc["resultats"] if not ("motoreducteur_d" in r.entre and "roue_ard" in r.entre)]
+    pil2 = controle_pilotage(calc["pieces"], resultats, "un robot mobile à quatre roues")
+    assert not pil2["conforme"] and pil2["transmission"]["entraines"]["motoreducteur_d"] == []
+    assert not pil2["direction"]["ok"] and any("ne peut pas tourner" in r for r in pil2["remedes"])

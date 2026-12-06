@@ -321,6 +321,120 @@ def controle_propulsion(pieces: dict[str, Piece], demande: str, exigences: dict[
                                         f"ce véhicule ne peut pas avancer ; ajoute {nom}"})}
 
 
+# --------------------------------------------------------------------------- pilotage : transmission et direction
+
+# Pièces de transmission par lesquelles un mouvement passe d'un moteur à un propulseur ou d'un servo à une surface
+_TRANSMISSION = ("arbre", "axe", "pignon", "couronne", "poulie", "courroie", "differentiel", "cardan", "biellette",
+                 "tringle", "palonnier", "guignol", "meche", "renvoi", "chape", "rotule", "fusee", "porte fusee")
+_ORIENTABLES = ("gouvernail", "safran", "gouverne", "aileron", "profondeur", "direction", "volet")
+LIAISONS_RIGIDES = {"vis", "boulon_ecrou", "colle", "soudure", "sangle", "aimant", "clip", "loquet", "queue_aronde"}
+# Pilotage exigé (refus) ou seulement constaté : constaté tant que les lectures de test des engins à roues, du bateau
+# et de l'avion ne sont pas toutes refaites avec leur chaîne cinématique (voir docs/chantiers/objets-realistes)
+PILOTAGE_EXIGE = False
+
+
+def _est_transmission(q: Piece) -> bool:
+    t = _texte(q.nom, q.id.replace("_", " "))
+    return _est_arbre(q) or any(f" {m} " in t or f" {m}s " in t for m in _TRANSMISSION)
+
+
+def controle_pilotage(pieces: dict[str, Piece], resultats, demande: str,
+                      exigences: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Un véhicule qu'on pilote doit (1) transmettre la puissance de chaque moteur de propulsion à un propulseur (roue,
+    hélice) par une chaîne réelle de pièces liées (arbre, accouplement, pignons, roue emmanchée sur l'arbre du
+    motoréducteur), et non par le seul châssis qui les porte tous deux ; (2) pouvoir tourner, par l'un des trois
+    moyens réels :
+    - différentiel : au moins deux moteurs de propulsion dont les propulseurs entraînés sont écartés latéralement
+      (char, robot, multirotor) ;
+    - surface orientable (safran, gouverne) articulée (pivot, charnière) et reliée à un servomoteur par une chaîne de
+      transmission (palonnier, tringle, guignol) ;
+    - roues directrices : roue portée par une pièce articulée (pivot de fusée) reliée à un servomoteur par des
+      biellettes.
+    Rend ok, le détail et un remède par manque."""
+    milieu = milieu_de_deplacement(demande, exigences)
+    moteurs = [p for p in pieces.values() if p.categorie in MOTEURS_DE_PROPULSION and not p.est_quincaillerie]
+    if milieu is None or not moteurs:
+        return {"ok": True, "applicable": False, "milieu": milieu}
+    voisins: dict[str, list[tuple[str, str]]] = {}
+    for r in resultats or []:
+        ids = [x for x in r.entre if x in pieces]
+        for a in ids:
+            for b in ids:
+                if a != b:
+                    voisins.setdefault(a, []).append((b, r.type))
+
+    def atteints(depart: str, but, passage) -> set[str]:
+        """Pièces `but` atteintes depuis `depart` en ne traversant que des pièces `passage` (chaîne de transmission)."""
+        vus, pile, trouves = {depart}, [depart], set()
+        while pile:
+            x = pile.pop()
+            for y, _t in voisins.get(x, []):
+                if y in vus:
+                    continue
+                vus.add(y)
+                if but(pieces[y]):
+                    trouves.add(y)
+                elif passage(pieces[y]):
+                    pile.append(y)
+        return trouves
+    attendus = PROPULSEURS[milieu]
+    est_prop = lambda q: q.categorie in attendus
+    entraines = {m.id: sorted(atteints(m.id, est_prop, _est_transmission)) for m in moteurs}
+    sans = [m for m, props in entraines.items() if not props]
+    transmission = {"ok": not sans, "entraines": entraines}
+    remedes = []
+    if sans:
+        nom = {"sol": "la roue motrice sur l'arbre de sortie du motoréducteur (emmanchement) ou une transmission "
+                      "(pignon et couronne, courroie crantée) jusqu'à l'essieu",
+               "eau": "l'hélice sur un arbre accouplé au moteur", "air": "l'hélice sur l'arbre du moteur"}[milieu]
+        transmission["remede"] = (f"{', '.join(sans)} n'entraîne aucun propulseur : il est seulement fixé au châssis ; "
+                                  f"relie-le à son propulseur ({nom})")
+        remedes.append(transmission["remede"])
+    moyens = []
+    # différentiel : propulseurs entraînés par des moteurs distincts, écartés latéralement (x : latéral, −Y : avant)
+    centres = {m: [float(np.mean(boite_englobante(pieces[p].final if pieces[p].final is not None else pieces[p].solide), axis=0)[0])
+                   for p in props] for m, props in entraines.items() if props}
+    if len(centres) >= 2:
+        moy = sorted(float(np.mean(v)) for v in centres.values())
+        tout = np.concatenate([np.asarray(boite_englobante(p.final if p.final is not None else p.solide))[:, 0]
+                               for p in pieces.values() if not p.est_quincaillerie and (p.final is not None or p.solide is not None)])
+        largeur = float(tout.max() - tout.min())
+        if moy[-1] - moy[0] >= 0.3 * largeur:
+            moyens.append({"moyen": "différentiel", "moteurs": sorted(centres)})
+    # surfaces orientables et roues directrices, braquées par un servomoteur
+    servos = [p for p in pieces.values() if p.categorie == "servomoteur"]
+    articulees = {}
+    for r in resultats or []:
+        if r.type in ("pivot", "charniere", "rotule"):
+            for x in r.entre:
+                articulees.setdefault(x, set()).update(y for y in r.entre if y != x)
+    for p in pieces.values():
+        t = _texte(p.nom, p.id.replace("_", " "))
+        orientable = any(f" {m} " in t for m in _ORIENTABLES) and p.id in articulees
+        porte_roue = (milieu == "sol" and p.id in articulees and p.categorie is None
+                      and any(pieces[y].categorie == "roue" for y in articulees[p.id] if y in pieces)
+                      and any(pieces[y].categorie is None and pieces[y].categorie != "roue" for y in articulees[p.id] if y in pieces))
+        if not (orientable or porte_roue):
+            continue
+        braquee = [s.id for s in servos if p.id in atteints(s.id, lambda q, i=p.id: q.id == i, _est_transmission)]
+        if braquee:
+            moyens.append({"moyen": "roue directrice" if porte_roue else "surface orientable", "piece": p.id, "servos": braquee})
+    direction = {"ok": bool(moyens), "moyens": moyens}
+    if not moyens:
+        direction["remede"] = {
+            "sol": "l'engin ne peut pas tourner : monte les roues avant sur des fusées en pivot d'axe vertical, braquées par "
+                   "un servomoteur et des biellettes (épure d'Ackermann), ou entraîne chaque côté par son propre moteur "
+                   "(virage par différentiel)",
+            "eau": "l'engin ne peut pas tourner : ajoute un safran profilé derrière l'hélice, sur une mèche en pivot qui "
+                   "traverse la coque par une jaumière, braqué par un servomoteur via un palonnier et une tringle",
+            "air": "l'engin ne peut pas être dirigé : articule ses gouvernes (profondeur, direction ou ailerons) en charnière "
+                   "sur les plans fixes, chacune braquée par un servomoteur via un guignol et une tringle"}[milieu]
+        remedes.append(direction["remede"])
+    conforme = transmission["ok"] and direction["ok"]
+    return {"ok": conforme or not PILOTAGE_EXIGE, "conforme": conforme, "exige": PILOTAGE_EXIGE, "applicable": True,
+            "milieu": milieu, "transmission": transmission, "direction": direction, "remedes": remedes}
+
+
 # --------------------------------------------------------------------------- galbe des surfaces portantes
 
 # Une aile, un empennage, une dérive, un safran ou une quille de bateau réels ne sont pas des planches : leur section
@@ -2118,6 +2232,7 @@ def _fixation_trappe(liaison: dict[str, Any], coque: Piece, trappe: Piece, piece
     calculs = []
     panneau_l = trappe.solide.transform(matrice_vers_3x4(np.linalg.inv(M)))
     pb = boite_englobante(panneau_l)
+    enveloppe_l = coque.solide.hull().transform(matrice_vers_3x4(np.linalg.inv(M)))
 
     def dessous(x: float, y: float) -> float | None:
         """Peau intérieure de la trappe (son dessous) à l'aplomb de (x, y), repère local."""
@@ -2174,8 +2289,14 @@ def _fixation_trappe(liaison: dict[str, Any], coque: Piece, trappe: Piece, piece
                         pts3.append(tuple(p))
                 bec = m3.Manifold.hull_points(pts3)
                 gache = boite_axe(jeu, jeu + 2 * L, e - 0.2, D_c, b + 4.0)
+                # la gâche monte jusqu'à la paroi, hors de l'ouverture, sans sortir de l'enveloppe de la coque :
+                # sur une coque galbée la feuillure peut passer plus haut que le dessous de la trappe au crochet
+                colonne = boite_axe(L + jeu, jeu + 2 * L, -(e + 2.0 * L + 5.0), D_c, b + 4.0) ^ enveloppe_l
+                gache = gache + colonne
                 crochet_w = (poutre + bec).transform(monde)
                 gache_w = gache.transform(monde)
+                if len((coque.solide + gache_w).decompose()) > len(coque.solide.decompose()):
+                    continue
                 if any(volume(crochet_w ^ q.solide) > 0.01 or volume(gache_w ^ q.solide) > 0.01 for q in autres):
                     continue
                 retenu = (l, h, y, lip, crochet_w, bec.transform(monde), gache_w)
