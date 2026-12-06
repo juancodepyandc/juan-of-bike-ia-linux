@@ -30,6 +30,17 @@ Modules :
 - `application/engineering_mise_en_volume.py` : robots à pattes en B-rep build123d, coques, bassin, cou, mains, biellettes dimensionnées, `verifier`, `reboucler_sur_maquette`, exports, rendus.
 - `application/engineering_formats.py` et `engineering_reconstruction.py` : formats et rétro-conception (maillage ou scan vers STEP).
 
+## Objectif final (Juan, 06/12)
+
+Une seule demande de projet complexe doit suffire : Aurora pense à tout ce qui compte (finitions, électronique, mouvements), respecte l'échelle demandée, vérifie le fonctionnement et vise la qualité maximale. Ce chantier est le pivot : `depuis_demande` (engineering_conception) enchaîne cahier → concepts → dimensionnement → électricité et protections → netlist → mise en volume ou assemblage → dynamique → dossier → recette (`engineering_recette`, tests `tests_agi/test_engineering_recette.py`).
+
+Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec son contrôle dans la recette) :
+- cartes électroniques routées (fil « Concevoir des cartes électroniques pro ») : lit `netlist.json`, rendre son DRC dans la recette ;
+- validation physique (fil « Simuler et valider le fonctionnement réel », `engineering_physique.valider`) : déjà appelée par l'assemblage générique, pas par la mise en volume des robots à pattes ;
+- mouvements (fil « Perfectionner les mouvements ») : animer la maquette avec la marche simulée par `engineering_dynamique` ;
+- textures et rendu réaliste (fils textures et « Rendre les objets réalistes ») : finitions de surface sur la maquette livrée ;
+- firmware et faisceau (ce chantier, ci-dessous).
+
 ## Reste à faire, par priorité
 
 1. **Électronique réelle complète.** Aujourd'hui : rails, régulateurs, fils, brochage et schéma de principe SVG.
