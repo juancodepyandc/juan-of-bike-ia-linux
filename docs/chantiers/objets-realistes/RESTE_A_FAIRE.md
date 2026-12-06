@@ -151,3 +151,8 @@ PY
   dessous de la trappe ne touchait pas la feuillure : coque_dessous en 3 morceaux, contrôle solides_fermes rouge.
   La gâche monte désormais en colonne hors de l'ouverture jusqu'à la paroi (bornée par l'enveloppe convexe de la
   coque), et une position de crochet qui laisserait une gâche détachée est refusée.
+- 06/12 nuit : chants de la trappe sans lame. Un chant vertical dans une paroi inclinée de θ laissait une arête à
+  90° − θ, sous la paroi minimale (radiocommande : 1,43 % de la trappe sous 1,2 mm, mesure à 4000 points graine 7).
+  `_decoupe_trappe` : côté où la peau redescend vers l'extérieur, le chant suit la normale à la peau (dépouille) ;
+  côté opposé (la normale ferait une contre-dépouille), chant dans l'axe d'approche et arête abattue par un méplat
+  de hauteur c (c·cotθ ≥ paroi min et e/cosθ − c ≥ paroi min). Résultat : 0,15 %.

@@ -2078,6 +2078,71 @@ def _empreinte_trappe(pieces: dict[str, Piece], couverts: list[str], Minv: np.nd
     return r0, r1, axe, batteries
 
 
+def _decoupe_trappe(coque_l, r0, r1, ext: np.ndarray, bas: float, haut: float, jeu: float, e: float, ep_min: float):
+    """Ouverture et panneau de la trappe, chants au plus près de la normale à la peau.
+
+    Un chant vertical dans une paroi inclinée de θ fait avec la peau un angle de 90° − θ : une arête en lame, sous la
+    paroi minimale du procédé (fragile, et refusée par le contrôle d'imprimabilité). De chaque côté de l'ouverture
+    (pente g de la peau extérieure, comptée vers l'extérieur) :
+    - g ≤ 0 (la peau redescend vers l'extérieur) : le chant suit la normale à la peau, il s'évase vers l'extérieur
+      (dépouille), la trappe entre toujours droit et ses deux arêtes sont franches ;
+    - g > 0 : la normale ferait une contre-dépouille (la trappe ne rentrerait plus), le chant reste dans l'axe
+      d'approche et l'arête vive du panneau est abattue par un méplat de hauteur c, avec c·cotθ ≥ ep_min (épaisseur
+      lue depuis le chant) et e/cosθ − c ≥ ep_min (épaisseur lue sous le méplat) ; sans c possible, arête laissée.
+    `ext` : peau extérieure relevée sur une grille 9 × 9 (indice x, indice y) couvrant r0..r1."""
+    m3 = manifold()
+    r0 = np.asarray(r0, dtype=float)
+    r1 = np.asarray(r1, dtype=float)
+    pas = (r1[:2] - r0[:2]) / 8.0
+    # (axe, côté, pente vers l'extérieur, peau au bord le long du côté)
+    cotes = []
+    for axe in (0, 1):
+        bord0 = ext[0, :] if axe == 0 else ext[:, 0]
+        bord1 = ext[8, :] if axe == 0 else ext[:, 8]
+        vois0 = ext[1, :] if axe == 0 else ext[:, 1]
+        vois1 = ext[7, :] if axe == 0 else ext[:, 7]
+        cotes.append((axe, -1, float(np.mean(bord0 - vois0)) / pas[axe], bord0))
+        cotes.append((axe, +1, float(np.mean(bord1 - vois1)) / pas[axe], bord1))
+
+    def prisme(retrait: float):
+        sommets = []
+        for z in (bas, haut):
+            lim = {}
+            for axe, cote, g, bord in cotes:
+                x = float(r1[axe] if cote > 0 else r0[axe]) - cote * retrait
+                if g <= 0.0:
+                    x += cote * (-g) * (z - float(np.mean(bord)))
+                lim[(axe, cote)] = x
+            for x in (lim[(0, -1)], lim[(0, 1)]):
+                for y in (lim[(1, -1)], lim[(1, 1)]):
+                    sommets.append((x, y, z))
+        return m3.Manifold.hull_points(sommets)
+    ouverture = prisme(0.0)
+    panneau = coque_l ^ prisme(jeu)
+    for axe, cote, g, bord in cotes:
+        if g <= 0.0:
+            continue
+        cos_t = 1.0 / math.sqrt(1.0 + g * g)
+        c = ep_min * g + 0.05
+        if e / cos_t - c < ep_min:
+            continue
+        x = float(r1[axe] if cote > 0 else r0[axe]) - cote * jeu
+        larg = c / g + 0.5
+        a0, a1 = sorted((x - cote * larg, x + cote * 1.0))
+        # méplat qui suit la peau le long du côté : prisme dont le dessous passe c sous l'arête, d'un seul tenant
+        ts = np.linspace(float(r0[1 - axe]), float(r1[1 - axe]), 9)
+        ts[0] -= 1.0
+        ts[-1] += 1.0
+        pts = []
+        for t, zb in zip(ts, bord):
+            for a in (a0, a1):
+                for z in (float(zb) - c, haut + 1.0):
+                    pts.append((a, float(t), z) if axe == 0 else (float(t), a, z))
+        meplat = m3.Manifold.hull_points(pts)
+        panneau = panneau - meplat
+    return ouverture, panneau
+
+
 def trappes_de_batterie(graphe: dict[str, Any], pieces: dict[str, Piece], liaisons: list[dict[str, Any]],
                         decisions: list[dict[str, Any]], fixer) -> list[dict[str, Any]]:
     """Trappe de batterie : une batterie qu'on change souvent ne se sort pas en dévissant le boîtier. Toute coque vissée
@@ -2147,8 +2212,8 @@ def trappes_de_batterie(graphe: dict[str, Any], pieces: dict[str, Piece], liaiso
             continue
         # le prisme de découpe part juste sous la peau intérieure la plus basse de l'anneau (jamais dans le porteur)
         bas = max(0.5, min(g[0] for g in grille) - 0.3)
-        ouverture = _boite(r0[0], r1[0], r0[1], r1[1], bas, portee)
-        panneau = coque_l ^ _boite(r0[0] + jeu, r1[0] - jeu, r0[1] + jeu, r1[1] - jeu, bas, portee)
+        ouverture, panneau = _decoupe_trappe(coque_l, r0, r1, ext, bas, float(ext.max()) + 1.0, jeu, e,
+                                             1.1 * pc["paroi_min"])
         # feuillure : la paroi décalée d'une épaisseur vers l'intérieur, sur un anneau de ±L autour du bord
         anneau = (_boite(r0[0] - L, r1[0] + L, r0[1] - L, r1[1] + L, bas, portee)
                   - _boite(r0[0] + L, r1[0] - L, r0[1] + L, r1[1] - L, bas - 1.0, portee + 1.0))

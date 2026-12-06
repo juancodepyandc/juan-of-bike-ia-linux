@@ -464,12 +464,22 @@ def principal(plan_path: Path, sortie: Path) -> None:
     largeur = max(cote_min, math.sqrt(aire * 1.3))
     hauteur = max(cote_min, aire / largeur)
     # périmètre : tous les connecteurs déportés tiennent sur les bords, entre les trous des coins
-    bord = sum(max(e["boite_mm"]) + marge for e in plan["empreintes"] if e.get("bord"))
-    perimetre_utile = 2 * (largeur + hauteur) - 8 * (tw + marge)
+    # un élément de bord est posé ouverture vers l'extérieur : à angle nul, il occupe boite[0] le long du bord et
+    # boite[1] en profondeur. Aux coins, la profondeur des connecteurs des deux côtés et les trous se disputent la place.
+    bord = sum(e["boite_mm"][0] + marge for e in plan["empreintes"] if e.get("bord"))
+    prof = max([e["boite_mm"][1] for e in plan["empreintes"] if e.get("bord") and e["type"] != "module"] + [tw])
+    perimetre_utile = 2 * (largeur + hauteur) - 8 * (prof + marge)
     if bord > perimetre_utile:
-        k = (bord + 8 * (tw + marge)) / (2 * (largeur + hauteur))
+        k = (bord + 8 * (prof + marge)) / (2 * (largeur + hauteur))
         largeur, hauteur = largeur * k, hauteur * k
     largeur, hauteur = math.ceil(largeur), math.ceil(hauteur)
+    gnd = next((n for n in nets if n.upper() in ("GND", "MASSE", "0V")), None)
+    # décidé avant le placement (inutile de placer une carte 2 couches qui ne peut pas exister)
+    if nc == 2 and [n for n in plans_requis if n != gnd]:
+        # un réseau de puissance trop large pour des pistes : il faut un plan interne, donc 4 couches
+        (sortie / "mesures.json").write_text(json.dumps({"passer_4_couches": True, "plans_requis": plans_requis,
+                                                          "carte_mm": [largeur, hauteur]}), encoding="utf-8")
+        return
     coins = [(tw / 2 + 0.5, tw / 2 + 0.5), (largeur - tw / 2 - 0.5, tw / 2 + 0.5),
              (tw / 2 + 0.5, hauteur - tw / 2 - 0.5), (largeur - tw / 2 - 0.5, hauteur - tw / 2 - 0.5)]
     empreintes_place = [dict(e) for e in plan["empreintes"]]
@@ -478,6 +488,15 @@ def principal(plan_path: Path, sortie: Path) -> None:
     pp = plan["exigences"].get("poids_placement") or {}
     poids = {n: (1.0 + 4.0 * c["largeur_mm"]) * pp.get(n, 1.0) for n, c in plan["regles"]["classes"].items()}
     liens = pcb.liens_decouplage(plan["empreintes"], plan["empilement"], classes, plan["netlist"])
+    for li in liens:
+        # pastilles du réseau découplé, dans le repère de l'empreinte, relatives au centre de sa boîte : [x, y, rayon]
+        for cle, ref in (("pastilles_condensateur", li["condensateur"]), ("pastilles_servi", li["servi"])):
+            fp = fps[ref]
+            dx, dy = next(e["decalage_mm"] for e in plan["empreintes"] if e["ref"] == ref)
+            li[cle] = [[pcbnew.ToMM(p.GetPosition().x - fp.GetPosition().x) - dx,
+                        pcbnew.ToMM(p.GetPosition().y - fp.GetPosition().y) - dy,
+                        pcbnew.ToMM(min(p.GetSize().x, p.GetSize().y)) / 2]
+                       for p in fp.Pads() if p.GetNetname() == li["reseau"]]
     meilleur = None
     for g in range(3):
         p = pcb.placer(empreintes_place, plan["netlist"], largeur, hauteur, marge=marge, poids_reseau=poids,
@@ -488,6 +507,8 @@ def principal(plan_path: Path, sortie: Path) -> None:
     if meilleur["penalite"] > 1e-6:
         # aucune place légale (chevauchement ou débord) : inutile de router, la carte doit grandir
         (sortie / "mesures.json").write_text(json.dumps({"placement_illegal": True, "penalite": meilleur["penalite"],
+                                                          "conflits": meilleur.get("conflits"),
+                                                          "empreintes_place": empreintes_place,
                                                           "carte_mm": [largeur, hauteur]}), encoding="utf-8")
         return
     for e in plan["empreintes"]:
@@ -517,13 +538,7 @@ def principal(plan_path: Path, sortie: Path) -> None:
     # plans : masse partout ; en 4 couches In1 = masse pleine, In2 = réseau de puissance le plus chargé
     couches = [pcbnew.F_Cu] + ([pcbnew.In1_Cu, pcbnew.In2_Cu] if nc == 4 else []) + [pcbnew.B_Cu]
     bc = fab["bord_cuivre_min_mm"]
-    gnd = next((n for n in nets if n.upper() in ("GND", "MASSE", "0V")), None)
     plans = {}
-    if nc == 2 and [n for n in plans_requis if n != gnd]:
-        # un réseau de puissance trop large pour des pistes : il faut un plan interne, donc 4 couches
-        (sortie / "mesures.json").write_text(json.dumps({"passer_4_couches": True, "plans_requis": plans_requis,
-                                                          "carte_mm": [largeur, hauteur]}), encoding="utf-8")
-        return
     if nc == 4:
         puis = next((n for n in plans_requis if n != gnd), None) or max(
             (n for n in classes if n != gnd), key=lambda n: classes[n]["courant_A"], default=None)
