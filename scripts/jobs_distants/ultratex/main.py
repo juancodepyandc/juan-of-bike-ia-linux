@@ -127,12 +127,16 @@ def main():
 
         th = threading.Thread(target=relever)
         th.start()
-        # Carte entière : le DiT, l'encodeur et le décodeur tiennent ensemble, aucun bloc n'est déchargé.
+        # Grande carte (≥ 40 Gio) : le DiT tient entier, aucun bloc n'est déchargé (réserve 4 Gio pour les
+        # activations à 2048). Carte de 16 Go (T4 de Kaggle) : réserve du poste (7 Gio), blocs déchargés en mémoire
+        # vive par `ultratex_inference.Dechargement` ; bf16 émulé, calcul interne en fp32, sans perte.
+        reserve = "4" if torch.cuda.get_device_properties(0).total_memory >= 40 * 2 ** 30 else "7"
+        rapport["taches"].setdefault(tache, {})["reserve_gio"] = reserve
         p = subprocess.run([sys.executable, str(ICI / "ultratex_inference.py"), str(travail / "eval.json"),
-                            str(sorties / tache), "--tache", tache, "--reserve-gio", "4"], env=env)
+                            str(sorties / tache), "--tache", tache, "--reserve-gio", reserve], env=env)
         fin.set()
         th.join()
-        rapport["taches"][tache] = {"code": p.returncode, "duree_s": round(time.time() - t, 1),
+        rapport["taches"][tache] |= {"code": p.returncode, "duree_s": round(time.time() - t, 1),
                                     "pic_carte_nvidia_smi_mio": pics["carte_mio"]}
         (sorties / "rapport.json").write_text(json.dumps(rapport, indent=1, ensure_ascii=False))
     rapport["duree_s"] = round(time.time() - t0, 1)

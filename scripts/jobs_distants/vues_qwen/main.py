@@ -94,23 +94,31 @@ def main():
         raise RuntimeError("modèles de détourage différents : %s" % ecarts)
     import vues_angles_qwen
     t = time.time()
-    # Vues déjà faites (entrees/partenaire_<azimut>.png) : partenaires du contrôle d'orientation.
-    partenaires = {int(c.stem.split("_")[1]): c for c in sorted(entrees.glob("partenaire_*.png"))}
-    rapport["partenaires"] = {a: str(c) for a, c in partenaires.items()}
-    r = vues_angles_qwen.generer(entrees / "face.png", sorties, azimuts, detourage=False, partenaires=partenaires)
-    rapport["etapes"]["vues_s"] = round(time.time() - t, 1)
-    rapport["vues"] = r
+    # Un sujet (entrees/face.png) ou un banc (entrees/sujets/<nom>/face.png). Vues déjà faites :
+    # partenaire_<azimut>.png à côté de la face, partenaires du contrôle d'orientation.
+    sujets = [entrees] if (entrees / "face.png").exists() else sorted(p.parent for p in entrees.glob("sujets/*/face.png"))
+    rapport["sujets"] = {}
+    for dossier_sujet in sujets:
+        nom = "." if dossier_sujet == entrees else dossier_sujet.name
+        sortie_sujet = sorties if nom == "." else sorties / nom
+        partenaires = {int(c.stem.split("_")[1]): c for c in sorted(dossier_sujet.glob("partenaire_*.png"))}
+        t = time.time()
+        r = vues_angles_qwen.generer(dossier_sujet / "face.png", sortie_sujet, azimuts, detourage=False,
+                                     partenaires=partenaires)
+        r_sujet = {"partenaires": {a: str(c) for a, c in partenaires.items()}, "vues_s": round(time.time() - t, 1),
+                   "vues": r}
+        t = time.time()
+        for v in r["vues"]:
+            rgba, _ = photo_rectifier.detourer_sujet_intelligent(Image.open(v["brute"]).convert("RGB"),
+                                                                 use_frontier_instance=False)
+            rgba.convert("RGBA").save(sortie_sujet / ("vue_%03d.png" % v["azimut_deg"]))
+        r_sujet["detourage_s"] = round(time.time() - t, 1)
+        rapport["sujets"][nom] = r_sujet
+        (sorties / "rapport.json").write_text(json.dumps(rapport, indent=1, ensure_ascii=False))
+    if nom == ".":
+        rapport["vues"] = rapport["sujets"]["."]["vues"]
     serveur.terminate()
     shutil.copy(temp / "comfy.log", sorties / "comfy.log")
-    if r["pannes"]:
-        (sorties / "rapport.json").write_text(json.dumps(rapport, indent=1, ensure_ascii=False))
-        return 2
-    t = time.time()
-    for v in r["vues"]:
-        rgba, _ = photo_rectifier.detourer_sujet_intelligent(Image.open(v["brute"]).convert("RGB"),
-                                                             use_frontier_instance=False)
-        rgba.convert("RGBA").save(sorties / ("vue_%03d.png" % v["azimut_deg"]))
-    rapport["etapes"]["detourage_s"] = round(time.time() - t, 1)
     rapport["duree_s"] = round(time.time() - t0, 1)
     (sorties / "rapport.json").write_text(json.dumps(rapport, indent=1, ensure_ascii=False))
     print(json.dumps(rapport, ensure_ascii=False)[:3000])
