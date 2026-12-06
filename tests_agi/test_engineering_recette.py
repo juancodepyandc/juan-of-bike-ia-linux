@@ -63,11 +63,12 @@ def test_recette_ecrite(tmp_path):
     assert Path(f["recette_md"]).read_text(encoding="utf-8").startswith("# Recette")
 
 
-def test_les_treize_cas_du_banc_sans_maquette():
+def test_les_treize_cas_du_banc_sans_maquette(tmp_path):
     """Sans mise en volume, la recette suit le verdict du dossier : prêt si conforme, à reprendre si infaisable."""
     for cas in BANC["demandes"]:
         d = ec.concevoir_projet(cas["cahier"])
-        r = rc.recette(cas["demande"], {"conception": d, "fichiers": {"netlist_kicad": "x", "netlist": "x"}})
+        f = ec.ecrire_dossier(d, tmp_path / cas["id"])
+        r = rc.recette(cas["demande"], {"conception": d, "fichiers": f})
         assert (r["verdict"] == "prêt") == (cas["attendu"] != "infaisable"), (cas["id"], r["bloquants"])
 
 

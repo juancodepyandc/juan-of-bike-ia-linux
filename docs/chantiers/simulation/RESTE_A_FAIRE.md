@@ -1,6 +1,6 @@
 # Chantier « simulation » : validation physique et marche simulée
 
-Ce document est à jour au 6 décembre 2026, après les PR 63 et 68, toutes deux fusionnées dans main.
+Ce document est à jour au 6 décembre 2026 (nuit), après la PR bras / manipulation / descente d'escalier, fusionnée dans main.
 Il doit permettre à une autre IA, ou à un modèle local, de reprendre le chantier sans contexte.
 Mets-le à jour à chaque lot et fusionne-le dans main en même temps que le code.
 
@@ -31,7 +31,15 @@ Le pipeline lance cette validation par `valider_physique`, dans `engineering_ass
 - Thermique des actionneurs et bilan d'énergie. Les pertes cuivre sont calculées par (τ/Km)², avec les Km publiés dans `engineering_catalogue.RESISTANCE_KM` ; les pertes de réducteur sont comptées à part.
 - `reboucler()` : la conception est redimensionnée à partir des mesures de la marche simulée.
 - Déroulé du pied (talon → pointe, `DEROULE_PIED`) : coût de transport 0,76, autonomie 88 min. Dossier : `/mnt/project-files/simulation-humanoide/dossier_humanoide_deroule/`.
-- Escalier 17 × 29 cm (`monter_escalier`) : 6 marches montées sans chute ; la cheville sature 9 % du temps (à surveiller : un actionneur de cheville plus fort, ou la descente d'escalier, restent à faire). Film : `/mnt/project-files/simulation-humanoide/escalier/escalier.mp4`.
+- Escalier à la hauteur du cahier (18 cm pour l'humanoïde, giron de Blondel borné à 28-32 cm) : `monter_escalier` et
+  `descendre_escalier` (palier haut, pied avancé au-delà du nez puis posé). Humanoïde : 6 marches montées (cheville
+  saturée 5,8 % du temps) et 6 descendues, sans chute. Sur escalier seulement, retour du point de capture par les
+  chevilles (`RETOUR_POINT_DE_CAPTURE`, gain 0,2).
+- Bras et manipulation : `bras_du_dossier`, `modele_bipede(..., bras=)`, `simuler_manipulation` (prise à 0,53 H,
+  levée à la vitesse du cahier, centre de masse recalé sur les pieds, ZMP corps entier), `manipuler` (levée puis marche
+  en portant, thermique des bras). Humanoïde : 5 kg levés en 0,72 s, ZMP à 119 mm du bord, portage à 1 m/s, 107 min.
+- Dossier complet avec films (marche, montée, descente, manipulation) :
+  `/mnt/project-files/simulation-humanoide/dossier_humanoide_bras/`.
 - Film de la marche par un rendu logiciel. Le rendu MuJoCo est impossible dans le cloud (ni OSMesa ni EGL).
 
 ### Documentation
@@ -40,10 +48,12 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
 
 ## Reste à faire, par priorité
 
-1. **Bras et manipulation.** (Ensuite : descente d'escalier, avec contrôle de l'impact à la pose du pied.)
-   - Ajouter à `modele_bipede` les bras (épaule à 3 axes, coude), à partir des sous-systèmes de bras du dossier.
-   - Saisir et porter une charge (« porte 5 kg avec ses deux bras »).
-   - Mesures : couples d'épaule et de coude, ZMP avec la charge, autonomie.
+1. **Suites du bipède.**
+   - Contact main-objet réel : l'objet est aujourd'hui une masse au bout du bras (déjà saisi). Simuler la pince
+     (sous-système « prehension ») et le frottement de serrage : force de la pince ≥ m g / (2 µ) × marge.
+   - Retour du point de capture aussi en latéral (roulis de cheville) et réglé à plat sans perte de robustesse.
+   - Impact à la pose du pied en descente (crête de genou) et pieds souples (semelle élastique).
+   - Escalier tournant, marche sur pente, poussée extérieure (récupération par un pas).
 2. **Seuil poussée/poids selon l'usage.**
    - Aujourd'hui il vaut 2. Le rendre dépendant de l'usage : course ou voltige plus de 3, photo ou charge lourde environ 1,7.
    - Chaque valeur doit être sourcée par une recherche web avant d'être codée.
@@ -74,7 +84,7 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
 ```
 PYTHONPATH=application/python-services:application:. python -m pytest -q -p no:cacheprovider \
   tests_agi/test_engineering_physique.py        # 20 tests, environ 9 min
-  tests_agi/test_engineering_dynamique.py       # 9 tests, environ 2 min
+  tests_agi/test_engineering_dynamique.py       # 17 tests, environ 15 min : lancer par morceaux de 10 min dans le cloud
   tests_agi/test_engineering_style.py           # 28 tests, environ 9 min (avion RC)
   tests_agi/test_objets_portes.py tests_agi/test_pivot_sur_arbre.py tests_agi/test_liaisons_dans_les_pieces.py
   tests_agi/test_engineering_conception.py
@@ -99,6 +109,13 @@ PYTHONPATH=application/python-services:application:. python -m pytest -q -p no:c
 - **CI GitHub « runtime »** : elle est rouge à la collecte (cv2, numba, shapely absents), sans lien avec ce chantier. flask est absent dans le cloud, donc `test_engineering_api` et `test_route_du_pont…` ne tournent pas.
 - **Contact des liaisons** : une liaison par vis dans une lecture est regroupée par paire de pièces (`_dedoubler_liaisons_vissees`). `_vis_de` exclut les inserts, écrous et rondelles.
 - **Stabilisateur d'assiette du bipède** : un gain supérieur à 0,5 fait tomber le robot. Le bassin ne doit être bas qu'en double appui.
+- **Cible de la cinématique inverse** : le site `pied_<côté>` est à la cheville et les cibles valent appui + h_cheville.
+  Un site à la semelle lâchait le robot de 6,6 cm au départ. Genoux à 35° au repos : à 20°, un humanoïde de 37 kg
+  tombait même aux couples illimités.
+- **Retour du point de capture** : à plat, il fait tomber les robots lourds aux couples illimités (gain 0,3 et plus) ;
+  il n'est actif que sur escalier, gain 0,2. À 0 sur escalier, la dérive vers l'avant fait chuter à la 6e marche.
+- **Bras et bilan** : avec les bras simulés, les consommateurs du sous-système bras sortent du forfait « autres »
+  (sinon compté deux fois). L'autonomie de l'humanoïde passe de 88 à 113 min : ce n'est pas une erreur.
 - **Système** : ne jamais réinstaller de bibliothèque système (apt, micromamba). Le garde-fou le refuse.
 
 ## Règles du PC de Juan (si le calcul y passe)
@@ -107,4 +124,4 @@ PYTHONPATH=application/python-services:application:. python -m pytest -q -p no:c
 - **Calcul lourd** : il passe par `scripts/verrou_lourd.sh`, une file à tickets. Jamais de flock direct, et un seul calcul lourd à la fois.
 - **Calcul distant gratuit** (Kaggle 2×T4, Colab) : `scripts/kaggle_lourd.py`.
 - **Modèles à garder** : ne jamais supprimer les modèles Ollama utilisés, ni SDXL. Le disque est presque plein ; les suppressions passent par Juan.
-- **Chemins de sortie** : donner à Juan le chemin absolu de chaque fichier produit. Dossier humanoïde : `/mnt/project-files/simulation-humanoide/dossier_humanoide_reboucle/`.
+- **Chemins de sortie** : donner à Juan le chemin absolu de chaque fichier produit. Dossier humanoïde : `/mnt/project-files/simulation-humanoide/dossier_humanoide_bras/`.

@@ -110,6 +110,23 @@ def recette(demande: str, res: dict[str, Any]) -> dict[str, Any]:
                                                       for c in ss.get("composants") or []) else set())
         completude.append(_ligne("organes d'usage définis (charge, accès batterie, commande, arrêt)", attendus <= organes,
                                  ", ".join(sorted(attendus - organes))))
+    # firmware : généré pour chaque microcontrôleur à brochage ; une compilation ratée bloque, une compilation non
+    # vérifiable (chaîne absente) est dite dans « non couvert »
+    a_firmware = any(ss.get("brochage") or ss.get("controleur") for ss in d.get("sous_systemes") or [])
+    projets = d.get("firmware") or []
+    non_verifie = []
+    if a_firmware:
+        completude.append(_ligne("firmware généré (projet PlatformIO depuis le brochage, ou configuration du contrôleur de vol)",
+                                 bool(projets) and bool(fichiers.get("firmware")), ""))
+        for p in projets:
+            comp = p.get("compilation")
+            if comp is None:
+                continue
+            if comp.get("ok") is None:
+                non_verifie.append(f"compilation du firmware {p['env']} : {comp.get('detail')}")
+            else:
+                fonctionnement.append(_ligne(f"firmware {p['env']} compilé ({comp.get('outil')})", bool(comp["ok"]),
+                                             str(comp.get("detail") or "")[:300]))
     if res.get("assemblage") is not None:
         completude.append(_ligne("maquette 3D livrée", glb is not None, glb or ""))
     acces = d.get("acces")
@@ -117,7 +134,7 @@ def recette(demande: str, res: dict[str, Any]) -> dict[str, Any]:
         ko_a = [a["fonction"] for a in acces if not a.get("ok")]
         completude.append(_ligne("organes d'usage découpés dans la coque 3D (trappe, capot de service, arrêt d'urgence)",
                                  bool(acces) and not ko_a, ", ".join(ko_a)))
-    non_couvert = ([] if acces is not None else ["organes d'usage (charge, trappes, voyants) découpés dans le carénage 3D"]) + ["firmware de base généré depuis le brochage", "faisceau : longueurs tirées de la maquette",
+    non_couvert = ([] if acces is not None else ["organes d'usage (charge, trappes, voyants) découpés dans le carénage 3D"]) + non_verifie + (["firmware de base"] if not a_firmware and a else []) + ["faisceau : longueurs tirées de la maquette",
                    "carte de distribution routée (chantier des cartes électroniques)"]
     if sans_maquette:
         non_couvert.insert(0, "maquette 3D non demandée : encombrement non mesuré")

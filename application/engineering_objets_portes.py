@@ -70,6 +70,15 @@ def _est_l_objet(nom: Any, objet: str) -> bool:
     return not any(premier.startswith(r) for r in ROLES + ("plaque", "tablette", "berceau", "sangle", "fixation"))
 
 
+def poses_par_gravite(demande: str, pieces: dict[str, Any]) -> set[str]:
+    """Pièces achetées qui sont l'objet porté nommé par la demande : elles peuvent reposer par gravité, sans liaison.
+    Leur appui réel sur la matière est mesuré par `ecarts_de_conception` ; ailleurs, ne pas les compter comme
+    « sans liaison » ni « flottantes »."""
+    portes = [o["objet"] for o in objets_portes(demande)]
+    return {pid for pid, p in pieces.items() if getattr(p, "origine", None) == "achete" and any(
+        _est_l_objet(getattr(p, "base_id", None) or pid, o) or _est_l_objet(getattr(p, "nom", ""), o) for o in portes)}
+
+
 def declarations(exigences: dict[str, Any], objet: str) -> tuple[list[dict], list[dict]]:
     pieces = [p for p in exigences.get("pieces") or [] if isinstance(p, dict)
               and (_est_l_objet(p.get("id"), objet) or _est_l_objet(p.get("nom"), objet))]

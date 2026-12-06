@@ -9055,10 +9055,14 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             import texture_reference_hd as _thd
             print("PROGRESS:texture:haute_definition - projection de la reference, juge avant/apres", flush=True)
             _thd_sortie = Path(str(final_delivery_mesh)).with_name(Path(str(final_delivery_mesh)).stem + "_texture_hd.glb")
-            # Super-résolution SeedVR2 de la référence, si ses poids sont sur le poste : candidate seulement, le juge
-            # (contre la référence d'origine) choisit entre elle et la référence telle quelle.
+            # Super-résolution SeedVR2 de la référence : DÉSACTIVÉE par défaut (AURORA_TEXTURE_SR=1 pour l'essayer).
+            # Banc multivue du 06/12/2026 (scripts/evaluation/banc_super_resolution_vues.py, personnage du banc,
+            # chaque vue jugée contre son image d'origine) : agrandie partout, la face monte (0,628 -> 0,633) mais le
+            # profil 90 s'effondre (0,178 -> 0,087, ΔE +0,74) et l'accord global baisse (0,251 -> 0,229) ; face seule
+            # agrandie, accord global 0,251 -> 0,253 mais le profil 270 recule au-delà du bruit (-0,0017). Le juge à
+            # une vue de l'étape ne voyait que la face : il adoptait un gain payé ailleurs.
             _thd_sr, _thd_sr_info = None, {"ok": False, "motif": "AURORA_TEXTURE_SR=0"}
-            if os.environ.get("AURORA_TEXTURE_SR", "1") == "1":
+            if os.environ.get("AURORA_TEXTURE_SR", "0") == "1":
                 import super_resolution_vues as _srv
                 _thd_sr_info = _srv.agrandir(front_ref, front_ref.with_name(front_ref.stem + "_seedvr2.png"))
                 print("PROGRESS:texture:super_resolution - %s" % _thd_sr_info.get("motif"), flush=True)
@@ -9639,6 +9643,11 @@ def _raffiner_la_forme(maillage, reference, *, run_id: str, output_dir: Path, au
             audit.append({"stage": "raffinage_forme", "ok": True, "adopte": False,
                           "motif": "porte coupée (AURORA_RAFFINAGE_FORME=0)"})
             return maillage
+        if not raffinage_geometrie.moteurs_demandes():
+            # aucun moteur par défaut : chacun a été refusé par le juge actuel sur les sujets mesurés
+            audit.append({"stage": "raffinage_forme", "ok": True, "adopte": False,
+                          "motif": "aucun moteur demandé (AURORA_RAFFINAGE_MOTEURS vide)"})
+            return maillage
         import juge_livraison
         racine = _racine_du_run(output_dir, run_id)
         dossier = racine / "raffinage_forme"
@@ -10068,6 +10077,23 @@ def render_pretty(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def imprimable_demande(option: str | None, usage: str | None, environnement: str | None) -> str | None:
+    """Réglage AURORA_IMPRIMABLE à poser, ou None pour laisser l'environnement tel quel.
+
+    L'option explicite (--imprimable on|off) l'emporte toujours, puis un réglage d'environnement déjà posé.
+    Sinon, l'usage lu dans la demande décide : un prototype imprimable (`--purpose printable_prototype`, rendu par
+    l'intention de l'interface ou du pont) demande le solide fermé à côté du GLB d'affichage. L'usage est une
+    catégorie de la demande, jamais un nom de sujet.
+    """
+    if option in ("on", "off"):
+        return "1" if option == "on" else "0"
+    if environnement in ("0", "1"):
+        return None
+    if (usage or "").strip() == "printable_prototype":
+        return "1"
+    return None
+
+
 def main() -> int:
     try:  # un seul Blender pour toutes les etapes (bureau compris), exporte aux sous-processus
         from blender_locator import ensure_env as _ensure_blender
@@ -10144,7 +10170,7 @@ def main() -> int:
     parser.add_argument("--imprimable", choices=["on", "off"], default=None, dest="imprimable",
                         help="Export imprimable : on écrit, à côté du GLB d'affichage, un solide fermé coloré "
                              "(<modèle>.imprimable.stl/.glb) s'il est accepté par juge_3d.impression "
-                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off ou absent : rien.")
+                             "(AURORA_IMPRIMABLE=1 ; ~650 s, ~15 Go) ; off : rien ; absent : oui si --purpose printable_prototype.")
     parser.add_argument("--suite-imprimable", default=None, dest="suite_imprimable", metavar="JOURNAL",
                         help="Tâche de suite (lancée par le pipeline lui-même) : exporte le solide imprimable décrit "
                              "par le journal « en_cours » et y écrit l'état final.")
@@ -10160,8 +10186,9 @@ def main() -> int:
         os.environ["AURORA_RAFFINAGE_FORME"] = "1" if args.raffinage_forme == "on" else "0"
     if args.raffinage_moteurs:
         os.environ["AURORA_RAFFINAGE_MOTEURS"] = args.raffinage_moteurs
-    if args.imprimable:
-        os.environ["AURORA_IMPRIMABLE"] = "1" if args.imprimable == "on" else "0"
+    reglage = imprimable_demande(args.imprimable, args.purpose, os.environ.get("AURORA_IMPRIMABLE"))
+    if reglage is not None:
+        os.environ["AURORA_IMPRIMABLE"] = reglage
     if args.check_runtime:
         sys.stdout.write(json.dumps(check_neural_runtime(args.engine), ensure_ascii=True) + "\n")
         # This inspector executed successfully even when the engines are down.

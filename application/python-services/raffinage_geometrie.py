@@ -9,9 +9,10 @@ de faces égal et sur les mêmes exigences :
 - fauteuil (vérité terrain) : les deux refusés (f@2 % 0,764 → 0,758 pour Direct3D-V3, → 0,661 pour UltraShape) ;
 - buste de lion : Direct3D-V3 tient l'auto-intersection et la paroi mince que l'original manque.
 
-Aucun raffineur ne gagne partout : il n'est donc ni appliqué d'office ni écarté, il est jugé à chaque livraison. Le
-moteur par défaut est Direct3D-V3 (licence MIT, le seul adopté par la mesure) ; UltraShape s'ajoute par
-`AURORA_RAFFINAGE_MOTEURS=direct3d_v3,ultrashape`. `AURORA_RAFFINAGE_FORME=0` coupe la porte. Hi3D v1.0 (Sparc3D,
+Aucun raffineur ne gagne partout. Le 06/12/2026, avec le juge actuel (relief compris), Direct3D-V3 est refusé sur
+les trois sujets (lion, fauteuil, personnage atlas_8k) : il n'y a plus de moteur par défaut, ses poids sont retirés
+du poste (recette de réinstallation : docs/chantiers/module_3d/RESTE_A_FAIRE.md) et la porte ne tourne que si
+`AURORA_RAFFINAGE_MOTEURS` nomme un moteur (direct3d_v3, ultrashape, hi3d). `AURORA_RAFFINAGE_FORME=0` coupe la porte. Hi3D v1.0 (Sparc3D,
 Hi3D Open License 1.0, `hi3d_moteur.py`, environnement `envs/hi3d`) est enregistré sous « hi3d » : candidat
 seulement sur demande (`AURORA_RAFFINAGE_MOTEURS=direct3d_v3,hi3d`) tant qu'aucune livraison ne l'a fait adopter.
 
@@ -43,7 +44,11 @@ D3_DEPOT = "wushuang98/Direct3D-V3"
 # l'attente d'une carte occupée par un autre travail.
 D3_DELAI_S = 5400.0
 D3_ATTENTE_CARTE_S = 3600.0
-MOTEURS_PAR_DEFAUT = ("direct3d_v3",)
+# Aucun moteur par défaut (06/12/2026) : avec le juge actuel (relief compris), Direct3D-V3 est refusé sur les trois
+# sujets mesurés — buste de lion (05/12), fauteuil (06/12, deux fois), personnage atlas_8k (06/12 : ΔE 7,82 → 7,93,
+# hors référence 0,0422 → 0,0471, recouvrement 0,9457 → 0,9430, structure 0,620 → 0,600). Un moteur refusé partout
+# n'est pas lancé d'office (et ses poids sont retirés du poste) ; un moteur s'ajoute par AURORA_RAFFINAGE_MOTEURS.
+MOTEURS_PAR_DEFAUT: tuple[str, ...] = ()
 
 
 def poids_direct3d() -> Path | None:

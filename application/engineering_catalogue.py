@@ -18,7 +18,7 @@ KGCM = 0.0980665          # 1 kg·cm en N·m
 # Essais au banc du fabricant : (gaz %, courant A, tr/min, poussée g) à la tension d'essai, hélice donnée.
 MOTEURS_BRUSHLESS: list[dict[str, Any]] = [
     {"ref": "T-Motor F60 Pro V 2207.5 1950KV", "kv": 1950, "masse_g": 33.9, "enveloppe_mm": [28.0, 33.0],
-     "stator": "2207.5", "cellules": [4, 6], "courant_max_A": 49.3, "courant_vide_A": 1.1, "arbre_mm": 4.0,
+     "stator": "2207.5", "poles": 14, "cellules": [4, 6], "courant_max_A": 49.3, "courant_vide_A": 1.1, "arbre_mm": 4.0,
      "trous": {"vis": "M3", "entraxe_mm": [16.0, 16.0], "nombre": 4, "profondeur_mm": 4.0, "degagement_central_mm": 8.0},
      "essais": [
          {"helice": "T-Motor T5147 tripale", "tension_V": 25.2, "cellules": 6, "points": [
@@ -29,7 +29,7 @@ MOTEURS_BRUSHLESS: list[dict[str, Any]] = [
              (80, 28.2, 28763, 1530.8), (100, 46.9, 33163, 1958.3)]}],
      "source": "https://www.ligpower.com/product/f60prov-kv1950-fpv-motor.html", "verifie": True},
     {"ref": "T-Motor F60 Pro V 2207.5 2550KV", "kv": 2550, "masse_g": 33.3, "enveloppe_mm": [28.0, 33.0],
-     "stator": "2207.5", "cellules": [4, 4], "courant_max_A": 50.7, "courant_vide_A": 1.6, "arbre_mm": 4.0,
+     "stator": "2207.5", "poles": 14, "cellules": [4, 4], "courant_max_A": 50.7, "courant_vide_A": 1.6, "arbre_mm": 4.0,
      "trous": {"vis": "M3", "entraxe_mm": [16.0, 16.0], "nombre": 4, "profondeur_mm": 4.0, "degagement_central_mm": 8.0},
      "essais": [
          {"helice": "T-Motor T5147 tripale", "tension_V": 16.8, "cellules": 4, "points": [
@@ -40,7 +40,7 @@ MOTEURS_BRUSHLESS: list[dict[str, Any]] = [
              (80, 29.0, 25404, 1151.2), (100, 47.6, 29502, 1610.7)]}],
      "source": "https://www.ligpower.com/product/f60prov-kv1950-fpv-motor.html", "verifie": True},
     {"ref": "T-Motor MN3110 KV700", "kv": 700, "masse_g": 99.0, "enveloppe_mm": [37.7, 28.5],
-     "stator": "3110", "cellules": [3, 4], "courant_max_A": 21.0, "courant_vide_A": 0.3, "arbre_mm": 4.0,
+     "stator": "3110", "poles": 14, "cellules": [3, 4], "courant_max_A": 21.0, "courant_vide_A": 0.3, "arbre_mm": 4.0,
      "resistance_ohm": 0.092, "trous": None,
      "essais": [
          {"helice": "T-Motor 11x3.7 carbone", "tension_V": 11.1, "cellules": 3, "points": [
@@ -280,28 +280,28 @@ ROUES: list[dict[str, Any]] = [
 # --------------------------------------------------------------------------- pilotes de moteurs
 PILOTES_CC: list[dict[str, Any]] = [
     {"ref": "Pololu DRV8833 double pont", "voies": 2, "courant_A": 1.2, "courant_crete_A": 2.0, "tension_V": [2.7, 10.8],
-     "masse_g": 1.5, "enveloppe_mm": [20.3, 12.7, 3], "signaux": {"pwm": 4}, "source": "pololu.com #2130", "verifie": False},
+     "masse_g": 1.5, "enveloppe_mm": [20.3, 12.7, 3], "signaux": {"pwm": 4}, "signaux_noms": {"pwm": ["IN1", "IN2"]}, "source": "pololu.com #2130", "verifie": False},
     {"ref": "SparkFun TB6612FNG double pont", "voies": 2, "courant_A": 1.2, "courant_crete_A": 3.2, "tension_V": [4.5, 13.5],
-     "masse_g": 2, "enveloppe_mm": [20.3, 20.3, 3], "signaux": {"pwm": 2, "gpio": 5}, "source": "fiche Toshiba TB6612FNG", "verifie": False},
+     "masse_g": 2, "enveloppe_mm": [20.3, 20.3, 3], "signaux": {"pwm": 2, "gpio": 5}, "signaux_noms": {"pwm": ["PWM"], "gpio": ["IN1", "IN2", "STBY"]}, "source": "fiche Toshiba TB6612FNG", "verifie": False},
     {"ref": "Pololu Dual VNH5019", "voies": 2, "courant_A": 12.0, "courant_crete_A": 30.0, "tension_V": [5.5, 24.0],
-     "masse_g": 18, "enveloppe_mm": [56, 50, 10], "signaux": {"pwm": 2, "gpio": 6, "adc": 2}, "source": "pololu.com #2507", "verifie": False},
+     "masse_g": 18, "enveloppe_mm": [56, 50, 10], "signaux": {"pwm": 2, "gpio": 6, "adc": 2}, "signaux_noms": {"pwm": ["PWM"], "gpio": ["INA", "INB", "EN"], "adc": ["CS"]}, "source": "pololu.com #2507", "verifie": False},
     {"ref": "Cytron MDD10A double pont", "voies": 2, "courant_A": 10.0, "courant_crete_A": 30.0, "tension_V": [5.0, 30.0],
-     "masse_g": 40, "enveloppe_mm": [84, 62, 15], "signaux": {"pwm": 2, "gpio": 2}, "source": "fiche Cytron MDD10A", "verifie": False},
+     "masse_g": 40, "enveloppe_mm": [84, 62, 15], "signaux": {"pwm": 2, "gpio": 2}, "signaux_noms": {"pwm": ["PWM"], "gpio": ["DIR"]}, "source": "fiche Cytron MDD10A", "verifie": False},
     {"ref": "BTS7960 (IBT-2) pont simple", "voies": 1, "courant_A": 15.0, "courant_crete_A": 43.0, "tension_V": [5.5, 27.0],
-     "masse_g": 66, "enveloppe_mm": [50, 50, 43], "signaux": {"pwm": 2, "gpio": 2}, "source": "fiche Infineon BTS7960 (courant continu sans ventilation limité à 15 A)",
+     "masse_g": 66, "enveloppe_mm": [50, 50, 43], "signaux": {"pwm": 2, "gpio": 2}, "signaux_noms": {"pwm": ["RPWM", "LPWM"], "gpio": ["R_EN", "L_EN"]}, "source": "fiche Infineon BTS7960 (courant continu sans ventilation limité à 15 A)",
      "verifie": False},
 ]
 PILOTES_PAS_A_PAS: list[dict[str, Any]] = [
     {"ref": "Pololu A4988", "courant_A": 1.0, "courant_refroidi_A": 2.0, "tension_V": [8.0, 35.0], "masse_g": 1.3,
-     "enveloppe_mm": [20.3, 15.2, 10], "signaux": {"gpio": 3}, "vref": "Vref = 8 × 0,068 × I = 0,544 × I",
+     "enveloppe_mm": [20.3, 15.2, 10], "signaux": {"gpio": 3}, "signaux_noms": {"gpio": ["STEP", "DIR", "EN_N"]}, "vref": "Vref = 8 × 0,068 × I = 0,544 × I",
      "source": "pololu.com #1182", "verifie": False},
     {"ref": "Pololu DRV8825", "courant_A": 1.5, "courant_refroidi_A": 2.2, "tension_V": [8.2, 45.0], "masse_g": 1.3,
-     "enveloppe_mm": [20.3, 15.2, 10], "signaux": {"gpio": 3}, "vref": "Vref = I / 2", "source": "pololu.com #2133", "verifie": False},
+     "enveloppe_mm": [20.3, 15.2, 10], "signaux": {"gpio": 3}, "signaux_noms": {"gpio": ["STEP", "DIR", "EN_N"]}, "vref": "Vref = I / 2", "source": "pololu.com #2133", "verifie": False},
     {"ref": "BigTreeTech TMC2209 V1.3", "courant_A": 2.0, "courant_refroidi_A": 2.0, "tension_V": [4.75, 28.0], "masse_g": 3,
-     "enveloppe_mm": [20.3, 15.2, 12], "signaux": {"gpio": 3, "uart": 1}, "vref": "courant réglé par UART (IRUN)",
+     "enveloppe_mm": [20.3, 15.2, 12], "signaux": {"gpio": 3, "uart": 1}, "signaux_noms": {"gpio": ["STEP", "DIR", "EN_N"]}, "vref": "courant réglé par UART (IRUN)",
      "source": "fiche Trinamic TMC2209", "verifie": False},
     {"ref": "TB6600", "courant_A": 3.5, "courant_refroidi_A": 4.0, "tension_V": [9.0, 42.0], "masse_g": 200,
-     "enveloppe_mm": [96, 71, 37], "signaux": {"gpio": 3}, "vref": "courant par interrupteurs DIP", "source": "fiche TB6600", "verifie": False},
+     "enveloppe_mm": [96, 71, 37], "signaux": {"gpio": 3}, "signaux_noms": {"gpio": ["STEP", "DIR", "EN_N"]}, "vref": "courant par interrupteurs DIP", "source": "fiche TB6600", "verifie": False},
 ]
 
 # --------------------------------------------------------------------------- commande
@@ -311,36 +311,47 @@ def _broches(noms, *caps):
 
 
 # Arduino Nano et Mega : 5 V régulés sur la broche 5V (le régulateur de bord, VIN 7-12 V, est alors contourné).
+# paires UART et CAN dans l'ordre [TX, RX] (broche d'émission d'abord), comme la netlist les relie ; l'UART relié au
+# convertisseur USB (`uart_usb`) n'est jamais attribué : c'est la liaison de programmation et de commande
 MICROCONTROLEURS: list[dict[str, Any]] = [
     {"ref": "Arduino Nano (ATmega328P)", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.05, "sans_fil": [],
      "masse_g": 7, "enveloppe_mm": [45, 18, 7], "calcul": 1,
      "broches": _broches(["D3", "D5", "D6", "D9", "D10", "D11"], "gpio", "pwm") + _broches(["D2", "D4", "D7", "D8", "D12", "D13"], "gpio")
      + _broches(["A0", "A1", "A2", "A3"], "gpio", "adc") + _broches(["A6", "A7"], "adc"),
-     "i2c": ["A4", "A5"], "uart": [["D0", "D1"]], "source": "docs.arduino.cc Nano", "verifie": False},
+     "i2c": ["A4", "A5"], "uart": [], "uart_objets": [], "uart_usb": ["D1", "D0"], "spi": ["D13", "D11", "D12"],
+     "pio": {"platform": "atmelavr", "board": "nanoatmega328"}, "source": "docs.arduino.cc Nano", "verifie": False},
     {"ref": "Raspberry Pi Pico W (RP2040)", "logique_V": 3.3, "alim_V": [1.8, 5.5], "courant_A": 0.1, "sans_fil": ["wifi", "ble"],
      "masse_g": 4, "enveloppe_mm": [51, 21, 4], "calcul": 2,
      "trous": {"vis": "M2", "entraxe_mm": [47.0, 11.4], "nombre": 4},
      "broches": _broches([f"GP{i}" for i in [2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]], "gpio", "pwm")
      + _broches(["GP26", "GP27", "GP28"], "gpio", "pwm", "adc"),
-     "i2c": ["GP4", "GP5"], "uart": [["GP0", "GP1"]], "source": "datasheet Raspberry Pi Pico W", "verifie": False},
+     "i2c": ["GP4", "GP5"], "uart": [["GP0", "GP1"], ["GP8", "GP9"]], "uart_objets": ["Serial1", "Serial2"], "spi": ["GP18", "GP19", "GP16"], "i2s_libre": "consecutives",
+     "pio": {"platform": "https://github.com/maxgerhardt/platform-raspberrypi.git", "board": "rpipicow", "core": "earlephilhower"}, "source": "datasheet Raspberry Pi Pico W", "verifie": False},
     {"ref": "Espressif ESP32-DevKitC V4 (WROOM-32E)", "logique_V": 3.3, "alim_V": [5.0, 5.0], "courant_A": 0.25, "sans_fil": ["wifi", "ble"],
      "masse_g": 9, "enveloppe_mm": [55, 28, 13], "calcul": 3, "can": 1,
      "broches": _broches([f"GPIO{i}" for i in [4, 13, 14, 16, 17, 18, 19, 23, 25, 26, 27, 32, 33]], "gpio", "pwm")
      + _broches([f"GPIO{i}" for i in [32, 33]], "adc") + _broches([f"GPIO{i}" for i in [34, 35, 36, 39]], "adc"),
-     "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO1", "GPIO3"]], "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
+     "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO17", "GPIO16"], ["GPIO26", "GPIO27"]], "uart_objets": ["Serial2", "Serial1"], "uart_usb": ["GPIO1", "GPIO3"], "adc_bits": 12, "spi": ["GPIO18", "GPIO23", "GPIO19"], "i2s_libre": True,
+     "pio": {"platform": "espressif32", "board": "esp32dev"}, "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
     {"ref": "Arduino Mega 2560 Rev3", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.08, "sans_fil": [],
      "masse_g": 37, "enveloppe_mm": [101.5, 53.3, 15], "calcul": 1,
      "trous": {"vis": "M3", "entraxe_mm": [82.5, 48.3], "nombre": 4},
      "broches": _broches([f"D{i}" for i in list(range(2, 14)) + [44, 45, 46]], "gpio", "pwm")
      + _broches([f"D{i}" for i in range(22, 44)], "gpio") + _broches([f"A{i}" for i in range(16)], "gpio", "adc"),
-     "i2c": ["D20", "D21"], "uart": [["D18", "D19"], ["D16", "D17"], ["D14", "D15"]], "source": "docs.arduino.cc Mega 2560",
+     "i2c": ["D20", "D21"], "uart": [["D18", "D19"], ["D16", "D17"], ["D14", "D15"]], "uart_objets": ["Serial1", "Serial2", "Serial3"], "spi": ["D52", "D51", "D50"],
+     "pio": {"platform": "atmelavr", "board": "megaatmega2560"},
+     "source": "docs.arduino.cc Mega 2560",
      "verifie": False},
     {"ref": "PJRC Teensy 4.1 (i.MX RT1062, 600 MHz)", "logique_V": 3.3, "alim_V": [3.6, 5.5], "courant_A": 0.1, "sans_fil": [],
      "masse_g": 11, "enveloppe_mm": [61, 18, 5], "calcul": 4, "can": 3,
      "broches": _broches([f"D{i}" for i in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 24, 25, 28, 29, 33, 36, 37]], "gpio", "pwm")
      + _broches([f"A{i}" for i in range(10, 18)], "gpio", "adc"),
-     "i2c": ["D18", "D19"], "uart": [["D0", "D1"], ["D7", "D8"], ["D15", "D14"], ["D16", "D17"], ["D21", "D20"], ["D25", "D24"]],
-     "bus_can": [["D22", "D23"], ["D0", "D1"], ["D30", "D31"]], "source": "pjrc.com/store/teensy41.html", "verifie": False},
+     "i2c": ["D18", "D19"], "uart": [["D1", "D0"], ["D8", "D7"], ["D14", "D15"], ["D17", "D16"], ["D20", "D21"], ["D24", "D25"]],
+     "uart_objets": ["Serial1", "Serial2", "Serial3", "Serial4", "Serial5", "Serial6"],
+     "bus_can": [["D22", "D23"], ["D1", "D0"], ["D31", "D30"]], "bus_can_objets": ["CAN1", "CAN2", "CAN3"], "spi": ["D13", "D11", "D12"],
+     "i2s": ["D4", "D3", "D2"], "i2s_reservees": ["D33"], "i2s_objet": "AudioOutputI2S2",
+     # I2S2 (BCLK2 4, LRCLK2 3, OUT2 2, MCLK2 33 sortie forcée) : I2S1 sort MCLK1 sur 23, la broche RX de CAN1
+     "pio": {"platform": "teensy", "board": "teensy41"}, "source": "pjrc.com/store/teensy41.html", "verifie": False},
     {"ref": "NVIDIA Jetson Orin Nano Super (kit de développement)", "logique_V": 3.3, "alim_V": [9.0, 20.0], "courant_A": 2.1,
      "sans_fil": ["wifi", "ble"], "masse_g": 176, "enveloppe_mm": [103, 90, 35], "calcul": 20, "vision": True,
      "broches": _broches([f"GPIO{i}" for i in [7, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24, 26, 29, 31, 32, 33, 35, 36, 37, 38, 40]], "gpio")
@@ -353,10 +364,10 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      "i2c": ["GPIO2", "GPIO3"], "uart": [["GPIO14", "GPIO15"]], "source": "datasheet Raspberry Pi 5", "verifie": False},
 ]
 CONTROLEURS_DE_VOL: list[dict[str, Any]] = [
-    {"ref": "SpeedyBee F405 V4 (contrôleur de vol)", "sorties_moteur": 8, "uart": 6, "cellules": [3, 6], "bec_5V_A": 2.0,
+    {"ref": "SpeedyBee F405 V4 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 8, "uart": 6, "cellules": [3, 6], "bec_5V_A": 2.0,
      "masse_g": 10.5, "enveloppe_mm": [41.6, 39.4, 7.8], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},
      "source": "fiche SpeedyBee F405 V4", "verifie": False},
-    {"ref": "Matek H743-SLIM V3 (contrôleur de vol)", "sorties_moteur": 12, "uart": 7, "cellules": [2, 8], "bec_5V_A": 2.0,
+    {"ref": "Matek H743-SLIM V3 (contrôleur de vol)", "gyro": "ICM-42688-P", "sorties_moteur": 12, "uart": 7, "cellules": [2, 8], "bec_5V_A": 2.0,
      "masse_g": 8, "enveloppe_mm": [36, 36, 7], "trous": {"vis": "M3", "entraxe_mm": [30.5, 30.5], "nombre": 4},
      "source": "mateksys.com H743-SLIM", "verifie": False},
 ]
@@ -370,7 +381,8 @@ EXTENSIONS: dict[str, dict[str, Any]] = {
     "transceiver_can": {"ref": "Émetteur-récepteur CAN SN65HVD230 (3,3 V)", "masse_g": 2, "enveloppe_mm": [21, 13, 3], "courant_A": 0.01,
                         "source": "fiche TI SN65HVD230", "verifie": False},
     "can_spi": {"ref": "Contrôleur CAN MCP2515 + émetteur-récepteur (SPI, 3,3 V)", "masse_g": 6, "enveloppe_mm": [40, 28, 10],
-                "courant_A": 0.02, "source": "fiche Microchip MCP2515 (CAN 2.0B, 1 Mbit/s, SPI 10 MHz)", "verifie": False},
+                "courant_A": 0.02, "quartz_MHz": 16,
+                "source": "fiche Microchip MCP2515 (CAN 2.0B, 1 Mbit/s, SPI 10 MHz ; 1 Mbit/s exige le quartz de 16 MHz)", "verifie": False},
     "gnss": {"ref": "Matek M10Q-5883 (GNSS u-blox M10 + compas)", "masse_g": 8, "enveloppe_mm": [20, 20, 8], "courant_A": 0.05,
              "source": "mateksys.com M10Q-5883", "verifie": False},
 }
@@ -402,7 +414,7 @@ REGULATEURS: list[dict[str, Any]] = [
 # --------------------------------------------------------------------------- capteurs, interfaces, communication
 CAPTEURS: list[dict[str, Any]] = [
     {"ref": "HC-SR04 (ultrasons)", "mesure": "distance", "portee_m": 4.0, "precision_mm": 3.0, "tension_V": 5.0, "courant_A": 0.015,
-     "signaux": {"gpio": 2}, "masse_g": 8.5, "enveloppe_mm": [45, 20, 15], "categorie": "capteur_ultrason", "verifie": False},
+     "signaux": {"gpio": 2}, "signaux_noms": {"gpio": ["TRIG", "ECHO"]}, "masse_g": 8.5, "enveloppe_mm": [45, 20, 15], "categorie": "capteur_ultrason", "verifie": False},
     {"ref": "ST VL53L1X (temps de vol, carte breakout)", "mesure": "distance", "portee_m": 4.0, "precision_mm": 25.0, "tension_V": 3.3,
      "courant_A": 0.02, "signaux": {"i2c": 1}, "masse_g": 1, "enveloppe_mm": [13, 18, 2], "verifie": False},
     {"ref": "Benewake TFmini-S (lidar 1D)", "mesure": "distance", "portee_m": 12.0, "precision_mm": 60.0, "tension_V": 5.0,
@@ -414,21 +426,21 @@ CAPTEURS: list[dict[str, Any]] = [
     {"ref": "Bosch BME280 (température, humidité, pression)", "mesure": "temperature", "tension_V": 3.3, "courant_A": 0.001,
      "signaux": {"i2c": 1}, "masse_g": 1, "enveloppe_mm": [15, 12, 2], "autres_mesures": ["humidite", "pression"], "verifie": False},
     {"ref": "Maxim DS18B20 étanche (sonde 1-Wire)", "mesure": "temperature_liquide", "tension_V": 3.3, "courant_A": 0.0015,
-     "signaux": {"gpio": 1}, "masse_g": 20, "enveloppe_mm": [6, 6, 50], "verifie": False},
-    {"ref": "Cellule de charge + HX711", "mesure": "force", "tension_V": 5.0, "courant_A": 0.0015, "signaux": {"gpio": 2},
+     "signaux": {"gpio": 1}, "signaux_noms": {"gpio": ["ONEWIRE"]}, "masse_g": 20, "enveloppe_mm": [6, 6, 50], "verifie": False},
+    {"ref": "Cellule de charge + HX711", "mesure": "force", "tension_V": 5.0, "courant_A": 0.0015, "signaux": {"gpio": 2}, "signaux_noms": {"gpio": ["DOUT", "SCK"]},
      "masse_g": 30, "enveloppe_mm": [80, 13, 13], "verifie": False},
     {"ref": "TI INA226 (courant et tension, 36 V)", "mesure": "courant", "tension_V": 3.3, "courant_A": 0.001, "signaux": {"i2c": 1},
      "masse_g": 1, "enveloppe_mm": [20, 15, 2], "verifie": False},
     {"ref": "Capteur capacitif d'humidité du sol v1.2", "mesure": "humidite_sol", "tension_V": 3.3, "courant_A": 0.005,
      "signaux": {"adc": 1}, "masse_g": 5, "enveloppe_mm": [98, 23, 4], "verifie": False},
     {"ref": "HC-SR501 (présence infrarouge)", "mesure": "presence", "portee_m": 7.0, "tension_V": 5.0, "courant_A": 0.0001,
-     "signaux": {"gpio": 1}, "masse_g": 7, "enveloppe_mm": [32, 24, 25], "verifie": False},
+     "signaux": {"gpio": 1}, "signaux_noms": {"gpio": ["SORTIE"]}, "masse_g": 7, "enveloppe_mm": [32, 24, 25], "verifie": False},
     {"ref": "ROHM BH1750 (éclairement)", "mesure": "lumiere", "tension_V": 3.3, "courant_A": 0.0002, "signaux": {"i2c": 1},
      "masse_g": 1, "enveloppe_mm": [18, 13, 2], "verifie": False},
     {"ref": "ams AS5600 (angle magnétique 12 bits)", "mesure": "angle", "tension_V": 3.3, "courant_A": 0.0065, "signaux": {"i2c": 1},
      "masse_g": 1, "enveloppe_mm": [23, 23, 2], "verifie": False},
     {"ref": "Interrupteur de fin de course à levier", "mesure": "fin_de_course", "tension_V": 3.3, "courant_A": 0.0,
-     "signaux": {"gpio": 1}, "masse_g": 2, "enveloppe_mm": [20, 10, 6], "verifie": False},
+     "signaux": {"gpio": 1}, "signaux_noms": {"gpio": ["CONTACT"]}, "masse_g": 2, "enveloppe_mm": [20, 10, 6], "verifie": False},
     {"ref": "Raspberry Pi Camera Module 3", "mesure": "image", "tension_V": 3.3, "courant_A": 0.2, "signaux": {"csi": 1},
      "masse_g": 4, "enveloppe_mm": [25, 24, 11.5], "categorie": "camera", "verifie": False},
     {"ref": "Matek M10Q-5883 (GNSS)", "mesure": "position", "tension_V": 5.0, "courant_A": 0.05, "signaux": {"uart": 1, "i2c": 1},
@@ -437,17 +449,17 @@ CAPTEURS: list[dict[str, Any]] = [
 INTERFACES: list[dict[str, Any]] = [
     {"ref": "Écran OLED SSD1306 0,96\" I2C", "role": "ecran", "tension_V": 3.3, "courant_A": 0.02, "signaux": {"i2c": 1},
      "masse_g": 3, "enveloppe_mm": [27, 27, 4], "categorie": "ecran", "verifie": False},
-    {"ref": "Écran TFT ST7789 2\" SPI", "role": "ecran_couleur", "tension_V": 3.3, "courant_A": 0.06, "signaux": {"gpio": 5},
+    {"ref": "Écran TFT ST7789 2\" SPI", "role": "ecran_couleur", "tension_V": 3.3, "courant_A": 0.06, "signaux": {"gpio": 5}, "signaux_noms": {"gpio": ["CS", "DC", "RST", "SCK", "MOSI"]},
      "masse_g": 10, "enveloppe_mm": [50, 35, 5], "categorie": "ecran", "verifie": False},
-    {"ref": "Bouton poussoir 12 mm", "role": "bouton", "tension_V": 3.3, "courant_A": 0.0, "signaux": {"gpio": 1},
+    {"ref": "Bouton poussoir 12 mm", "role": "bouton", "tension_V": 3.3, "courant_A": 0.0, "signaux": {"gpio": 1}, "signaux_noms": {"gpio": ["CONTACT"]},
      "masse_g": 2, "enveloppe_mm": [12, 12, 10], "categorie": "bouton_poussoir", "verifie": False},
-    {"ref": "Amplificateur I2S MAX98357A + haut-parleur 3 W", "role": "son", "tension_V": 5.0, "courant_A": 0.6, "signaux": {"gpio": 3},
+    {"ref": "Amplificateur I2S MAX98357A + haut-parleur 3 W", "role": "son", "tension_V": 5.0, "courant_A": 0.6, "signaux": {"i2s": 1}, "signaux_noms": {"i2s": ["BCLK", "LRC", "DIN"]},
      "masse_g": 20, "enveloppe_mm": [40, 40, 20], "verifie": False},
     {"ref": "Ruban LED WS2812B 60 LED/m (5 V)", "role": "led", "tension_V": 5.0, "courant_A_par_led": 0.06, "courant_A": 0.0,
-     "signaux": {"gpio": 1}, "masse_g_par_led": 0.5, "enveloppe_mm": [16, 10, 3], "verifie": False},
-    {"ref": "Module LoRa RFM95W 868 MHz", "role": "lora", "tension_V": 3.3, "courant_A": 0.12, "signaux": {"gpio": 6},
+     "signaux": {"gpio": 1}, "signaux_noms": {"gpio": ["DONNEES"]}, "masse_g_par_led": 0.5, "enveloppe_mm": [16, 10, 3], "verifie": False},
+    {"ref": "Module LoRa RFM95W 868 MHz", "role": "lora", "tension_V": 3.3, "courant_A": 0.12, "signaux": {"gpio": 6}, "signaux_noms": {"gpio": ["NSS", "RST", "DIO0", "SCK", "MOSI", "MISO"]},
      "masse_g": 2, "enveloppe_mm": [16, 16, 2], "verifie": False},
-    {"ref": "Module relais 1 voie 10 A (bobine 5 V)", "role": "relais", "tension_V": 5.0, "courant_A": 0.07, "signaux": {"gpio": 1},
+    {"ref": "Module relais 1 voie 10 A (bobine 5 V)", "role": "relais", "tension_V": 5.0, "courant_A": 0.07, "signaux": {"gpio": 1}, "signaux_noms": {"gpio": ["COMMANDE"]},
      "masse_g": 15, "enveloppe_mm": [43, 17, 19], "verifie": False},
 ]
 
@@ -531,6 +543,31 @@ PAS_JST_XH_MM = 2.5
 TROU_ARRET_URGENCE_MM = 22.3
 TETE_ARRET_URGENCE_MM = (40.0, 28.0)      # diamètre et saillie de la tête coup de poing
 TROU_INTERRUPTEUR_MM = 12.0
+
+
+def face_organe(o: dict[str, Any]) -> tuple[list[float], str] | None:
+    """Ouverture (l, h) en mm et forme (« rect » ou « rond ») d'un organe d'usage du dossier, tirées des faces du
+    catalogue (fiche surmoulée comprise : + 3 mm)."""
+    import re as _re
+    ref = o.get("ref") or ""
+    if o["organe"] == "trappe d'accès batterie":
+        return [float(x) for x in o["ouverture_mm"]], "rect"
+    if o["organe"] == "port de charge":
+        c = next((c for c in CONNECTEURS if c["ref"] == ref), None)
+        return ([f + 3.0 for f in c["face_mm"]], "rect") if c and c.get("face_mm") else None
+    if o["organe"] == "prise d'équilibrage":
+        m = _re.search(r"(\d+) broches", ref)
+        n = int(m.group(1)) if m else 2
+        return [n * PAS_JST_XH_MM + 2.4 + 3.0, 5.8 + 3.0], "rect"
+    if o["organe"] == "port de programmation":
+        return list(FACE_USB_MM), "rect"
+    if o["organe"] == "commande marche/arrêt":
+        return [TROU_INTERRUPTEUR_MM] * 2, "rond"
+    if o["organe"] == "arrêt d'urgence":
+        return [TROU_ARRET_URGENCE_MM] * 2, "rond"
+    return None
+
+
 RESISTIVITE_CUIVRE = 0.0172   # Ω·mm²/m à 20 °C
 
 # Coefficients de résistance au roulement (roue caoutchouc) par sol : valeurs de la littérature (ordre de grandeur).
@@ -579,3 +616,13 @@ def densite_enveloppe(categorie: str | None) -> float | None:
         v = math.prod(e) if len(e) == 3 else math.pi * (e[0] / 2) ** 2 * e[1]
         valeurs.append(a["masse_g"] / (v / 1000.0))
     return round(statistics.median(valeurs), 4) if valeurs else None
+
+
+def noms_signaux(ref: str) -> dict[str, list[str]]:
+    """Noms des signaux (dans l'ordre d'attribution des broches) d'un article du catalogue, par type de broche."""
+    for nom, v in list(globals().items()):
+        if nom.isupper() and isinstance(v, list):
+            for a in v:
+                if isinstance(a, dict) and a.get("ref") == ref and a.get("signaux_noms"):
+                    return a["signaux_noms"]
+    return {}

@@ -51,6 +51,10 @@ TYPES_LIAISON = ("vis", "boulon_ecrou", "emmanchement", "clip", "charniere", "co
 VARIANTES_LOQUET = {"moraillon": "moraillon", "porte_cadenas": "moraillon", "grenouillere": "grenouillere",
                     "attache_rapide": "grenouillere", "sauterelle": "grenouillere", "crochet": "crochet",
                     "loquet_a_crochet": "crochet", "crochet_de_fermeture": "crochet"}
+# Types qui disent qu'une pièce repose sur une autre sans aucune fixation (pose par gravité)
+APPUIS_SANS_FIXATION = frozenset({"appui", "appui_simple", "simple_appui", "pose", "posee", "pose_libre", "repos",
+                                  "gravite", "par_gravite", "contact", "contact_simple", "aucune", "sans_fixation"})
+
 SYNONYMES_LIAISON = {"visse": "vis", "vissage": "vis", "boulon": "boulon_ecrou", "boulonnage": "boulon_ecrou",
                      "tourillon": "emmanchement", "goupille": "emmanchement", "chevillage": "emmanchement",
                      "ajustement_serre": "emmanchement", "clips": "clip", "clipsage": "clip", "encliquetage": "clip",
@@ -992,6 +996,13 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
         type_brut = _slug(brut.get("type") or "")
         type_brut = type_brut[len("liaison_"):] if type_brut.startswith("liaison_") else type_brut
         type_ = SYNONYMES_LIAISON.get(type_brut, type_brut)
+        if type_ in APPUIS_SANS_FIXATION:
+            # « posé par gravité » (passe réelle du 06/12, support mural : enceinte « appui » sur son bras) : ce n'est
+            # pas une fixation, il n'y a rien à usiner. La liaison est retirée ; l'appui réel est mesuré sur la matière
+            # par le contrôle des objets portés et par celui des contacts.
+            hypotheses_moteur.append(f"liaison {j + 1} ({brut.get('type')}) entre {' et '.join(entre)} : pose par "
+                                     "gravité, sans fixation ; l'appui est mesuré, aucune pièce n'est usinée")
+            continue
         if type_ not in TYPES_LIAISON:
             ecarts.append(f"liaison {j + 1} : type « {brut.get('type')} » inconnu ({', '.join(TYPES_LIAISON)})")
             continue
@@ -1111,8 +1122,14 @@ def _motif_aux_coins(p: dict[str, Any], ref: dict[str, Any] | None, n: int, deci
     pos = p.get("position") or {}
     m = p.get("motif") or {}
     type_m = _slug(m.get("type") or "polaire")
-    if ref is None or pos.get("radial") or pos.get("cote") not in ("dessus", "dessous") or type_m.startswith("sym") \
-            or ref.get("forme") not in FORMES_PAVE or p.get("forme") not in FORMES_PAVE \
+    cote = pos.get("cote")
+    # « dedans » un bac : le fond de la cavité est la face qui porte (entretoises d'un boîtier, 06/12, p6e0_t1)
+    dans_bac = cote == "dedans" and (ref or {}).get("forme") == "bac"
+    cylindre_debout = p.get("forme") == "cylindre" and len(p.get("dims") or []) >= 2 \
+        and str((pos.get("axe") or "z")).lower() == "z"
+    if ref is None or pos.get("radial") or (cote not in ("dessus", "dessous") and not dans_bac) \
+            or type_m.startswith("sym") or ref.get("forme") not in FORMES_PAVE \
+            or (p.get("forme") not in FORMES_PAVE and not cylindre_debout) \
             or float(ref.get("orientation_deg") or 0.0) % 360 or len(ref.get("dims") or []) < 3:
         return False
     al = pos.get("alignement") or {}
@@ -1125,7 +1142,13 @@ def _motif_aux_coins(p: dict[str, Any], ref: dict[str, Any] | None, n: int, deci
         return False                    # premier exemplaire désigné ni par un bord ni par un décalage plan
     dec = dec or (0.0, 0.0)
     demi_r = [float(ref["dims"][0]) / 2.0, float(ref["dims"][1]) / 2.0]
-    demi_p = [float(p["dims"][0]) / 2.0, float(p["dims"][1]) / 2.0]
+    if dans_bac:                        # la cavité, pas la boîte extérieure
+        paroi = float(ref.get("paroi") or 0.0)
+        demi_r = [d - paroi for d in demi_r]
+    if cylindre_debout:
+        demi_p = [float(p["dims"][0]) / 2.0, float(p["dims"][0]) / 2.0]
+    else:
+        demi_p = [float(p["dims"][0]) / 2.0, float(p["dims"][1]) / 2.0]
     premier = []
     for i, a in enumerate("xy"):
         v = _slug(str(al.get(a)))
@@ -1152,7 +1175,14 @@ def _motif_aux_coins(p: dict[str, Any], ref: dict[str, Any] | None, n: int, deci
         if rayon_p is not None:            # exemplaire tourné avec le motif : son empreinte la plus large
             return any(abs(c[i]) + min(rayon_p, max(demi_p)) > demi_r[i] + 0.5 for i in range(2))
         return any(abs(c[i]) + demi_p[i] > demi_r[i] + 0.5 for i in range(2))
-    if not any(sort(c) for c in centres):
+    # Quatre exemplaires en polaire dont le premier est écrit hors d'une diagonale (|dx| ≠ |dy|) sur un support
+    # rectangulaire non carré : un quart de tour de ce point n'est pas une symétrie du support (seuls ses deux plans
+    # médians le sont). Les images par ces plans sont les quatre « coins » écrits (entretoises « polaire, 4, 45°,
+    # [30, 20] » sous une carte de 80 × 50 : en (±30, ±20), pas en (25,5 ; 25,5) tournés).
+    hors_diagonale = (not type_m.startswith("lin") and n == 4 and abs(premier[0]) > 1e-6 and abs(premier[1]) > 1e-6
+                      and abs(abs(premier[0]) - abs(premier[1])) > 0.5 and abs(demi_r[0] - demi_r[1]) > 0.5
+                      and max(demi_p) <= 2.0 * min(demi_p))
+    if not any(sort(c) for c in centres) and not hors_diagonale:
         return False
     images = _images_symetriques((premier[0], premier[1]))
     if len(images) != n or any(abs(x) + demi_p[0] > demi_r[0] + 0.5 or abs(y) + demi_p[1] > demi_r[1] + 0.5
@@ -1165,8 +1195,10 @@ def _motif_aux_coins(p: dict[str, Any], ref: dict[str, Any] | None, n: int, deci
     pos["decalage_mm"] = [images[0][0], images[0][1], z]
     decisions.append({"sujet": p["id"], "decision": f"{n} exemplaires aux coins de {ref['id']} : "
                       + ", ".join(f"({x:g}, {y:g})" for x, y in images), "hypothese": True,
-                      "raison": f"le motif {type_m} écrit sortait de {ref['id']} ; le premier exemplaire, aligné sur un bord, "
-                                "et ses images par les plans médians tiennent tous sur la face"})
+                      "raison": (f"le motif {type_m} écrit sortait de {ref['id']}" if any(sort(c) for c in centres) else
+                                 f"quatre exemplaires d'un point hors diagonale : un quart de tour n'est pas une symétrie "
+                                 f"de {ref['id']} rectangulaire")
+                                + " ; le premier exemplaire et ses images par les plans médians tiennent tous sur la face"})
     return True
 
 
@@ -1861,6 +1893,12 @@ def placer(graphe: dict[str, Any], decisions: list[dict[str, Any]]) -> dict[str,
             plan_c = np.asarray(centre_ref.centre, dtype=float)
             plan_c = plan_c - n_w * float(plan_c @ n_w)
             c = vertical + plan_c + direction * r_centre
+        elif angle_motif is not None and cote == "dedans" and rayon_motif:
+            # motif polaire « dedans » un bac (pieds, plots, entretoises sur le fond) : le rayon écrit place le premier
+            # exemplaire et le motif le fait tourner autour du centre, comme sur une face. Avant, le décalage plan était
+            # retiré (porté par le rayon) sans que la rotation soit faite : tous les exemplaires au centre (06/12).
+            th = math.radians(float(angle_motif))
+            c = c + Rc @ np.array([math.cos(th), math.sin(th), 0.0]) * float(rayon_motif)
         if decal_motif:
             c = c + Rc @ np.eye(3)["xyz".index(decal_motif["axe"])] * decal_motif["valeur"]
         decalage = pos.get("decalage_mm")

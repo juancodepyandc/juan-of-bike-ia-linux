@@ -121,7 +121,7 @@ def test_porte_coupee_et_reference_absente(tmp_path, monkeypatch):
 
 
 def test_moteurs_par_defaut_et_demandes(monkeypatch):
-    assert rg.moteurs_demandes() == ("direct3d_v3",)
+    assert rg.moteurs_demandes() == ()
     monkeypatch.setenv("AURORA_RAFFINAGE_MOTEURS", "direct3d_v3, ultrashape")
     assert rg.moteurs_demandes() == ("direct3d_v3", "ultrashape")
 
@@ -251,6 +251,7 @@ def test_le_pipeline_poursuit_avec_le_candidat_adopte_et_le_dit(tmp_path, monkey
     import aurora_3d_pipeline as p
     m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
     monkeypatch.setattr(p, "_free_gpu_before_shape", lambda audit=None: None)
+    monkeypatch.setenv("AURORA_RAFFINAGE_MOTEURS", "direct3d_v3")
     vu = {}
 
     def porte(maillage, image, exigences, contexte, dossier):
@@ -275,11 +276,24 @@ def test_le_pipeline_garde_l_original_pour_plusieurs_sujets_ou_en_panne(tmp_path
     assert p._raffiner_la_forme(m, im, run_id="r", output_dir=tmp_path, audit=audit, sujet_unique=False,
                                 etre_vivant=False) == m
     assert "plusieurs sujets" in audit[-1]["motif"]
+    monkeypatch.setenv("AURORA_RAFFINAGE_MOTEURS", "direct3d_v3")
     monkeypatch.setattr(p, "_free_gpu_before_shape", lambda audit=None: None)
     monkeypatch.setattr(rg, "porte", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("essai")))
     assert p._raffiner_la_forme(m, im, run_id="r", output_dir=tmp_path, audit=audit, sujet_unique=True,
                                 etre_vivant=False) == m
     assert audit[-1]["ok"] is False and "essai" in audit[-1]["motif"]
+
+
+def test_sans_moteur_demande_le_pipeline_ne_lance_pas_la_porte(tmp_path, monkeypatch):
+    """Aucun moteur par défaut (tous refusés par le juge actuel) : la porte n'est pas lancée et le motif est écrit."""
+    import aurora_3d_pipeline as p
+
+    m, im = _glb(tmp_path / "m.glb"), _image(tmp_path / "ref.png")
+    monkeypatch.setattr(rg, "porte", lambda *a, **k: pytest.fail("la porte ne doit pas tourner sans moteur"))
+    audit: list = []
+    assert p._raffiner_la_forme(m, im, run_id="r", output_dir=tmp_path, audit=audit, sujet_unique=True,
+                                etre_vivant=False) == m
+    assert audit[-1]["adopte"] is False and "aucun moteur" in audit[-1]["motif"]
 
 
 def test_le_transfert_lit_le_mode_alpha_de_la_source(tmp_path):

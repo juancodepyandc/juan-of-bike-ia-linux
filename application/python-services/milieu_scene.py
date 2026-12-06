@@ -1055,13 +1055,53 @@ def commande_f3d(glb: str | Path, png: str | Path, instant: float | None = 0.0, 
     return cmd
 
 
+def plage_animation(glb: str | Path) -> tuple[float, float] | None:
+    """(début, fin) des temps de la première animation d'un .glb/.gltf, lus sur les min/max des accesseurs
+    d'entrée (en-tête JSON seul, sans décoder les données) ; None sans animation ou si illisible."""
+    import struct
+
+    try:
+        chemin = Path(glb)
+        with open(chemin, "rb") as f:
+            tete = f.read(12)
+            if tete[:4] == b"glTF":
+                longueur, _type = struct.unpack("<II", f.read(8))
+                doc = json.loads(f.read(longueur))
+            else:
+                doc = json.loads(tete + f.read())
+        bornes = [(doc["accessors"][s["input"]].get("min") or [None])[0:1] + (doc["accessors"][s["input"]].get("max")
+                                                                              or [None])[0:1]
+                  for s in (doc.get("animations") or [{}])[0].get("samplers", [])]
+        bornes = [b for b in bornes if len(b) == 2 and None not in b]
+        if not bornes:
+            return None
+        return float(min(b[0] for b in bornes)), float(max(b[1] for b in bornes))
+    except Exception:  # noqa: BLE001 - sans plage lue, l'instant demandé est rendu tel quel
+        return None
+
+
+def instant_dans_la_plage(instant: float | None, plage: tuple[float, float] | None) -> float | None:
+    """Instant réellement demandé à f3d. Mesuré le 06/12/2026 (f3d 2.5.0, GLB animé) : à la borne de début f3d
+    n'applique pas l'animation et rend la pose de repos, et à la borne de fin il refuse l'instant (« outside of
+    animation time range » par arrondi) et rend aussi la pose de repos. Aux bornes, l'instant est donc décalé vers
+    l'intérieur d'un millième de la durée (au plus 1 ms) ; ailleurs, inchangé."""
+    if instant is None or plage is None:
+        return instant
+    debut, fin = plage
+    if fin <= debut:
+        return instant
+    marge = min(1e-3, (fin - debut) / 1000.0)
+    return float(min(max(instant, debut + marge), fin - marge))
+
+
 def rendre_f3d(glb: str | Path, png: str | Path, instant: float | None = 0.0, *, resolution=(600, 600),
                logiciel: bool = True, executer: Callable[..., Any] | None = None, f3d: str | Path = F3D,
                delai_s: float = 900.0, options: Iterable[str] = ()) -> dict[str, Any]:
     """Rend un instant (ou l'état statique au repos si instant=None) ; mesure la part de pixels blanc pur (#FFFFFF)."""
     png = Path(png)
     png.parent.mkdir(parents=True, exist_ok=True)
-    commande = commande_f3d(glb, png, instant, resolution=resolution, f3d=f3d, options=options)
+    rendu = instant_dans_la_plage(instant, plage_animation(glb))
+    commande = commande_f3d(glb, png, rendu, resolution=resolution, f3d=f3d, options=options)
     env = dict(os.environ)
     if logiciel:
         env.update(ENV_RENDU_LOGICIEL)
@@ -1073,7 +1113,8 @@ def rendre_f3d(glb: str | Path, png: str | Path, instant: float | None = 0.0, *,
     except Exception as exc:  # noqa: BLE001 — rendu manqué : rapporté
         code, erreur = -1, f"{type(exc).__name__}: {exc}"[:600]
     sortie = {"ok": code == 0 and png.is_file(), "png": str(png),
-              "instant_s": None if instant is None else float(instant), "code": code,
+              "instant_s": None if instant is None else float(instant),
+              "instant_rendu_s": None if rendu is None else float(rendu), "code": code,
               "logiciel": logiciel, "duree_s": round(time.monotonic() - debut, 2), "commande": commande}
     if sortie["ok"]:
         from PIL import Image
