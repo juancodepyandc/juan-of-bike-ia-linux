@@ -1,6 +1,6 @@
 # Chantier « Objets générés réalistes » : état et reste à faire
 
-Mis à jour le 6/12/2026 au soir (après PR 67 et la loi des détails fonctionnels). Lire en entier avant de reprendre.
+Mis à jour le 6/12/2026 au soir (après la trappe de batterie clipsée). Lire en entier avant de reprendre.
 
 ## But
 Ce chantier vise les objets assemblés : drones, voiture RC, radiocommande, robot à roues, bateau, avion, et tout autre objet.
@@ -59,9 +59,25 @@ PY
    à la coque du dessus, qui s'arrêtent au milieu de sa paroi. Vis M3 ISO 4762 avec insert, imposées par `_diametres` dans
    `liaison_vis`, entrant par des puits profonds de la coque du dessous (têtes cachées).
    Test : `test_radiocommande_boitier_en_coquille`. Rendus : `/mnt/project-files/assemblages-styles-v2/radiocommande-coquille/`.
-   **Suite immédiate : la trappe de batterie.** Une coque de dessous peut porter un panneau découpé en face de la batterie, avec
-   lèvre, languette d'un côté et clip de l'autre (`liaison_clip`). Le contrôle `acces` l'acceptera comme accès sans outil et
-   préférera « trappe » à « dépose de la coque » pour une batterie qu'on change souvent.
+   **Trappe de batterie : FAIT le 6/12** (`trappes_de_batterie`, `_empreinte_trappe`, `_fixation_trappe`).
+   Règle générale : toute coque vissée sur la face cachée (dessous, hors carène) qui couvre une batterie reçoit une trappe.
+   - L'ouverture découvre la batterie et sa sangle (il faut l'ouvrir pour sortir la batterie). Elle est élargie sur les deux
+     petits côtés pour loger les crochets et leur flèche.
+   - La trappe est la paroi elle-même découpée, elle épouse donc le galbe (pente maximale 35°). Elle repose sur une
+     feuillure de 3 mm (la paroi décalée d'une épaisseur vers l'intérieur).
+   - Deux crochets en porte-à-faux à bec 45° passent sous des gâches de la coque. La contre-dépouille fait 1 mm et le crochet
+     est le plus épais que permet ε ≤ 0,7 ε admissible (≈ 13 N d'emboîtement en ABS). Le crochet glisse le long du côté pour
+     éviter la sangle.
+   - Une encoche à l'ongle est creusée sans descendre sous la paroi minimale du procédé (sinon l'imprimabilité échoue).
+   - `_coque_sur_face` réserve la zone de la trappe : aucun bossage n'y est placé.
+   - Le contrôle `acces` remplace « dépose de coque_dessous » par « ouverture sans outil de trappe_coque_dessous ».
+   - La trappe prend la teinte de la coque (`role`).
+   - Test : `test_radiocommande_boitier_en_coquille`. Rendus : `/mnt/project-files/assemblages-styles-v2/radiocommande-trappe/`.
+   **Reste sur la trappe :**
+   - une trappe sur une face visible (drone : batterie dessus) ou à l'arrière ;
+   - la porte de pile d'une coque de dessus quand il n'y a pas de coque dessous ;
+   - une trappe à charnière ou coulissante ;
+   - une trappe étanche pour un bateau (joint et aimants, voir 0bis).
 0bis. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
    - **Écoutille ou trappe.** Fait le 6/12 : la carène d'un bateau se dépose (vis dans des puits fermés, au-dessus de la flottaison)
      et son plan de joint porte un cordon EPDM (`joint_de_carene`, exigé par le contrôle `acces`), comme sur un pont amovible réel.

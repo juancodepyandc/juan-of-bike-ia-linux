@@ -368,6 +368,22 @@ def test_radiocommande_boitier_en_coquille():
     assert quinc and all(float(q.approche[2]) < -0.9 for q in quinc if "vis" in q.id)
     batt = next(p for p in calc["controles"]["acces"]["points"] if p["piece"] == "batterie")
     assert batt["ok"] and "coque_dessous" in batt["acces"]
+    # trappe de batterie dans la coque du dessous : ouverture sans outil, crochets dimensionnés, aucun bossage dedans
+    trappe = calc["pieces"]["trappe_coque_dessous"]
+    assert trappe.parametres["habillage"] == "trappe" and "batterie" in trappe.parametres["couverts"]
+    assert batt["acces"] == "ouverture sans outil de trappe_coque_dessous"
+    clip = next(r for r in calc["resultats"] if r.id.startswith("clip_trappe_coque_dessous"))
+    assert clip.type == "clip" and len(clip.calculs["crochets"]) == 2 and len(clip.elastiques) == 2
+    assert all(c["deformation"] <= 0.7 * c["deformation_admissible"] + 1e-6 and c["effort_emboitement_N"] > 5.0
+               for c in clip.calculs["crochets"])
+    # l'ouverture découvre la batterie et sa sangle
+    from application.engineering_style import _local, _coins_locaux
+    from application.engineering_assembly import boite_englobante
+    Minv, _M = _local(calc["pieces"]["platine"], -1)
+    tb = _coins_locaux(boite_englobante(trappe.final), Minv)
+    for pid in ("batterie", "sangle_batterie_platine_sangle_1"):
+        c = _coins_locaux(boite_englobante(calc["pieces"][pid].final), Minv)
+        assert (tb.min(axis=0)[:2] < c.min(axis=0)[:2]).all() and (tb.max(axis=0)[:2] > c.max(axis=0)[:2]).all()
 
 
 def test_organes_d_usage_perces_dans_la_coque():
