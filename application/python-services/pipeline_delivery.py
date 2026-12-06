@@ -114,8 +114,13 @@ def _processus_vivant(pid):
     """Vrai si `pid` est encore la tâche de suite imprimable (sa ligne de commande porte l'option de la suite)."""
     try:
         with open("/proc/%d/cmdline" % int(pid), "rb") as f:
-            return b"--suite-imprimable" in f.read()
-    except (OSError, TypeError, ValueError):
+            ligne = f.read()
+        if ligne:
+            return b"--suite-imprimable" in ligne
+        # ligne vide : processus qui vient de naître (pas encore passé par exec) ou zombie ; on lit son état
+        with open("/proc/%d/stat" % int(pid), "rb") as f:
+            return f.read().rsplit(b")", 1)[-1].split()[0] not in (b"Z", b"X")
+    except (OSError, TypeError, ValueError, IndexError):
         # pas de /proc (macOS, Windows) : seulement savoir s'il tourne, sans le toucher
         from processus_vivant import pid_vivant
         return pid_vivant(pid)
