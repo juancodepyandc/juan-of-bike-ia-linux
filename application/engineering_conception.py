@@ -1962,6 +1962,8 @@ def appliquer_conception(exigences: dict[str, Any], dossier: dict[str, Any]) -> 
                 b.setdefault("parametres", {})["nombre_pales"] = pales
         b.setdefault("parametres", {})["masse_g"] = c["masse_g"]        # masse de fiche : pas un bloc d'acier
         decisions.append(f"{n.get('id')} : {c['ref']} (cotes {avant} → {b['dimensions_mm']})")
+    if dossier.get("organes_usage"):
+        ex["organes_usage"] = dossier["organes_usage"]       # ports, trappe et arrêt à percer dans le carénage
     return ex, decisions
 
 
@@ -2150,6 +2152,7 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
             achetes = {p["id"] for p in rapport.get("pieces") or [] if p.get("origine") == "achete"}
             if masses:
                 d = reboucler_masse(cdc, d, masses, achetes)
+            d["acces"] = ((rapport.get("controles") or {}).get("acces") or {}).get("organes") or []
             res.update({"assemblage": {"verdict": rapport.get("verdict"), "decisions_composants": decisions,
                                        "fichiers": rapport.get("fichiers"),
                                        "controles": {k: v.get("ok") for k, v in (rapport.get("controles") or {}).items()}},

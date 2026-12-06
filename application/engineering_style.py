@@ -877,6 +877,98 @@ def joint_de_carene(coque, sens: int) -> dict[str, Any]:
     return {"designation": "cordon EPDM adhésif à cellules fermées 3 × 2 mm", "longueur_mm": round(longueur, 0),
             "compression": 0.3}
 
+# Organes d'usage du dossier regroupés sur un panneau de service (charge, équilibrage, programmation, marche/arrêt)
+ORGANES_PANNEAU = ("port de charge", "prise d'équilibrage", "port de programmation", "commande marche/arrêt")
+MARGE_PORT = 4.0             # mm entre deux ouvertures et autour du panneau
+
+
+def ports_de_service(coque, sens: int, couverts: list[str], pieces: dict[str, Piece], nautique: bool, paroi: float,
+                     organes: list[dict[str, Any]]) -> tuple[list, list[dict[str, Any]]]:
+    """Ouvertures des organes d'usage dans la paroi la plus discrète d'une coque, en face du composant servi (la
+    batterie qu'on charge, sinon la carte qu'on programme) : arrière, puis flancs, puis dessous ; jamais l'avant ni le
+    dessus (l'arrêt d'urgence seul va dessus, visible). Comme une fente d'aération, une ouverture n'est retenue que si
+    elle ne traverse que la paroi et ne rencontre aucune autre pièce. Une carène n'est jamais percée sous l'eau : son
+    panneau passe par le pont."""
+    from application import engineering_catalogue as cat
+    m3 = manifold()
+    if not organes or nautique:
+        return [], []
+    cibles = [pieces[x] for x in couverts if pieces[x].solide is not None]
+    servi = next((q for q in cibles if q.categorie in A_ATTEINDRE), None) or \
+        next((q for q in cibles if q.categorie == "carte_electronique"), None)
+    if servi is None:
+        return [], []
+    bc = boite_englobante(coque)
+    portee = float(np.linalg.norm(bc[1] - bc[0])) + 10.0
+    bq = boite_englobante(servi.solide)
+    cq = 0.5 * (bq[0] + bq[1])
+    trous, bilan = [], []
+
+    def essayer(u, axe_long, axe_pas, l, h, centre_long=None, forme="rect"):
+        k = int(np.argmax(np.abs(u)))
+        c = cq.copy()
+        if centre_long is not None:
+            c[axe_long] = centre_long
+        depart = (bq[1][k] if u[k] > 0 else bq[0][k]) + u[k] * 0.5 * JEU_COQUE
+        taille = np.zeros(3)
+        taille[axe_long], taille[axe_pas], taille[k] = l, h, portee
+        c[k] = depart + u[k] * portee / 2.0
+        if forme == "rond":            # perçage rond (interrupteur, arrêt d'urgence) d'axe u
+            prisme = m3.Manifold.cylinder(portee, l / 2.0, l / 2.0, 48, True)
+            prisme = prisme.rotate((0.0, 90.0, 0.0) if k == 0 else (90.0, 0.0, 0.0) if k == 1 else (0.0, 0.0, 0.0))
+            prisme = prisme.translate(tuple(float(v) for v in c))
+        else:
+            prisme = m3.Manifold.cube(tuple(float(t) for t in taille), True).translate(tuple(float(v) for v in c))
+        if any(p.solide is not None and not (p.solide ^ prisme).is_empty()
+               for p in pieces.values() if not p.est_quincaillerie):
+            return None
+        v = volume(coque ^ prisme)
+        if v < 1e-6 or v > l * h * paroi * 3.0:
+            return None
+        paroi_c = c.copy()
+        # centre sur la face extérieure de la paroi : premier point de la coque le long de u, depuis le composant
+        bi = boite_englobante(coque ^ prisme)
+        paroi_c[k] = bi[1][k] if u[k] > 0 else bi[0][k]
+        return prisme, paroi_c
+
+    candidats = [(np.array([0.0, 1.0, 0.0]), "arrière", 0, 2), (np.array([1.0, 0.0, 0.0]), "flanc droit", 1, 2),
+                 (np.array([-1.0, 0.0, 0.0]), "flanc gauche", 1, 2)] + \
+        ([(np.array([0.0, 0.0, -1.0]), "dessous", 1, 0)] if sens < 0 else [])
+    panneau = [(o, *cat.face_organe(o)) for o in organes if o["organe"] in ORGANES_PANNEAU and cat.face_organe(o)]
+    if panneau:
+        l_tot = sum(t[1][0] for t in panneau) + MARGE_PORT * (len(panneau) - 1)
+        for u, face, axe_long, axe_pas in candidats:
+            ok_all, res = True, []
+            x = cq[axe_long] - l_tot / 2.0
+            for o, (l, h), forme in panneau:
+                r = essayer(u, axe_long, axe_pas, l, h, centre_long=x + l / 2.0, forme=forme)
+                if r is None:
+                    ok_all = False
+                    break
+                res.append((o, l, h, forme, r))
+                x += l + MARGE_PORT
+            if ok_all:
+                for o, l, h, forme, (prisme, c) in res:
+                    trous.append(prisme)
+                    bilan.append({"fonction": o["organe"], "ref": o.get("ref"), "ouverture_mm": [round(l, 1), round(h, 1)],
+                                  "forme": forme, "centre_mm": [round(float(v), 2) for v in c], "normale": [float(v) for v in u],
+                                  "face": face, "piece_servie": servi.id, "ok": True})
+                break
+        else:
+            bilan += [{"fonction": o["organe"], "ref": o.get("ref"), "ouverture_mm": [round(l, 1), round(h, 1)],
+                       "piece_servie": servi.id, "ok": False} for o, (l, h), _ in panneau]
+    au = next((o for o in organes if o["organe"] == "arrêt d'urgence"), None)
+    if au is not None and sens > 0:
+        # emplacement réservé et vérifié (paroi seule, rien dessous) ; le perçage Ø22 n'est fait que lorsque le bouton
+        # est modélisé dans l'assemblage, pour ne jamais livrer un trou nu
+        d = cat.TROU_ARRET_URGENCE_MM
+        r = essayer(np.array([0.0, 0.0, 1.0]), 0, 1, d, d, forme="rond")
+        bilan.append({"fonction": "arrêt d'urgence", "ref": au.get("ref"), "ouverture_mm": [d, d], "forme": "rond",
+                      "normale": [0.0, 0.0, 1.0], "face": "dessus", "piece_servie": servi.id, "ok": r is not None,
+                      "percage": "au montage (bouton non modélisé)",
+                      **({"centre_mm": [round(float(v), 2) for v in r[1]]} if r is not None else {})})
+    return trous, bilan
+
 
 # Liaisons qu'on défait sans casser (une coque ou une trappe qu'on dépose pour atteindre ce qu'elle couvre)
 LIAISONS_DEMONTABLES = {"vis", "boulon_ecrou", "clip", "aimant", "sangle", "loquet", "charniere", "fournisseur",
@@ -942,7 +1034,15 @@ def controle_acces(pieces: dict[str, Piece], resultats) -> dict[str, Any]:
             if not ok:
                 manques.append(f"{q.id} chauffe enfermé sans aération : rapproche-le d'une paroi libre (dessous, flanc) "
                                "pour que la coque y porte des fentes")
-    return {"ok": not manques, "points": points, **({"remedes": manques} if manques else {})}
+    # organes d'usage percés dans les coques (ports, marche/arrêt, arrêt d'urgence) : liste `acces` du dossier
+    organes = [dict(p, coque=c.id) for c in coques for p in (c.parametres.get("ports") or [])]
+    for o in organes:
+        points.append({"piece": o.get("piece_servie"), "service": o["fonction"], "acces": o.get("face") or "aucune",
+                       "ok": o["ok"]})
+        if not o["ok"]:
+            manques.append(f"{o['fonction']} : aucune paroi libre de la coque en face de {o.get('piece_servie')} ; "
+                           "rapproche ce composant d'un flanc ou de l'arrière de la coque")
+    return {"ok": not manques, "points": points, "organes": organes, **({"remedes": manques} if manques else {})}
 
 
 def _est_arbre(q: Piece) -> bool:
@@ -1205,7 +1305,8 @@ def _poses_sur_face(R: Piece, sens: int, pieces: dict[str, Piece], seulement_ach
 
 
 def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, Piece], matiere: str, procede: str,
-                    decisions: list[dict[str, Any]], puits: bool = False, forme: str = "dome"):
+                    decisions: list[dict[str, Any]], puits: bool = False, forme: str = "dome",
+                    organes: list[dict[str, Any]] | None = None):
     # puits=False : vis montées depuis la face opposée du porteur ; leur tête et la clé y ont besoin de place libre
     """Coque d'une face du porteur. Rend (solide monde, paramètres) ou None (raison consignée)."""
     from application.engineering_assembly import matrice_vers_3x4, solide_de_forme
@@ -1462,6 +1563,15 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             f"{a['piece']} ({a['fentes']} fentes {a['largeur_mm']:g} × {a['longueur_mm']:.0f} mm, {a['face']})" for a in aerees),
             "raison": "un composant qui chauffe (variateur, moteur) enfermé dans une coque doit évacuer sa chaleur : "
                       "fentes face à lui, sur la face la moins visible (dessous, sinon flanc), jamais sur une carène"})
+    # organes d'usage du dossier (ports de charge et de programmation, marche/arrêt, arrêt d'urgence)
+    trous, ports = ports_de_service(coque, sens, couverts, pieces, nautique, e, organes or [])
+    if trous:
+        coque = coque - m3.Manifold.batch_boolean(trous, m3.OpType.Add)
+        decisions.append({"sujet": "carénage", "decision": "organes d'usage : " + " ; ".join(
+            f"{p['fonction']} ({p.get('ref') or ''}, {p['ouverture_mm'][0]:g} × {p['ouverture_mm'][1]:g} mm, {p.get('face')})"
+            for p in ports if p["ok"]),
+            "raison": "charger, programmer et mettre en marche sans démonter : ouvertures sur la face la moins visible, "
+                      "en face du composant servi ; l'arrêt d'urgence seul sur le dessus"})
     # les arêtes quasi confondues (paroi intérieure qui rejoint la lèvre, voûtes tangentes) laissent des triangles
     # d'aire nulle : on les fond au micromètre, sans changer la forme
     coque = coque.simplify(1e-3)
@@ -1475,7 +1585,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
                               "raison": f"elle couperait {q.id}"})
             return None
     return coque, {"face": nom_face, "forme": forme, "a": a, "b": b, "H": H, "n": n, "m": m, "paroi": e, "bossages": bossages,
-                   "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts, "aerations": aerees}
+                   "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts, "aerations": aerees, "ports": ports}
 
 
 def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, Any],
@@ -1540,6 +1650,7 @@ def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, fa
     for sens in faces:
         tout = _poses_sur_face(R, sens, pieces, False)
         res = _coque_sur_face(R, sens, tout, pieces, matiere, procede, decisions, puits=not tete_porteur,
+                              organes=graphe.get("organes_usage"),
                               forme=dessous if sens < 0 else "dome")
         if res is None:
             continue

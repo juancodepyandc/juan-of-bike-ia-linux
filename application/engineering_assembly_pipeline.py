@@ -216,6 +216,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         decisions.append({"sujet": rep["piece"], "decision": f"cotes portées de {rep['avant']} à {rep['apres']} mm",
                           "hypothese": True, "raison": f"réparation déterministe : {rep['raison']}"})
     graphe = fermetures_sans_outil(normaliser(exigences), decisions)
+    graphe["organes_usage"] = exigences.get("organes_usage") or []
     graphe = developper_motifs(graphe, decisions)
     graphe = decomposer_contenants(graphe, decisions)
     pieces = placer(graphe, decisions)
