@@ -113,6 +113,7 @@ def test_display_result_is_returned_before_the_follow_up_export_ends(tmp_path, m
     import aurora_3d_pipeline as P
 
     monkeypatch.setenv(export_imprimable.ENV_BUDGET, str(BUDGET / 1e9))
+    monkeypatch.setenv("AURORA_IMPRIMABLE_VERROU", "0")  # le banc ne fait pas la queue derrière les calculs lourds
     run = tmp_path / "run"
     (run / "modele").mkdir(parents=True)
     affichage = _glb_colore(run / "modele" / "modele_couleurs.glb")
@@ -188,3 +189,21 @@ def test_a_crash_of_the_follow_up_is_recorded_and_leaves_the_display_glb_intact(
     assert lu["etat"] == "absent" and "interrompue" in lu["motif"]
     assert json.loads(journal2.read_text())["etat"] == "absent"
     assert _sha(affichage) == sha
+
+
+def test_follow_up_goes_through_the_heavy_lock_without_the_card(tmp_path, monkeypatch):
+    import aurora_3d_pipeline as P
+
+    monkeypatch.delenv("AURORA_IMPRIMABLE_VERROU", raising=False)
+    (tmp_path / "modele").mkdir()
+    affichage = _glb_colore(tmp_path / "modele" / "modele_couleurs.glb")
+    vu = {}
+
+    def faux_lancement(aff, journal, commande, **k):
+        vu["commande"] = commande
+        return {"etat": "en_cours", "present": False, "stl_attendu": "x", "glb_attendu": "y"}
+    monkeypatch.setattr(export_imprimable, "lancer_la_suite", faux_lancement)
+    P._exporter_l_imprimable({"ok": True, "livraison": {"modele_couleurs": str(affichage)}, "audit_trail": []}, [])
+    c = vu["commande"]
+    assert c[0].endswith("scripts/verrou_lourd.sh") and c[c.index("--carte") + 1] == "0"
+    assert c[c.index("--") + 1:][-1] == export_imprimable.OPTION_SUITE

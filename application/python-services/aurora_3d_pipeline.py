@@ -4990,9 +4990,15 @@ def _exporter_l_imprimable(result: dict, images: list) -> dict:
         # TÂCHE DE SUITE (06/12/2026) : l'export (~650 s) ne retarde pas la livraison du fichier d'affichage. Le
         # journal dit « en_cours » avec les chemins attendus ; la suite (ce script, `--suite-imprimable`, détaché)
         # écrit ensuite « present » ou « absent » et son motif, dans le journal et dans journal/audit.json.
+        commande = [sys.executable, str(Path(__file__).resolve()), export_imprimable.OPTION_SUITE]
+        # Calcul lourd en mémoire vive (pic mesuré ~15 Go) : il passe par le verrou des calculs lourds du poste,
+        # comme tout calcul lourd (un seul à la fois), sans la carte. AURORA_IMPRIMABLE_VERROU=0 le lance directement.
+        verrou = REPO_ROOT / "scripts" / "verrou_lourd.sh"
+        if verrou.is_file() and os.environ.get("AURORA_IMPRIMABLE_VERROU", "1") != "0":
+            commande = [str(verrou), "--nom", "suite imprimable %s" % racine.name, "--carte", "0",
+                        "--ram", export_imprimable.MEMOIRE_DE_LA_SUITE, "--attente", "43200", "--"] + commande
         rapport = export_imprimable.lancer_la_suite(
-            affichage, racine / "journal" / "imprimable.json",
-            [sys.executable, str(Path(__file__).resolve()), export_imprimable.OPTION_SUITE],
+            affichage, racine / "journal" / "imprimable.json", commande,
             references=[str(c) for c in candidates if c], cwd=Path(__file__).resolve().parent)
         livraison["imprimable_stl_attendu"] = rapport.get("stl_attendu")
         livraison["imprimable_glb_attendu"] = rapport.get("glb_attendu")

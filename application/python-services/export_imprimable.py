@@ -170,6 +170,9 @@ def resume(rapport: dict[str, Any] | None) -> dict[str, Any] | None:
 OPTION_SUITE = "--suite-imprimable"
 # Budget de grille de la suite, en Go (défaut : celui de `solide_imprimable`). Les tests en donnent un petit.
 ENV_BUDGET = "AURORA_IMPRIMABLE_BUDGET_GO"
+# Mémoire vive minimale pour démarrer la suite sous le verrou des calculs lourds : pic mesuré 14,98 Go sur r1_tri
+# (1,5 M faces, atlas 8192², 06/12/2026, `juge/imprimable/20261206/r1_tri_enroulement/bilan.json`), arrondi au Go.
+MEMOIRE_DE_LA_SUITE = "16G"
 
 
 def _maintenant() -> str:
