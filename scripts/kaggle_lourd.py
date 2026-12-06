@@ -627,6 +627,14 @@ def recuperer(execution, *, statut=None, verbeux=print):
     execution = Path(execution)
     envoi = lire_envoi(execution)
     cible = execution / "sorties"
+    # Déjà rapatrié et vérifié : un second rapatriement (un fil qui relance « recuperer » pendant le suivi du
+    # répartiteur, 06/12/2026) effaçait les bonnes sorties et écrivait « aucun reçu » par-dessus le bon résultat.
+    deja = execution / "resultat.json"
+    if (cible / "_aurora_recu.json").is_file() and deja.is_file():
+        precedent = json.loads(deja.read_text(encoding="utf-8"))
+        if precedent.get("fichiers") is not None:
+            verbeux(f"kaggle_lourd: sorties déjà rapatriées et vérifiées → {cible}")
+            return precedent
     if cible.exists():
         shutil.rmtree(cible)
     brut = execution / "_brut"
