@@ -193,11 +193,10 @@ def test_bateau_carene_en_v_et_pont_au_plan():
     from application.engineering_assembly import boite_englobante
     bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
     calc = calculer(copy.deepcopy(bateau), "une vedette radiocommandée de 40 cm avec moteur et batterie")
-    from application.engineering_assembly_pipeline import CONTROLES_PHYSIQUES
-    assert all(c["ok"] for k, c in calc["controles"].items() if k not in CONTROLES_PHYSIQUES), \
-        {k: c["ok"] for k, c in calc["controles"].items()}
-    # 40 cm d'un seul tenant : plus long que le plateau d'une imprimante courante, vu par la validation physique
-    assert "plateau" in {d for p in calc["controles"]["imprimabilite"]["pieces"] for d in p["defauts"]}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    # 40 cm : plus long que le plateau d'une imprimante courante, le pont et la carène s'impriment en tronçons
+    assert {"pont", "coque_dessous"} <= set(calc["troncons"])
+    assert all(r.get("troncon_de") for r in calc["controles"]["imprimabilite"]["pieces"] if r["piece"].startswith("pont"))
     assert calc["style"]["nautique"]
     pieces = calc["pieces"]
     carene, pont = pieces["coque_dessous"], pieces["pont"]
@@ -222,11 +221,7 @@ def test_avion_surfaces_portantes_profilees():
     import trimesh
     avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text())
     calc = calculer(copy.deepcopy(avion), "un avion radiocommandé d'un mètre d'envergure avec moteur et batterie")
-    from application.engineering_assembly_pipeline import CONTROLES_PHYSIQUES
-    assert all(c["ok"] for k, c in calc["controles"].items() if k not in CONTROLES_PHYSIQUES), \
-        {k: c["ok"] for k, c in calc["controles"].items()}
-    # aile d'un mètre d'un seul tenant : ne tient sur aucun plateau courant, vu par la validation physique
-    assert "plateau" in next(p for p in calc["controles"]["imprimabilite"]["pieces"] if p["piece"] == "aile")["defauts"]
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     assert set(calc["galbe"]) == {"aile", "stabilisateur", "derive"}
     assert calc["galbe"]["aile"]["profil"] == "intrados plat" and calc["galbe"]["derive"]["profil"] == "symétrique"
     pieces = calc["pieces"]
@@ -269,3 +264,8 @@ def test_avion_surfaces_portantes_profilees():
 
     assert largeur(0.95) < 0.7 * largeur(0.4)
     assert largeur(0.03) > 0.5 * largeur(0.4)
+    # plus grandes que le plateau : imprimées en tronçons, chacun tenant sur le plateau, joints centrés par pions
+    assert calc["controles"]["imprimabilite"]["ok"]
+    assert calc["troncons"]["aile"]["troncons"] >= 4
+    assert all("pions" in j for j in calc["troncons"]["aile"]["joints"])
+    assert len(pieces["aile"].parametres["troncons"]) == calc["troncons"]["aile"]["troncons"]
