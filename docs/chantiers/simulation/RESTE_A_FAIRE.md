@@ -50,9 +50,18 @@ Le document maître décrit ces deux parties : §1.57 pour la physique des assem
 3. **Seuil poussée/poids selon l'usage.**
    - Aujourd'hui il vaut 2. Le rendre dépendant de l'usage : course ou voltige plus de 3, photo ou charge lourde environ 1,7.
    - Chaque valeur doit être sourcée par une recherche web avant d'être codée.
-4. **Fixation murale.**
+4. **Point de charge et accès à la batterie** (demande de Juan du 6 décembre) : tout objet actif à batterie (robot, drone,
+   voiture RC, enceinte) doit avoir un connecteur de charge placé, nécessaire mais discret. Il doit être accessible
+   quand l'objet est posé ou au repos (dos ou dessous d'un humanoïde, sous le châssis d'un drone), loin des pièces
+   mobiles et des hélices, et protégé des projections. Il faut aussi une trappe ou un accès pour changer la batterie.
+   - Choisir le connecteur selon le courant de charge (XT60 jusqu'à 60 A, XT30, barillet DC 5,5 × 2,1, USB-C PD
+     jusqu'à 100 W, 240 W en EPR) et le dimensionner, avec la section de câble selon IEC 60364-5-52.
+   - Vérifier dans la validation physique que le connecteur reste accessible (gamme de montage et volumes balayés),
+     qu'il ne traverse aucune coque, et que la durée de charge est cohérente (C/1 à C/2 pour le Li-ion).
+   - Le carénage (fil « Rendre les objets réalistes ») doit le noyer dans une découpe affleurante.
+5. **Fixation murale.**
    - Ajouter un catalogue de chevilles (béton, brique, plaque de plâtre) avec leurs charges admissibles publiées, et les comparer à `arrachement_requis_cheville_n`.
-5. **Autres lois physiques à intégrer**, partout où un objet en relève :
+6. **Autres lois physiques à intégrer**, partout où un objet en relève :
    - fatigue des pièces vibrées (drone, moteur : courbe S-N, Goodman) ;
    - flambement des barres comprimées (Euler) ;
    - dilatation thermique ;
