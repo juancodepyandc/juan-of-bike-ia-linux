@@ -80,7 +80,29 @@ def _cadrer(pts: list[Vector], cible: Vector, d: Vector, tx: float, ty: float, m
     return recul, cible
 
 
-def _monde(scene) -> None:
+def _monde(scene, hdri: str | None = None, intensite: float = 0.8) -> None:
+    """Fond de studio en dégradé vu par la caméra. Avec une carte d'environnement HDR (photo de studio réelle, CC0),
+    c'est elle qui éclaire et se reflète dans les métaux et la coque ; la caméra voit toujours le dégradé neutre."""
+    _monde_degrade(scene)
+    if not hdri or not Path(hdri).is_file():
+        return
+    nt = scene.world.node_tree
+    fond = next(n for n in nt.nodes if n.type == "BACKGROUND")
+    sortie = next(n for n in nt.nodes if n.type == "OUTPUT_WORLD")
+    env = nt.nodes.new("ShaderNodeTexEnvironment")
+    env.image = bpy.data.images.load(str(hdri), check_existing=True)
+    eclairage = nt.nodes.new("ShaderNodeBackground")
+    eclairage.inputs["Strength"].default_value = float(intensite)
+    nt.links.new(env.outputs["Color"], eclairage.inputs["Color"])
+    chemin = nt.nodes.new("ShaderNodeLightPath")
+    melange = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(chemin.outputs["Is Camera Ray"], melange.inputs["Fac"])
+    nt.links.new(eclairage.outputs["Background"], melange.inputs[1])
+    nt.links.new(fond.outputs["Background"], melange.inputs[2])
+    nt.links.new(melange.outputs["Shader"], sortie.inputs["Surface"])
+
+
+def _monde_degrade(scene) -> None:
     monde = bpy.data.worlds.new("studio")
     scene.world = monde
     monde.use_nodes = True
@@ -150,7 +172,7 @@ def rendre(requete: dict) -> list[str]:
         # Blender importe le glTF en Z haut : la direction de vue glTF (x, y, z) devient (x, -z, y)
         dx, dy, dz = vue["direction"]
         d = Vector((dx, -dz, dy)).normalized()
-        _monde(scene)
+        _monde(scene, requete.get("hdri"), float(requete.get("intensite_hdri", 0.8)))
         if d.z > -0.05:                      # vue de dessous : pas de sol entre la caméra et l'objet
             _sol(lo.z - 0.0005 * taille, 40.0 * taille)
         cible = centre
@@ -185,7 +207,7 @@ def rendre(requete: dict) -> list[str]:
         scene.camera = cam
         # moteur
         scene.render.engine = "CYCLES"
-        scene.cycles.device = "GPU" if requete.get("gpu") else "CPU"
+        scene.cycles.device = "GPU" if requete.get("gpu") and _activer_gpu() else "CPU"
         scene.cycles.samples = int(requete.get("echantillons", 160))
         scene.cycles.use_denoising = True
         scene.cycles.max_bounces = 8
@@ -201,6 +223,28 @@ def rendre(requete: dict) -> list[str]:
         bpy.ops.render.render(write_still=True)
         sorties.append(str(vue["sortie"]))
     return sorties
+
+
+def _activer_gpu() -> bool:
+    """Active les cartes pour Cycles (OptiX, sinon CUDA, HIP, oneAPI, Metal). Sans cela, `device = "GPU"` retombe
+    silencieusement sur le processeur avec les préférences d'usine. Faux si aucune carte n'est utilisable."""
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+    except (KeyError, AttributeError):
+        return False
+    for genre in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+        try:
+            prefs.compute_device_type = genre
+        except TypeError:
+            continue
+        prefs.get_devices()
+        cartes = [d for d in prefs.devices if d.type == genre]
+        if cartes:
+            for d in prefs.devices:
+                d.use = d.type == genre
+            print(json.dumps({"cycles_cartes": genre, "noms": [d.name for d in cartes]}), flush=True)
+            return True
+    return False
 
 
 def main() -> None:

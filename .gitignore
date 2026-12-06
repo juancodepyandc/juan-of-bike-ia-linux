@@ -262,3 +262,6 @@ scripts/audit/computer-use-mcp-2026-11-06/
 /mcp/*/*
 !/mcp/*/server.py
 scripts/evaluation/rejeu_assemblage/entrees/
+
+# Cartes HDR CC0 du rendu studio (scripts/assets_rendu.py)
+application/assets/rendu/

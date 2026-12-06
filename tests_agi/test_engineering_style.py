@@ -185,3 +185,25 @@ def test_robot_coque_ouverte_devant_son_capteur():
     faisceau = m3.Manifold.cube([0.6 * float(b[1][0] - b[0][0]), 200.0, 0.6 * float(b[1][2] - b[0][2])], True) \
         .translate((float(c[0]), float(b[0][1]) - 100.5, float(c[2])))
     assert (coque.final ^ faisceau).is_empty()
+
+
+def test_bateau_carene_en_v_et_pont_au_plan():
+    """Un engin nautique : coque de dessous en carène (fond en V, étrave effilée), pont détouré à son plan."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_assembly import boite_englobante
+    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
+    calc = calculer(copy.deepcopy(bateau), "une vedette radiocommandée de 40 cm avec moteur et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert calc["style"]["nautique"]
+    pieces = calc["pieces"]
+    carene, pont = pieces["coque_dessous"], pieces["pont"]
+    assert carene.parametres["forme"] == "carene"
+    b = boite_englobante(carene.final)
+    # fond en V : au plus bas, la carène est étroite (quille), à la flottaison elle a sa largeur
+    bas = carene.final.slice(float(b[0][2]) + 0.05 * float(b[1][2] - b[0][2])).bounds()
+    haut = carene.final.slice(float(b[1][2]) - 2.0).bounds()
+    assert (bas[2] - bas[0]) < 0.5 * (haut[2] - haut[0])
+    # pont : pas plus large que la coque à l'avant (étrave effilée), rien ne déborde
+    bp = boite_englobante(pont.final)
+    assert bp[0][0] >= b[0][0] - 1.0 and bp[1][0] <= b[1][0] + 1.0
+    assert pont.final.slice(float((bp[0][2] + bp[1][2]) / 2)).area() < 0.95 * float((bp[1][0] - bp[0][0]) * (bp[1][1] - bp[0][1]))

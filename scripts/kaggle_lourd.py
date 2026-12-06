@@ -23,10 +23,11 @@ Le point d'entrée tourne avec le même contrat sur Kaggle et sur le poste ; il 
 
 Commandes :
     kaggle_lourd.py quota                         temps GPU restant cette semaine
-    kaggle_lourd.py lancer   JOB [--ou auto|kaggle|colab|local] [--sorties DIR]
+    kaggle_lourd.py lancer   JOB [--ou auto|kaggle|colab|colab-g4|local] [--sorties DIR]
                              envoie, attend et rapatrie (bloquant). « auto » : le poste si le verrou lourd est libre et
                              la carte assez libre, sinon Kaggle si son quota couvre la durée, sinon Colab s'il est
-                             connecté, sinon le poste en attendant son tour au verrou.
+                             connecté, sinon le poste en attendant son tour au verrou. Un job « gros » (champ
+                             "gros": true, ou carte_mo > 15000) passe d'abord par la G4 du second compte Colab.
     kaggle_lourd.py envoyer  JOB                  envoie seulement ; écrit envoi.json dans le dossier d'exécution
     kaggle_lourd.py etat     EXECUTION            état Kaggle (queued, running, complete, error…)
     kaggle_lourd.py journal  EXECUTION            dernières lignes du journal distant
@@ -432,7 +433,9 @@ def annuler(reference):
 
 def dossier_execution(job, sorties):
     base = Path(sorties) if sorties else SORTIES_DEFAUT / job["nom"]
-    execution = base / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Horodatage + numéro de processus : deux fils qui lancent le même job dans la même seconde ne se heurtent pas
+    # (mesuré le 06/12/2026 : le second envoi s'arrêtait sur un dossier déjà existant).
+    execution = base / f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     execution.mkdir(parents=True, exist_ok=False)
     return execution
 
@@ -552,33 +555,44 @@ def colab_bin():
     return chemin if Path(chemin).is_file() else shutil.which("colab")
 
 
-def colab(*args, timeout=600, flux=False):
+# Deuxième compte Google (05/12/2026) : celui de Juan qui a droit à la G4 est rangé sous un profil à part
+# (scripts/colab_profil.py), pour garder les deux comptes connectés en même temps.
+PROFIL_G4 = os.environ.get("AURORA_COLAB_G4_PROFIL", "g4")
+# Cartes de ce compte, de la plus grosse à la plus petite (H100 refusée au compte le 06/12/2026).
+CARTES_G4 = [c for c in os.environ.get("AURORA_COLAB_G4_CARTES", "G4,A100,L4").split(",") if c]
+
+
+def colab(*args, timeout=600, flux=False, profil="defaut"):
     """Appelle l'outil Colab sans terminal : une demande de connexion échoue au lieu d'attendre une saisie."""
     binaire = colab_bin()
     if not binaire:
         raise SystemExit("kaggle_lourd: outil Colab absent (python3 -m venv ~/.venvs/colab-cli && "
                          "~/.venvs/colab-cli/bin/pip install google-colab-cli)")
+    commande = [binaire] if profil == "defaut" else [str(Path(binaire).parent / "python"),
+                                                     str(RACINE / "scripts" / "colab_profil.py"), profil]
     if flux:
-        return subprocess.Popen([binaire, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        return subprocess.Popen([*commande, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, bufsize=1)
-    return subprocess.run([binaire, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run([*commande, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
 
 
-def colab_pret():
-    """Vrai si l'outil Colab est installé ET connecté au compte Google (aucune saisie n'est demandée)."""
+def colab_pret(profil="defaut"):
+    """Vrai si l'outil Colab est installé ET connecté au compte Google du profil (aucune saisie n'est demandée)."""
     if not colab_bin():
         return False
     try:
-        r = colab("sessions", timeout=90)
+        r = colab("sessions", timeout=90, profil=profil)
     except Exception:
         return False
     return r.returncode == 0 and "authorization code" not in (r.stdout + r.stderr).lower()
 
 
-def lancer_colab(dossier_job, *, sorties=None, verbeux=print):
+def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", gpu=None):
     dossier, job = lire_job(dossier_job)
-    if not colab_pret():
-        raise SystemExit("kaggle_lourd: Colab n'est pas connecté : lancer une fois « ~/.venvs/colab-cli/bin/colab sessions » "
+    if not colab_pret(profil):
+        connexion = ("~/.venvs/colab-cli/bin/colab sessions" if profil == "defaut"
+                     else f"~/.venvs/colab-cli/bin/python scripts/colab_profil.py {profil} sessions")
+        raise SystemExit(f"kaggle_lourd: Colab (profil {profil}) n'est pas connecté : lancer une fois « {connexion} » "
                          "dans un terminal et coller le code Google")
     code, empreinte = paquet_code(dossier)
     execution = dossier_execution(job, sorties)
@@ -602,21 +616,31 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print):
     amorce = execution / "noyau" / "aurora_lourd_colab.py"
     amorce.parent.mkdir(parents=True)
     amorce.write_text(source, encoding="utf-8")
-    gpu = COLAB_GPU.get(job["accelerateur"], job["accelerateur"])
-    envoi = {"job": job["nom"], "plateforme": "colab", "session": session, "accelerateur": gpu,
+    gpu = gpu or COLAB_GPU.get(job["accelerateur"], job["accelerateur"])
+    envoi = {"job": job["nom"], "plateforme": "colab", "profil": profil, "session": session, "accelerateur": gpu,
              "duree_max_s": job["duree_max_s"], "code_sha256": empreinte, "envoye": dt.datetime.now().isoformat(timespec="seconds")}
     (execution / "envoi.json").write_text(json.dumps(envoi, indent=1, ensure_ascii=False), encoding="utf-8")
     statut, t0 = "error", time.time()
     try:
-        r = colab("new", "-s", session, *(["--gpu", gpu] if gpu else []), timeout=900)
-        if r.returncode:
-            raise SystemExit(f"kaggle_lourd: Colab refuse la VM {gpu or 'CPU'} : {(r.stdout + r.stderr).strip()[-400:]}")
+        # Une liste de cartes est essayée dans l'ordre : la G4 du second compte peut être occupée (une seule à la fois,
+        # refus « precondition failed » mesuré le 06/12/2026) alors que l'A100 et la L4 du même compte sont libres.
+        refus = []
+        for carte in (gpu if isinstance(gpu, (list, tuple)) else [gpu]):
+            r = colab("new", "-s", session, *(["--gpu", carte] if carte else []), timeout=900, profil=profil)
+            if r.returncode == 0:
+                gpu = carte
+                break
+            refus.append(f"{carte or 'CPU'} : {(r.stdout + r.stderr).strip()[-200:]}")
+        else:
+            raise SystemExit("kaggle_lourd: Colab refuse toutes les VM demandées : " + " | ".join(refus))
+        envoi["accelerateur"] = gpu
+        (execution / "envoi.json").write_text(json.dumps(envoi, indent=1, ensure_ascii=False), encoding="utf-8")
         verbeux(f"kaggle_lourd: VM Colab {gpu or 'CPU'} allouée ({session})")
         if archive_locale:
-            r = colab("upload", "-s", session, str(archive_locale), "content/aurora_entrees.tar", timeout=7200)
+            r = colab("upload", "-s", session, str(archive_locale), "content/aurora_entrees.tar", timeout=7200, profil=profil)
             if r.returncode:
                 raise SystemExit(f"kaggle_lourd: téléversement des entrées refusé : {(r.stdout + r.stderr).strip()[-400:]}")
-        processus = colab("exec", "-s", session, "-f", str(amorce), "--timeout", "0", flux=True)
+        processus = colab("exec", "-s", session, "-f", str(amorce), "--timeout", "0", flux=True, profil=profil)
         with open(execution / "journal_distant.txt", "w") as journal_local:
             for ligne in processus.stdout:
                 sys.stdout.write(ligne)
@@ -629,7 +653,7 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print):
         statut = "complete" if code_exec == 0 else "error"
         brut = execution / "_brut"
         brut.mkdir()
-        r = colab("download", "-s", session, "content/aurora/sorties.tar", str(brut / "sorties.tar"), timeout=7200)
+        r = colab("download", "-s", session, "content/aurora/sorties.tar", str(brut / "sorties.tar"), timeout=7200, profil=profil)
         if r.returncode or not (brut / "sorties.tar").is_file():
             resultat = {"ok": False, "ou": "colab", "statut": statut, "erreur": "sorties non rapatriées : "
                         + (r.stdout + r.stderr).strip()[-300:], "journal": str(execution / "journal_distant.txt")}
@@ -639,12 +663,12 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print):
             archive.extractall(brut, filter="data")
         (brut / "sorties.tar").unlink()
         resultat = verifier_sorties(execution, brut / "sorties", statut=statut, verbeux=verbeux)
-        resultat["ou"] = "colab"
+        resultat["ou"] = "colab" if profil == "defaut" else f"colab-{profil}"
         (execution / "resultat.json").write_text(json.dumps(resultat, indent=1, ensure_ascii=False, default=str),
                                                   encoding="utf-8")
         return execution, resultat
     finally:
-        arret = colab("stop", "-s", session, timeout=300)
+        arret = colab("stop", "-s", session, timeout=300, profil=profil)
         verbeux(f"kaggle_lourd: VM Colab rendue ({'ok' if arret.returncode == 0 else arret.stderr.strip()[-200:]})")
 
 
@@ -727,9 +751,20 @@ def lancer_local(dossier_job, *, sorties=None, verbeux=print):
     return execution, resultat
 
 
+def est_gros(job):
+    """Un gros calcul (déclaré « gros », ou plus de 15 Go de carte exigés) va d'abord sur la plus grosse carte."""
+    return bool(job.get("gros")) or (job.get("carte_mo") or 0) > 15000
+
+
 def choisir(job, verbeux=print):
-    """Ordre « auto » : la carte du poste si elle est libre, puis Kaggle si son quota couvre la durée, puis Colab s'il
-    est connecté ; sinon le poste, qui attend son tour au verrou commun."""
+    """Ordre « auto » : un gros calcul va d'abord sur la G4 du second compte Colab ; sinon la carte du poste si elle est
+    libre, puis Kaggle si son quota couvre la durée, puis Colab T4, puis la G4 ; sinon le poste, qui attend son tour au
+    verrou commun (un gros calcul refusé partout attend aussi le poste)."""
+    g4 = None
+    if est_gros(job):
+        g4 = colab_pret(PROFIL_G4)
+        if g4:
+            return "colab-g4", "gros calcul, G4 connectée"
     if carte_locale_libre(job):
         return "local", "carte locale libre"
     try:
@@ -740,6 +775,8 @@ def choisir(job, verbeux=print):
         raison = f"Kaggle injoignable ({str(exc)[:80]})"
     if colab_pret():
         return "colab", f"carte locale prise, {raison}"
+    if g4 is None and colab_pret(PROFIL_G4):
+        return "colab-g4", f"carte locale prise, {raison}, Colab T4 non connecté"
     return "local", f"carte locale prise, {raison}, Colab non connecté : attente du verrou"
 
 
@@ -752,6 +789,8 @@ def lancer(dossier_job, *, ou="auto", sorties=None, verbeux=print):
         return lancer_local(dossier_job, sorties=sorties, verbeux=verbeux)
     if ou == "colab":
         return lancer_colab(dossier_job, sorties=sorties, verbeux=verbeux)
+    if ou == "colab-g4":
+        return lancer_colab(dossier_job, sorties=sorties, verbeux=verbeux, profil=PROFIL_G4, gpu=CARTES_G4)
     execution = envoyer(dossier_job, sorties=sorties, verbeux=verbeux)
     final = attendre(execution, verbeux=verbeux)
     resultat = recuperer(execution, statut=final["statut"], verbeux=verbeux)
@@ -767,7 +806,7 @@ def main(argv=None):
     sous.add_parser("quota")
     p = sous.add_parser("lancer")
     p.add_argument("job")
-    p.add_argument("--ou", choices=("auto", "kaggle", "colab", "local"), default="auto")
+    p.add_argument("--ou", choices=("auto", "kaggle", "colab", "colab-g4", "local"), default="auto")
     p.add_argument("--sorties")
     p = sous.add_parser("envoyer")
     p.add_argument("job")
@@ -777,7 +816,8 @@ def main(argv=None):
     a = parseur.parse_args(argv)
     if a.commande == "quota":
         q = quota()
-        print(json.dumps({**q, "gpu_restant_h": round(q["gpu_restant_s"] / 3600, 2), "colab_connecte": colab_pret()},
+        print(json.dumps({**q, "gpu_restant_h": round(q["gpu_restant_s"] / 3600, 2), "colab_connecte": colab_pret(),
+                          "colab_g4_connecte": colab_pret(PROFIL_G4)},
                          ensure_ascii=False))
         return 0
     if a.commande == "lancer":

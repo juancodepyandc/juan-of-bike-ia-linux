@@ -70,6 +70,10 @@ _ENGINS = ("drone", "quadri", "hexa", "octo", "multirotor", "avion", "aile", "he
            "teleguide", "radiocommande", "rc", "engin", "char", "chenille", "tondeuse", "aspirateur")
 
 
+_NAUTIQUES = ("bateau", "navire", "vedette", "voilier", "hors bord", "barque", "kayak", "catamaran", "trimaran",
+              "hydroglisseur", "jet ski", "remorqueur", "chalutier", "yacht", "canot", "pirogue")
+
+
 def _texte(*xs: Any) -> str:
     t = " ".join(str(x or "") for x in xs)
     t = unicodedata.normalize("NFKD", t.lower()).encode("ascii", "ignore").decode()
@@ -79,7 +83,7 @@ def _texte(*xs: Any) -> str:
 def est_engin(demande: str, exigences: dict[str, Any] | None = None) -> bool:
     ex = exigences or {}
     t = _texte(demande, ex.get("titre"), " ".join(str(f) for f in ex.get("fonctions") or []))
-    return any(f" {m} " in t or f" {m}s " in t for m in _ENGINS)
+    return any(f" {m} " in t or f" {m}s " in t for m in _ENGINS + _NAUTIQUES)
 
 
 def choisir_style(demande: str = "", exigences: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -119,6 +123,8 @@ def choisir_style(demande: str = "", exigences: dict[str, Any] | None = None) ->
     allege = any(f" {m} " in t for m in ("allege", "allegee", "leger", "legere", "ajoure", "ajouree", "evide", "evidee"))
     style["alleger"] = bool(style["alleger"] and (engin or allege))
     style["habiller"] = bool(style["habiller"] and engin)
+    # un engin qui flotte : sa coque de dessous est une carène (sections en V, étrave), toujours présente
+    style["nautique"] = any(f" {m} " in t or f" {m}s " in t for m in _NAUTIQUES)
     return style
 
 
@@ -547,6 +553,47 @@ def superellipsoide(a: float, b: float, H: float, n: float, m: float, z_bas: flo
                                tri_verts=np.asarray(msh.faces, np.uint32)))
 
 
+# --------------------------------------------------------------------------- carène (engin nautique)
+# Coque de dessous d'un bateau : sections en V à bouchains (angle de relevé ≈ 20°), muraille verticale, étrave effilée
+# vers l'avant, tableau arrière droit. Repère local de la face de dessous : z vers le bas (profondeur), avant en +y
+# (le retournement de la face inverse y). Largeur et creux relatifs concaves le long de y : la carène est convexe,
+# ses coins suffisent à vérifier qu'une boîte y loge (comme pour le dôme).
+
+def carene_profil(v, entree: float = 0.15):
+    """(largeur relative, creux relatif) à la station v = y/b (−1 tableau arrière, +1 étrave). `entree` : station où
+    l'étrave commence à s'effiler (0,15 fine, 0,75 avant plein de vedette ou de remorqueur)."""
+    v = np.clip(np.asarray(v, dtype=float), -1.0, 1.0)
+    t = np.clip((v - entree) / (1.0 - entree), 0.0, 1.0)
+    largeur = np.sqrt(np.maximum(1.0 - t ** 2, 0.0)) * 0.97 + 0.03
+    creux = 1.0 - 0.55 * np.clip((v - 0.35) / 0.65, 0.0, 1.0) ** 2 - 0.08 * np.clip(-v - 0.6, 0.0, 1.0) / 0.4
+    return largeur, creux
+
+
+_SECTION_V = ((0.0, 1.0), (0.80, 0.56), (1.0, 0.34), (1.0, 0.0))     # (|x|/w, z/d) : quille, bouchain, muraille, pont
+
+
+def carene_fond(u):
+    """Profondeur relative du fond (z/d) à la distance relative u = |x|/w de l'axe."""
+    u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
+    (u0, z0), (u1, z1), (u2, z2) = _SECTION_V[:3]
+    return np.where(u <= u1, z0 + (z1 - z0) * u / u1, z1 + (z2 - z1) * (u - u1) / max(u2 - u1, 1e-9))
+
+
+def carene(a: float, b: float, D: float, z_haut: float = 0.0, stations: int = 36, entree: float = 0.15):
+    """Carène fermée : demi-largeur a, demi-longueur b, creux D, plat-bord à z_haut (repère local, z vers le bas)."""
+    m3 = manifold()
+    vs = np.linspace(-1.0, 1.0, stations)
+    sections = []
+    for v in vs:
+        lw, kd = carene_profil(v, entree)
+        w, d = a * float(lw), max(D * float(kd), 0.5)
+        pts = [(sx * w * u, b * v, z_haut + (d - z_haut) * zr if zr > 0 else z_haut)
+               for (u, zr) in _SECTION_V for sx in ((-1, 1) if u > 0 else (1,))]
+        sections.append(pts)
+    morceaux = [m3.Manifold.hull_points([list(map(float, q)) for q in s0 + s1]) for s0, s1 in zip(sections, sections[1:])]
+    return m3.Manifold.batch_boolean(morceaux, m3.OpType.Add)
+
+
 def _hull_dilate(solide, d: float):
     """Enveloppe convexe d'un solide élargie de d (somme avec un cube) : gabarit de découpe autour d'un passage."""
     m3 = manifold()
@@ -603,7 +650,7 @@ def _poses_sur_face(R: Piece, sens: int, pieces: dict[str, Piece], seulement_ach
 
 
 def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, Piece], matiere: str, procede: str,
-                    decisions: list[dict[str, Any]], puits: bool = False):
+                    decisions: list[dict[str, Any]], puits: bool = False, forme: str = "dome"):
     # puits=False : vis montées depuis la face opposée du porteur ; leur tête et la clé y ont besoin de place libre
     """Coque d'une face du porteur. Rend (solide monde, paramètres) ou None (raison consignée)."""
     from application.engineering_assembly import matrice_vers_3x4, solide_de_forme
@@ -622,8 +669,25 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
     choix = None
     # plan d'abord inscrit dans le contour du porteur ; si ce qu'il faut couvrir en déborde, la coque déborde aussi
     # (carrosserie plus large que le châssis), jusqu'à +35 %, les roues et bras y taillant leurs passages
-    essais = [(n_, f) for f in (1.0, 1.06, 1.12, 1.2, 1.28, 1.35) for n_ in (4.0, 5.0, 6.5, 8.0)]
+    nautique = forme == "carene"
+    # carène : le « n » de l'essai est la station d'entrée de l'étrave (de fine à pleine)
+    essais = [(n_, f) for f in (1.0, 1.06, 1.12, 1.2, 1.28, 1.35)
+              for n_ in ((0.15, 0.35, 0.55, 0.75) if nautique else (4.0, 5.0, 6.5, 8.0))]
     a0, b0 = a, b
+
+    def plan(px, py, ai, bi, n):
+        """Mesure du plan (< 1 dedans) : superellipse du dôme, ou demi-largeur de la carène à cette station."""
+        if nautique:
+            if abs(py) >= bi:
+                return 2.0
+            return abs(px) / (ai * float(carene_profil(py / bi, n)[0]))
+        return abs(px / ai) ** n + abs(py / bi) ** n
+
+    def hauteur_requise(px, py, pz, ai, bi, n, m, s_):
+        if nautique:
+            return pz / (float(carene_profil(py / bi, n)[1]) * float(carene_fond(s_)))
+        return pz / ((1.0 - s_) ** (1.0 / m) * float(galbe(py / bi, profile)))
+
     valides = []
     for n, f in essais:
         a, b = a0 * f, b0 * f
@@ -638,11 +702,11 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             for (px, py, pz) in _coins_locaux(bx, Minv):
                 if pz <= 0:
                     continue
-                s_ = abs(px / ai) ** n + abs(py / bi) ** n
+                s_ = plan(px, py, ai, bi, n)
                 if s_ >= 0.985:
                     H_i = None
                     break
-                H_i = max(H_i, pz / ((1.0 - s_) ** (1.0 / m) * float(galbe(py / bi, profile))))
+                H_i = max(H_i, hauteur_requise(px, py, pz, ai, bi, n, m, s_))
             if H_i is None:
                 break
         if H_i is not None:
@@ -654,12 +718,15 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
                     continue
                 bx = boite_englobante(pieces[x].solide)
                 bx = np.array([bx[0] - jeu, bx[1] + jeu])
-                if any(abs(px / ai) ** n + abs(py / bi) ** n >= 0.985 for px, py, _pz in _coins_locaux(bx, Minv)):
+                if any(plan(px, py, ai, bi, n) >= 0.985 for px, py, _pz in _coins_locaux(bx, Minv)):
                     dehors += 1
-            valides.append((dehors, a * b * max(H_i, 0.16 * min(2 * a, 2 * b)), a, b, n, m, H_i))
+            h_min = (0.45 if nautique else 0.16) * min(2 * a, 2 * b)   # une carène a du creux (stabilité, flottaison)
+            # une carène ferme le pont : elle en garde le plan tant qu'elle peut (plus creuse plutôt que plus large)
+            valides.append((dehors, f if nautique else 0.0, n if nautique else 0.0, a * b * max(H_i, h_min), a, b, n, m,
+                            H_i))
     # la plus compacte des coques qui logent tout (volume englobant minimal) : ni tour, ni galette
     if valides:
-        _, _, a, b, n, m, H_i = min(valides)
+        _, _, _, _, a, b, n, m, H_i = min(valides)
         choix = (n, m, H_i)
     else:
         a, b = a0, b0
@@ -668,11 +735,15 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
                                     "loge pas avec son jeu"})
         return None
     n, m, H_i = choix
-    H_i = max(H_i, 0.16 * min(2 * a, 2 * b))          # une coque plate comme une feuille n'a ni raideur ni volume
+    H_i = max(H_i, (0.45 if nautique else 0.16) * min(2 * a, 2 * b))   # ni feuille sans raideur, ni carène sans creux
     H = H_i + e
     # la coque repose sur ses bossages : sa lèvre garde un jour d'assise au-dessus du porteur (pas de double appui)
-    ext = superellipsoide(a, b, H, n, m, z_bas=JOUR_LEVRE, profile=profile)
-    inte = superellipsoide(a - e, b - e, H_i, n, m, z_bas=-2.0, profile=profile)
+    if nautique:
+        ext = carene(a, b, H, z_haut=JOUR_LEVRE, entree=n)
+        inte = carene(a - e, b - e, H_i, z_haut=-2.0, entree=n)
+    else:
+        ext = superellipsoide(a, b, H, n, m, z_bas=JOUR_LEVRE, profile=profile)
+        inte = superellipsoide(a - e, b - e, H_i, n, m, z_bas=-2.0, profile=profile)
     coque_l = ext - inte
     # bossages de fixation : sur les diagonales, au plus près de la paroi, hors de tout ce qui occupe la face
     # bossage : colonne pleine du porteur à la peau ; vissée depuis l'extérieur (puits), elle loge une tête M3 ISO 4762
@@ -702,7 +773,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         if abs(px) + r_b + 1.0 > float(tR[0]) / 2.0 or abs(py) + r_b + 1.0 > float(tR[1]) / 2.0:
             return False
         ai, bi = a - e - r_b, b - e - r_b
-        return ai > 0 and bi > 0 and abs(px / ai) ** n + abs(py / bi) ** n <= 1.0
+        return ai > 0 and bi > 0 and plan(px, py, ai, bi, n) <= 1.0
 
     # candidats : anneaux homothétiques du contour intérieur, du bord vers le centre ; on retient d'abord le plus près
     # de la paroi, puis à chaque fois le candidat libre le plus éloigné des bossages déjà pris (répartition uniforme),
@@ -712,8 +783,12 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
     for f in np.linspace(0.97, 0.35, 32):
         for t in ang:
             c, s_ = math.cos(t), math.sin(t)
-            px = f * (a - e) * np.sign(c) * abs(c) ** (2.0 / n)
-            py = f * (b - e) * np.sign(s_) * abs(s_) ** (2.0 / n)
+            if nautique:            # anneaux qui suivent le pont effilé vers l'étrave
+                py = f * (b - e) * s_
+                px = f * (a - e) * float(carene_profil(s_ * f, n)[0]) * c
+            else:
+                px = f * (a - e) * np.sign(c) * abs(c) ** (2.0 / n)
+                py = f * (b - e) * np.sign(s_) * abs(s_) ** (2.0 / n)
             if libre(px, py):
                 cands.append((float(px), float(py), float(f)))
     bossages: list[tuple[float, float]] = []
@@ -737,7 +812,8 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         return None
     # le bossage se fond dans le milieu de la paroi, jamais dans sa peau : une colonne tangente à la surface
     # extérieure y laisserait des lamelles (maillage ouvert)
-    ame = superellipsoide(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, n, m, z_bas=0.0, profile=profile)
+    ame = carene(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, z_haut=0.0, entree=n) if nautique else \
+        superellipsoide(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, n, m, z_bas=0.0, profile=profile)
     puits_l = []
     for px, py in bossages:
         boss = m3.Manifold.cylinder(H, r_b, r_b, 48, False).translate((px, py, 0.0))
@@ -747,8 +823,12 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             ang = np.linspace(0, 2 * math.pi, 32, endpoint=False)
             zs = []
             for x_, y_ in zip(px + r_b * np.cos(ang), py + r_b * np.sin(ang)):
-                s_ = abs(x_ / a) ** n + abs(y_ / b) ** n
-                zs.append(H * max(0.0, 1.0 - s_) ** (1.0 / m) * float(galbe(y_ / b, profile)))
+                if nautique:
+                    lw, kd = carene_profil(y_ / b, n)
+                    zs.append(H * float(kd) * float(carene_fond(abs(x_) / (a * float(lw)))))
+                else:
+                    s_ = abs(x_ / a) ** n + abs(y_ / b) ** n
+                    zs.append(H * max(0.0, 1.0 - s_) ** (1.0 / m) * float(galbe(y_ / b, profile)))
             z_fond = max(4.0, min(zs) - 1.0)
             puits_l.append(m3.Manifold.cylinder(H + 2.0 - z_fond, r_puits, r_puits, 40, False).translate((px, py, z_fond)))
     if puits_l:
@@ -795,7 +875,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
             decisions.append({"sujet": "carénage", "decision": f"pas de coque {nom_face} {R.id}",
                               "raison": f"elle couperait {q.id}"})
             return None
-    return coque, {"face": nom_face, "a": a, "b": b, "H": H, "n": n, "m": m, "paroi": e, "bossages": bossages,
+    return coque, {"face": nom_face, "forme": forme, "a": a, "b": b, "H": H, "n": n, "m": m, "paroi": e, "bossages": bossages,
                    "d_bossage": d_boss, "voutes": len(passages), "couverts": couverts}
 
 
@@ -825,7 +905,8 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
     matiere, procede = _matiere_coque(graphe, R)
     # un véhicule à roues garde son dessous libre (garde au sol, trains roulants) : pas de coque sous le porteur
     roulant = any(q.categorie in ROULANTES for q in structure.values())
-    faces = [sens for sens in (1, -1) if not (roulant and sens < 0) and (_poses_sur_face(R, sens, structure, True)
+    nautique = bool(style.get("nautique"))
+    faces = [sens for sens in (1, -1) if (nautique and sens < 0) or not (roulant and sens < 0) and (_poses_sur_face(R, sens, structure, True)
              or (style.get("carene_complet") and _touche_la_face(R, sens, pieces)))]
     # une seule coque : vis montées depuis la face libre du porteur, têtes cachées. Deux coques (corps fermé) : cette
     # face est sous l'autre coque, chaque coque est donc vissée depuis son propre extérieur (têtes en lamage)
@@ -834,19 +915,20 @@ def habiller(graphe: dict[str, Any], pieces: dict[str, Piece], style: dict[str, 
         # corps fermé : chaque coque vissée depuis son extérieur, filets dans le porteur. Un porteur trop mince pour
         # tenir un filet (plaque de 3 mm en polymère) ne le permet pas : on garde alors une seule coque, sur la face
         # qui porte le plus, vissée depuis la face libre (têtes sous le porteur, filets dans les bossages)
-        essai = _poser_coques(graphe, pieces, R, faces, False, matiere, procede, decisions, fixer)
+        essai = _poser_coques(graphe, pieces, R, faces, False, matiere, procede, decisions, fixer, nautique)
         if essai is not None:
             return essai
-        faces = [max(faces, key=lambda sens: sum(volume(pieces[x].solide)
-                                                 for x in _poses_sur_face(R, sens, structure, True)))]
+        faces = [-1] if nautique else [max(faces, key=lambda sens: sum(volume(pieces[x].solide)
+                                                                       for x in _poses_sur_face(R, sens, structure, True)))]
         decisions.append({"sujet": "carénage", "decision": f"une seule coque sur {R.id}",
                           "raison": f"{R.nom} est trop mince pour tenir le filet des vis de deux coques ; la coque "
                                     "de la face la plus chargée est vissée depuis la face libre"})
-    return _poser_coques(graphe, pieces, R, faces, True, matiere, procede, decisions, fixer) or []
+    return _poser_coques(graphe, pieces, R, faces, True, matiere, procede, decisions, fixer, nautique) or []
 
 
 def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, faces: list[int], tete_porteur: bool,
-                  matiere: str, procede: str, decisions: list[dict[str, Any]], fixer) -> list[dict[str, Any]] | None:
+                  matiere: str, procede: str, decisions: list[dict[str, Any]], fixer,
+                  nautique: bool = False) -> list[dict[str, Any]] | None:
     """Pose et fixe une coque par face. Rend les liaisons, ou None si une fixation a échoué en corps fermé (les coques
     déjà posées sont alors retirées, pour un nouvel essai)."""
     from application.engineering_composants import TOURNANTES
@@ -857,7 +939,8 @@ def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, fa
     mobile = any(q.categorie in TOURNANTES | ROULANTES for q in pieces.values())
     for sens in faces:
         tout = _poses_sur_face(R, sens, pieces, False)
-        res = _coque_sur_face(R, sens, tout, pieces, matiere, procede, decisions, puits=not tete_porteur)
+        res = _coque_sur_face(R, sens, tout, pieces, matiere, procede, decisions, puits=not tete_porteur,
+                              forme="carene" if nautique and sens < 0 else "dome")
         if res is None:
             continue
         coque, par = res
@@ -892,12 +975,39 @@ def _poser_coques(graphe: dict[str, Any], pieces: dict[str, Piece], R: Piece, fa
             continue
         liaisons.append(liaison)
         decisions.append({"sujet": "carénage", "decision": f"coque {par['face']} en {normes.MATIERES[matiere]['nom']} sur {R.id}",
-                          "raison": f"{len(par['couverts'])} pièce(s) couverte(s) ; superellipsoïde n={par['n']:g}, "
-                                    f"m={par['m']:g}, hauteur {par['H']:.1f} mm (jeu {JEU_COQUE:g} mm, paroi "
+                          "raison": f"{len(par['couverts'])} pièce(s) couverte(s) ; "
+                                    + ("carène en V à bouchains, " if par.get("forme") == "carene" else
+                                       f"superellipsoïde n={par['n']:g}, m={par['m']:g}, ")
+                                    + f"hauteur {par['H']:.1f} mm (jeu {JEU_COQUE:g} mm, paroi "
                                     f"{par['paroi']:g} mm), {len(par['bossages'])} bossages Ø{par['d_bossage']:.1f}, "
                                     f"{par['voutes']} voûte(s) de passage"})
         posees.append((pid, decisions[-1]))
+        if par.get("forme") == "carene":
+            _pont_au_plan_de_carene(R, par, sens, decisions)
     return liaisons
+
+
+def _pont_au_plan_de_carene(R: Piece, par: dict[str, Any], sens: int, decisions: list[dict[str, Any]]) -> None:
+    """Le pont d'un bateau suit le plan de sa carène (étrave effilée) : la plaque est détourée au contour du plat-bord,
+    elle ne déborde pas de la coque."""
+    from application.engineering_assembly import matrice_vers_3x4
+    m3 = manifold()
+    a, b = float(par["a"]), float(par["b"])
+    vs = np.linspace(-1.0, 1.0, 81)
+    lw = carene_profil(vs, float(par["n"]))[0]
+    bord = [(float(a * w), float(b * v)) for v, w in zip(vs, lw)]
+    contour = bord + [(-x, y) for x, y in reversed(bord)]
+    sec = m3.CrossSection([contour])
+    if sec.area() < 0:
+        sec = m3.CrossSection([contour[::-1]])
+    t = float(R.taille_locale()[2])
+    _Minv, M = _local(R, sens)
+    prisme = m3.Manifold.extrude(sec, 3.0 * t + 2.0).translate((0.0, 0.0, -2.0 * t - 1.0)).transform(matrice_vers_3x4(M))
+    avant = volume(R.solide)
+    R.solide = R.solide ^ prisme
+    decisions.append({"sujet": "carénage", "decision": f"{R.id} détouré au plan de la carène",
+                      "raison": f"le pont suit le plat-bord (étrave effilée) : {100 * (1 - volume(R.solide) / avant):.0f} % "
+                                "de plaque en moins, rien ne déborde de la coque"})
 
 
 def _retirer_coque(graphe: dict[str, Any], pieces: dict[str, Piece], pid: str) -> None:
@@ -979,6 +1089,16 @@ def parties_de_rendu_fabriquee(p: Piece) -> list[tuple[Any, dict[str, Any]]] | N
     H = float(par.get("H", b[1][2] - b[0][2]))
     haut = par.get("face") == "dessus"
     z_lim = (b[0][2] + 0.30 * H) if haut else (b[1][2] - 0.30 * H)
+    if par.get("forme") == "carene":
+        # carène : œuvres mortes à la teinte de la coque, œuvres vives (sous la flottaison, 45 % du creux) à la
+        # teinte sombre du bandeau, comme une peinture antisalissure
+        z_eau = b[0][2] + 0.45 * H
+        t = (b[1] - b[0]) + 4.0
+        vives = m3.Manifold.cube([float(t[0]), float(t[1]), float(z_eau - b[0][2] + 2.0)], False) \
+            .translate((float(b[0][0] - 2.0), float(b[0][1] - 2.0), float(b[0][2] - 2.0)))
+        aspect = lambda cle: {"couleur": tuple(livree[cle][0]), "metal": float(livree[cle][1]), "rugosite": float(livree[cle][2])}
+        morceaux = [(p.final - vives, aspect("coque")), (p.final ^ vives, aspect("bandeau"))]
+        return [(s_.simplify(1e-3), asp) for s_, asp in morceaux if not s_.is_empty()] or None
     t = (b[1] - b[0]) + 4.0
     bas = m3.Manifold.cube([float(t[0]), float(t[1]), float(abs(z_lim - (b[0][2] - 2.0)) if haut else abs(b[1][2] + 2.0 - z_lim))], False)
     bas = bas.translate((float(b[0][0] - 2.0), float(b[0][1] - 2.0), float(b[0][2] - 2.0) if haut else float(z_lim)))
