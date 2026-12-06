@@ -91,7 +91,22 @@ PY
    - **Vis apparentes** noyées en lamage côté face visible, sinon tête placée sur la face cachée.
    - **Charnières et boutons** : déjà gérés en partie (`liaison_charniere`, `AFFLEURANTES_DESSUS`). Reste à les placer par défaut sur
      l'arête la moins visible.
-1. **Gouvernail du bateau.** Ajouter un safran profilé (galbe NACA symétrique déjà prévu pour « safran ») derrière l'hélice, sur une mèche qui traverse la coque dans un tube étanche, avec un servo et un palonnier.
+1. **Chaîne cinématique et direction (constat du 6/12 au soir, prochain gros lot).** Aucune lecture de test ne sait tourner,
+   et le robot ne relie même pas son moteur à une roue :
+   - `lecture_voiture_rc.json` : un moteur, pas de servo de direction, porte-moyeux vissés (pas de pivot d'axe vertical) ;
+   - `lecture_robot_roues.json` : un motoréducteur vissé sous le châssis, relié à aucune roue ;
+   - `lecture_bateau_rc.json` : pas de safran ;
+   - `lecture_avion_rc.json` : `servo_profondeur` existe, mais aucune gouverne articulée.
+   Plan : un contrôle générique `direction`, sur le modèle de `controle_propulsion`. Il accepte trois moyens :
+   - un différentiel : au moins deux moteurs de propulsion écartés latéralement (les multirotors passent) ;
+   - une surface orientable (safran, gouverne) en pivot ou en charnière, reliée à un servo par une chaîne de liaisons ;
+   - des roues directrices : porte-moyeux en pivot d'axe vertical sur le châssis, reliés à un servo par des biellettes
+     (épure d'Ackermann).
+   Il faut aussi un contrôle `transmission` : chaque roue motrice est reliée au moteur (arbre du motoréducteur, ou
+   courroie et pignons). Mettre ces contrôles en place en même temps que les lectures de test corrigées : sinon les
+   tests du style tombent. Réutiliser `dimensionner_biellette` de `engineering_mise_en_volume.py` (fil ingénieur) plutôt
+   que d'en écrire un second.
+   **Gouvernail du bateau.** Ajouter un safran profilé (galbe NACA symétrique déjà prévu pour « safran ») derrière l'hélice, sur une mèche qui traverse la coque dans un tube étanche, avec un servo et un palonnier.
    - Ajouter un contrôle générique de direction : tout véhicule radiocommandé a besoin d'un organe de direction (safran, roues directrices, gouvernes). Sinon, refus avec remède.
 2. **Arbre d'hélice incliné.** Le moteur ne pose une pièce que selon x, y ou z (rotation seulement autour de Z). Un vrai bateau incline l'arbre d'environ 8 à 12° pour passer une grande hélice sous la coque.
    - Il faut une inclinaison par pièce, à faire suivre par la mise en place, les liaisons et le tube d'étambot.
