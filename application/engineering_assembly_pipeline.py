@@ -27,7 +27,8 @@ if str(RACINE) not in sys.path:
 
 from application import engineering_standards as normes  # noqa: E402
 from application.engineering_assembly import (ErreurConception, Piece, boite_englobante, decomposer_contenants,  # noqa: E402
-                                              developper_motifs, interface_principale, normaliser, placer, volume,
+                                              developper_motifs, interface_principale, liaisons_portees_par_un_tiers,
+                                              normaliser, placer, volume,
                                               _slug)
 from application.engineering_assembly_checks import (balayage_charnieres, construire, controle_interferences,  # noqa: E402
                                                       controle_volumes_balayes,
@@ -208,10 +209,13 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     que si la conception qu'elle produit passe les mêmes contrôles que le verdict final.
     """
     decisions: list[dict[str, Any]] = []
+    if demande and not exigences.get("_demande"):
+        exigences = dict(exigences, _demande=demande)       # la normalisation lit aussi la demande (fixations comptées)
     graphe = fermetures_sans_outil(normaliser(exigences), decisions)
     graphe = developper_motifs(graphe, decisions)
     graphe = decomposer_contenants(graphe, decisions)
     pieces = placer(graphe, decisions)
+    liaisons_portees_par_un_tiers(graphe, pieces, decisions)
     resultats, erreurs = generer_liaisons(graphe, pieces, decisions)
     # la demande voyage avec la lecture (`_demande`, posée par le vérificateur et par `concevoir`) : même style partout
     demande = demande or str(exigences.get("_demande") or "")
@@ -219,6 +223,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     _habiller(graphe, pieces, resultats, style, decisions)
     racine = _racine_reelle(graphe, pieces)
     construire(pieces, resultats)
+    galbe = habillage.galber(pieces, style, decisions)
     detourage = habillage.detourer(pieces, style, decisions)
     allegement = habillage.alleger(pieces, style, decisions)
     for p in pieces.values():
@@ -253,7 +258,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         "volumes_balayes": controle_volumes_balayes(pieces, resultats),
     }
     return {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
-            "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "demande": demande,
+            "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "galbe": galbe, "demande": demande,
             "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse, "controles": controles,
             "registre": reg}
 
@@ -478,28 +483,62 @@ def quantites_lues(exigences: dict[str, Any]) -> set[int]:
             if isinstance(v, int) and not isinstance(v, bool) and v >= 2:
                 q.add(v)
                 quantite = max(quantite, v)
+        trous = p.get("trous_existants") if isinstance(p.get("trous_existants"), dict) else {}
+        if isinstance(trous.get("nombre"), int) and not isinstance(trous.get("nombre"), bool) and trous["nombre"] >= 2:
+            q.add(trous["nombre"])                         # « fixé au mur par deux vis » : deux trous de fixation
         dims = p.get("dimensions_mm")
         if isinstance(dims, list) and dims:
             signature = json.dumps([p.get("forme"), [round(float(x), 1) for x in dims if isinstance(x, (int, float))],
                                     p.get("categorie"), p.get("origine")], ensure_ascii=False)
             identiques[signature] = identiques.get(signature, 0) + quantite
     q.update(n for n in identiques.values() if n >= 2)
+    from application.engineering_assembly import _liaisons_declarees
+    for l in _liaisons_declarees(exigences):
+        n = l.get("nombre") if isinstance(l, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool) and n >= 2:
+            q.add(n)                                       # « fixé par deux vis » : la liaison porte le nombre
     return q
 
 
 def verifier_fidele(demande: str):
     """Vérificateur de lecture : constructible ET fidèle aux quantités écrites dans la demande."""
     def verifier(exigences: dict[str, Any]) -> str | None:
-        manquants = sorted(nombres_d_exemplaires(demande) - quantites_lues(exigences))
+        from application.engineering_assembly import fixations_comptees
+        manquants = sorted(nombres_d_exemplaires(demande) - quantites_lues(exigences)
+                           - set(fixations_comptees(demande, exigences).values()))
         if manquants:
             return (f"la demande mentionne {', '.join(map(str, manquants))} exemplaire(s) identique(s) mais aucune pièce n'a "
                     "cette quantité : donne quantite (et un motif) à la pièce concernée")
+        from application.engineering_objets_portes import ecarts_de_lecture
+        portes = ecarts_de_lecture(demande, exigences)
+        if portes:
+            return " ; ".join(portes)
         return verifier_constructible(dict(exigences, _demande=demande) if demande else exigences)
 
     def remede(exigences: dict[str, Any]) -> str | None:
         return remede_de_lecture(dict(exigences, _demande=demande) if demande else exigences)
     verifier.remede = remede  # type: ignore[attr-defined]
     return verifier
+
+
+def _remede_contact(pieces: dict[str, Piece], a: str, b: str, racine: str | None) -> str:
+    """Deux pièces liées qui ne se touchent pas : la distance mesurée entre leurs boîtes, l'axe et le côté où l'une se
+    trouve par rapport à l'autre, et la position à écrire pour les mettre en contact (run réel n° 5 du drone :
+    deux tours perdus sur « corrige leurs positions » sans chiffre)."""
+    pa, pb = pieces[a], pieces[b]
+    bouge, fixe = (pb, pa) if (pa.base_id or pa.id) == racine else (pa, pb)
+    bm, bf = boite_englobante(bouge.solide), boite_englobante(fixe.solide)
+    ecart = np.maximum(bf[0] - bm[1], bm[0] - bf[1])          # > 0 : vide entre les boîtes selon cet axe
+    i = int(np.argmax(ecart))
+    centre_m, centre_f = (bm[0] + bm[1]) / 2.0, (bf[0] + bf[1]) / 2.0
+    signe = 1 if float(centre_m[i] - centre_f[i]) >= 0 else -1
+    cote = COTE_DE_DIRECTION[(i, signe)]
+    nm, nf = bouge.base_id or bouge.id, fixe.base_id or fixe.id
+    if ecart[i] <= 0:
+        return (f"{nm} et {nf} se croisent sans face commune ; pose {nm} contre une face de {nf} : position "
+                f'{{"par_rapport_a": "{nf}", "cote": "{cote}"}}')
+    return (f"{nm} est à {float(ecart[i]):.0f} mm de {nf}, côté « {cote} » selon {'xyz'[i]} ; pose-la contre lui : "
+            f'position {{"par_rapport_a": "{nf}", "cote": "{cote}"}} (ou centre_sur une pièce qui touche {nf})')
 
 
 def remede_de_lecture(exigences: dict[str, Any]) -> str | None:
@@ -514,6 +553,7 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
         decisions: list[dict[str, Any]] = []
         g = decomposer_contenants(developper_motifs(normaliser(exigences), decisions), decisions)
         pieces = placer(g, decisions)
+        liaisons_portees_par_un_tiers(g, pieces, decisions)
     except ErreurConception as exc:
         return str(exc)
     lies = {e for l in g["liaisons"] for e in l["entre"]}
@@ -529,7 +569,7 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
             touche = any(interface_principale(pieces[x], pieces[y]) is not None for x in membres[0] for y in membres[1])
             if not touche:
                 ecarts.append(f"la liaison {l['type']} entre {l['entre'][0]} et {l['entre'][1]} relie deux pièces qui ne se "
-                              "touchent pas : corrige leurs positions (cote, centre_sur, décalage)")
+                              "touchent pas : " + _remede_contact(pieces, membres[0][0], membres[1][0], g.get("racine")))
     del bases
     if not ecarts:
         # conception complète à blanc (mêmes contrôles que le verdict final) : ce qui échouerait plus tard est
@@ -540,6 +580,10 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
         except ErreurConception as exc:
             return str(exc)
         ecarts.extend(ecarts_de_conception(calcul))
+        if exigences.get("_demande"):
+            from application.engineering_objets_portes import ecarts_de_conception as ecarts_objets
+            ecarts.extend(ecarts_objets(str(exigences["_demande"]), dict(exigences, _liaisons_normalisees=calcul["graphe"]["liaisons"]),
+                                        calcul["pieces"]))
         _DERNIER_CALCUL.clear()
         _DERNIERS_REMEDES.clear()
         if ecarts:

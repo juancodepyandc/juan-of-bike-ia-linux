@@ -1571,6 +1571,27 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   porteur est trop mince pour tenir ces filets (platine de 3 mm en polymère), les coques posées sont retirées et une
   seule coque, sur la face la plus chargée, est vissée depuis la face libre. Le pare-brise / la fenêtre de nez n'est
   peint que sur un engin qui se déplace (rotors ou roues), pas sur un appareil tenu en main.
+- **Fuseau** (engin aérien : avion, planeur…, `style["aerien"]`) : la coque de dessous est un fuselage lissé par
+  stations comme la carène (même `carene(..., genre="fuseau")`), à sections en U (demi-superellipse d'exposant 2,5),
+  nez arrondi jusqu'au capot (65 % de la largeur, 60 % du creux, couple moteur et hélice s'y montent) et cône de
+  queue effilé sur la moitié arrière. Comme le pont d'un bateau, la poutre porteuse est détourée au bord de la coque,
+  sauf sous ce qui s'y appuie (empennage, vis, composants), qui garde son assise.
+- **Galbe des surfaces portantes** (`galber`, avant le détourage) : une pièce fabriquée dont le nom ou l'identifiant
+  la désigne comme aile, empennage, stabilisateur, dérive, gouverne, safran, quille ou foil (la fonction ne compte que
+  si elle est la portance elle-même) et dont l'épaisseur est au plus 25 % de la corde prend une section profilée (loi
+  d'épaisseur NACA 4 chiffres) : intrados plat de 30 % de la corde au bord de fuite pour une surface posée à plat
+  (famille Clark Y), profil symétrique pour une surface dressée ; bord d'attaque vers l'avant (−Y). Tout ce qui s'appuie
+  sur une face et les perçages gardent un méplat à pleine épaisseur sous leur empreinte élargie ; les bouts libres
+  sont arrondis en plan (saumons), un bout qui s'appuie (emplanture) reste droit. Une pièce galbée n'est ni détourée
+  ni évidée. Lecture de test : `lecture_avion_rc.json`.
+- **Carène** (engin nautique : bateau, vedette, voilier…, `style["nautique"]`) : la coque de dessous est toujours
+  présente et prend la forme d'une carène (`carene`) : sections en V à bouchains (quille, bouchain à 80 % de la
+  demi-largeur, muraille verticale), étrave effilée dont la station d'entrée (0,15 fine à 0,75 pleine) est choisie
+  pour loger l'aménagement sans élargir la coque au-delà du pont, tableau arrière droit, creux ≥ 45 % de la largeur.
+  Le pont est détouré au plan du plat-bord ; œuvres vives peintes à la teinte sombre de la livrée.
+- **Rendu éclairé par studio réel** : `scripts/assets_rendu.py` télécharge des cartes HDR CC0 (Poly Haven) dans
+  `application/assets/rendu/` (hors git) ; présentes, elles éclairent la scène et se reflètent, la caméra garde le
+  dégradé neutre (`AURORA_HDRI` pour en imposer une).
 - **Détourage arrondi** (`detourer`, mêmes conditions, avant l'allègement) : les coins en plan des pièces fabriquées
   posées à plat (plaques, bras, supports) sont arrondis (rayon 18 % de la petite cote, 1 à 12 mm) par ouverture du seul
   contour extérieur ; un coin reste vif s'il entame un perçage, de la quincaillerie ou un composant (marge 10 %) ou si
@@ -1691,6 +1712,80 @@ sur-apprentissage sur le drone :
   local regarderait les rendus f3d (bras en X, hélices dégagées, loquet visible) et ses écarts reviendraient au modèle
   comme les autres.
 
+**Drone run 5, décalage d'un motif polaire, remède de contact, corpus distant (6 décembre).** Run 5 (main ce02901) :
+conforme en 3 tours, 10 contrôles sur 10 ; les tours 1 et 2 étaient refusés parce que supports et châssis ne se
+touchaient pas.
+- **Décalage d'un motif polaire** (`poser`, `engineering_assembly.py`) : un `decalage_mm` plan sur une pièce en motif
+  polaire est le rayon du motif (hypot(dx, dy)), pas une translation ajoutée à chaque exemplaire. Avant, « [100, 100] »
+  avec quatre supports à 45° en posait un à (208, 208), hors du plateau de 250 mm ; maintenant ils sont aux quatre
+  coins (±100, ±100). Seule la hauteur du décalage s'ajoute encore. La décision est écrite (« lu comme le rayon du
+  motif polaire »). Test `test_decalage_d_un_motif_polaire_est_son_rayon`.
+- **Remède de contact** (`_remede_contact`, `engineering_assembly_pipeline.py`) : l'écart « ne se touchent pas » donne
+  la distance mesurée entre les boîtes englobantes, l'axe et le côté, et la position à écrire
+  (`{"par_rapport_a": …, "cote": …}`), au lieu du seul constat.
+- **Corpus** : la lecture réelle du tour 1 du run 5 entre au corpus ; 5 premiers passages réels sur 5 rejoués conformes,
+  référence montée.
+- **Corpus sur le vrai modèle, à distance** : `scripts/evaluation/kaggle_corpus_assemblage/` est un job de
+  `scripts/kaggle_lourd.py`. Sur Kaggle 2 × T4, il installe Ollama (zstd, puis l'archive officielle en repli), tire le
+  même modèle que le poste et clone le dépôt public au commit donné (`--commit`, `--sujets`). Pour chaque sujet, il
+  lance `depuis_demande` sans rendu f3d et rapatrie le verdict, les tours, l'écart de chaque tour, les contrôles en
+  échec, le journal de lecture et le dossier de conception (GLB rendu ensuite avec f3d sur le poste). Il refuse de
+  tourner si la VRAM totale est sous 24 Go : le 27B en Q4 (17 Go) ne tient pas sur un seul T4, et un modèle réduit
+  fausserait la mesure. Colab (un T4, environ 12 Go de RAM) ne sert donc pas à la lecture.
+
+**Premier corpus sur le vrai modèle et lois tirées (6 décembre, nuit).** Le 27B réel a lu les 8 sujets du corpus sur un
+A100 40 Go de Colab (24 min, main 8117dac). Conformes au premier tour : 0 sur 8 ; conformes en fin de boucle : 2 sur 8
+(drone en 4 tours, support mural en 2). Trois sujets ont renvoyé la même lecture quatre fois parce que l'écart était un
+constat sans chiffre. Les 8 premières lectures sont entrées au corpus (`colab_0612_tour1`). Les lois générales qui en
+viennent :
+- **Liaisons écrites dans les pièces** (`_liaisons_declarees`). Le modèle écrit souvent `{"avec": b, "type": …}` dans
+  chaque pièce, et des deux côtés ; le moteur ne lisait que la liste à part. Elles sont maintenant lues, et une
+  déclaration faite des deux côtés ne compte qu'une fois.
+- **Position sans référence** : une position sans `par_rapport_a` prend la pièce à laquelle sa liaison la relie, parmi
+  les pièces décrites avant elle.
+- **Décalage écrit en nombre ou en objet** : ces formes étaient ignorées en silence. Un nombre seul est un écart le long
+  de la normale du côté écrit. Un objet `{"x", "y", "z"}` est lu comme une liste. Des nombres de signes opposés sur la
+  même face de la même référence sont une disposition le long de cette face (roues avant et arrière).
+- **Entre deux flancs** : une pièce « dedans » une plaque, liée à une autre pièce posée sur un flanc de la même plaque,
+  est posée entre les deux, à la hauteur écrite (tablettes entre deux montants).
+- **Liaison portée par un tiers** (`liaisons_portees_par_un_tiers`) : une liaison entre deux pièces qui ne se touchent
+  pas est retirée, avec la décision écrite, si une troisième pièce les touche toutes les deux et est liée à chacune.
+- **Chaîne de liaison** : une pièce posée sur la face d'une référence à laquelle rien ne la lie, mais liée à une
+  voisine posée sur la même face, se pose contre cette voisine. Une pièce de révolution qui tourne contre un flanc (pivot)
+  prend l'axe de la normale de ce flanc.
+- **Tiges traversantes** : un motif polaire de tiges traversantes est réparti autour de l'axe. Le dépassement se compte
+  depuis la face de matière que la tige traverse (le fond d'un bac), plus depuis la boîte englobante. Des exemplaires
+  sans disposition écrite, avec un décalage plan, sont posés aux images symétriques de ce décalage.
+- **Cylindre trapu** (h ≤ 1,5 D : moteur, roulement, plot) « dedans » une pièce pleine : il repose dessus, comme un pavé.
+- **Fixations comptées** (`fixations_comptees`) : « fixé par deux vis » se porte sur la seule liaison de ce type qui
+  n'a pas de nombre, ou sur des trous de fixation déclarés ; il n'est plus exigé comme pièce en deux exemplaires.
+- **Objets portés** (`engineering_objets_portes.py`) : quand la demande nomme un objet porté ou accueilli (support,
+  socle, étui, berceau, porte-…, présentoir…, suivi de « pour » ou « de » et de l'objet), la lecture doit le déclarer,
+  comme pièce ou dans `charges`. Il doit être réellement porté : l'appui est mesuré sur la matière, par une tranche de
+  1 mm sous son empreinte, ou il doit être tenu par une liaison, sans rien traverser. Sinon l'écart renvoie une enveloppe
+  chiffrée estimée de sa masse (densité d'hypothèse 500 kg/m³, écrite comme telle). Le support mural, « conforme » avec
+  deux plaques et rien pour porter l'enceinte, est maintenant refusé. La consigne de lecture le demande.
+- **Rejeu à distance** (`scripts/evaluation/rejeu_assemblage/`, job de `kaggle_lourd.py`) : il rejoue le corpus et les
+  tests d'assemblage sur le processeur de Colab ou de Kaggle, à partir de l'arbre de travail archivé
+  (`preparer.sh`), pendant que le poste fait tourner un calcul lourd.
+- **Pièce qui suit ce qui la fixe** : parmi les pièces liées, une position sans référence prend d'abord celle qui la
+  fixe par une liaison rigide (vis, colle, soudure…), avant celle qu'elle verrouille ou autour de laquelle elle tourne
+  (`LIAISONS_NON_RIGIDES` : mouvements, charnière, aimant, clip, loquet). Un décalage en nombre seul sur la face d'une
+  pièce à laquelle elle est fixée n'est pas un écart qui la décolle : c'est un retrait depuis le bord sur lequel elle
+  est alignée. L'exception : un tiers fixé aux deux, dont il porte la liaison (deux montants vissés aux tablettes restent
+  écartés).
+- **Loquet reciblé** : un loquet déclaré entre A et une pièce seulement fixée à B, B étant articulé sur A, verrouille
+  B sur A, à cheval sur leur joint. Boîte réelle : conforme au premier tour.
+- **Têtes de vis dégagées** (`liaison_vis`, `_generer_type`) : une tête ne se pose pas sous l'empreinte d'une pièce en
+  appui sur la face de A côté tête (le moteur sur son support). Ni la vis ni l'outil n'y passent une fois cette pièce
+  en place, et un sous-ensemble prémonté n'y change rien quand elle est fixée à A. S'il n'y a pas de place sur cette
+  face, la vis est retournée : tête du côté de B, filet dans A. Drone réel : conforme au premier tour.
+- Encore refusés après ces lois, sur les premières lectures réelles : table (motif polaire de pieds et de ceintures
+  de 1 080 mm sur un plateau rectangulaire, lecture contradictoire), boîtier (vis du couvercle dans des parois de 3 mm,
+  sans bossage d'angle ; entretoises posées chant contre chant sous la carte), voiture (sangle sans face libre dans un
+  bac de 100 × 60 pour une batterie de 90 × 50), pince (mâchoires bout à bout, ressort de Ø10 dans un jour de 2 mm),
+  support mural (enceinte non déclarée : le refus est voulu, la consigne le demande).
+
 ### 1.54 Mouvement : appuis plantés, juge de phrase, vidéo → mouvement, rotations de HY-Motion et contact redéfini — 5 décembre 2026
 
 **Statut.** Implémenté, testé (131 tests des suites mouvement, juge et transfert) et mesuré sur fichiers réels, sur processeur ; branche `claude/project-thread-spw7nx` (worktree `mouvement-20261205`). Rien de cela n'est activé par défaut dans la génération web/native/CLI : ce sont des modules du pipeline (`application/python-services/`) appelés par `mouvement_source.py` et utilisables en ligne de commande. Les mesures détaillées sont en JSON sous `application/output/3d/juge/mouvement/20261205/`.
@@ -1713,7 +1808,7 @@ sur-apprentissage sur le drone :
 
 Branche `suite-3d-20261205`. Ce qui suit est implémenté et testé ; les verdicts cités sont observés sur les runs du banc du 28/11, rien d'autre.
 
-**Porte de raffinage (`raffinage_geometrie.py`, appelée par `aurora_3d_pipeline._raffiner_la_forme` après le maillage final, sujet unique seulement).** Chaque moteur (`direct3d_v3` par défaut ; `ultrashape`, `hi3d` sur `AURORA_RAFFINAGE_MOTEURS` ; coupure `AURORA_RAFFINAGE_FORME=0`) produit un candidat, ramené au budget de faces de l'original (`raffinage_ultrashape.ramener_au_budget` : décimation MeshLab par tranches au-delà de 12 M faces avec coupes gelées, puis séparation des pincements `separer_pincements` — l'ancienne réparation MeshLab des arêtes non variétés dépassait 10 Go), remis à la taille et à la place de l'original (`recaler_sur`), texturé par report Blender (`transfert_texture`, repli processeur), puis jugé par `raffinage_ultrashape.epreuve`. Seul un candidat adopté remplace le maillage ; chaque refus ou panne est écrit dans l'audit (`raffinage_forme`) et dans `porte.json`.
+**Porte de raffinage (`raffinage_geometrie.py`, appelée par `aurora_3d_pipeline._raffiner_la_forme` après le maillage final, sujet unique seulement).** Chaque moteur (`direct3d_v3` par défaut ; `ultrashape`, `hi3d` sur `AURORA_RAFFINAGE_MOTEURS` ; coupure `AURORA_RAFFINAGE_FORME=0`) produit un candidat, ramené au budget de faces de l'original (`raffinage_ultrashape.ramener_au_budget` : décimation MeshLab par tranches au-delà de 12 M faces avec coupes gelées, puis séparation des pincements `separer_pincements` — l'ancienne réparation MeshLab des arêtes non variétés dépassait 10 Go), remis à la taille et à la place de l'original (`recaler_sur`), texturé par report Blender (`transfert_texture`, repli processeur), puis jugé par `raffinage_ultrashape.epreuve`. Seul un candidat adopté remplace le maillage ; chaque refus ou panne est écrit dans l'audit (`raffinage_forme`) et dans `porte.json`. **Relief (06/12/2026).** `juge_3d/controles.py` ajoute `fidelite.relief` à `fidelite_reference` : écart angulaire RMS entre le relief du modèle et celui que montre la référence (`fidelite._relief`, sens max). Étalonnage sur 18 fichiers (`output/3d/juge/relief/20261205/etalonnage.json`) : le niveau absolu dépend du sujet (0,99 à 43,6°) et ne sépare pas les bons fichiers des défectueux (défaut connu UltraShape 19,1°, livraison acceptée photo_buste_voisins 37,6°). Le seuil absolu, à 38° (pire fichier accepté), ne fait donc qu'informer ; ce qui décide, c'est la règle de l'épreuve (une mesure de fidélité ne recule pas). Épreuve réelle sur le lion (Kaggle, processeur, `calcul_distant/repartiteur/faits/20261206-015630-epreuve-relief-lion`) : original 9,9°, UltraShape 19,1° et Direct3D-V3 18,6°, les deux candidats refusés.
 - Règles fixées par la mesure : la fidélité à la référence est TOUJOURS mesurée (le buste de lion, demande « sculpture imprimable », avait été adopté sur les seules mesures d'impression avec une surface granuleuse visible au f3d ; rejugé avec la fidélité : refusé) ; la référence détourée est mise au contexte du juge ; le verrou de carte partagé (`AURORA_VERROU_CARTE`, fichier `flock`) n'est tenu qu'autour du moteur (avant : près d'une heure de dépliage UV sur processeur sous verrou).
 - Verdicts observés (`application/output/3d/juge/raffinage_forme/20261205/`) : buste de lion — Direct3D-V3 et UltraShape refusés (couverture et couleur reculent ; auto-intersections 9,3 → 0,1/0,2, `impression.solide` 0 → 1 avec UltraShape) ; fauteuil et personnage — voir les `porte.json` (fauteuil sans référence détourée sur disque au premier passage).
 - UltraShape 1.0 mesuré, refusé, puis désinstallé le 05/12/2026 (accord de Juan) : refusé sur le buste de lion une fois la fidélité mesurée (couleur 2,066 → 2,099 ΔE, référence non couverte 5,35 → 5,82 %, `buste_lion/ultrashape/epreuve_fidelite/epreuve.json`), sur le fauteuil (f@2 % 0,764 → 0,661) et sur le personnage (référence non couverte en recul, premier essai). Retirés : poids `infinith/UltraShape` (8,02 Go), code `external/UltraShape-1.0` (0,20 Go), environnement `envs/ultrashape` (15 Kio). Le moteur (`raffinage_ultrashape.py`, `ultrashape_moteur.py`) et ses preuves restent ; la porte dit « poids absents » s'il est demandé, il n'est pas dans les candidats par défaut.
