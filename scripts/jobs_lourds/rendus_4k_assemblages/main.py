@@ -1,6 +1,7 @@
 """Banc répétable : rendus studio 4K (Blender Cycles sur la carte) du catalogue d'assemblages de référence.
 
-Autonome : clone le dépôt public à la référence demandée, conçoit chaque assemblage depuis sa lecture de test
+Autonome : clone le dépôt public à la référence demandée, conçoit chaque assemblage du catalogue (catalogue.json,
+lu dans le dépôt cloné) depuis sa lecture de test
 (tests_agi/fixtures, même pipeline que le produit, sans aperçus f3d), télécharge Blender (dernière 5.0 officielle) et
 une carte HDR de studio CC0 (Poly Haven), puis rend quatre vues par objet avec rendu_studio_blender.py, cartes
 activées (OptiX, sinon CUDA). Sorties : <objet>/studio_*.png, assemblage.glb, eclate.glb, rapport.json, et
@@ -15,19 +16,7 @@ import argparse, copy, json, os, re, subprocess, sys, tarfile, time, urllib.requ
 from pathlib import Path
 
 DEPOT = "https://github.com/juancodepyandc/juan-of-bike-ia-linux.git"
-CATALOGUE = [  # (nom, fixture, clé « tours » éventuelle, demande)
-    ("radiocommande", "lecture_telecommande_rc.json", None,
-     "une radiocommande à deux manches avec écran de télémétrie, deux interrupteurs et batterie LiPo"),
-    ("robot-roues", "lecture_robot_roues.json", None,
-     "un robot mobile à quatre roues avec capteur à ultrasons, carte microcontrôleur, motoréducteur et batterie"),
-    ("voiture-rc", "lecture_voiture_rc.json", None,
-     "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur"),
-    ("drone-photo", "lecture_libre_drone_qwen27b.json", 0,
-     "un drone quadrirotor photo avec quatre moteurs brushless, hélices et batterie LiPo"),
-    ("drone-course", "lecture_libre_drone_qwen27b.json", 0,
-     "un drone de course FPV avec quatre moteurs brushless, hélices et batterie LiPo"),
-    ("bateau-rc", "lecture_bateau_rc.json", None, "une vedette radiocommandée de 40 cm avec moteur et batterie"),
-]
+CATALOGUE_FICHIER = "scripts/jobs_lourds/rendus_4k_assemblages/catalogue.json"   # lu dans le dépôt cloné
 HDRI = "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/studio_small_09_4k.hdr"
 
 
@@ -79,7 +68,9 @@ def main() -> None:
     script = depot / "application" / "python-services" / "rendu_studio_blender.py"
     banc = {"ref": a.ref, "resolution": a.resolution, "echantillons": a.echantillons, "blender": exe.parent.name if exe else "bpy",
             "ou": os.environ.get("AURORA_DISTANT"), "objets": []}
-    for nom, fixture, tour, demande in CATALOGUE:
+    # le catalogue vient du dépôt cloné : un objet ajouté dans main entre au banc sans recopier ce job
+    catalogue = json.loads((depot / CATALOGUE_FICHIER).read_text(encoding="utf-8"))
+    for nom, fixture, tour, demande in ((o["nom"], o["fixture"], o.get("tour"), o["demande"]) for o in catalogue):
         if a.objets and nom not in a.objets:
             continue
         lecture = json.loads((depot / "tests_agi" / "fixtures" / fixture).read_text())
