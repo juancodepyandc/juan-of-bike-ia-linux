@@ -48,34 +48,29 @@ Pour la cape des pompes à 16 projections, la pénétration tombe à 0 et la ten
 
 **FlowHMR** : `application/python-services/flowhmr_espace.py`. Il est bloqué (voir §3.1).
 
-## 2. Lot en cours (06/12, 21 h 50) — lot 6 adopté (demandes 2, 3, 4), livraison régénérée, banc de vision distant
+## 2. Lot en cours (06/12, 22 h 45) — livraison à 8 demandes, loi CFL à mesurer, banc de vision
 
-- **Lot 6** (code 76c0585, meilleure hypothèse par partie au gain absolu) : comparaison
-  `python3 /home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/comparer.py "*mvt-lot6-d*"`
-  → `…/lot5_meilleure_hypothese/comparaison_mvt_lot6_d.json`.
-  - Demande 2 ADOPTÉE : cape 0,401 → 0,391 (« tronc, 16 »), mèche 8 0,471 → 0,457 (« attache, 4 »), rien de pire.
-  - Demande 4 ADOPTÉE : mèche 8 0,222 → 0,097 (« attache, 4 »), rien de pire.
-  - Demande 3 ADOPTÉE : mèche 8 0,300 → 0,269 (« attache, 4 »), rien de pire.
-  - Demande 5 : job `…/faits/20261206-205310-mvt-lot6-d5` pas encore fini. À l'arrivée : même
-    comparaison, et si `adoptable` avec au moins une partie `meilleure`, remplacer leur dossier de sorties dans
-    `livraisons/mouvement_final_20261205/outils/tout_v3.sh`, relancer `bash tout_v3.sh`.
-  - Demande 1 : aucune hypothèse ne change (lot 5 identique au lot 4) : elle reste au lot 4.
-  - Lot 5 (ancien score relatif) : NON adopté, voir `comparaison_lot5.json` ; ses jobs d3 et d5 sont à ignorer.
-- **Livraison régénérée** (`livraisons/mouvement_final_20261205/outils/tout_v3.sh` ; lot 6 pour 2, 3, 4 ; lot 4 pour
-  1 et 5) : planches f3d avec la vraie première pose, `bilan.json`, `LISEZMOI.md` à jour. Attention : `tout_v3.sh`
-  attend `O` exporté s'il est rejoué ligne à ligne (`export O=$PWD` dans `outils/`).
-- `outils/assembler.py` accepte maintenant une demande vidéo : `assembler.py 6 macarena - DOSSIER_TRANSFERT -`
-  (`-` pour SANS_PHYSIQUE et pour DOSSIER_CHOIX ; la physique native du transfert et son rapport
-  `personnage.glb.secondaire.json` sont repris).
-- **Banc du juge de vision** (Kaggle 2 × T4, `…/faits/20261206-213543-mvt-vision-planches`, job
-  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/vision_planches_job/`) : planche d'avant contre
-  planche nouvelle (commit e469f95 : cadrage sur le volume balayé, tête marquée), pour `qwen3-vl:8b-instruct` et
-  `qwen3-vl:30b-a3b-instruct`. Résultat : `sorties/bilan.json` (exactitude par variante et modèle). Critère 10/10 ;
-  si la nouvelle planche gagne sans l'atteindre, la garder et poursuivre (suite d'images, squelette seul de profil).
-- **En attente au verrou local** (depuis 18 h 18, derrière des travaux GPU d'autres chantiers ; il ne demande pas de
-  carte) : `…/20261206/transfert_video/lancer_v2.sh` → `{macarena,tennis,saltos}_personnage_banc_v2/`. À l'arrivée :
-  planches f3d, puis demandes 6, 7 et 8 de la livraison (assembler.py avec le dossier du transfert comme
-  `SANS_PHYSIQUE`/`DOSSIER_TRANSFERT` ; la physique y est déjà appliquée nativement par le transfert).
+- **Livraison** `/home/juan/AuroraIA/application/output/3d/livraisons/mouvement_final_20261205/` : demandes 1 à 8
+  (6 macarena, 7 tennis, 8 saltos, tirées de vidéos GVHMR). Lot 6 (meilleure hypothèse par partie, gain absolu)
+  adopté pour 2, 3 et 4 ; 1 et 5 identiques au lot 4. Régénération : `outils/tout_v3.sh` (exporter `O` si rejoué
+  ligne à ligne). Planches f3d avec la vraie première pose. `bilan.json` et `LISEZMOI.md` à jour.
+- **Faiblesse mesurée** : sur les vidéos, la cape reste étirée (p99 1,54 macarena, 1,16 tennis, 1,31 saltos) contre
+  0,24 à 0,71 sur les demandes 1 à 5. Hypothèse : 16 sous-pas fixes ; l'attache avance de plus d'un pas de treillis
+  par sous-pas sur un mouvement vif.
+- **Loi CFL** (commit 922e445, `physique_nappe.sous_pas_cfl`, `CFL_EPINGLES = 0,5`, `SOUS_PAS_MAX = 64`) : sous-pas
+  par image selon la vitesse des épingles. NON MESURÉE encore. Étapes :
+  1. en cours au verrou local : `…/20261206/transfert_video/sans_physique.sh` → `{macarena,tennis,saltos}_sans_physique/personnage.glb`
+     (retarget sans physique, entrée des jobs) ;
+  2. déposer un job par GLB (modèle : `…/20261206/lot6_gain_absolu/demande_2/`, code courant, noms `mvt-lot7-…`) ;
+     et un lot témoin sur les demandes 1 à 5 (même code) pour la non-régression ;
+  3. comparer partie par partie aux valeurs de `bilan.json` (même règle : rien de pire, au moins une meilleure) ;
+     adopter = régénérer les demandes 6–8 avec ces sorties (assembler.py avec SANS_PHYSIQUE = le GLB sans physique,
+     DOSSIER_CHOIX `-`, et les sorties du job en 6e argument).
+- **Banc du juge de vision** : redéposé à 22 h 44 sur Kaggle ou Colab (`…/faits/20261206-224410-mvt-vision-planches`,
+  job `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/vision_planches_job/`) : planche d'avant
+  contre planche nouvelle (commit e469f95), `qwen3-vl:8b-instruct` et `qwen3-vl:30b-a3b-instruct`. Résultat :
+  `sorties/bilan.json`. Critère 10/10 ; si la nouvelle planche gagne sans l'atteindre, la garder et poursuivre
+  (suite d'images, squelette seul de profil).
 
 ## 3. Reste à faire, par priorité
 
