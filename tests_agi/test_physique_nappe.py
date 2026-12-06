@@ -130,3 +130,13 @@ def test_chaque_partie_garde_l_hypothese_acceptee_au_plus_grand_gain(tmp_path):
     assert rapport["hypotheses_choisies"]["0"] == attendue
     assert rapport["essais"][-1]["supports"]["0"] == attendue
     assert not rapport["essais"][-1]["rejetees"]
+
+
+def test_une_grandeur_proche_de_zero_ne_l_emporte_pas_sur_l_etirement():
+    """Une pénétration 0,01 → 0 ne doit pas l'emporter sur un étirement 0,40 → 0,48 (gain absolu, pas relatif) :
+    cas réel de la cape de la demande 2 au lot 5."""
+    avant = {"penetration": 0.01, "etirement_p99": 0.613, "rigide_membre_eloigne": 0.0,
+             "tenue_contre_gravite": 0.0, "inversions_excedent": 0.0}
+    moins_etiree = dict(avant, penetration=0.002, etirement_p99=0.401)
+    sans_penetration = dict(avant, penetration=0.0, etirement_p99=0.481)
+    assert ps._gain(avant, moins_etiree, False) > ps._gain(avant, sans_penetration, False)
