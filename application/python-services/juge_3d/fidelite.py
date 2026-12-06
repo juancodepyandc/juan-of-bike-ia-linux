@@ -2048,10 +2048,12 @@ def etalonner(livraisons: list[dict[str, Any]], sortie: str | Path, orthographiq
                 elif mode == "sans_fond":
                     commande.append("--retirer-fond")
                 debut = time.monotonic()
+                # Rapport lu en UTF-8 : le sous-processus doit l'écrire ainsi (sous Windows, sa sortie vers un
+                # fichier serait sinon en cp1252, et un caractère hors de cette page le ferait planter).
                 with open(rapport_chemin, "w", encoding="utf-8") as flux, \
                         open(sortie / ("%s.%s.erreurs.txt" % (nom, mode)), "w", encoding="utf-8") as erreurs:
                     processus = subprocess.Popen(commande, stdout=flux, stderr=erreurs, cwd=str(racine_services),
-                                                 env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                                                 env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join(
                                                      filter(None, [str(racine_services),
                                                                    os.environ.get("PYTHONPATH")]))})
                     memoire_max_mo = _attendre_avec_pic_memoire(processus)
@@ -2064,6 +2066,13 @@ def etalonner(livraisons: list[dict[str, Any]], sortie: str | Path, orthographiq
                     rapport = None
                 ligne["rapport_lu"] = rapport is not None
                 if rapport is None:
+                    try:
+                        fin = (sortie / ("%s.%s.erreurs.txt" % (nom, mode))).read_text(
+                            encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+                    except OSError:
+                        fin = []
+                    if fin:
+                        ligne["derniere_erreur"] = fin[0][:300]
                     ligne.update({"mesurable": False,
                                   "motif": "aucun rapport lisible (code de retour %d%s)"
                                            % (processus.returncode, " : processus tué par un signal, manque de "
