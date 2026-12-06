@@ -9007,8 +9007,19 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             import texture_reference_hd as _thd
             print("PROGRESS:texture:haute_definition - projection de la reference, juge avant/apres", flush=True)
             _thd_sortie = Path(str(final_delivery_mesh)).with_name(Path(str(final_delivery_mesh)).stem + "_texture_hd.glb")
-            _thd_r = _thd.affiner_depuis_reference(final_delivery_mesh, front_ref, _thd_sortie)
+            # Super-résolution SeedVR2 de la référence, si ses poids sont sur le poste : candidate seulement, le juge
+            # (contre la référence d'origine) choisit entre elle et la référence telle quelle.
+            _thd_sr, _thd_sr_info = None, {"ok": False, "motif": "AURORA_TEXTURE_SR=0"}
+            if os.environ.get("AURORA_TEXTURE_SR", "1") == "1":
+                import super_resolution_vues as _srv
+                _thd_sr_info = _srv.agrandir(front_ref, front_ref.with_name(front_ref.stem + "_seedvr2.png"))
+                print("PROGRESS:texture:super_resolution - %s" % _thd_sr_info.get("motif"), flush=True)
+                if _thd_sr_info.get("ok"):
+                    _thd_sr = _thd_sr_info["sortie"]
+            _thd_r = _thd.affiner_meilleur(final_delivery_mesh, front_ref, _thd_sortie, super_resolue=_thd_sr)
             audit.append({"stage": "texture_haute_definition", "ok": True, "adopte": _thd_r.get("adopte"),
+                          "source": _thd_r.get("source"), "accords": _thd_r.get("accords"),
+                          "super_resolution": {k: _thd_sr_info.get(k) for k in ("ok", "motif", "s", "taille")},
                           "motif": _thd_r.get("motif"),
                           "accord_avant": (_thd_r.get("controle") or {}).get("accord_avant"),
                           "tours": (_thd_r.get("controle") or {}).get("tours")})

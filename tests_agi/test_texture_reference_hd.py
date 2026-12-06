@@ -289,3 +289,54 @@ def test_l_etape_du_pipeline_n_adopte_que_sur_un_gain(tmp_path, apres, adopte):
     assert r["adopte"] is adopte, r
     assert Path(r["glb"]) == ((tmp_path / "s.glb") if adopte else entree)
     assert (tmp_path / "s.glb").exists() is adopte
+
+
+@pytest.mark.parametrize("ref,sr,source", [(0.6, 0.7, "super_resolue"), (0.7, 0.6, "reference"),
+                                           (0.4, 0.6, "super_resolue"), (0.4, 0.45, None)])
+def test_le_juge_choisit_entre_reference_et_super_resolution(tmp_path, ref, sr, source):
+    """La super-résolution n'est livrée que si sa projection, jugée contre la référence d'origine, fait mieux que
+    la référence seule ; aucune des deux adoptée (pas de gain sur 0,5) : le fichier d'origine reste."""
+    from PIL import Image
+
+    vrai = _motif()
+    entree = _scene(tmp_path / "e.glb", _flou(vrai, 3.0), _motif(7))
+    Image.fromarray(_rgba(vrai)).save(tmp_path / "ref.png")
+    grande = np.repeat(np.repeat(_rgba(vrai), 2, axis=0), 2, axis=1)
+    Image.fromarray(grande).save(tmp_path / "ref_sr.png")
+
+    def mesurer(glb, image):
+        if Path(glb) == entree:
+            return {"structure": {"correlation_gradients": 0.5}}
+        return {"structure": {"correlation_gradients": sr if Path(glb).stem.endswith("_sr") else ref}}
+
+    original = hd._camera_du_juge
+    hd._camera_du_juge = lambda modele, image: (dict(CAMERA_FACE), {})
+    try:
+        r = hd.affiner_meilleur(entree, tmp_path / "ref.png", tmp_path / "s.glb",
+                                super_resolue=tmp_path / "ref_sr.png", mesurer=mesurer)
+    finally:
+        hd._camera_du_juge = original
+    assert r.get("source") == source, r
+    if source:
+        assert Path(r["glb"]) == tmp_path / "s.glb" and (tmp_path / "s.glb").exists()
+    else:
+        assert Path(r["glb"]) == entree and not (tmp_path / "s.glb").exists()
+    assert not (tmp_path / "s_sr.glb").exists()
+
+
+def test_super_resolution_sans_poids_ne_telecharge_rien(tmp_path, monkeypatch):
+    """Poids absents ou tronqués : l'étape répond « non disponible » avec le motif, sans lancer le CLI (qui
+    téléchargerait seul 16,5 Go)."""
+    import super_resolution_vues as srv
+
+    monkeypatch.setattr(srv, "POIDS", tmp_path)
+    appels = []
+    monkeypatch.setattr(srv.subprocess, "run", lambda *a, **k: appels.append(a))
+    ok, motif = srv.disponible()
+    if (srv.NOEUD / "inference_cli.py").is_file() and srv.PYTHON.is_file():
+        assert not ok and motif.startswith("poids absent")
+        (tmp_path / srv.MODELE).write_bytes(b"0" * 10)
+        (tmp_path / srv.VAE).write_bytes(b"0" * 10)
+        assert srv.disponible()[1].startswith("poids incomplet")
+    r = srv.agrandir(tmp_path / "rien.png", tmp_path / "s.png")
+    assert not r["ok"] and not appels and not (tmp_path / "s.png").exists()

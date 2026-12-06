@@ -952,6 +952,40 @@ def affiner_depuis_reference(glb: str | Path, reference: str | Path, sortie: str
     return r
 
 
+def _accord_final(r: dict[str, Any]) -> float:
+    c = r.get("controle") or {}
+    final = (c.get("tours") or [{}])[-1].get("accord_apres") or {}
+    valeurs = [final[n] for n in c.get("vues_gardees", []) if final.get(n) is not None]
+    return max(valeurs) if valeurs else float("-inf")
+
+
+def affiner_meilleur(glb: str | Path, reference: str | Path, sortie: str | Path,
+                     super_resolue: str | Path | None = None, mesurer: Any = None) -> dict[str, Any]:
+    """Projection de la référence telle quelle ET de sa version super-résolue (si fournie), chacune en boucle fermée
+    jugée contre la référence d'origine ; la livraison prend celle que le juge place le plus haut parmi les adoptées,
+    sinon le fichier d'origine. Un agrandissement qui invente du détail que la référence n'a pas ne passe donc que
+    s'il fait MIEUX que la référence seule."""
+    sortie = Path(sortie)
+    essais = {"reference": affiner_depuis_reference(glb, reference, sortie, mesurer=mesurer)}
+    if super_resolue and Path(super_resolue).is_file():
+        sortie_sr = sortie.with_name(sortie.stem + "_sr" + sortie.suffix)
+        essais["super_resolue"] = affiner_depuis_reference(glb, reference, sortie_sr, super_resolue=super_resolue,
+                                                           mesurer=mesurer)
+    adoptes = {k: v for k, v in essais.items() if v.get("adopte")}
+    if not adoptes:
+        return {"adopte": False, "glb": str(glb), "motif": "; ".join("%s : %s" % (k, v.get("motif"))
+                                                                    for k, v in essais.items()), "essais": essais}
+    choix = max(adoptes, key=lambda k: _accord_final(adoptes[k]))
+    for k, v in adoptes.items():
+        if k != choix:
+            Path(v["glb"]).unlink(missing_ok=True)
+    if Path(adoptes[choix]["glb"]) != sortie:
+        Path(adoptes[choix]["glb"]).replace(sortie)
+    return {"adopte": True, "glb": str(sortie), "source": choix, "motif": adoptes[choix]["motif"],
+            "controle": adoptes[choix].get("controle"),
+            "accords": {k: _accord_final(v) for k, v in essais.items()}, "essais": essais}
+
+
 def main(arguments: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(prog="python -m texture_reference_hd", description=__doc__.split("\n")[0])
     a.add_argument("entree")
