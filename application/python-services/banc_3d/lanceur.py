@@ -167,7 +167,9 @@ def fichiers_livres(dossier_run: Path) -> dict[str, list[str]]:
     """Ce qui se trouve réellement dans le dossier livré, par rôle."""
     def lister(sous_dossier: str, motif: str) -> list[str]:
         base = dossier_run / sous_dossier
-        return sorted(str(p) for p in base.glob(motif)) if base.is_dir() else []
+        # chemins en « / » sur tout système : le bilan se relit pareil partout et les rôles se
+        # reconnaissent par leur fin (« /modele_couleurs.glb »)
+        return sorted(p.as_posix() for p in base.glob(motif)) if base.is_dir() else []
 
     return {"modele": lister("modele", "*.glb") + lister("modele", "*.stl"),
             # une demande à plusieurs sujets est livrée comme une scène, chaque sujet gardant son dossier
@@ -348,12 +350,40 @@ def _ligne(bilan: dict[str, Any]) -> str:
 
 
 def _processus_vivant(verrou: Path) -> bool:
+    """Le processus dont le numéro est dans `verrou` tourne-t-il encore ? Sous Windows, os.kill(pid, 0)
+    n'interroge pas : il TERMINE le processus (TerminateProcess) ou lève une erreur pour un numéro libre ;
+    on y demande donc au système un handle du processus et son code de sortie."""
     try:
-        os.kill(int(verrou.read_text(encoding="utf-8").strip()), 0)
-    except (ValueError, ProcessLookupError):
+        pid = int(verrou.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        noyau = ctypes.WinDLL("kernel32", use_last_error=True)
+        noyau.OpenProcess.restype = wintypes.HANDLE
+        noyau.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        noyau.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        noyau.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = noyau.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED : il existe, à un autre compte
+        try:
+            code = wintypes.DWORD()
+            return bool(noyau.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            noyau.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    except OSError:
+        return False
     return True
 
 
