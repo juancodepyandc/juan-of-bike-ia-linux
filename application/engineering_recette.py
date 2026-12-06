@@ -112,11 +112,11 @@ def recette(demande: str, res: dict[str, Any]) -> dict[str, Any]:
                                  ", ".join(sorted(attendus - organes))))
     # firmware : généré pour chaque microcontrôleur à brochage ; une compilation ratée bloque, une compilation non
     # vérifiable (chaîne absente) est dite dans « non couvert »
-    a_firmware = any(ss.get("brochage") for ss in d.get("sous_systemes") or [])
+    a_firmware = any(ss.get("brochage") or ss.get("controleur") for ss in d.get("sous_systemes") or [])
     projets = d.get("firmware") or []
     non_verifie = []
     if a_firmware:
-        completude.append(_ligne("firmware de base généré depuis le brochage (projet PlatformIO, protocole)",
+        completude.append(_ligne("firmware généré (projet PlatformIO depuis le brochage, ou configuration du contrôleur de vol)",
                                  bool(projets) and bool(fichiers.get("firmware")), ""))
         for p in projets:
             comp = p.get("compilation")
