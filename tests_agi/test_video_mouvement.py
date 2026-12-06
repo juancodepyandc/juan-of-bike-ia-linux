@@ -232,3 +232,18 @@ def test_flowhmr_plusieurs_personnes_retient_la_plus_grande_vignette(tmp_path):
     choix = fe.sujet_principal([galerie, menu, None, None, None, "Plusieurs personnes"])
     assert choix["indice"] == 1 and choix["valeur"] == "Person 1" and choix["personnes"] == 3
     assert fe.sujet_principal([None, None, "échec"]) is None
+
+
+def test_flowhmr_galerie_enveloppee_et_vignettes_distantes(tmp_path):
+    """Réponse réelle de l'Espace (06/12/2026) : galerie dans une mise à jour {visible, value}, vignettes restées sur
+    le serveur (/tmp/gradio/…) qu'il faut rapatrier."""
+    from PIL import Image
+    import flowhmr_espace as fe
+    locales = {}
+    for k, taille in enumerate([(50, 100), (30, 60), (200, 420)]):
+        chemin = tmp_path / ("v%d.jpg" % k)
+        Image.new("RGB", taille).save(chemin)
+        locales["/tmp/gradio/serveur/%d.jpg" % k] = chemin
+    galerie = {"visible": True, "value": [{"image": d, "caption": "Person %d" % k} for k, d in enumerate(locales)]}
+    choix = fe.sujet_principal([galerie, {"choices": []}, None], recuperer=lambda c: locales[c])
+    assert choix["indice"] == 2 and choix["valeur"] == "Person 2"

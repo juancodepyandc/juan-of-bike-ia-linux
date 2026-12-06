@@ -45,11 +45,18 @@ def _regresseur() -> np.ndarray:
     return r
 
 
-def sujet_principal(resultat: Any) -> dict[str, Any] | None:
+def _valeur(x: Any) -> Any:
+    """Une sortie gradio peut arriver nue ou enveloppée dans une mise à jour {"visible": …, "value": …}."""
+    return x.get("value") if isinstance(x, dict) and "value" in x and "chunk_urls" not in x else x
+
+
+def sujet_principal(resultat: Any, recuperer: Any = None) -> dict[str, Any] | None:
     """Dans une réponse « plusieurs personnes » de l'Espace, la valeur à rendre dans person_index pour le sujet filmé :
-    celui dont la vignette a la plus grande surface. None si la réponse ne contient pas de galerie lisible."""
-    galerie = next((x for x in resultat if isinstance(x, list) and x and isinstance(x[0], dict)
-                    and "image" in x[0]), None)
+    celui dont la vignette a la plus grande surface. None si la réponse ne contient pas de galerie lisible.
+
+    `recuperer(chemin)` rapatrie une vignette restée sur le serveur de l'Espace (chemin /tmp/gradio/… absent ici)."""
+    galerie = next((_valeur(x) for x in resultat if isinstance(_valeur(x), list) and _valeur(x)
+                    and isinstance(_valeur(x)[0], dict) and "image" in _valeur(x)[0]), None)
     if not galerie:
         return None
     from PIL import Image
@@ -57,6 +64,11 @@ def sujet_principal(resultat: Any) -> dict[str, Any] | None:
     for k, element in enumerate(galerie):
         chemin = element.get("image")
         chemin = chemin.get("path") if isinstance(chemin, dict) else chemin
+        if chemin and not Path(chemin).is_file() and recuperer is not None:
+            try:
+                chemin = recuperer(chemin)
+            except Exception:  # noqa: BLE001 - vignette non rapatriée : elle ne peut pas être retenue
+                continue
         try:
             with Image.open(chemin) as im:
                 surfaces.append((im.size[0] * im.size[1], k, element.get("caption")))
@@ -129,7 +141,17 @@ def extraire_flowhmr(video: str | Path, dossier: str | Path, *, appareil: str = 
     if manifeste is None and personne is None:
         # Plusieurs personnes : l'Espace rend la galerie de leurs vignettes et attend un choix. Le sujet filmé est
         # la personne dont la vignette (recadrée sur sa piste) couvre le plus de pixels — loi générale, aucun nom.
-        choix = sujet_principal(resultat)
+        def recuperer(chemin: str) -> Path:
+            cible = sortie / ("vignette_%d%s" % (abs(hash(chemin)) % 10 ** 8, Path(chemin).suffix))
+            erreurs = []
+            for prefixe in ("/gradio_api/file=", "/file="):   # gradio ≥ 5, puis gradio 4
+                try:
+                    return _telecharger(client, prefixe + chemin, cible)
+                except Exception as erreur:  # noqa: BLE001 - on essaie la convention suivante
+                    erreurs.append(str(erreur)[:200])
+            raise RuntimeError("; ".join(erreurs))
+
+        choix = sujet_principal(resultat, recuperer)
         if choix is not None:
             journal.append("plusieurs personnes : sujet principal %r (%s)" % (choix["valeur"], choix["motif"]))
             (sortie / "flowhmr.log").write_text("\n".join(journal), encoding="utf-8")
