@@ -55,25 +55,36 @@ PARAMETRES_FONCTION = {
                           "autonomie_min": "number"},
 }
 
+def _schema_fonction(t: str) -> dict[str, Any]:
+    """Une fonction d'un type donné n'admet que les paramètres de ce type : un paramètre d'une autre fonction (ou de
+    premier niveau) ne peut pas s'y glisser."""
+    return {"type": "object", "properties": {
+        "id": {"type": "string"}, "type": {"type": "string", "enum": [t]}, "description": {"type": "string"},
+        "parametres": {"type": "object", "properties": {k: {"type": v} for k, v in PARAMETRES_FONCTION[t].items()},
+                       "additionalProperties": False}},
+        "required": ["id", "type", "description", "parametres"], "additionalProperties": False}
+
+
+# champs de premier niveau : tous requis, à null quand la demande ne les fixe pas et qu'aucune hypothèse n'est utile —
+# le modèle doit se prononcer sur chacun au lieu de laisser la valeur dans le texte ou dans une fonction
+CHAMPS_PREMIER_NIVEAU = {
+    "charge_utile_kg": {"type": ["number", "null"]},
+    "masse_max_kg": {"type": ["number", "null"]},
+    "dimensions_max_mm": {"type": ["array", "null"], "items": {"type": "number"}},
+    "autonomie_min": {"type": ["number", "null"]},
+    "alimentation": {"type": ["string", "null"], "enum": ["batterie", "secteur", None]},
+    "environnement": {"type": ["string", "null"], "enum": ["interieur", "exterieur", "humide", "eau", None]},
+    "commande": {"type": ["string", "null"], "enum": list(COMMANDES) + [None]},
+}
+
 SCHEMA_JSON: dict[str, Any] = {
     "type": "object",
     "properties": {
         "projet": {"type": "boolean"},
         "titre": {"type": "string"},
         "besoin": {"type": "string"},
-        "charge_utile_kg": {"type": "number"},
-        "masse_max_kg": {"type": "number"},
-        "dimensions_max_mm": {"type": "array", "items": {"type": "number"}},
-        "autonomie_min": {"type": "number"},
-        "alimentation": {"type": "string", "enum": ["batterie", "secteur"]},
-        "environnement": {"type": "string", "enum": ["interieur", "exterieur", "humide", "eau"]},
-        "commande": {"type": "string", "enum": list(COMMANDES)},
-        "fonctions": {"type": "array", "items": {"type": "object", "properties": {
-            "id": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES_FONCTION)},
-            "description": {"type": "string"},
-            "parametres": {"type": "object", "properties": {k: {"type": t} for d in PARAMETRES_FONCTION.values()
-                                                            for k, t in d.items()}}},
-            "required": ["id", "type", "description", "parametres"]}},
+        **CHAMPS_PREMIER_NIVEAU,
+        "fonctions": {"type": "array", "items": {"anyOf": [_schema_fonction(t) for t in TYPES_FONCTION]}},
         "capteurs": {"type": "array", "items": {"type": "object", "properties": {
             "mesure": {"type": "string", "enum": MESURES}, "quantite": {"type": "integer"}, "portee_m": {"type": "number"},
             "raison": {"type": "string"}}, "required": ["mesure", "raison"]}},
@@ -81,7 +92,7 @@ SCHEMA_JSON: dict[str, Any] = {
         "vision": {"type": "boolean"},
         "hypotheses": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["projet", "titre", "besoin", "fonctions", "hypotheses"],
+    "required": ["projet", "titre", "besoin", *CHAMPS_PREMIER_NIVEAU, "fonctions", "hypotheses"],
 }
 
 CONSIGNE = (
@@ -103,7 +114,12 @@ CONSIGNE = (
     "heures → minutes, cm → mm, g → kg). N'en oublie aucune et n'en change aucune.\n"
     "- Ce que la demande ne chiffre pas mais qu'un ingénieur doit fixer (vitesse d'un robot d'intérieur, pente, autonomie "
     "raisonnable pour l'usage) : choisis une valeur réaliste pour l'usage décrit et écris-la dans hypotheses avec sa raison.\n"
-    "- autonomie_min en minutes ; charge_utile_kg = ce que l'objet transporte en plus de lui-même.\n"
+    "- autonomie_min en minutes ; charge_utile_kg = ce que l'objet transporte en plus de lui-même. Ces champs de premier "
+    "niveau (charge_utile_kg, masse_max_kg, dimensions_max_mm, autonomie_min, alimentation, environnement, commande) "
+    "sont TOUJOURS écrits : la valeur de la demande, sinon ton hypothèse, sinon null.\n"
+    "- Une fonction ne porte que SES paramètres (liste ci-dessus) ; n'écris pas un paramètre à 0 pour le remplir : "
+    "omets-le. N'invente aucune limite que la demande n'impose pas (diamètre d'hélice maximal, masse maximale, "
+    "dimensions) : le dimensionnement choisit lui-même.\n"
     "- capteurs : chaque mesure nécessaire au fonctionnement (éviter les obstacles → distance ; se repérer → position "
     "ou cartographie ; stabiliser → orientation), avec la raison. Un drone a déjà sa centrale inertielle dans son "
     "contrôleur de vol : n'ajoute orientation que pour un autre engin.\n"
@@ -194,6 +210,90 @@ def _valeurs_du_cahier(cdc: dict[str, Any]) -> dict[str, list[float]]:
     return vals
 
 
+# choix que le dimensionnement sait faire seul (valeur par défaut ou exploration) et limites qui restreignent le
+# catalogue : gardés seulement si la demande les dit ; inventés, ils fermeraient des solutions sans raison
+CHOIX_DU_DIMENSIONNEMENT = {"nombre_rotors", "poussee_poids_min", "diametre_helice_max_pouces", "nombre_roues",
+                            "roues_motrices", "articulations_par_patte"}
+LIMITES_DE_PREMIER_NIVEAU = {"masse_max_kg", "dimensions_max_mm"}
+_NOMBRES_EN_LETTRES = {"un": 1, "une": 1, "deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "six": 6, "sept": 7, "huit": 8,
+                       "neuf": 9, "dix": 10, "onze": 11, "douze": 12}
+
+
+def _nombres_de_demande(demande: str) -> list[float]:
+    t = _sans_accents(demande)
+    # nombres nus seulement : « 4 minutes » est une durée, pas un nombre de rotors
+    pris = [(g["position"], g["position"] + len(g["texte"])) for g in grandeurs_de_demande(demande)]
+    vals = [float(m.group(0).replace(",", ".")) for m in re.finditer(r"\d+(?:[.,]\d+)?", t)
+            if not any(a <= m.start() < b for a, b in pris)]
+    vals += [float(v) for m, v in _NOMBRES_EN_LETTRES.items() if re.search(rf"\b{m}\b", t)]
+    return vals
+
+
+def _trace_dans_demande(champ: str, v: Any, demande: str) -> bool:
+    """La valeur v du champ vient-elle de la demande ? grandeur chiffrée convertie dans l'unité du champ, ou nombre
+    écrit (chiffres ou lettres), éventuellement dans l'unité d'un voisin (« 40 × 35 × 30 cm »)."""
+    if isinstance(v, list):
+        return any(_trace_dans_demande(champ, x, demande) for x in v)      # une dimension donnée suffit
+    if isinstance(v, str):
+        return _sans_accents(v) in _sans_accents(demande)
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return False
+    for g in grandeurs_de_demande(demande):
+        for c, fac in CHAMPS.get(g["grandeur"], []):
+            if c == champ and fac is not None and abs(g["valeur"] * fac - v) <= 0.03 * max(abs(v), 1e-6):
+                return True
+    return any(abs(n * fac - v) <= 1e-6 * max(abs(v), 1.0) for n in _nombres_de_demande(demande) for fac in (1.0, 10.0, 1000.0))
+
+
+def ajuster_a_la_demande(demande: str, cdc: dict[str, Any]) -> list[str]:
+    """Le cahier rendu fidèle à la demande, sans le modèle, là où il n'y a pas d'ambiguïté :
+    - un choix de dimensionnement ou une limite que la demande ne dit pas est retiré (le calcul choisit) ;
+    - une durée de la demande qu'aucun champ ne porte devient l'autonomie (seul champ de durée) ; une masse devient la
+      masse maximale si la demande la dit maximale, sinon la charge de l'unique bras ou axe qui n'en a pas, sinon la
+      charge utile.
+    Rend les corrections faites (aussi notées dans les hypothèses)."""
+    faites = []
+    for k in list(LIMITES_DE_PREMIER_NIVEAU & set(cdc)):
+        if not _trace_dans_demande(k, cdc[k], demande):
+            faites.append(f"{k} = {cdc.pop(k)} retiré : la demande n'impose pas cette limite")
+    for f in cdc.get("fonctions") or []:
+        p = f.get("parametres") or {}
+        for k in [k for k in p if k in CHOIX_DU_DIMENSIONNEMENT]:
+            if not _trace_dans_demande(k, p[k], demande):
+                faites.append(f"{f.get('id')}.{k} = {p.pop(k)} retiré : laissé au dimensionnement")
+    vals = _valeurs_du_cahier(cdc)
+    t = _sans_accents(demande)
+    for g in grandeurs_de_demande(demande):
+        if g["grandeur"] not in ("duree", "masse"):
+            continue
+        if any(abs(v - g["valeur"] * fac) <= 0.03 * max(g["valeur"] * fac, 1e-6)
+               for c, fac in CHAMPS[g["grandeur"]] for v in vals.get(c, [])):
+            continue
+        if g["grandeur"] == "duree":
+            if "autonomie_min" not in cdc:
+                cdc["autonomie_min"] = round(g["valeur"], 3)
+                faites.append(f"« {g['texte']} » de la demande porté en autonomie_min = {cdc['autonomie_min']:g}")
+            continue
+        autour = t[max(0, g["position"] - 30):g["position"] + len(g["texte"]) + 12]
+        if re.search(r"max|pes|poids|masse|au plus|ne depasse", autour):
+            if "masse_max_kg" not in cdc:
+                cdc["masse_max_kg"] = g["valeur"]
+                faites.append(f"« {g['texte']} » de la demande porté en masse_max_kg = {g['valeur']:g}")
+            continue
+        bras = [f for f in cdc.get("fonctions") or [] if f.get("type") in ("articulation", "translation")
+                and "charge_kg" not in (f.get("parametres") or {})]
+        if len(bras) == 1 and "charge_utile_kg" not in cdc:
+            bras[0].setdefault("parametres", {})["charge_kg"] = g["valeur"]
+            faites.append(f"« {g['texte']} » de la demande porté en {bras[0].get('id')}.charge_kg = {g['valeur']:g}")
+        elif "charge_utile_kg" not in cdc:
+            cdc["charge_utile_kg"] = g["valeur"]
+            faites.append(f"« {g['texte']} » de la demande porté en charge_utile_kg = {g['valeur']:g}")
+    cdc.setdefault("hypotheses", []).extend(faites)
+    return faites
+
+
 def verifier_cahier_fidele(demande: str, cdc: dict[str, Any]) -> list[str]:
     """Écarts : grandeurs de la demande qu'aucun champ du cahier ne porte (à 3 % près, conversion faite)."""
     vals = _valeurs_du_cahier(cdc)
@@ -229,14 +329,50 @@ def verifier_cahier_fidele(demande: str, cdc: dict[str, Any]) -> list[str]:
     return ecarts
 
 
+# paramètre écrit dans une fonction qui ne le porte pas, et qui a un équivalent de premier niveau
+VERS_PREMIER_NIVEAU = {"charge_kg": "charge_utile_kg", "charge_utile_kg": "charge_utile_kg", "autonomie_min": "autonomie_min",
+                       "masse_max_kg": "masse_max_kg", "dimensions_max_mm": "dimensions_max_mm"}
+
+
+def _replacer_parametre(cdc: dict[str, Any], par_type: dict[str, list[dict[str, Any]]], f: dict[str, Any], k: str,
+                        v: Any) -> str | None:
+    """Un paramètre égaré n'est ni refusé en boucle ni perdu : vide (null, 0, "") il est retiré ; sinon il va là où il a
+    un sens sans ambiguïté — au premier niveau s'il en a un équivalent libre, dans l'unique fonction du type qui le
+    porte. Sinon il est retiré et noté dans les hypothèses ; si la demande le chiffrait, le contrôle de fidélité le
+    redemandera. Rend un écart seulement pour une valeur illisible."""
+    if v is None or v == "" or (isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0):
+        return None
+    if k in VERS_PREMIER_NIVEAU and VERS_PREMIER_NIVEAU[k] not in cdc:
+        cdc[VERS_PREMIER_NIVEAU[k]] = v
+        cdc["hypotheses"].append(f"{k} = {v} écrit dans la fonction {f.get('id')} : porté au cahier ({VERS_PREMIER_NIVEAU[k]})")
+        return None
+    porteurs = [t for t, ps in PARAMETRES_FONCTION.items() if k in ps and t != f["type"]]
+    cibles = [g for t in porteurs for g in par_type.get(t, []) if k not in (g.get("parametres") or {})]
+    if len(cibles) == 1:
+        cibles[0].setdefault("parametres", {})[k] = v
+        cdc["hypotheses"].append(f"{k} = {v} écrit dans la fonction {f.get('id')} : déplacé vers {cibles[0].get('id')}")
+        return None
+    cdc["hypotheses"].append(f"{k} = {v} ignoré : ce n'est pas un paramètre de {f['type']}")
+    return None
+
+
 def normaliser_cahier(cdc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Cahier validé et complété, ou ErreurCahier avec les écarts de contrat."""
     ecarts = []
     if not isinstance(cdc, dict):
         raise ErreurCahier("la réponse n'est pas un objet")
     out = json.loads(json.dumps(cdc))
+    # null = « la demande ne le fixe pas » : la clé disparaît, les valeurs par défaut du dimensionnement s'appliquent
+    for k in [k for k, v in out.items() if v is None]:
+        del out[k]
     out.setdefault("hypotheses", [])
+    if not isinstance(out["hypotheses"], list):
+        out["hypotheses"] = [str(out["hypotheses"])]
     fonctions = out.get("fonctions")
+    par_type: dict[str, list[dict[str, Any]]] = {}
+    for f in fonctions or []:
+        if isinstance(f, dict) and f.get("type") in TYPES_FONCTION:
+            par_type.setdefault(f["type"], []).append(f)
     if out.get("projet") is not False and not fonctions:
         ecarts.append("fonctions vide : décris au moins une fonction technique")
     ids = set()
@@ -253,10 +389,15 @@ def normaliser_cahier(cdc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             f["id"] = f"{f['id']}_{i + 1}"
         ids.add(f["id"])
         params = f.get("parametres") or {}
-        inconnus = [k for k in params if k not in PARAMETRES_FONCTION[t]]
-        for k in inconnus:
-            # paramètre d'une autre fonction écrit ici : signalé, la valeur n'est pas perdue en silence
-            ecarts.append(f"fonctions[{i}] ({t}) : paramètre « {k} » inconnu pour ce type (admis : {', '.join(PARAMETRES_FONCTION[t])})")
+        if not isinstance(params, dict):
+            ecarts.append(f"fonctions[{i}].parametres n'est pas un objet")
+            params = {}
+        for k in [k for k in params if k not in PARAMETRES_FONCTION[t]]:
+            ecart = _replacer_parametre(out, par_type, f, k, params.pop(k))
+            if ecart:
+                ecarts.append(f"fonctions[{i}] ({t}) : {ecart}")
+        for k in [k for k, v in params.items() if v is None]:
+            del params[k]
         for k, v in list(params.items()):
             if k in PARAMETRES_FONCTION[t] and PARAMETRES_FONCTION[t][k] in ("number", "integer"):
                 try:
@@ -1495,6 +1636,9 @@ def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str
         else:
             try:
                 cdc, _ = normaliser_cahier(brut)
+                corrections = ajuster_a_la_demande(demande, cdc)
+                if corrections:
+                    journal[-1]["corrections"] = corrections
                 ecarts = verifier_cahier_fidele(demande, cdc)
                 if not ecarts:
                     d = concevoir_projet(cdc)

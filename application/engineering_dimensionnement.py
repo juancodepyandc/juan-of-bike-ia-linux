@@ -341,6 +341,23 @@ def tension_moteur(m: dict[str, Any], tension_bus: float | None) -> float:
 
 
 def dimensionner_roulage(p: dict[str, Any], masse_totale_g: float, tension_bus: float = 12.0) -> dict[str, Any]:
+    """Roulage. Sans nombre de roues motrices imposé, l'ingénieur essaie la propulsion sur deux roues puis sur toutes
+    (adhérence en pente, sol meuble) et garde la plus légère qui tient."""
+    if p.get("roues_motrices"):
+        return _dimensionner_roulage_fixe(p, masse_totale_g, tension_bus)
+    n_roues = int(p.get("nombre_roues") or 4)
+    essais = []
+    for n_mot in sorted({2 if n_roues <= 4 else n_roues, n_roues}):
+        ss = _dimensionner_roulage_fixe({**p, "roues_motrices": n_mot}, masse_totale_g, tension_bus)
+        ss.setdefault("hypotheses", []).append(f"{n_mot} roues motrices (choisies : non imposées)")
+        essais.append(ss)
+    tenus = [x for x in essais if x.get("faisable")]
+    if not tenus:
+        return essais[-1]
+    return min(tenus, key=lambda x: sum(float(c.get("masse_g") or 0) * int(c.get("quantite") or 1) for c in x.get("composants") or []))
+
+
+def _dimensionner_roulage_fixe(p: dict[str, Any], masse_totale_g: float, tension_bus: float = 12.0) -> dict[str, Any]:
     """Véhicule à roues : effort à la jante F = m g (Crr cos θ + sin θ) + m a, couple par moteur τ = F r / n_motrices,
     vitesse de rotation N = v / (π d). Pour chaque roue et chaque motoréducteur, le point de fonctionnement continu
     (plat, vitesse max) et de crête (pente max + accélération) doit tenir les limites du réducteur et du moteur."""
