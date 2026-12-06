@@ -39,7 +39,8 @@ La loi, sans rien savoir du sujet ni d'un nom d'os :
    de ses nœuds.
 7. **Jugement avant / après** par `juge_3d.secondaire` (et, en contrôle complet, `juge_3d.rig` et
    `juge_3d.mouvement`). Le fichier n'est remplacé que si la partie ne suit plus rigidement un membre éloigné
-   plus qu'avant, ne pénètre pas davantage le corps, ne s'étire pas davantage et ne tremble pas ; sinon il est
+   plus qu'avant, ne pénètre pas davantage le corps, ne s'étire pas davantage, ne tremble pas et n'est pas tenue
+   au-dessus de son attache contre la gravité plus qu'avant (ajout du 06/12/2026) ; sinon il est
    gardé tel quel, et le rapport dit pourquoi.
 
 Matières (la lecture de la demande les donne ; à défaut, la forme mesurée : une feuille est un tissu, une mèche des
@@ -836,7 +837,7 @@ def _bilan(rapport: dict[str, Any], rangs: set[int] | None = None) -> dict[str, 
     """Grandeurs comparées avant / après, sommées sur les parties (premier clip) ; `rangs` : les seules parties
     comptées."""
     totaux = {"rigide_membre_eloigne": 0.0, "penetration": 0.0, "etirement_p99": 0.0, "inversions_excedent": 0.0,
-              "retard_s": 0.0}
+              "retard_s": 0.0, "tenue_contre_gravite": 0.0}
     aire = 0.0
     for p in rapport.get("parties", []):
         if rangs is not None and p.get("rang") not in rangs:
@@ -854,8 +855,9 @@ def _bilan(rapport: dict[str, Any], rangs: set[int] | None = None) -> dict[str, 
             totaux["inversions_excedent"] = max(totaux["inversions_excedent"], en["part_inversions_acceleration"]
                                                 - (en.get("inversions_acceleration_suivi_rigide") or 0.0))
         totaux["retard_s"] += a * ((c.get("retard") or {}).get("retard_s") or 0.0)
+        totaux["tenue_contre_gravite"] += a * ((c.get("tenue_contre_gravite") or {}).get("part_point_instant") or 0.0)
     if aire > 0:
-        for cle in ("rigide_membre_eloigne", "penetration", "retard_s"):
+        for cle in ("rigide_membre_eloigne", "penetration", "retard_s", "tenue_contre_gravite"):
             totaux[cle] /= aire
     return {k: _r(v) for k, v in totaux.items()}
 
@@ -875,6 +877,11 @@ def _meilleur(avant: dict[str, Any], apres: dict[str, Any], statique: bool) -> t
     if not statique:
         if (apres["rigide_membre_eloigne"] or 0) > (avant["rigide_membre_eloigne"] or 0) + tol:
             motifs.append("suivi rigide d'un membre éloigné accru")
+        # Ajout du 06/12/2026 (juge durci, rien relâché) : un pan ne peut pas être tenu au-dessus de son attache,
+        # sans appui, plus longtemps qu'un vol balistique, et pas plus qu'avant.
+        if (apres.get("tenue_contre_gravite") or 0) > (avant.get("tenue_contre_gravite") or 0) + tol:
+            motifs.append("tenue contre la gravité accrue (%.4f → %.4f)" % (avant.get("tenue_contre_gravite") or 0,
+                                                                            apres["tenue_contre_gravite"]))
         if (apres["inversions_excedent"] or 0) > max(avant["inversions_excedent"] or 0, 0.0) + 0.05:
             motifs.append("tremblement : excédent d'inversions %.3f → %.3f" % (avant["inversions_excedent"] or 0,
                                                                                 apres["inversions_excedent"]))
@@ -936,6 +943,11 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
             Path(copie_du_candidat).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(candidat, copie_du_candidat)
             rapport["copie_du_candidat"] = str(copie_du_candidat)
+            # chaque essai garde aussi son candidat (diagnostic d'une partie refusée sous chaque hypothèse d'attache)
+            par_essai = Path(copie_du_candidat).with_name("%s.essai%d.glb" % (Path(copie_du_candidat).stem,
+                                                                              len(rapport["essais"])))
+            shutil.copyfile(candidat, par_essai)
+            rapport.setdefault("copies_par_essai", []).append(str(par_essai))
         apres = secondaire.mesurer(candidat)
         correspondance = _apparier(avant, apres)
         rejetees = {}
@@ -948,6 +960,9 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
             if not garde:
                 rejetees[i] = motifs
         rapport["essais"].append({"parties": list(retenus), "rejetees": {str(k): v for k, v in rejetees.items()},
+                                  "apres_par_partie": {str(i): _bilan(apres, {correspondance[i]}) for i in retenus
+                                                       if i in correspondance},
+                                  "supports": {str(i): supports.get(i, "attache") for i in retenus},
                                   "simulation": essai["simulation"], "ecriture": essai["ecriture"]})
         if not rejetees:
             rapport["simulation"], rapport["ecriture"] = essai["simulation"], essai["ecriture"]

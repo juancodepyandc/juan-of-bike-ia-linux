@@ -91,15 +91,20 @@ def modele_sans_reflexion(model):
 
 def _chat(model, content, images_b64, timeout):
     import requests
+    # AURORA_VLM_REFLEXION=1 (06/12/2026) : laisser réfléchir un modèle « thinking » qui n'a pas de frère -instruct
+    # (qwen3-vl:30b) ; sans contrainte JSON (elle couperait la réflexion), contexte et budget agrandis, la réponse
+    # JSON est relue dans le contenu par ask_vlm.
+    reflexion = os.environ.get("AURORA_VLM_REFLEXION") == "1"
     payload = {
         "model": model,
-        "format": "json",
-        "think": False,
+        "think": reflexion,
         "stream": False,
         "options": {"temperature": 0,
-                    "num_ctx": int(os.environ.get("AURORA_VLM_CTX", "16384"))},
+                    "num_ctx": int(os.environ.get("AURORA_VLM_CTX", "32768" if reflexion else "16384"))},
         "messages": [{"role": "user", "content": content, "images": images_b64}],
     }
+    if not reflexion:
+        payload["format"] = "json"
     resp = requests.post(OLLAMA_URL + "/api/chat", json=payload, timeout=timeout)
     resp.raise_for_status()
     corps = resp.json()

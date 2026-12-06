@@ -116,3 +116,105 @@ def test_video_de_controle_demandee_a_l_extracteur(tmp_path):
 
     vm.extraire(video, tmp_path / "s", controle=True, extracteur=faux)
     assert vus.get("controle") is True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Voie « rotations » (06/12/2026) : les rotations de l'extracteur, recalées sur la pose de repos du gabarit.
+# ---------------------------------------------------------------------------------------------------------------
+_NOMS_GABARIT = ["Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToe", "RightUpLeg", "RightLeg", "RightFoot",
+                 "RightToe", "Spine", "Spine1", "Spine2", "Neck", "Head", "LeftShoulder", "LeftArm", "LeftForeArm",
+                 "LeftHand", "RightShoulder", "RightArm", "RightForeArm", "RightHand"]
+_PARENTS_GABARIT = [-1, 0, 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 11, 12, 11, 14, 15, 16, 11, 18, 19, 20]
+_DECALAGES_GABARIT = np.array([
+    [-0.002, -0.223, 0.028], [0.07, -0.091, -0.007], [0.034, -0.375, -0.004], [-0.014, -0.398, -0.044],
+    [0.026, -0.056, 0.119], [-0.068, -0.091, -0.004], [-0.038, -0.383, -0.009], [0.016, -0.398, -0.042],
+    [-0.025, -0.048, 0.123], [-0.003, 0.109, -0.027], [0.005, 0.135, 0.001], [0.001, 0.053, 0.025],
+    [-0.003, 0.214, -0.043], [0.005, 0.065, 0.051], [0.079, 0.122, -0.034], [0.091, 0.03, -0.009],
+    [0.26, -0.013, -0.027], [0.249, 0.009, -0.001], [-0.082, 0.119, -0.039], [-0.096, 0.033, -0.009],
+    [-0.254, -0.013, -0.021], [-0.255, 0.008, -0.006]])
+
+
+def _gabarit_bvh(chemin):
+    """BVH hiérarchique au gabarit de MoMask (parents et décalages de visualization/data/template.bvh)."""
+    enfants = [[c for c, p in enumerate(_PARENTS_GABARIT) if p == j] for j in range(22)]
+    lignes = ["HIERARCHY"]
+
+    def ecrire(j, prof):
+        t = "  " * prof
+        lignes.append(t + ("ROOT " if j == 0 else "JOINT ") + _NOMS_GABARIT[j])
+        lignes.append(t + "{")
+        lignes.append(t + "  OFFSET %f %f %f" % tuple(_DECALAGES_GABARIT[j]))
+        lignes.append(t + ("  CHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation" if j == 0
+                           else "  CHANNELS 3 Zrotation Yrotation Xrotation"))
+        for c in enfants[j]:
+            ecrire(c, prof + 1)
+        if not enfants[j]:
+            lignes.extend([t + "  End Site", t + "  {", t + "    OFFSET 0 0.05 0", t + "  }"])
+        lignes.append(t + "}")
+
+    ecrire(0, 0)
+    lignes.extend(["MOTION", "Frames: 1", "Frame Time: 0.05", " ".join(["0"] * (6 + 3 * 21))])
+    chemin.write_text("\n".join(lignes) + "\n")
+    return chemin
+
+
+def _salto_smpl(n=90, cadence=30.0):
+    """Corps SMPL au repos DIFFÉRENT du gabarit (directions tournées de quelques degrés, segments 10 % plus longs),
+    qui fait un tour complet tête en bas (salto arrière) en avançant, membres animés en douceur."""
+    from scipy.spatial.transform import Rotation as R
+    rng = np.random.default_rng(3)
+    smpl = np.array(vm.SMPL_DU_GABARIT)
+    repos = np.zeros((22, 3))
+    for i, s in enumerate(smpl):
+        repos[s] = R.from_rotvec(rng.normal(0, np.radians(6), 3)).apply(_DECALAGES_GABARIT[i]) * 1.1
+    t = np.arange(n) / cadence
+    locales = np.zeros((n, 22, 3, 3))
+    locales[:, 0] = R.from_euler("x", (-2 * np.pi * t / t[-1])[:, None]).as_matrix()          # tour complet sur le clip
+    for j in range(1, 22):
+        axe = rng.normal(size=3)
+        axe /= np.linalg.norm(axe)
+        locales[:, j] = R.from_rotvec(np.outer(0.4 * np.sin(2 * np.pi * t * (0.5 + 0.1 * j)), axe)).as_matrix()
+    monde = np.zeros_like(locales)
+    pos = np.zeros((n, 22, 3))
+    pos[:, 0] = np.stack([np.zeros(n), 1.0 + 0.5 * np.sin(np.pi * t / t[-1]), 0.8 * t], axis=1)
+    for j, q in enumerate(vm.PARENTS_SMPL):
+        if q < 0:
+            monde[:, j] = locales[:, j]
+            continue
+        monde[:, j] = monde[:, q] @ locales[:, j]
+        pos[:, j] = pos[:, q] + np.einsum("tab,b->ta", monde[:, q], repos[j])
+    return pos, monde
+
+
+def test_voie_rotations_garde_chaque_direction_et_la_continuite_du_salto(tmp_path):
+    import transfert_mouvement as tm
+    from juge_3d import source_mouvement as sm
+    pos, monde = _salto_smpl()
+    gabarit = _gabarit_bvh(tmp_path / "gabarit.bvh")
+    recalage = vm.recalage_de_repos(pos, monde, _DECALAGES_GABARIT, _PARENTS_GABARIT)
+    r = vm.ecrire_bvh_rotations(pos, monde, recalage, tmp_path / "salto.bvh", cadence=30.0, gabarit=gabarit)
+    assert r["ok"], r
+    b = tm.lire_bvh(r["bvh"])
+    cin = tm.cinematique_bvh(b)
+    smpl = vm.SMPL_DU_GABARIT
+    for c, q in enumerate(_PARENTS_GABARIT):
+        if q < 0:
+            continue
+        a = cin["positions"][:, c] - cin["positions"][:, q]
+        v = pos[:, smpl[c]] - pos[:, smpl[q]]
+        cos = np.einsum("ti,ti->t", a, v) / (np.linalg.norm(a, axis=1) * np.linalg.norm(v, axis=1))
+        ecart = np.degrees(np.arccos(np.clip(cos, -1, 1)))
+        if _PARENTS_GABARIT.count(q) == 1:
+            assert ecart.max() < 0.5, _NOMS_GABARIT[c]
+        else:
+            # os à plusieurs enfants (bassin, haut du dos) : la forme de repos diffère, l'écart est un recalage fixe
+            # (meilleur ajustement rigide), jamais un écart qui varie dans le temps
+            assert ecart.max() < 20.0 and ecart.std() < 0.01, _NOMS_GABARIT[c]
+    # un tour en 90 images : 4° par image ; aucune image ne bascule (la cinématique inverse des positions y sautait)
+    m = sm.mesurer(r["bvh"])
+    assert m["mesures"]["sauts"]["par_os"]["Hips"]["angle_par_image_deg"]["max"] < 6.0
+
+
+def test_rotations_extracteur_absentes_pour_un_extracteur_de_positions(tmp_path):
+    np.savez(tmp_path / "x.npz", articulations=np.zeros((3, 22, 3)), cadence=30.0)
+    assert vm.rotations_extracteur({"npz": str(tmp_path / "x.npz")}) is None
