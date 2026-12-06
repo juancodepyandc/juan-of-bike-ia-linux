@@ -147,8 +147,8 @@ def choisir_batterie(tension_min_V: float, tension_max_V: float, energie_Wh: flo
                     continue
                 e1 = cellule["tension_nominale_V"] * s * cellule["capacite_mAh"] / 1000.0
                 p = max(1, math.ceil(besoin / e1), math.ceil(courant_crete_A / cellule["courant_max_A"]))
-                if s * p > 60:
-                    ecartes.append({"ref": f"{cellule['ref']} {s}S", "raison": f"{s}S{p}P : pack de plus de 60 éléments"})
+                if s * p > 240:
+                    ecartes.append({"ref": f"{cellule['ref']} {s}S", "raison": f"{s}S{p}P : pack de plus de 240 éléments"})
                     continue
                 candidats.append(pack_li_ion(cellule, s, p))
     if chimie in ("auto", "lipo"):
@@ -563,22 +563,17 @@ def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
                                   f"{0.5 * s['couple_bloque_Nm']:.2f} N·m (requis {tau:.2f}), {vit:.0f}°/s (requis "
                                   f"{vitesse * 1.2:.0f}), résolution {s['resolution_deg']}° (requise {res_max:.3f}°)"})
         if act is None:
-            for mot in cat.PAS_A_PAS:
-                for red in cat.REDUCTEURS_PLANETAIRES:
-                    if ("NEMA 17" in mot["ref"]) != (red["pour"] == "NEMA 17"):
-                        continue
-                    t_sortie = min(0.7 * mot["couple_maintien_Nm"] * red["rapport"] * red["rendement"], red["couple_sortie_max_Nm"])
-                    vit = 600.0 / red["rapport"] * 6.0                  # 600 tr/min moteur (sous la vitesse de coin) → °/s
-                    if t_sortie >= tau and vit >= vitesse and mot["pas_deg"] / 16 / red["rapport"] <= res_max:
-                        # « couple bloqué » équivalent : le critère commun (50 % du bloqué ≥ requis) devient t_sortie ≥ requis
-                        act = {"ref": f"{mot['ref']} + {red['ref']}", "masse_g": mot["masse_g"] + red["masse_g"],
-                               "couple_bloque_Nm": 2 * t_sortie, "resolution_deg": mot["pas_deg"] / 16 / red["rapport"],
-                               "enveloppe_mm": [mot["enveloppe_mm"][0], mot["enveloppe_mm"][1], mot["enveloppe_mm"][2] + red["longueur_mm"]],
-                               "trous": mot["trous"], "source": mot["source"], "verifie": False, "pas_a_pas": mot,
-                               "vitesse_s_60deg": 60.0 / vit}
-                        break
-                if act:
-                    break
+            # actionneurs robotiques (CAN) : crête ≥ couple requis (déjà × 1,5), continu ≥ couple statique
+            # au-delà des servos : le plus léger des pas à pas réduits et des actionneurs robotiques (CAN), crête ≥ couple
+            # requis (déjà × 1,5), continu ≥ couple statique
+            rob = choisir_actionneur(tau, tau / 1.5, vitesse, vitesse / 2, [a for a in candidats_actionneurs() if a["famille"] != "servo"],
+                                     resolution_max_deg=res_max, marge=1.0, ecartes=ss["ecartes"], nom=f"axe {j + 1}")
+            if rob and rob["famille"] == "pas_a_pas":
+                act = {**rob, "couple_bloque_Nm": 2 * rob["couple_crete_Nm"], "vitesse_s_60deg": 60.0 / rob["vitesse_vide_deg_s"],
+                       "trous": rob["pas_a_pas"]["trous"]}
+            elif rob:
+                act = {**rob, "couple_bloque_Nm": 2 * rob["couple_crete_Nm"], "vitesse_s_60deg": 60.0 / rob["vitesse_vide_deg_s"],
+                       "trous": None, "robotique": rob}
         if act is None:
             ss["faisable"] = False
             ss["ecart"] = f"axe {j + 1} : aucun actionneur du catalogue ne tient {tau:.2f} N·m à {vitesse:.0f}°/s"
@@ -593,6 +588,12 @@ def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
         base = next((s for s in sorted(cat.SERVOS, key=lambda s: s["masse_g"]) if 0.5 * s["couple_bloque_Nm"] >= tau_l
                      and 60.0 / s["vitesse_s_60deg"] >= vitesse * 1.2 and s["resolution_deg"] <= res_max), None)
         if base is None:
+            rob = choisir_actionneur(tau_l, tau_l / 1.5, vitesse, vitesse / 2, [a for a in candidats_actionneurs() if a["famille"] == "robotique"],
+                                     resolution_max_deg=res_max, marge=1.0)
+            if rob:
+                base = {**rob, "couple_bloque_Nm": 2 * rob["couple_crete_Nm"], "vitesse_s_60deg": 60.0 / rob["vitesse_vide_deg_s"],
+                        "trous": None, "robotique": rob}
+        if base is None:
             ss["faisable"] = False
             ss["ecart"] = f"axe de lacet : {tau_l:.2f} N·m, aucun servo"
             return ss
@@ -602,11 +603,15 @@ def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
     erreur_bout = portee * 1000 * math.radians(resolution) * (len(choix) ** 0.5)
     for i, c in enumerate(choix, 1):
         a = c["act"]
-        ss["composants"].append(composant(f"actionneur de l'axe {i}", a, 1, "servomoteur" if "pas_a_pas" not in a else "moteur_pas_a_pas",
+        cat_a = "moteur_pas_a_pas" if "pas_a_pas" in a else ("moteur_brushless" if "robotique" in a else "servomoteur")
+        ss["composants"].append(composant(f"actionneur de l'axe {i}", {k: v for k, v in a.items() if k not in ("robotique", "article")}, 1, cat_a,
                                           axe=i, couple_requis_Nm=round(c["tau"], 3)))
         ss["calculs"].append(calcul(f"couple requis axe {i}", c["tau"], "N·m", "g × Σ m_i d_i × 1,5 (bras tendu)"))
         ss["verifications"].append(verif(f"axe {i} : 50 % du couple bloqué ≥ couple requis (N·m)", 0.5 * a["couple_bloque_Nm"], c["tau"]))
-        if "pas_a_pas" in a:
+        if "robotique" in a:
+            ss["consommateurs"].append(consommateur_actionneur(f"axe {i} ({a['ref']})", a["robotique"], 1, c["tau"] / 1.5,
+                                                               c["tau"] / 1.5 * math.radians(vitesse) * 0.3 + 2.0))
+        elif "pas_a_pas" in a:
             ss["consommateurs"].append(consommateur(f"axe {i} (pas à pas)", 1, (8.0, 48.0), 0.7 * a["pas_a_pas"]["courant_A"],
                                                     a["pas_a_pas"]["courant_A"], {"gpio": 3}, pilote="pas_a_pas",
                                                     **puissance_pas_a_pas(a["pas_a_pas"], c["tau"], math.radians(vitesse) / (2 * math.pi))))
@@ -620,28 +625,38 @@ def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
     if precision:
         ss["verifications"].append(verif("erreur au bout ≤ précision demandée (mm)", erreur_bout, float(precision), "<="))
     ss["masse_segments_g"] = round(lin * portee * 1000, 1)
+    q = max(1, int(p.get("quantite") or 1))
+    if q > 1:          # plusieurs bras identiques (robot à deux bras)
+        for c in ss["composants"] + ss["consommateurs"]:
+            c["quantite"] *= q
+        ss["masse_segments_g"] *= q
+        ss["quantite"] = q
     return ss
 
 
 def dimensionner_prehension(p: dict[str, Any]) -> dict[str, Any]:
-    """Pince : couple = F r / η × 1,5 (η 0,7 pour une transmission à biellette), tenu à 50 % du blocage du servo."""
+    """Pince : couple = F r / η × 1,5 (η 0,7 pour une transmission à biellette). Servo d'abord (tenu à 50 % du blocage) ;
+    au-delà, l'actionneur le plus léger de la liste commune (pas à pas réduit ou robotique) qui tient ce couple."""
     ss = sous_systeme(p.get("id", "prehension"), "prehension")
     f = float(p.get("force_N") or 10.0)
     r = float(p.get("bras_levier_mm") or 30.0) / 1000.0
+    q = max(1, int(p.get("quantite") or 1))
     if not p.get("force_N"):
         ss["hypotheses"].append("force de serrage 10 N (non fixée)")
     tau = f * r / 0.7 * 1.5
-    s = next((s for s in sorted(cat.SERVOS, key=lambda s: s["masse_g"]) if 0.5 * s["couple_bloque_Nm"] >= tau), None)
-    if s is None:
-        ss["faisable"], ss["ecart"] = False, f"pince : {tau:.2f} N·m, aucun servo"
+    cands = candidats_actionneurs()
+    a = choisir_actionneur(tau, tau / 3, 30.0, 10.0, [c for c in cands if c["famille"] == "servo"], marge=1.0, ecartes=ss["ecartes"], nom="pince")
+    if a is None:
+        a = choisir_actionneur(tau, tau / 3, 30.0, 10.0, [c for c in cands if c["famille"] != "servo"], marge=1.0,
+                               ecartes=ss["ecartes"], nom="pince")
+    if a is None:
+        ss["faisable"], ss["ecart"] = False, f"pince : {tau:.2f} N·m, aucun actionneur"
         return ss
-    ss["composants"].append(composant("servo de pince", s, 1, "servomoteur"))
+    ss["composants"].append(composant("actionneur de pince", a["article"] | {"ref": a["ref"], "masse_g": a["masse_g"]}, q,
+                                      {"servo": "servomoteur", "pas_a_pas": "moteur_pas_a_pas"}.get(a["famille"], "moteur_brushless")))
     ss["calculs"].append(calcul("couple de serrage requis", tau, "N·m", "F r / η × 1,5"))
-    ss["verifications"].append(verif("50 % du couple bloqué ≥ couple requis (N·m)", 0.5 * s["couple_bloque_Nm"], tau))
-    sig = "uart_bus" if s.get("signal") == "uart_bus" else "pwm"
-    ss["consommateurs"].append(consommateur("servo de pince", 1, tuple(s["tension_V"]), 0.3 * s["courant_bloque_A"],
-                                            s["courant_bloque_A"], {sig: 1}, rail="servo",
-                                            tension_nominale_V=s.get("tension_couple_V")))
+    ss["verifications"].append(verif("couple de crête disponible ≥ couple requis (N·m)", a["couple_crete_Nm"], tau))
+    ss["consommateurs"].append(consommateur_actionneur("actionneur de pince", a, q, tau, 1.0))
     return ss
 
 
@@ -709,8 +724,276 @@ def dimensionner_eclairage(p: dict[str, Any]) -> dict[str, Any]:
     return ss
 
 
+# --------------------------------------------------------------------------- actionneurs : liste commune
+
+def candidats_actionneurs(tension_bus: float | None = None) -> list[dict[str, Any]]:
+    """Tous les actionneurs rotatifs du catalogue ramenés à une même fiche de sortie : couple de crête et continu, vitesse à
+    vide et sous couple nominal (°/s), résolution, masse, alimentation, signal. Familles : servos (crête = 50 % du blocage,
+    continu = 30 %), actionneurs robotiques CAN seuls ou suivis d'un étage externe (courroie ou bielle), pas à pas suivis
+    d'un réducteur planétaire (couple utile 0,7 × maintien sous la vitesse de coin)."""
+    out: list[dict[str, Any]] = []
+    for s in cat.SERVOS:
+        v0 = 60.0 / s["vitesse_s_60deg"]
+        out.append({"ref": s["ref"], "famille": "servo", "couple_crete_Nm": 0.5 * s["couple_bloque_Nm"],
+                    "couple_continu_Nm": 0.3 * s["couple_bloque_Nm"], "vitesse_vide_deg_s": v0, "vitesse_nominale_deg_s": 0.7 * v0,
+                    "resolution_deg": s["resolution_deg"], "masse_g": s["masse_g"], "enveloppe_mm": s["enveloppe_mm"],
+                    "tension_V": s["tension_V"], "tension_nominale_V": s.get("tension_couple_V"), "signal": s.get("signal", "pwm"),
+                    "courant_crete_A": s["courant_bloque_A"], "courant_nominal_A": 0.3 * s["courant_bloque_A"],
+                    "source": s["source"], "verifie": s.get("verifie", False), "article": s})
+    for a in cat.ACTIONNEURS_ROBOTIQUES:
+        k_v = min(1.0, (tension_bus or a["tension_nominale_V"]) / a["tension_nominale_V"])   # vitesse ∝ tension
+        for r, eta in cat.ETAGES_EXTERNES:
+            m_etage = 0.0 if r == 1 else 60.0 + 0.1 * a["masse_g"]      # poulies, courroie, palier (estimation)
+            out.append({"ref": a["ref"] + ("" if r == 1 else f" + étage externe {r:g}:1"), "famille": "robotique",
+                        "couple_crete_Nm": a["couple_crete_Nm"] * r * eta, "couple_continu_Nm": a["couple_nominal_Nm"] * r * eta,
+                        "vitesse_vide_deg_s": a["vitesse_vide_tr_min"] * 6.0 / r * k_v,
+                        "vitesse_nominale_deg_s": a["vitesse_nominale_tr_min"] * 6.0 / r * k_v,
+                        "resolution_deg": 360.0 / 2 ** 14 / a["rapport"] / r, "masse_g": a["masse_g"] + m_etage,
+                        "enveloppe_mm": [a["enveloppe_mm"][0], a["enveloppe_mm"][0], a["enveloppe_mm"][1]],
+                        "tension_V": a["tension_V"], "tension_nominale_V": a["tension_nominale_V"], "signal": "can",
+                        "courant_crete_A": a["courant_crete_A"], "courant_nominal_A": a["courant_nominal_A"],
+                        "rapport_externe": r, "source": a["source"], "verifie": a["verifie"] and r == 1, "article": a})
+    for mot in cat.PAS_A_PAS:
+        for red in cat.REDUCTEURS_PLANETAIRES:
+            if ("NEMA 17" in mot["ref"]) != (red["pour"] == "NEMA 17"):
+                continue
+            t = min(0.7 * mot["couple_maintien_Nm"] * red["rapport"] * red["rendement"], red["couple_sortie_max_Nm"])
+            v = 600.0 / red["rapport"] * 6.0
+            out.append({"ref": f"{mot['ref']} + {red['ref']}", "famille": "pas_a_pas", "couple_crete_Nm": t, "couple_continu_Nm": 0.8 * t,
+                        "vitesse_vide_deg_s": v, "vitesse_nominale_deg_s": v, "resolution_deg": mot["pas_deg"] / 16 / red["rapport"],
+                        "masse_g": mot["masse_g"] + red["masse_g"],
+                        "enveloppe_mm": [mot["enveloppe_mm"][0], mot["enveloppe_mm"][1], mot["enveloppe_mm"][2] + red["longueur_mm"]],
+                        "tension_V": [8.0, 48.0], "tension_nominale_V": None, "signal": "pas_a_pas",
+                        "courant_crete_A": mot["courant_A"], "courant_nominal_A": 0.7 * mot["courant_A"],
+                        "source": mot["source"], "verifie": False, "article": mot, "pas_a_pas": mot})
+    return out
+
+
+def consommateur_actionneur(nom: str, a: dict[str, Any], quantite: int, couple_crete_Nm: float, puissance_moyenne_W: float) -> dict[str, Any]:
+    """Charge électrique d'un actionneur de la liste commune : courant de crête au prorata du couple de crête demandé."""
+    frac = min(1.0, max(0.2, couple_crete_Nm / max(a["couple_crete_Nm"], 1e-9)))
+    if a["famille"] == "robotique":
+        v = a["tension_nominale_V"]
+        return consommateur(nom, quantite, tuple(a["tension_V"]), puissance_moyenne_W / v, a["courant_crete_A"] * frac, {"can": 1},
+                            rail="bus", tension_nominale_V=v)
+    if a["famille"] == "pas_a_pas":
+        m = a["pas_a_pas"]
+        return consommateur(nom, quantite, (8.0, 48.0), 0.7 * m["courant_A"], m["courant_A"], {"gpio": 3}, pilote="pas_a_pas",
+                            puissance_moyenne_W=puissance_moyenne_W + m["courant_A"] ** 2 * m.get("resistance_ohm", 1.5) * 2 * 0.7,
+                            puissance_crete_W=puissance_moyenne_W * 3 + m["courant_A"] ** 2 * m.get("resistance_ohm", 1.5) * 2)
+    sig = "uart_bus" if a["signal"] == "uart_bus" else "pwm"
+    return consommateur(nom, quantite, tuple(a["tension_V"]), max(0.3 * a["courant_crete_A"] * frac, puissance_moyenne_W / a["tension_V"][0]),
+                        a["courant_crete_A"] * frac, {sig: 1}, rail="servo", tension_nominale_V=a.get("tension_nominale_V"))
+
+
+def choisir_actionneur(couple_crete_Nm: float, couple_continu_Nm: float, vitesse_deg_s: float, vitesse_sous_charge_deg_s: float,
+                       candidats: list[dict[str, Any]], resolution_max_deg: float = 360.0, marge: float = 1.2,
+                       ecartes: list[dict[str, Any]] | None = None, nom: str = "") -> dict[str, Any] | None:
+    """Le plus léger qui tient le couple de crête (× marge), le couple continu, la vitesse à faible charge (≤ 80 % de la
+    vitesse à vide) et la vitesse sous charge (≤ vitesse au couple nominal) ; à masse égale, le plus de couple."""
+    for a in sorted(candidats, key=lambda a: (a["masse_g"], -a["couple_crete_Nm"])):
+        raisons = []
+        if a["couple_crete_Nm"] < couple_crete_Nm * marge:
+            raisons.append(f"crête {a['couple_crete_Nm']:.1f} N·m < {couple_crete_Nm * marge:.1f}")
+        if a["couple_continu_Nm"] < couple_continu_Nm:
+            raisons.append(f"continu {a['couple_continu_Nm']:.1f} N·m < {couple_continu_Nm:.1f}")
+        if 0.8 * a["vitesse_vide_deg_s"] < vitesse_deg_s:
+            raisons.append(f"80 % de la vitesse à vide {0.8 * a['vitesse_vide_deg_s']:.0f}°/s < {vitesse_deg_s:.0f}")
+        if a["vitesse_nominale_deg_s"] < vitesse_sous_charge_deg_s:
+            raisons.append(f"vitesse au couple nominal {a['vitesse_nominale_deg_s']:.0f}°/s < {vitesse_sous_charge_deg_s:.0f}")
+        if a["resolution_deg"] > resolution_max_deg:
+            raisons.append(f"résolution {a['resolution_deg']:.3f}° > {resolution_max_deg:.3f}")
+        if not raisons:
+            return a
+        if ecartes is not None and a["couple_crete_Nm"] >= 0.5 * couple_crete_Nm:
+            ecartes.append({"ref": a["ref"], "raison": f"{nom} : " + " ; ".join(raisons)})
+    return None
+
+
+# --------------------------------------------------------------------------- locomotion à pattes
+
+ALU_6061 = {"rho_kg_m3": 2700.0, "limite_MPa": 276.0, "nom": "aluminium 6061-T6"}
+
+
+def tube_flexion(moment_Nm: float, longueur_m: float, coef_securite: float = 2.5, d_min_mm: float = 20.0) -> dict[str, float]:
+    """Tube rond d'aluminium 6061-T6, paroi D/10, qui tient le moment de flexion avec le coefficient de sécurité :
+    W = π D³ (1 − 0,8⁴) / 32 ≥ M × s / Re."""
+    w = moment_Nm * coef_securite / (ALU_6061["limite_MPa"] * 1e6)
+    d = max(d_min_mm / 1000.0, (w / (math.pi * (1 - 0.8 ** 4) / 32)) ** (1 / 3))
+    masse = ALU_6061["rho_kg_m3"] * math.pi / 4 * (d ** 2 - (0.8 * d) ** 2) * longueur_m
+    return {"diametre_mm": round(d * 1000, 1), "paroi_mm": round(d * 100, 1), "masse_g": masse * 1000.0,
+            "contrainte_MPa": moment_Nm / (math.pi * (1 - 0.8 ** 4) / 32 * d ** 3) / 1e6}
+
+
+ARTICULATIONS_DE_PATTE = {
+    6: ["hanche_lacet", "hanche_roulis", "hanche_tangage", "genou", "cheville_tangage", "cheville_roulis"],
+    5: ["hanche_roulis", "hanche_tangage", "genou", "cheville_tangage", "cheville_roulis"],
+    4: ["hanche_roulis", "hanche_tangage", "genou", "cheville_tangage"],
+    3: ["hanche_roulis", "hanche_tangage", "genou"],
+    2: ["hanche_tangage", "genou"],
+}
+
+
+def dimensionner_locomotion_pattes(p: dict[str, Any], masse_totale_g: float, tension_bus: float = 48.0) -> dict[str, Any]:
+    """Marche sur pattes (bipède, quadrupède, hexapode) : géométrie anthropométrique (Winter) ou de quadrupède, cas de charge
+    par articulation (appui en marche avec facteur dynamique, relevé d'accroupi, montée de marche, poussée de cheville,
+    équilibre latéral, balancement de la jambe libre), vitesses angulaires tirées de la longueur de foulée d'Alexander
+    (λ/h = 2,3 Fr^0,3) ; chaque articulation reçoit l'actionneur le plus léger qui tient crête, continu et vitesses ; les
+    segments sont des tubes d'aluminium dimensionnés en flexion ; la masse revient dans la boucle du projet."""
+    ss = sous_systeme(p.get("id", "locomotion"), "locomotion_pattes")
+    hyp = ss["hypotheses"]
+    n_p = max(2, int(p.get("nombre_pattes") or 2))
+    bipede = n_p == 2
+    M = masse_totale_g / 1000.0
+    H = float(p.get("hauteur_mm") or 0.0) / 1000.0
+    if H <= 0:
+        H = 1.0 if bipede else 0.5
+        hyp.append(f"hauteur de {H:g} m (non fixée)")
+    n_art = int(p.get("articulations_par_patte") or (6 if bipede else 3))
+    n_art = min(6, max(2, n_art))
+    noms = ARTICULATIONS_DE_PATTE[n_art]
+    v = float(p.get("vitesse_marche_m_s") or 0.0)
+    if v <= 0:
+        v = 0.5 if bipede else 0.8
+        hyp.append(f"vitesse de marche {v} m/s (non fixée)")
+    # géométrie : hauteur de hanche au-dessus de la cheville, genou fléchi au repos de θ0
+    theta0 = math.radians(20.0 if bipede else 70.0)
+    if bipede:
+        h = (0.530 - 0.039) * H                      # Winter : grand trochanter 0,530 H, malléole 0,039 H
+        pied_l, pied_w = 0.152 * H, 0.055 * H
+        demi_hanches = 0.05 * H
+        hyp.append("segments du bipède tirés des proportions humaines (Winter) : hanche-cheville 0,491 H, pied 0,152 H × 0,055 H, "
+                   "articulations de hanche écartées de 0,1 H ; genou fléchi de 20° en appui")
+    else:
+        h = 0.9 * H
+        pied_l, pied_w = 0.0, 0.0
+        demi_hanches = 0.0
+        hyp.append("quadrupède/hexapode : hanche à 0,9 H, pattes à pied ponctuel, genou fléchi de 70° (posture usuelle des "
+                   "robots à pattes : marge de débattement et absorption)")
+    l = h / (2 * math.cos(theta0 / 2))               # cuisse = tibia
+    if p.get("longueur_patte_mm"):
+        l = float(p["longueur_patte_mm"]) / 2000.0
+    n_appui = 1 if bipede else n_p / 2               # bipède en simple appui ; quadrupède au trot (diagonales)
+    fr = v ** 2 / (G * h)
+    fr_max = 0.5 if bipede else 1.0                  # transition marche-course du bipède ; trot du quadrupède
+    k_dyn = 1.5 + max(0.0, fr - 0.25) * 4.0 / 3.0
+    hyp.append("pic d'effort au sol 1,5 × le poids réparti sur les pattes en appui jusqu'à Fr 0,25, puis croissant jusqu'à "
+               "2,5 × à Fr 1 (impacts du trot)")
+    ss["calculs"].append(calcul("nombre de Froude", fr, "", "v² / (g h)"))
+    ss["calculs"].append(calcul("facteur dynamique de l'effort au sol", k_dyn, "", "1,5 + 4/3 × max(0, Fr − 0,25)"))
+    ss["verifications"].append(verif(f"Froude ≤ {fr_max:g} ({'marche' if bipede else 'trot'}, allure couverte par le modèle)", fr, fr_max, "<="))
+    ss["vitesse_m_s"] = v
+    foulee = 2.3 * h * fr ** 0.3
+    T = foulee / v
+    beta = 0.6 if bipede else 0.5                    # facteur d'appui : marche bipède 0,6 ; trot 0,5
+    t_vol = (1 - beta) * T
+    d_hanche = 2 * math.asin(min(0.95, beta * foulee / (2 * 2 * l * math.cos(theta0 / 2))))
+    # flexion de genou en phase aérienne : raccourcir la patte de 10 % de h pour dégager le pied
+    c = 0.1 * h
+    cos_k = max(-1.0, min(1.0, math.cos(theta0 / 2) - c / (2 * l)))
+    theta_k = 2 * math.acos(cos_k)
+    w_hanche = math.degrees(math.pi * d_hanche / (2 * t_vol))
+    w_genou = math.degrees(math.pi * (theta_k - theta0) / t_vol)
+    w_appui = math.degrees(d_hanche / (beta * T))
+    ss["calculs"] += [calcul("foulée", foulee, "m", "2,3 h Fr^0,3 (Alexander)"), calcul("période du cycle", T, "s", "λ / v"),
+                      calcul("débattement de hanche en appui", math.degrees(d_hanche), "°", "2 asin(β λ / 2 / longueur de patte)"),
+                      calcul("vitesse de hanche en phase aérienne", w_hanche, "°/s", "π Δ / (2 t_aérien)"),
+                      calcul("vitesse de genou en phase aérienne", w_genou, "°/s", "π (θk − θ0) / t_aérien"),
+                      calcul("longueur de cuisse et de tibia", l * 1000, "mm", "h / (2 cos(θ0/2))")]
+    F = M * G / n_appui * k_dyn
+    F_stat = M * G / n_appui
+    # cas de charge du genou (et de la hanche en tangage) : bras de levier l sin(θ/2) entre l'articulation et la réaction
+    cas_genou = {"appui en marche": F * l * math.sin((theta0 + math.radians(15)) / 2)}
+    if bipede:
+        cas_genou["relevé d'accroupi (genoux à 90°, deux pattes)"] = 1.2 * M * G / 2 * l * math.sin(math.radians(45))
+    else:
+        cas_genou["relevé depuis le sol (genoux à 120°, toutes les pattes)"] = 1.2 * M * G / n_p * l * math.sin(math.radians(60))
+    if p.get("hauteur_marche_mm"):
+        hm = float(p["hauteur_marche_mm"]) / 1000.0
+        ck = math.cos(theta0 / 2) - hm / (2 * l)
+        if ck <= 0.05:
+            ss["faisable"] = False
+            ss["ecart"] = f"marche de {hm * 1000:.0f} mm plus haute que ce que la patte ({2 * l * 1000:.0f} mm) peut franchir"
+            return ss
+        th = 2 * math.acos(ck)
+        cas_genou[f"montée d'une marche de {hm * 1000:.0f} mm (genou à {math.degrees(th):.0f}°)"] = 1.2 * M * G * l * math.sin(th / 2)
+    tau_genou = max(cas_genou.values())
+    for k, t in cas_genou.items():
+        ss["calculs"].append(calcul(f"couple de genou — {k}", t, "N·m", "F × l sin(θ/2)"))
+    cont_genou = F_stat * l * math.sin((theta0 + math.radians(15)) / 2)
+    besoins = {}
+    besoins["genou"] = (tau_genou, cont_genou, w_genou, w_appui)
+    besoins["cheville_tangage"] = (F * pied_l * 0.75, F_stat * pied_l * 0.4, w_hanche, w_appui)
+    besoins["cheville_roulis"] = (F * pied_w / 2, F_stat * pied_w / 4, w_hanche * 0.5, w_appui * 0.5)
+    roulis_levier = demi_hanches if bipede else 0.25 * 2 * l
+    besoins["hanche_roulis"] = (F * roulis_levier, F_stat * roulis_levier * 0.5, w_hanche * 0.5, w_appui * 0.5)
+    besoins["hanche_lacet"] = (0.6 * F * pied_l / 3, 0.6 * F_stat * pied_l / 6, w_hanche * 0.5, w_appui * 0.5)
+    if bipede:
+        hyp.append("cheville : centre de pression au bord avant du pied (0,75 × longueur) en poussée ; lacet de hanche : "
+                   "frottement 0,6 au rayon équivalent L/3")
+    else:
+        hyp.append("abduction de hanche : pied placé à ±0,25 × longueur de patte de la verticale de la hanche")
+    cands = candidats_actionneurs(tension_bus)
+    choix: dict[str, dict[str, Any]] = {}
+    masse_jambe = 0.0
+    tubes = []
+    ordre = [n for n in reversed(noms) if n != "hanche_tangage"] + (["hanche_tangage"] if "hanche_tangage" in noms else [])
+    for nom in ordre:
+        if nom == "hanche_tangage":
+            # appui (même bras de levier que le genou en marche) ou balancement de la jambe libre (masse au milieu)
+            alpha = d_hanche / 2 * (math.pi / t_vol) ** 2
+            I = masse_jambe / 1000.0 * l ** 2
+            balancement = masse_jambe / 1000.0 * G * l * math.sin(d_hanche / 2) + I * alpha
+            besoins[nom] = (max(cas_genou["appui en marche"], balancement), cont_genou, w_hanche, w_appui)
+            ss["calculs"].append(calcul("couple de hanche — balancement de la jambe libre", balancement, "N·m", "m g l sin(Δ/2) + I α"))
+        tc, tn, w, wa = besoins[nom]
+        a = choisir_actionneur(tc, tn, w, wa, cands, ecartes=ss["ecartes"], nom=nom)
+        if a is None:
+            ss["faisable"] = False
+            ss["ecart"] = (f"{nom} : aucun actionneur ne tient {tc * 1.2:.1f} N·m de crête, {tn:.1f} N·m en continu et "
+                           f"{w:.0f}°/s (robot de {M:.1f} kg, patte de {2 * l * 1000:.0f} mm)")
+            return ss
+        choix[nom] = {"act": a, "crete": tc, "continu": tn, "vitesse": w}
+        if nom != "hanche_tangage":
+            masse_jambe += a["masse_g"] if nom not in ("hanche_lacet", "hanche_roulis") else 0.0
+    # segments : la cuisse porte le plus grand des couples de hanche et de genou, le tibia celui du genou et de la cheville
+    t_cuisse = tube_flexion(max(choix["genou"]["crete"], choix.get("hanche_tangage", choix["genou"])["crete"]), l)
+    t_tibia = tube_flexion(max(choix["genou"]["crete"], choix.get("cheville_tangage", {"crete": 0})["crete"]), l)
+    m_seg = (t_cuisse["masse_g"] + t_tibia["masse_g"]) * 1.4         # tubes + flasques et chapes d'articulation (× 1,4)
+    m_pied = ALU_6061["rho_kg_m3"] * pied_l * pied_w * 0.006 * 1000.0 if bipede else 30.0
+    ss["masse_segments_g"] = round(n_p * (m_seg + m_pied), 1)
+    ss["segments"] = {"cuisse": t_cuisse, "tibia": t_tibia, "longueur_mm": round(l * 1000, 1), "matiere": ALU_6061["nom"],
+                      "pied_mm": [round(pied_l * 1000), round(pied_w * 1000)] if bipede else None}
+    ss["calculs"].append(calcul("tube de cuisse (Ø extérieur)", t_cuisse["diametre_mm"], "mm", "W = M s / Re, s = 2,5"))
+    ss["verifications"].append(verif("contrainte de flexion de la cuisse ≤ Re / 2,5 (MPa)", t_cuisse["contrainte_MPa"],
+                                     ALU_6061["limite_MPa"] / 2.5, "<="))
+    # énergie : coût de transport électrique (hypothèse) + veille de chaque actionneur
+    cot = 1.0
+    hyp.append("coût de transport électrique 1,0 (robots marcheurs électriques publiés : 0,2 à 3) et 2 W de veille par actionneur")
+    p_marche = cot * M * G * v
+    n_act = n_p * len(noms)
+    ss["calculs"].append(calcul("puissance de marche", p_marche, "W", "CoT × m g v"))
+    for nom in noms:
+        c_ = choix[nom]
+        a = c_["act"]
+        part = p_marche * (c_["continu"] / max(sum(choix[x]["continu"] for x in noms), 1e-9)) / n_p + 2.0
+        ss["composants"].append(composant(f"actionneur {nom.replace('_', ' ')}", a["article"] | {"ref": a["ref"], "masse_g": a["masse_g"]},
+                                          n_p, {"servo": "servomoteur", "pas_a_pas": "moteur_pas_a_pas"}.get(a["famille"], "moteur_brushless"),
+                                          articulation=nom, couple_crete_requis_Nm=round(c_["crete"], 2),
+                                          couple_continu_requis_Nm=round(c_["continu"], 2)))
+        ss["verifications"].append(verif(f"{nom} : couple de crête disponible ≥ 1,2 × requis (N·m)", a["couple_crete_Nm"], 1.2 * c_["crete"]))
+        ss["verifications"].append(verif(f"{nom} : couple continu disponible ≥ requis (N·m)", a["couple_continu_Nm"], c_["continu"]))
+        ss["verifications"].append(verif(f"{nom} : 80 % de la vitesse à vide ≥ requise (°/s)", 0.8 * a["vitesse_vide_deg_s"], c_["vitesse"]))
+        ss["consommateurs"].append(consommateur_actionneur(f"actionneur {nom.replace('_', ' ')}", a, n_p, c_["crete"], part))
+    ss["nombre_actionneurs"] = n_act
+    ss["calculs"].append(calcul("vitesse atteinte", v, "m/s", "vitesse de marche : vitesses et couples articulaires vérifiés à cette allure"))
+    ss["calculs"].append(calcul("masse d'une jambe (actionneurs distaux + segments)", masse_jambe + m_seg + m_pied, "g", ""))
+    return ss
+
+
 DIMENSIONNEURS: dict[str, Callable[..., dict[str, Any]]] = {
     "vol_multirotor": dimensionner_vol, "roulage": dimensionner_roulage, "translation": dimensionner_translation,
     "articulation": dimensionner_articulation, "prehension": dimensionner_prehension, "rotation_continue": dimensionner_rotation,
     "pompage": dimensionner_pompage, "eclairage": dimensionner_eclairage,
+    "locomotion_pattes": dimensionner_locomotion_pattes,
 }

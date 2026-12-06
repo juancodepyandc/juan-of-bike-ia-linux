@@ -45,11 +45,14 @@ PARAMETRES_FONCTION = {
     "translation": {"course_mm": "number", "charge_kg": "number", "orientation": "string", "vitesse_mm_s": "number",
                     "precision_mm": "number", "force_N": "number", "quantite": "integer"},
     "articulation": {"nombre_axes": "integer", "portee_mm": "number", "charge_kg": "number", "vitesse_deg_s": "number",
-                     "precision_mm": "number"},
-    "prehension": {"force_N": "number", "ouverture_mm": "number", "bras_levier_mm": "number"},
+                     "precision_mm": "number", "quantite": "integer"},
+    "prehension": {"force_N": "number", "ouverture_mm": "number", "bras_levier_mm": "number", "quantite": "integer"},
     "rotation_continue": {"couple_Nm": "number", "vitesse_tr_min": "number", "puissance_W": "number", "quantite": "integer"},
     "pompage": {"debit_l_min": "number", "hauteur_m": "number", "quantite": "integer"},
     "eclairage": {"nombre_led": "integer"},
+    "locomotion_pattes": {"nombre_pattes": "integer", "hauteur_mm": "number", "vitesse_marche_m_s": "number",
+                          "articulations_par_patte": "integer", "hauteur_marche_mm": "number", "longueur_patte_mm": "number",
+                          "autonomie_min": "number"},
 }
 
 SCHEMA_JSON: dict[str, Any] = {
@@ -91,7 +94,10 @@ CONSIGNE = (
     "sol parmi dur, interieur, tapis, gravier, herbe, terre, sable, neige) ; translation = déplacer une charge en ligne "
     "droite (axe de machine, ascenseur, table élévatrice : orientation horizontale ou verticale) ; articulation = bras "
     "articulé (nombre_axes, portee_mm, charge_kg à saisir au bout) ; prehension = pince ; rotation_continue = faire "
-    "tourner (tambour, ventilateur, broyeur, plateau) ; pompage = déplacer un liquide ; eclairage = lumière.\n"
+    "tourner (tambour, ventilateur, broyeur, plateau) ; pompage = déplacer un liquide ; eclairage = lumière ; locomotion_pattes = marcher sur pattes (robot humanoïde : "
+    "nombre_pattes 2, hauteur_mm = taille debout ; quadrupède : 4, hauteur_mm = hauteur du dos ; hauteur_marche_mm s'il "
+    "doit monter des marches). Les bras d'un robot sont une fonction articulation (quantite 2 pour deux bras), ses mains "
+    "une fonction prehension.\n"
     "Règles :\n"
     "- CHAQUE grandeur chiffrée de la demande va dans le champ qui la porte, convertie dans l'unité du champ (km/h → m/s, "
     "heures → minutes, cm → mm, g → kg). N'en oublie aucune et n'en change aucune.\n"
@@ -150,11 +156,12 @@ def grandeurs_de_demande(demande: str) -> list[dict[str, Any]]:
 
 # grandeur canonique → champs du cahier qui peuvent la porter, avec le facteur canonique → unité du champ
 CHAMPS = {
-    "vitesse": [("vitesse_max_m_s", 1.0), ("vitesse_mm_s", 1000.0)],
+    "vitesse": [("vitesse_max_m_s", 1.0), ("vitesse_marche_m_s", 1.0), ("vitesse_mm_s", 1000.0)],
     "masse": [("charge_utile_kg", 1.0), ("masse_max_kg", 1.0), ("charge_kg", 1.0)],
     "duree": [("autonomie_min", 1.0)],
     "longueur": [("course_mm", 1.0), ("portee_mm", 1.0), ("diametre_roue_mm", 1.0), ("dimensions_max_mm", 1.0),
-                 ("precision_mm", 1.0), ("ouverture_mm", 1.0), ("hauteur_m", 0.001), ("bras_levier_mm", 1.0)],
+                 ("precision_mm", 1.0), ("ouverture_mm", 1.0), ("hauteur_m", 0.001), ("bras_levier_mm", 1.0),
+                 ("hauteur_mm", 1.0), ("hauteur_marche_mm", 1.0), ("longueur_patte_mm", 1.0)],
     "pouces": [("diametre_helice_max_pouces", 1.0)],
     "angle": [("pente_max_deg", 1.0), ("vitesse_deg_s", 1.0)],
     "pourcent": [("pente_max_deg", None)],
@@ -314,6 +321,19 @@ def besoins_de_signaux(consommateurs: list[dict[str, Any]]) -> dict[str, int]:
     return tot
 
 
+F_COMMANDE_CAN = 500          # Hz : fréquence de la boucle articulaire d'un robot à pattes ou d'un bras dynamique
+CAN_SPI_MAX = 2               # contrôleurs CAN MCP2515 sur SPI : au-delà, la latence d'interruption fait perdre des trames
+
+
+def _rail_carte(carte: dict[str, Any]) -> str:
+    """Rail régulé d'une carte : 5 V si elle l'accepte, sinon la tension normalisée la plus basse de sa plage."""
+    lo, hi = carte["alim_V"]
+    for v in (5.0, 12.0, 9.0, 19.0, 24.0):
+        if lo <= v <= hi:
+            return f"{v:g}V"
+    return "bus"
+
+
 def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], vol: dict[str, Any] | None) -> dict[str, Any]:
     """Contrôleur de vol pour un multirotor ; sinon le microcontrôleur le plus simple qui a les broches, les liaisons
     et le sans-fil demandés (une carte de vision s'y ajoute quand l'objet doit reconnaître des images)."""
@@ -348,6 +368,14 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
         ss["bec_5V_A"] = fc["bec_5V_A"]
         return ss
     besoin_sans_fil = {"wifi": ["wifi"], "bluetooth": ["ble"]}.get(commande, [])
+    # bus CAN : chaque nœud reçoit une consigne et rend son état à F_COMMANDE_CAN (2 trames de ~130 bits, bourrage compris)
+    # sur un bus à 1 Mbit/s chargé à 70 % au plus
+    noeuds_can = sig.get("can", 0)
+    bus_can = math.ceil(noeuds_can * 2 * 130 * F_COMMANDE_CAN / (1e6 * 0.7)) if noeuds_can else 0
+    # la boucle temps réel (bus CAN) ne tourne jamais sur l'ordinateur de vision (Linux) : un microcontrôleur la porte
+    vision_separee = bool(cdc.get("vision") and bus_can)
+    if bus_can:
+        ss["calculs"].append(dim.calcul("bus CAN nécessaires", bus_can, "", f"⌈nœuds × 260 bits × {F_COMMANDE_CAN} Hz / 700 kbit/s⌉"))
     servos_pwm = sig.get("pwm", 0)
     bus_servo = sig.get("uart_bus", 0)
     extensions = []
@@ -364,7 +392,13 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
         uart_besoin = sig.get("uart", 0) + (1 if bus_servo else 0)
         if bus_servo:
             ext.append("bus_servo")
-        gpio_besoin = sig.get("gpio", 0) + pwm_besoin
+        can_natifs = min(bus_can, mcu.get("can", 0))
+        can_spi = bus_can - can_natifs
+        ext += ["transceiver_can"] * can_natifs + ["can_spi"] * can_spi
+        if can_spi > CAN_SPI_MAX:
+            raisons.append(f"{bus_can} bus CAN : {mcu.get('can', 0)} natifs + {can_spi} contrôleurs SPI (au plus {CAN_SPI_MAX})")
+        gpio_besoin = sig.get("gpio", 0) + pwm_besoin + (3 + 2 * can_spi if can_spi else 0) + 2 * sum(
+            1 for _ in range(can_natifs) if not mcu.get("bus_can"))
         adc_besoin = sig.get("adc", 0)
         gpio_dispo = sum(1 for b in mcu["broches"] if "gpio" in b["caps"])
         adc_dispo = sum(1 for b in mcu["broches"] if "adc" in b["caps"])
@@ -376,27 +410,41 @@ def choisir_commande(cdc: dict[str, Any], consommateurs: list[dict[str, Any]], v
             raisons.append(f"{adc_besoin} entrées analogiques > {adc_dispo}")
         if uart_besoin > len(mcu["uart"]) + (1 if mcu["ref"].startswith(("Espressif", "Raspberry Pi Pico")) else 0):
             raisons.append(f"{uart_besoin} UART > {len(mcu['uart'])}")
-        if sig.get("csi") and not mcu.get("vision"):
+        if vision_separee and mcu.get("vision"):
+            raisons.append("boucle temps réel des bus CAN : microcontrôleur dédié, la vision à part")
+        if sig.get("csi") and not mcu.get("vision") and not vision_separee:
             raisons.append("pas d'entrée caméra CSI")
-        if cdc.get("vision") and not mcu.get("vision"):
+        if cdc.get("vision") and not mcu.get("vision") and not vision_separee:
             raisons.append("pas assez de calcul pour la vision")
         if raisons:
             ss["ecartes"].append({"ref": mcu["ref"], "raison": " ; ".join(raisons)})
             continue
         extensions = ext
         ss["composants"].append(dim.composant("microcontrôleur", mcu, 1, "carte_electronique"))
-        rail = "5V" if mcu["alim_V"][0] <= 5.0 <= mcu["alim_V"][1] else "bus"
-        ss["consommateurs"].append(dim.consommateur(mcu["ref"], 1, tuple(mcu["alim_V"]), mcu["courant_A"] * 0.6, mcu["courant_A"], rail=rail))
+        ss["consommateurs"].append(dim.consommateur(mcu["ref"], 1, tuple(mcu["alim_V"]), mcu["courant_A"] * 0.6, mcu["courant_A"],
+                                                    rail="5V" if mcu["alim_V"][0] <= 5.0 <= mcu["alim_V"][1] else "bus"))
         ss["microcontroleur"] = mcu
         break
     else:
         ss["faisable"], ss["ecart"] = False, "aucun microcontrôleur du catalogue n'a les broches et liaisons demandées"
         return ss
-    for e in extensions:
-        art = cat.EXTENSIONS[e]
-        ss["composants"].append(dim.composant(art["ref"].split(" (")[0], art, 1, "carte_electronique"))
-        ss["consommateurs"].append(dim.consommateur(art["ref"], 1, (3.0, 5.5), art["courant_A"], art["courant_A"], rail="5V"))
+    for e in dict.fromkeys(extensions):
+        art, q = cat.EXTENSIONS[e], extensions.count(e)
+        ss["composants"].append(dim.composant(art["ref"].split(" (")[0], art, q, "carte_electronique"))
+        ss["consommateurs"].append(dim.consommateur(art["ref"], q, (3.0, 5.5), art["courant_A"], art["courant_A"], rail="5V"))
+    if vision_separee:
+        vis = next((m for m in sorted(cat.MICROCONTROLEURS, key=lambda m: (m["calcul"], m["masse_g"]))
+                    if m.get("vision") and all(w in m["sans_fil"] for w in besoin_sans_fil)), None)
+        if vis is None:
+            ss["faisable"], ss["ecart"] = False, "aucun calculateur de vision au catalogue"
+            return ss
+        ss["composants"].append(dim.composant("calculateur de vision et de planification (relié en USB au microcontrôleur)", vis, 1,
+                                              "carte_electronique"))
+        ss["consommateurs"].append(dim.consommateur(vis["ref"], 1, tuple(vis["alim_V"]), vis["courant_A"] * 0.6, vis["courant_A"],
+                                                    rail=_rail_carte(vis)))
+        ss["calculateur_vision"] = vis
     ss["extensions"] = extensions
+    ss["bus_can"] = bus_can
     ss["brochage"] = attribuer_broches(ss["microcontroleur"], consommateurs, extensions)
     ss["verifications"].append(dim.verif("broches attribuées sans manque", 0 if ss["brochage"]["manques"] else 1, 1))
     return ss
@@ -418,6 +466,32 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
         table.append({"broches": mcu["i2c"], "usage": "bus I2C (SDA, SCL) partagé : " + ", ".join(
             sorted({c["nom"] for c in consommateurs if "i2c" in (c.get("signaux") or {})} | ({"PCA9685"} if "pwm16" in extensions else set())))})
         pris.update(mcu["i2c"])
+    noeuds = [c for c in consommateurs if (c.get("signaux") or {}).get("can")]
+    n_noeuds = sum(c["quantite"] for c in noeuds)
+    n_natifs = extensions.count("transceiver_can")
+    n_spi = extensions.count("can_spi")
+    nb = n_natifs + n_spi
+    if nb:
+        libres_can = [list(pq) for pq in (mcu.get("bus_can") or [])]
+        par_bus = math.ceil(n_noeuds / nb)
+        for k in range(nb):
+            if k < n_natifs:
+                paire = libres_can.pop(0) if libres_can else [prendre("gpio"), prendre("gpio")]
+                pris.update(b for b in paire if b)
+                genre = "contrôleur CAN intégré + SN65HVD230"
+            else:
+                paire = [prendre("gpio"), prendre("gpio")]
+                genre = "MCP2515 sur SPI (CS, INT)"
+            if None in paire:
+                manques.append(f"bus CAN n° {k + 1}")
+                continue
+            table.append({"broches": paire, "usage": f"bus CAN n° {k + 1} ({genre}) : jusqu'à {par_bus} actionneurs, terminaison 120 Ω aux deux bouts"})
+        if n_spi:
+            spi = [prendre("gpio") for _ in range(3)]
+            if None in spi:
+                manques.append("bus SPI des contrôleurs CAN")
+            else:
+                table.append({"broches": spi, "usage": "SPI (SCK, MOSI, MISO) partagé des contrôleurs CAN MCP2515"})
     uarts = list(mcu["uart"])
     for c in consommateurs:
         sig = c.get("signaux") or {}
@@ -688,7 +762,7 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
     charge = float(cdc.get("charge_utile_kg") or 0.0) * 1000.0
     fonctions = [f for f in cdc.get("fonctions") or [] if f.get("type") in TYPES_FONCTION]
     for f in fonctions:
-        if cdc.get("autonomie_min") and f["type"] in ("vol_multirotor", "roulage") and not f["parametres"].get("autonomie_min"):
+        if cdc.get("autonomie_min") and f["type"] in ("vol_multirotor", "roulage", "locomotion_pattes") and not f["parametres"].get("autonomie_min"):
             f["parametres"]["autonomie_min"] = cdc["autonomie_min"]
         if f["type"] == "vol_multirotor" and charge and not f["parametres"].get("charge_utile_kg"):
             f["parametres"]["charge_utile_kg"] = charge / 1000.0
@@ -709,7 +783,7 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
         for f in autres_f:
             fn = dim.DIMENSIONNEURS[f["type"]]
             p = {**f["parametres"], "id": f["id"]}
-            if f["type"] == "roulage":
+            if f["type"] in ("roulage", "locomotion_pattes"):
                 ss = fn(p, masse_totale, tension_bus)
             elif f["type"] in ("translation", "rotation_continue"):
                 ss = fn(p, tension_bus if f["type"] == "rotation_continue" else max(tension_bus, 12.0))
@@ -805,11 +879,22 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
                     "source": source, "masse_totale_g": round(nouvelle, 1), "masse_structure_g": round(m_struct, 1),
                     "origine_masse_structure": note_struct}
         v_n = source["tension_nominale_V"]
+        resultat["masse_dimensionnement_g"] = round(masse_totale, 1)
+        resultat["tension_dimensionnement_V"] = tension_bus
         if abs(nouvelle - masse_totale) <= 0.01 * nouvelle and abs(v_n - tension_bus) <= 0.05 * v_n:
             break
-        masse_totale, tension_bus = nouvelle, v_n
+        # choix discrets (nombre d'éléments de batterie, actionneur suivant) : la boucle peut osciller entre deux conceptions.
+        # Passé deux tours, elle devient conservatrice : on dimensionne pour la plus lourde masse et la plus basse tension
+        # rencontrées, et l'on s'arrête dès que la conception tient sa propre masse réelle (≤ masse de dimensionnement)
+        if tour >= 2 and nouvelle <= masse_totale * 1.01 and v_n >= tension_bus * 0.95:
+            break
+        if tour >= 2:
+            masse_totale, tension_bus = max(masse_totale, nouvelle), min(tension_bus, v_n)
+        else:
+            masse_totale, tension_bus = nouvelle, v_n
     resultat["bouclage_masse_g"] = historique
-    resultat["bouclage_converge"] = len(historique) >= 2 and abs(historique[-1] - historique[-2]) <= 0.01 * historique[-1]
+    m_dim = resultat.get("masse_dimensionnement_g") or 0.0
+    resultat["bouclage_converge"] = bool(historique) and historique[-1] <= m_dim * 1.01
     return assembler_dossier(cdc, resultat, hyp)
 
 
@@ -836,9 +921,9 @@ def assembler_dossier(cdc: dict[str, Any], r: dict[str, Any], hyp: list[str]) ->
         verifs.append({**dim.verif("volume des composants ≤ 50 % de l'enveloppe permise (mm³)", v_comp, 0.5 * math.prod(dims[:3]), "<="),
                        "sous_systeme": "projet"})
     if r.get("bouclage_masse_g"):
-        verifs.append({**dim.verif("bouclage de masse convergé (écart du dernier tour, %)",
-                                   100 * abs(r["bouclage_masse_g"][-1] - r["bouclage_masse_g"][-2]) / r["bouclage_masse_g"][-1]
-                                   if len(r["bouclage_masse_g"]) >= 2 else 100.0, 1.0, "<="), "sous_systeme": "projet"})
+        reel, dimm = r["bouclage_masse_g"][-1], r.get("masse_dimensionnement_g") or 0.0
+        verifs.append({**dim.verif("bouclage de masse : masse réelle au plus 1 % au-dessus de la masse de dimensionnement (%)",
+                                   100 * (reel - dimm) / reel if dimm else 100.0, 1.0, "<="), "sous_systeme": "projet"})
     ecarts = [f"{ss['id']} : {ss['ecart']}" for ss in sss if ss.get("ecart")]
     if r.get("ecart"):
         ecarts.append(r["ecart"])
@@ -848,7 +933,8 @@ def assembler_dossier(cdc: dict[str, Any], r: dict[str, Any], hyp: list[str]) ->
         "faisable": bool(r.get("faisable")) and not ecarts, "ecarts": ecarts,
         "sous_systemes": sss, "architecture_electrique": r.get("architecture"), "masse_totale_g": r.get("masse_totale_g"),
         "masse_structure_g": r.get("masse_structure_g"), "origine_masse_structure": r.get("origine_masse_structure"),
-        "bouclage_masse_g": r.get("bouclage_masse_g"), "nomenclature": nomenclature, "verifications": verifs,
+        "bouclage_masse_g": r.get("bouclage_masse_g"), "masse_dimensionnement_g": r.get("masse_dimensionnement_g"),
+        "bouclage_converge": r.get("bouclage_converge"), "nomenclature": nomenclature, "verifications": verifs,
         "conforme": bool(r.get("faisable")) and not ecarts and all(v["ok"] for v in verifs),
         "hypotheses": hyp, "gamme_electrique": gamme_electrique(sss, r.get("architecture")),
         "contraintes_structure": contraintes_structure(cdc, sss, r.get("architecture")),

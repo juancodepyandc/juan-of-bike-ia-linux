@@ -221,6 +221,24 @@ SERVOS: list[dict[str, Any]] = [
      "source": "e-manual ROBOTIS XM430-W350", "verifie": False},
 ]
 
+# Actionneurs robotiques à quasi prise directe (moteur sans balais + réducteur planétaire + contrôleur, bus CAN).
+ACTIONNEURS_ROBOTIQUES: list[dict[str, Any]] = [
+    {"ref": f"CubeMars {n}", "couple_nominal_Nm": cn, "couple_crete_Nm": cc, "vitesse_vide_tr_min": vv, "vitesse_nominale_tr_min": vn,
+     "courant_nominal_A": i_n, "courant_crete_A": i_c, "tension_V": [24.0, 52.0], "tension_nominale_V": 48.0, "rapport": r,
+     "masse_g": m, "enveloppe_mm": e, "signal": "can", "source": src, "verifie": v}
+    for n, cn, cc, vv, vn, i_n, i_c, r, m, e, src, v in [
+        ("AK60-6 V3.0 KV140", 3.0, 9.0, 600, 490, 3.8, 11.2, 6, 380, [79.0, 43.0], "https://www.cubemars.com/images/file/20230703/1688352405877552.pdf", True),
+        ("AK80-9 KV100", 9.0, 18.0, 533, 390, 10.3, 22.3, 9, 485, [98.0, 38.5], "https://www.cubemars.com/es/product/ak80-9-kv100-robotic-actuator.html", True),
+        ("AK70-10 KV100", 8.3, 24.8, 480, 310, 7.2, 23.2, 10, 621, [89.0, 50.25], "https://www.cubemars.com/product/ak70-10-kv100-robotic-actuator.html", True),
+        ("AK80-8 KV60", 10.0, 25.0, 360, 243, 6.9, 21.0, 8, 575, [98.0, 43.9], "https://www.cubemars.com/product/ak80-8-kv60-robotic-actuator.html", True),
+        ("AK10-9 V3.0 KV60", 18.0, 53.0, 320, 235, 10.7, 31.9, 9, 940, [98.0, 61.7], "https://www.cubemars.com/images/file/20230703/1688352405877552.pdf", True),
+        ("AK80-64 KV80", 48.0, 120.0, 75, 48, 7.0, 19.0, 64, 850, [98.0, 61.9], "https://www.cubemars.com/product/ak80-64-kv80-robotic-actuator.html", True),
+    ]
+]
+# AK60-6 V3 : vitesse à vide non publiée, prise à 1,22 × la vitesse nominale (rapport des autres AK relus).
+# Étages de réduction externes (bielle ou courroie crantée) ajoutables à un actionneur : (rapport, rendement).
+ETAGES_EXTERNES = [(1.0, 1.0), (2.0, 0.95), (3.0, 0.95)]
+
 # --------------------------------------------------------------------------- transmissions linéaires
 TRANSMISSIONS_LINEAIRES: list[dict[str, Any]] = [
     {"ref": "Vis trapézoïdale Tr8x8 + écrou laiton", "type": "vis", "pas_mm": 8.0, "diametre_mm": 8.0, "rendement": 0.45,
@@ -289,7 +307,7 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      + _broches(["GP26", "GP27", "GP28"], "gpio", "pwm", "adc"),
      "i2c": ["GP4", "GP5"], "uart": [["GP0", "GP1"]], "source": "datasheet Raspberry Pi Pico W", "verifie": False},
     {"ref": "Espressif ESP32-DevKitC V4 (WROOM-32E)", "logique_V": 3.3, "alim_V": [5.0, 5.0], "courant_A": 0.25, "sans_fil": ["wifi", "ble"],
-     "masse_g": 9, "enveloppe_mm": [55, 28, 13], "calcul": 3,
+     "masse_g": 9, "enveloppe_mm": [55, 28, 13], "calcul": 3, "can": 1,
      "broches": _broches([f"GPIO{i}" for i in [4, 13, 14, 16, 17, 18, 19, 23, 25, 26, 27, 32, 33]], "gpio", "pwm")
      + _broches([f"GPIO{i}" for i in [32, 33]], "adc") + _broches([f"GPIO{i}" for i in [34, 35, 36, 39]], "adc"),
      "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO1", "GPIO3"]], "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
@@ -300,6 +318,17 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      + _broches([f"D{i}" for i in range(22, 44)], "gpio") + _broches([f"A{i}" for i in range(16)], "gpio", "adc"),
      "i2c": ["D20", "D21"], "uart": [["D18", "D19"], ["D16", "D17"], ["D14", "D15"]], "source": "docs.arduino.cc Mega 2560",
      "verifie": False},
+    {"ref": "PJRC Teensy 4.1 (i.MX RT1062, 600 MHz)", "logique_V": 3.3, "alim_V": [3.6, 5.5], "courant_A": 0.1, "sans_fil": [],
+     "masse_g": 11, "enveloppe_mm": [61, 18, 5], "calcul": 4, "can": 3,
+     "broches": _broches([f"D{i}" for i in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 24, 25, 28, 29, 33, 36, 37]], "gpio", "pwm")
+     + _broches([f"A{i}" for i in range(10, 18)], "gpio", "adc"),
+     "i2c": ["D18", "D19"], "uart": [["D0", "D1"], ["D7", "D8"], ["D15", "D14"], ["D16", "D17"], ["D21", "D20"], ["D25", "D24"]],
+     "bus_can": [["D22", "D23"], ["D0", "D1"], ["D30", "D31"]], "source": "pjrc.com/store/teensy41.html", "verifie": False},
+    {"ref": "NVIDIA Jetson Orin Nano Super (kit de développement)", "logique_V": 3.3, "alim_V": [9.0, 20.0], "courant_A": 2.1,
+     "sans_fil": ["wifi", "ble"], "masse_g": 176, "enveloppe_mm": [103, 90, 35], "calcul": 20, "vision": True,
+     "broches": _broches([f"GPIO{i}" for i in [7, 11, 12, 13, 15, 16, 18, 19, 21, 22, 23, 24, 26, 29, 31, 32, 33, 35, 36, 37, 38, 40]], "gpio")
+     + _broches(["GPIO32", "GPIO33"], "pwm"),
+     "i2c": ["GPIO3", "GPIO5"], "uart": [["GPIO8", "GPIO10"]], "source": "fiche NVIDIA Jetson Orin Nano Super (25 W max)", "verifie": False},
     {"ref": "Raspberry Pi 5 (4 Go)", "logique_V": 3.3, "alim_V": [5.0, 5.0], "courant_A": 3.0, "sans_fil": ["wifi", "ble"],
      "masse_g": 46, "enveloppe_mm": [85, 56, 17], "calcul": 10, "vision": True,
      "trous": {"vis": "M2.5", "entraxe_mm": [58.0, 49.0], "nombre": 4},
@@ -321,6 +350,10 @@ EXTENSIONS: dict[str, dict[str, Any]] = {
                   "enveloppe_mm": [42, 33, 10], "courant_A": 0.02, "source": "fiche Waveshare", "verifie": False},
     "recepteur_radio": {"ref": "Récepteur ExpressLRS 2,4 GHz (ex. RadioMaster RP1)", "masse_g": 1, "enveloppe_mm": [18, 11, 3],
                         "courant_A": 0.05, "source": "fiche RadioMaster RP1", "verifie": False},
+    "transceiver_can": {"ref": "Émetteur-récepteur CAN SN65HVD230 (3,3 V)", "masse_g": 2, "enveloppe_mm": [21, 13, 3], "courant_A": 0.01,
+                        "source": "fiche TI SN65HVD230", "verifie": False},
+    "can_spi": {"ref": "Contrôleur CAN MCP2515 + émetteur-récepteur (SPI, 3,3 V)", "masse_g": 6, "enveloppe_mm": [40, 28, 10],
+                "courant_A": 0.02, "source": "fiche Microchip MCP2515 (CAN 2.0B, 1 Mbit/s, SPI 10 MHz)", "verifie": False},
     "gnss": {"ref": "Matek M10Q-5883 (GNSS u-blox M10 + compas)", "masse_g": 8, "enveloppe_mm": [20, 20, 8], "courant_A": 0.05,
              "source": "mateksys.com M10Q-5883", "verifie": False},
 }
@@ -331,6 +364,8 @@ REGULATEURS: list[dict[str, Any]] = [
      "masse_g": 3, "enveloppe_mm": [17.8, 17.8, 4], "source": "pololu.com #2858", "verifie": False},
     {"ref": "Pololu D24V50F5 (5 V 5 A)", "sortie_V": 5.0, "courant_A": 5.0, "entree_V": [6.0, 38.0], "rendement": 0.9,
      "masse_g": 7, "enveloppe_mm": [22.9, 25.4, 6], "source": "pololu.com #2851", "verifie": False},
+    {"ref": "Pololu D36V50F5 (5 V 5,5 A)", "sortie_V": 5.0, "courant_A": 5.5, "entree_V": [5.5, 50.0], "rendement": 0.9,
+     "masse_g": 7, "enveloppe_mm": [25.4, 25.4, 6], "source": "pololu.com famille D36V50Fx", "verifie": False},
     {"ref": "Pololu D36V50F6 (6 V 5,5 A)", "sortie_V": 6.0, "courant_A": 5.5, "entree_V": [6.5, 50.0], "rendement": 0.9,
      "masse_g": 7, "enveloppe_mm": [25.4, 25.4, 6], "source": "pololu.com famille D36V50Fx", "verifie": False},
     {"ref": "Pololu D36V50F12 (12 V 4,5 A)", "sortie_V": 12.0, "courant_A": 4.5, "entree_V": [13.0, 50.0], "rendement": 0.92,
@@ -442,7 +477,7 @@ def _sources_par_defaut() -> None:
 def tous_les_articles() -> list[dict[str, Any]]:
     """Tous les articles du catalogue (pour la nomenclature et les tests de cohérence)."""
     listes = [MOTEURS_BRUSHLESS, ESC, CELLULES_LI_ION, LIPO_RELUS, ALIMENTATIONS_SECTEUR, MOTOREDUCTEURS, PAS_A_PAS,
-              REDUCTEURS_PLANETAIRES, SERVOS, TRANSMISSIONS_LINEAIRES, ROUES, PILOTES_CC, PILOTES_PAS_A_PAS, MICROCONTROLEURS,
+              REDUCTEURS_PLANETAIRES, SERVOS, ACTIONNEURS_ROBOTIQUES, TRANSMISSIONS_LINEAIRES, ROUES, PILOTES_CC, PILOTES_PAS_A_PAS, MICROCONTROLEURS,
               CONTROLEURS_DE_VOL, list(EXTENSIONS.values()), REGULATEURS, CAPTEURS, INTERFACES, POMPES]
     return [a for liste in listes for a in liste]
 

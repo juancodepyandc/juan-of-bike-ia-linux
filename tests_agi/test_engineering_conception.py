@@ -225,3 +225,55 @@ def test_composant_achete_sans_fiche_pese_selon_sa_categorie():
         assert 25 < masse_piece(P) < 45                                    # pas 160 g d'acier plein
     finally:
         chk.volume = vol
+
+
+# --------------------------------------------------------------------------- robots à pattes
+
+def _cas(cid):
+    return next(c for c in BANC["demandes"] if c["id"] == cid)
+
+
+def test_humanoide_couples_et_structure_physiques():
+    d = ec.concevoir_projet(_cas("humanoide")["cahier"])
+    assert d["conforme"]
+    j = next(s for s in d["sous_systemes"] if s["id"] == "jambes")
+    M = d["masse_dimensionnement_g"] / 1000.0
+    l = j["segments"]["longueur_mm"] / 1000.0
+    # montée d'une marche : le genou porte 1,2 m g l sin(θ/2) ; aucun cas n'est sous l'appui statique m g l sin(θ0/2)
+    genou = next(c for c in j["composants"] if c["articulation"] == "genou")
+    assert genou["couple_crete_requis_Nm"] >= M * dim.G * l * math.sin(math.radians(35) / 2)
+    act = next(a for a in dim.candidats_actionneurs(48.0) if a["ref"] == genou["ref"])
+    assert act["couple_crete_Nm"] >= 1.2 * genou["couple_crete_requis_Nm"]
+    assert j["segments"]["cuisse"]["contrainte_MPa"] <= dim.ALU_6061["limite_MPa"] / 2.5 + 1e-6
+    assert j["nombre_actionneurs"] == 12
+    # masse : la conception tient sa propre masse
+    assert d["bouclage_masse_g"][-1] <= d["masse_dimensionnement_g"] * 1.01
+
+
+def test_bus_can_dimensionnes_et_vision_separee():
+    d = ec.concevoir_projet(_cas("humanoide")["cahier"])
+    cmd = next(s for s in d["sous_systemes"] if s["id"] == "commande")
+    noeuds = sum(c["quantite"] for s in d["sous_systemes"] for c in s["consommateurs"] if (c.get("signaux") or {}).get("can"))
+    assert cmd["bus_can"] == math.ceil(noeuds * 260 * ec.F_COMMANDE_CAN / 0.7e6)
+    assert not cmd["microcontroleur"].get("vision") and cmd["calculateur_vision"].get("vision")
+    lignes = [t for t in cmd["brochage"]["table"] if t["usage"].startswith("bus CAN")]
+    assert len(lignes) == cmd["bus_can"] and not cmd["brochage"]["manques"]
+    broches = [b for t in cmd["brochage"]["table"] for b in t["broches"] if not b.startswith("PCA")]
+    assert len(broches) == len(set(broches))
+
+
+def test_marche_trop_haute_ou_trop_rapide_refusee_avec_ses_chiffres():
+    base = {"nombre_pattes": 2, "hauteur_mm": 1000, "vitesse_marche_m_s": 0.5}
+    trop_haut = dim.dimensionner_locomotion_pattes({**base, "hauteur_marche_mm": 900}, 20000, 48.0)
+    assert not trop_haut["faisable"] and "900" in trop_haut["ecart"]
+    trop_vite = dim.dimensionner_locomotion_pattes({**base, "vitesse_marche_m_s": 3.0}, 20000, 48.0)
+    assert not next(v for v in trop_vite["verifications"] if v["critere"].startswith("Froude"))["ok"]
+
+
+def test_actionneur_le_plus_leger_qui_tient_tout():
+    cands = dim.candidats_actionneurs(48.0)
+    a = dim.choisir_actionneur(30.0, 10.0, 120.0, 60.0, cands)
+    assert a["couple_crete_Nm"] >= 36.0 and a["couple_continu_Nm"] >= 10.0
+    plus_legers = [c for c in cands if c["masse_g"] < a["masse_g"]]
+    assert all(c["couple_crete_Nm"] < 36.0 or c["couple_continu_Nm"] < 10.0 or 0.8 * c["vitesse_vide_deg_s"] < 120.0
+               or c["vitesse_nominale_deg_s"] < 60.0 for c in plus_legers)

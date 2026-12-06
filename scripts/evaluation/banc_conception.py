@@ -12,7 +12,7 @@ Critères (tous calculés, aucun jugement à la main) :
   verifications        toutes les vérifications chiffrées du dossier tiennent
   electrique           architecture complète (source, protection, fils, pilotes) sans écart
   nomenclature_reelle  chaque composant a une référence du commerce et une source
-  bouclage_masse       la masse a convergé (≤ 1 % au dernier tour)
+  bouclage_masse       la conception tient sa propre masse (masse réelle ≤ masse de dimensionnement + 1 %)
   gamme                gamme de câblage et d'essais présente (≥ 5 étapes)
   verdict_juste        conforme quand c'est faisable ; infaisable dit avec un écart chiffré quand ça ne l'est pas
 """
@@ -51,8 +51,8 @@ def evaluer(cas: dict, cdc: dict | None, dossier: dict | None) -> dict:
     r["electrique"] = bool(a.get("source") and a.get("fils") and a.get("protection")) and not any(
         "energie_electricite" in e for e in dossier["ecarts"])
     r["nomenclature_reelle"] = bool(dossier["nomenclature"]) and all(l.get("ref") and l.get("source") for l in dossier["nomenclature"])
-    b = dossier.get("bouclage_masse_g") or []
-    r["bouclage_masse"] = len(b) >= 2 and abs(b[-1] - b[-2]) <= 0.01 * b[-1]
+    # la conception tient sa propre masse : masse réelle ≤ masse pour laquelle elle a été dimensionnée (+1 %)
+    r["bouclage_masse"] = bool(dossier.get("bouclage_converge"))
     r["gamme"] = len(dossier.get("gamme_electrique") or []) >= 5
     if cas.get("attendu") == "infaisable":
         r["verdict_juste"] = not dossier["conforme"] and any(re.search(r"\d", e) for e in dossier["ecarts"] + [
