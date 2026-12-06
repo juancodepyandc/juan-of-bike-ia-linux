@@ -50,7 +50,7 @@ jobs:
     name: runtime (${{ matrix.os }}, ${{ matrix.python }}, part ${{ matrix.part }}/6)
     runs-on: ${{ matrix.os }}
     # Windows runners are ~1.5x slower than Linux on the render judges: a part balanced for ~50 min on
-    # Linux can pass 60 min there. 120 leaves room without hiding a real hang (1200 s per test).
+    # Linux can pass 60 min there. 120 leaves room without hiding a real hang (2700 s per test: the fidelity corpus alone takes ~25 min).
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
@@ -77,7 +77,7 @@ jobs:
         run: |
           # pymeshlab charge ses filtres de maillage via libOpenGL, absente des images Ubuntu.
           if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get install -y -q libopengl0 >/dev/null || true; fi
-          for paquet in xatlas pymeshlab fast-simplification numba; do
+          for paquet in xatlas pymeshlab fast-simplification numba pyamg pypardiso; do
             python -m pip install --only-binary=:all: "$paquet" || echo "::notice::$paquet indisponible sur ${{ matrix.os }} / ${{ matrix.python }}"
           done
       - run: python -m playwright install --with-deps chromium
@@ -85,7 +85,7 @@ jobs:
         shell: bash
         working-directory: AuroraIA
         run: |
-          python scripts/ci/decoupe_tests.py ${{ matrix.part }} 6 -- -q -n auto -rfE --durations=25 --timeout=1200 -o faulthandler_timeout=600 --junitxml=junit.xml
+          python scripts/ci/decoupe_tests.py ${{ matrix.part }} 6 -- -q -n auto -rfE --durations=25 --timeout=2700 -o faulthandler_timeout=1200 --junitxml=junit.xml
       - name: Keep the per-test results
         if: always()
         uses: actions/upload-artifact@v4

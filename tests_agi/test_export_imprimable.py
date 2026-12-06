@@ -220,7 +220,7 @@ def test_follow_up_goes_through_the_heavy_lock_without_the_card(tmp_path, monkey
     monkeypatch.setattr(export_imprimable, "lancer_la_suite", faux_lancement)
     P._exporter_l_imprimable({"ok": True, "livraison": {"modele_couleurs": str(affichage)}, "audit_trail": []}, [])
     c = vu["commande"]
-    assert c[0].endswith("scripts/verrou_lourd.sh") and c[c.index("--carte") + 1] == "0"
+    assert Path(c[0]).as_posix().endswith("scripts/verrou_lourd.sh") and c[c.index("--carte") + 1] == "0"
     assert c[c.index("--") + 1:][-1] == export_imprimable.OPTION_SUITE
 
 

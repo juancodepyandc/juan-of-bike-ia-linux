@@ -116,11 +116,9 @@ def _processus_vivant(pid):
         with open("/proc/%d/cmdline" % int(pid), "rb") as f:
             return b"--suite-imprimable" in f.read()
     except (OSError, TypeError, ValueError):
-        try:
-            os.kill(int(pid), 0)
-            return True
-        except (OSError, TypeError, ValueError):
-            return False
+        # pas de /proc (macOS, Windows) : seulement savoir s'il tourne, sans le toucher
+        from processus_vivant import pid_vivant
+        return pid_vivant(pid)
 
 
 def imprimable_a_jour(valeur):
