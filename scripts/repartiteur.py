@@ -351,6 +351,9 @@ def libres(o):
                          and not any((e.get("job") or {}).get("nom", "~") in n for n in noms))
             places[cle + "-gpu"] = max(0, maxi - len(noms) - en_vol)
             places[cle + "-cpu"] = 1
+    for cle in au_repos():
+        if cle in places:
+            places[cle] = 0
     return places
 
 
@@ -403,6 +406,26 @@ def vivant(pid):
         return True
 
 
+REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session count", "n'est pas connecté",
+                    "quota GPU restant")
+ESSAIS_MAX = int(os.environ.get("AURORA_REPARTITEUR_ESSAIS_MAX", "8"))
+REPOS_REFUS_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_REFUS_MIN", "15"))
+REPOS = BASE / "repos.json"
+
+
+def mettre_au_repos(cible, gpu, raison):
+    repos = lire_json(REPOS, {}) or {}
+    cle = f"{cible}-{'gpu' if gpu else 'cpu'}"
+    repos[cle] = {"jusqua": (dt.datetime.now() + dt.timedelta(minutes=REPOS_REFUS_MIN)).isoformat(timespec="seconds"),
+                  "raison": raison}
+    ecrire_json(REPOS, repos)
+
+
+def au_repos():
+    maintenant_ = dt.datetime.now().isoformat()
+    return {cle: v for cle, v in (lire_json(REPOS, {}) or {}).items() if v.get("jusqua", "") > maintenant_}
+
+
 def clore():
     """Déplace en faits/ les demandes dont le lanceur est fini, avec le résultat de kaggle_lourd."""
     for d, meta in demandes(EN_COURS):
@@ -419,6 +442,22 @@ def clore():
         if res is None:
             texte = (d / "lanceur.log").read_text(errors="replace")[-1500:] if (d / "lanceur.log").is_file() else ""
             res = {"ok": False, "erreur": "lanceur fini sans resultat.json", "fin_du_journal": texte}
+        texte_lanceur = (d / "lanceur.log").read_text(errors="replace")[-4000:] if (d / "lanceur.log").is_file() else ""
+        refus = next((m for m in REFUS_DE_MACHINE if m in texte_lanceur), None)
+        if not res.get("ok") and refus and int(meta.get("essais", 0)) < ESSAIS_MAX:
+            # La machine n'a pas été obtenue (capacité Colab, places GPU Kaggle) : le job n'a pas tourné. Il retourne
+            # en file, et la machine se repose REPOS_REFUS_MIN avant qu'on lui redemande quoi que ce soit.
+            meta["essais"] = int(meta.get("essais", 0)) + 1
+            ecrire_json(d / "demande.json", meta)
+            mettre_au_repos(machine.get("cible"), machine.get("gpu"), refus)
+            shutil.rmtree(d / "execution", ignore_errors=True)
+            for f in ("machine.json", "lanceur.pid"):
+                (d / f).unlink(missing_ok=True)
+            (d / "lanceur.log").rename(d / f"lanceur.refus{meta['essais']}.log")
+            d.rename(FILE / d.name)
+            journaliser(f"REFUS {d.name} fil={meta.get('fil')} : {machine.get('cible')} non obtenue ({refus}) → "
+                        f"retour en file (essai {meta['essais']}/{ESSAIS_MAX})")
+            continue
         res["machine"] = machine.get("cible")
         # kaggle_lourd écrit ses chemins sous en_cours/ : ils pointent vers faits/ une fois la demande close.
         res = json.loads(json.dumps(res, default=str).replace(json.dumps(str(d))[1:-1], json.dumps(str(FAITS / d.name))[1:-1]))
@@ -501,6 +540,8 @@ def texte_etat(o):
             l.append(f"- {nom} : " + (", ".join(f"{s['nom']} ({s['materiel']})" for s in c["sessions"]) or "libre"))
         else:
             l.append(f"- {nom} : {c.get('erreur')}")
+    for cle, v in au_repos().items():
+        l.append(f"- Au repos jusqu'à {v['jusqua'][11:16]} : {cle} ({v['raison']})")
     l.append(f"- File du répartiteur : {len(o['file'])} en attente, {len(o['en_cours'])} en cours")
     for e in o["en_cours"]:
         l.append(f"    en cours : {e['id']} ({e.get('fil')}) sur {(e.get('machine') or {}).get('cible')}")
