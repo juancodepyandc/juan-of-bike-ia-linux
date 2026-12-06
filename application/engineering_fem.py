@@ -278,10 +278,27 @@ def appuis_isostatiques(xyz: np.ndarray) -> np.ndarray:
     return np.array([3 * A, 3 * A + 1, 3 * A + 2] + [3 * B + int(k) for k in axes_b] + [3 * C + axe_c], dtype=int)
 
 
+SEUIL_DIRECT_SPLU = 40000
+
+
+def solveur_direct_disponible(n_ddl: int) -> bool:
+    """Un solveur direct résoudra-t-il un système de cette taille (PARDISO si installé, sinon SuperLU en dessous de
+    SEUIL_DIRECT_SPLU ddl) ?"""
+    try:
+        import pypardiso  # noqa: F401
+        return True
+    except ImportError:
+        return n_ddl <= SEUIL_DIRECT_SPLU
+
+
 def resoudre(K, f: np.ndarray, fixes: np.ndarray, xyz: np.ndarray, *, ressort: float = 0.0,
-             appuis: np.ndarray | None = None, tol: float = 1e-6, maxiter: int = 800) -> tuple[np.ndarray, dict[str, Any]]:
+             appuis: np.ndarray | None = None, tol: float = 1e-6, maxiter: int = 800,
+             cache: dict[str, Any] | None = None) -> tuple[np.ndarray, dict[str, Any]]:
     """K u = f avec les ddl `fixes` à zéro ; `f` (n,) ou plusieurs seconds membres (n, m) : la hiérarchie multigrille
-    est construite une fois. `appuis` : ddl bloqués d'un corps libre en équilibre (voir appuis_isostatiques). `ressort` : raideur ajoutée sur tous les ddl (à éviter : elle porte une part de la charge)."""
+    est construite une fois. `cache` (dict tenu par l'appelant) : pour une suite de systèmes voisins (itérations de
+    contact, où seuls les ressorts d'interface changent), la hiérarchie multigrille est gardée d'un appel à l'autre et
+    sert de préconditionneur au gradient conjugué sur la nouvelle matrice, parti de la solution précédente — sans
+    PARDISO (macOS), la reconstruire à chaque itération coûtait l'essentiel du temps. `appuis` : ddl bloqués d'un corps libre en équilibre (voir appuis_isostatiques). `ressort` : raideur ajoutée sur tous les ddl (à éviter : elle porte une part de la charge)."""
     import scipy.sparse as sp
     import scipy.sparse.linalg as spla
     n = K.shape[0]
@@ -304,22 +321,38 @@ def resoudre(K, f: np.ndarray, fixes: np.ndarray, xyz: np.ndarray, *, ressort: f
         info["methode"] = "directe (PARDISO)"
         r = Kl @ U[libres] - F[libres]
         info["residu_relatif"] = float(np.linalg.norm(r) / max(np.linalg.norm(F[libres]), 1e-30))
-    elif len(libres) <= 40000:
+    elif len(libres) <= SEUIL_DIRECT_SPLU:
         lu = spla.splu(Kl.tocsc())
         for c in range(F.shape[1]):
             U[libres, c] = lu.solve(F[libres, c])
         info["methode"] = "directe"
     else:
         import pyamg
-        B = modes_rigides(xyz)[libres]
-        ml = pyamg.smoothed_aggregation_solver(Kl, B=B, strength=("symmetric", {"theta": 0.02}), max_coarse=500,
-                                              coarse_solver="splu")
+        cle = (len(libres), int(libres[0]) if len(libres) else 0, int(libres[-1]) if len(libres) else 0, F.shape[1])
+        reutilise = cache is not None and cache.get("cle") == cle and cache.get("ml") is not None
+        if reutilise:
+            ml = cache["ml"]
+        else:
+            B = modes_rigides(xyz)[libres]
+            ml = pyamg.smoothed_aggregation_solver(Kl, B=B, strength=("symmetric", {"theta": 0.02}), max_coarse=500,
+                                                  coarse_solver="splu")
         its, rel = [], []
         for c in range(F.shape[1]):
             residus: list[float] = []
-            U[libres, c] = ml.solve(F[libres, c], tol=tol, accel="cg", maxiter=maxiter, residuals=residus)
+            if reutilise:
+                x0 = cache["x"][:, c] if cache.get("x") is not None else None
+                x, _ = pyamg.krylov.cg(Kl.tocsr(), F[libres, c], x0=x0, tol=tol, maxiter=maxiter,
+                                       M=ml.aspreconditioner(cycle="V"), residuals=residus)
+                b0 = float(np.linalg.norm(F[libres, c]))
+                residus = [b0] + list(residus) if residus else residus
+                U[libres, c] = x
+            else:
+                U[libres, c] = ml.solve(F[libres, c], tol=tol, accel="cg", maxiter=maxiter, residuals=residus)
             its.append(len(residus))
             rel.append(float(residus[-1] / max(residus[0], 1e-30)) if residus else None)
+        if cache is not None:
+            cache.update(cle=cle, ml=ml, x=U[libres].copy())
+        info["hierarchie_reutilisee"] = bool(reutilise)
         # un seul second membre (f à une dimension) : des nombres, comme la voie directe ; sinon un par colonne
         info.update(methode="gc + multigrille algébrique",
                     iterations=its[0] if f.ndim == 1 else its, residu_relatif=rel[0] if f.ndim == 1 else rel,

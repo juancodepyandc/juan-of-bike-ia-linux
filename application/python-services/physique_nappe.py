@@ -53,7 +53,14 @@ RAYON_LIENS = 1.6                 # premier anneau du treillis, en pas Δp (√2
 RAYON_FLEXION = 2.6               # second anneau : flexion (au-delà de deux mailles)
 VOISINS_MIN = 4                   # liens d'inextensibilité au moins par particule (rigidité d'un treillis plan)
 INFLUENCES = 4                    # glTF JOINTS_0 : quatre influences par sommet
-ITERATIONS = 4                    # projections des contraintes par sous-pas (une seule : treillis étiré de 14 % au p99)
+ITERATIONS = 16                   # projections des contraintes par sous-pas (une seule : treillis étiré de 14 % au p99)
+ITERATIONS_HYPOTHESES = (16, 4)   # nombres de projections essayés dans l'ordre, partie par partie (le juge choisit)
+#   Banc distant du 06/12/2026 (lots 2 et 3, cinq livraisons) : à 16 projections, la cape des pompes devient adoptable
+#   (étirement 0,83 → 0,71, pénétration 0,34 % → 0, tenue contre la gravité 53 % → 2,8 % ; à 4 : 0,92, refusée ;
+#   à 8 : pénétration 1,0 %, refusée) et chaque cape adoptée s'étire moins (salut 0,48 → 0,39, saut 0,41 → 0,40,
+#   au revoir 0,32 → 0,24 ; la cape de la marche est adoptée à 0,32). Mais deux petites pièces s'étirent plus à 16
+#   qu'à 4 (seconde pièce du salut 0,79 → 0,98, pan de la marche 0,148 → 0,159) : aucune valeur ne vaut pour toutes,
+#   le nombre de projections est une hypothèse de plus, comme l'attache.
 FLEXION_EN_PAS = 4.0              # longueur de flexion du treillis bornée en dessous par FLEXION_EN_PAS × Δp
 #   Banc distant du 06/12/2026 (cape de l'escrimeuse, Δp = Δ/4 = 4,5 cm, quatre itérations) : étirement p99 de la
 #   cape 0,95 sans plancher, 0,81 à 1·Δp, 0,72 à 2·Δp, 0,54 à 3·Δp, 0,48 à 4·Δp (avant : 1,06) ; pénétration 0,27 → 0,02 ;
@@ -74,6 +81,14 @@ SUPPORTS = ("attache", "tronc")   # hypothèses d'attache essayées dans l'ordre
 #   branches. Banc distant du 06/12/2026 : le tronc fait adopter la cape du personnage du banc (suivi rigide d'un
 #   bras 0,05 → 0) mais fait refuser la seconde pièce de l'escrimeuse (0,94 → 1,04 ; adoptée à 0,79 avec l'attache).
 ANNEAU_RIGIDE = True              # épingles portées par le mouvement rigide le plus proche de leurs peaux
+HYPOTHESES = tuple((support, iterations) for iterations in ITERATIONS_HYPOTHESES for support in SUPPORTS)
+
+
+def hypothese(valeur: Any) -> tuple[str, int]:
+    """(attache, projections) d'une hypothèse donnée en couple ou par sa seule attache (ancien contrat)."""
+    if isinstance(valeur, (tuple, list)):
+        return str(valeur[0]), int(valeur[1])
+    return str(valeur or SUPPORTS[0]), ITERATIONS
 
 
 def _tirage_le_plus_eloigne(points: np.ndarray, pas: float, nombre_max: int,
@@ -134,7 +149,7 @@ def _support_sur_le_tronc(peau: dict[str, Any], support: np.ndarray, aire: np.nd
 
 
 def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, matiere: dict[str, Any],
-                     support_mode: str = "attache") -> dict[str, Any]:
+                     support_mode: str = "attache", iterations: int | None = None) -> dict[str, Any]:
     """Particules, épingles, treillis et poids de la peau d'une partie."""
     from scipy.spatial import cKDTree
 
@@ -244,6 +259,7 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
             "liens": liens, "l0": l0, "flexion": flexion, "lf": lf, "souplesse_flexion": souplesse,
             "voisins": voisins, "pas": pas, "delta": delta, "parent": parent_noeud, "porteur_commun": porteur_commun,
             "support": support_mode, "tronc_distinct": tronc_distinct,
+            "iterations": int(iterations or ITERATIONS),
             "os_locaux": idx, "poids": w, "matiere": matiere}
 
 
@@ -367,7 +383,7 @@ def simuler_nappe(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray, ca
         # Contacts projetés DANS la boucle, avant les distances : un contact appliqué après les contraintes les
         # écrase. Mesuré le 06/12/2026 sur une mèche de l'escrimeuse (223 particules) : liens voisins des épingles
         # étirés de 115 % au p99 par la capsule du cou qui balaie la racine ; sans capsules, 6 %.
-        for _ in range(ITERATIONS):
+        for _ in range(nappe.get("iterations", ITERATIONS)):
             if caps_t is not None and CONTACTS_DANS_LA_BOUCLE:
                 _contacts(x, ep, *caps_t)
             _projeter_distances(x, w, liens, l0, couleurs)
@@ -553,8 +569,8 @@ def _mondes(rot: np.ndarray, x: np.ndarray) -> np.ndarray:
 def essayer_nappes(peau: dict[str, Any], parties: list[dict[str, Any]], retenus: list[int],
                    matieres: dict[int, str] | str | None, rapport: dict[str, Any], candidat: Path,
                    supports: dict[int, str] | None = None) -> dict[str, Any]:
-    """Même contrat que `physique_secondaire._essayer`, par la voie nappe ; `supports` : hypothèse d'attache par
-    partie (`SUPPORTS`, la première par défaut)."""
+    """Même contrat que `physique_secondaire._essayer`, par la voie nappe ; `supports` : hypothèse par partie
+    (couple attache, projections de `HYPOTHESES`, ou la seule attache ; la première par défaut)."""
     from juge_3d import secondaire
     from physique_secondaire import (DRAPE_S, FORME_VERS_MATIERE, MATIERES, PRE_ROULEMENT_S, SOUS_PAS, _r,
                                      _capsules_effectives, orthonormer, parametres_matiere)
@@ -569,13 +585,14 @@ def essayer_nappes(peau: dict[str, Any], parties: list[dict[str, Any]], retenus:
         rapport["parties"][rang]["matiere"] = {kk: (_r(vv) if isinstance(vv, float) else vv)
                                                for kk, vv in matiere.items()}
         rapport["parties"][rang]["matiere"]["lue"] = lue
-        nappe = construire_nappe(peau, p, rang, matiere, (supports or {}).get(rang, SUPPORTS[0]))
+        attache, projections = hypothese((supports or {}).get(rang, HYPOTHESES[0]))
+        nappe = construire_nappe(peau, p, rang, matiere, attache, projections)
         nappes.append(nappe)
         rapport["parties"][rang]["nappe"] = {
             "particules": int(len(nappe["repos"])), "epingles": int(nappe["epingle"].sum()),
             "liens": int(len(nappe["liens"])), "flexion": int(len(nappe["flexion"])), "pas": _r(nappe["pas"]),
             "porteur": peau["noms"][nappe["parent"]], "support": nappe["support"],
-            "tronc_distinct": nappe["tronc_distinct"],
+            "tronc_distinct": nappe["tronc_distinct"], "iterations": nappe["iterations"],
             "porteur_commun": peau["noms"][nappe["porteur_commun"]] if nappe["porteur_commun"] is not None else None}
     if not nappes:
         return {"motif": "aucune nappe construite"}

@@ -502,7 +502,7 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
     """Éléments finis de la structure fabriquée. Les composants du commerce (moteurs, batteries, hélices, roues…) ne
     sont pas des solides pleins de leur enveloppe : ils sont portés comme CHARGES (leur poids, leur inertie, la poussée
     d'un rotor) sur les nœuds où ils touchent la pièce fabriquée qui les porte, à travers leurs liaisons."""
-    from application.engineering_fem import Modele, appuis_isostatiques, resoudre, voxeliser
+    from application.engineering_fem import Modele, appuis_isostatiques, resoudre, solveur_direct_disponible, voxeliser
     t0 = time.time()
     liste = [p for p in pieces.values() if not p.est_quincaillerie and (p.final is not None or p.solide is not None)]
     env = set(contexte.get("environnement") or [])
@@ -537,7 +537,11 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
         return {"ok": True, "applicable": False, "raison": "aucune maille"}
     # liaisons vissées semi-rigides : les nœuds communs de deux pièces fabriquées vissées sont dédoublés, puis reliés
     # par des ressorts (collés dans le cône de pression sous chaque vis, contact unilatéral ailleurs)
-    souples = _dedoubler_liaisons_vissees(M, liste, idx_tout, resultats, porte, h) if LIAISONS_SEMI_RIGIDES else []
+    # les ressorts d'interface (pénalités de contact, raideur de vis) rendent le système trop mal conditionné pour le
+    # multigrille (gradient conjugué au plafond d'itérations, test du drone > 45 min sous macOS) : sans solveur direct
+    # pour cette taille, les liaisons restent collées et le rapport le dit
+    semi = LIAISONS_SEMI_RIGIDES and solveur_direct_disponible(3 * M.nn)
+    souples = _dedoubler_liaisons_vissees(M, liste, idx_tout, resultats, porte, h) if semi else []
     K, _ = M.rigidite()
     nn = M.nn
     n_grille = np.array(lab.shape) + 1
@@ -827,6 +831,9 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
             "pieces": sorted(pieces_res, key=lambda r: (r["securite"] or 1e9)), "vis": vis,
             "composants_portes": {g: m for g, m in groupes.items()},
             "seuils": {"securite_min": SECURITE_STATIQUE, "fleche_relative_max": FLECHE_RELATIVE_MAX},
+            "liaisons_vissees": "semi-rigides (cône de pression, contact avec frottement)" if semi else (
+                "collées : pas de solveur direct pour cette taille (installer pypardiso)" if LIAISONS_SEMI_RIGIDES
+                else "collées"),
             "methode": "éléments finis voxels de la structure fabriquée, hexaèdres à 8 nœuds à modes incompatibles, "
                        "pièces liées aux interfaces, composants du commerce portés comme charges",
             "duree_s": round(time.time() - t0, 1)}
@@ -885,7 +892,7 @@ def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
-    from application.engineering_fem import Modele, appuis_isostatiques, resoudre, voxeliser
+    from application.engineering_fem import Modele, appuis_isostatiques, resoudre, solveur_direct_disponible, voxeliser
     solide = p.final if p.final is not None else p.solide
     e = _epaisseur_piece(p)
     v = volume(solide)
@@ -1215,13 +1222,14 @@ def _resoudre_avec_contacts(K, c, M, souples, iterations: int = 40):
                "adhere": np.ones(len(L["orig"]), dtype=bool)} for L in souples]
     histo = []
     precedent = None
+    cache_amg: dict[str, Any] = {}              # hiérarchie multigrille gardée d'une itération de contact à l'autre
     n_noeuds = max(sum(len(L["orig"]) for L in souples), 1)
     converge = False
     sens = [np.zeros(len(L["orig"])) for L in souples]
     bascules = [np.zeros(len(L["orig"]), dtype=int) for L in souples]
     for it in range(iterations):
         U, inf = resoudre(K + _raideur_ressorts(M.nn, souples, actifs), c["f"], c["fixes"], M.xyz,
-                          ressort=c["ressort"], appuis=c.get("appuis_libres"))
+                          ressort=c["ressort"], appuis=c.get("appuis_libres"), cache=cache_amg)
         uu = U.reshape(-1, 3)
         change = 0
         nouveaux, bilan = [], []

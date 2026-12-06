@@ -113,3 +113,30 @@ def test_une_attache_sur_plusieurs_branches_est_portee_par_le_tronc():
     # Une seule chaîne (cou et tête) : rien n'est retiré.
     os_ = np.array([2, 2, 3, 3])
     assert set(pn._support_sur_le_tronc(peau_de(os_), np.arange(4), aire)) == {0, 1, 2, 3}
+
+
+def test_chaque_partie_garde_l_hypothese_acceptee_au_plus_grand_gain(tmp_path):
+    """Toutes les hypothèses sont essayées ; la partie garde l'acceptée au plus grand gain, et l'essai final
+    (le mélange choisi) est rejugé et porte bien cette hypothèse."""
+    source = cape_sur_deux_bras(tmp_path / "cape.glb")
+    rapport = ps.animer(source, tmp_path / "cape_balayage.glb", voie="nappe")
+    assert rapport["modifie"] is True, rapport.get("motif")
+    lignes = rapport["balayage"]
+    assert len(lignes) >= len(pn.ITERATIONS_HYPOTHESES)          # au moins chaque nombre de projections
+    acceptees = [(l["par_partie"]["0"]["gain"], k, l["hypothese"]) for k, l in enumerate(lignes)
+                 if l.get("par_partie", {}).get("0", {}).get("acceptee")]
+    assert acceptees
+    attendue = max(acceptees, key=lambda t: (t[0], -t[1]))[2]
+    assert rapport["hypotheses_choisies"]["0"] == attendue
+    assert rapport["essais"][-1]["supports"]["0"] == attendue
+    assert not rapport["essais"][-1]["rejetees"]
+
+
+def test_une_grandeur_proche_de_zero_ne_l_emporte_pas_sur_l_etirement():
+    """Une pénétration 0,01 → 0 ne doit pas l'emporter sur un étirement 0,40 → 0,48 (gain absolu, pas relatif) :
+    cas réel de la cape de la demande 2 au lot 5."""
+    avant = {"penetration": 0.01, "etirement_p99": 0.613, "rigide_membre_eloigne": 0.0,
+             "tenue_contre_gravite": 0.0, "inversions_excedent": 0.0}
+    moins_etiree = dict(avant, penetration=0.002, etirement_p99=0.401)
+    sans_penetration = dict(avant, penetration=0.0, etirement_p99=0.481)
+    assert ps._gain(avant, moins_etiree, False) > ps._gain(avant, sans_penetration, False)

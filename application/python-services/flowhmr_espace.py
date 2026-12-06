@@ -45,6 +45,48 @@ def _regresseur() -> np.ndarray:
     return r
 
 
+def _valeur(x: Any) -> Any:
+    """Une sortie gradio peut arriver nue ou enveloppée dans une mise à jour {"visible": …, "value": …}."""
+    return x.get("value") if isinstance(x, dict) and "value" in x and "chunk_urls" not in x else x
+
+
+def sujet_principal(resultat: Any, recuperer: Any = None) -> dict[str, Any] | None:
+    """Dans une réponse « plusieurs personnes » de l'Espace, la valeur à rendre dans person_index pour le sujet filmé :
+    celui dont la vignette a la plus grande surface. None si la réponse ne contient pas de galerie lisible.
+
+    `recuperer(chemin)` rapatrie une vignette restée sur le serveur de l'Espace (chemin /tmp/gradio/… absent ici)."""
+    galerie = next((_valeur(x) for x in resultat if isinstance(_valeur(x), list) and _valeur(x)
+                    and isinstance(_valeur(x)[0], dict) and "image" in _valeur(x)[0]), None)
+    if not galerie:
+        return None
+    from PIL import Image
+    surfaces = []
+    for k, element in enumerate(galerie):
+        chemin = element.get("image")
+        chemin = chemin.get("path") if isinstance(chemin, dict) else chemin
+        if chemin and not Path(chemin).is_file() and recuperer is not None:
+            try:
+                chemin = recuperer(chemin)
+            except Exception:  # noqa: BLE001 - vignette non rapatriée : elle ne peut pas être retenue
+                continue
+        try:
+            with Image.open(chemin) as im:
+                surfaces.append((im.size[0] * im.size[1], k, element.get("caption")))
+        except Exception:  # noqa: BLE001 - une vignette illisible ne peut pas être le sujet retenu
+            continue
+    if not surfaces:
+        return None
+    surface, k, legende = max(surfaces)
+    # La liste déroulante de l'Espace porte les légendes de la galerie (« Person k ») ; à défaut, l'indice.
+    menu = next((x for x in resultat if isinstance(x, dict) and "choices" in x), None)
+    valeurs = [c[1] if isinstance(c, (list, tuple)) else c for c in (menu or {}).get("choices", [])]
+    valeur = valeurs[k] if k < len(valeurs) else (legende if legende is not None else k)
+    secondes = sorted((s for s, _, _ in surfaces), reverse=True)
+    return {"valeur": valeur, "indice": k, "surface_px": surface, "personnes": len(galerie),
+            "rapport_au_suivant": round(surface / secondes[1], 2) if len(secondes) > 1 else None,
+            "motif": "plus grande vignette sur %d" % len(galerie)}
+
+
 def _telecharger(client: Any, url: str, cible: Path) -> Path:
     import httpx
     base = client.src.rstrip("/")
@@ -60,7 +102,7 @@ def _telecharger(client: Any, url: str, cible: Path) -> Path:
 
 def extraire_flowhmr(video: str | Path, dossier: str | Path, *, appareil: str = "cpu", camera: str = "statique",
                      cadence: float = CADENCE_FLOWHMR, controle: bool = False, essais: int = 3,
-                     **_: Any) -> dict[str, Any]:
+                     personne: Any = None, **_: Any) -> dict[str, Any]:
     """Même contrat que video_mouvement.extraire_gvhmr : {ok, articulations (T,22,3) monde Y haut, cadence, …}.
 
     `camera` : « statique » saute l'estimation de caméra (option de l'Espace) ; toute autre valeur l'active (VGGT).
@@ -82,7 +124,7 @@ def extraire_flowhmr(video: str | Path, dossier: str | Path, *, appareil: str = 
             client = Client(ESPACE, verbose=False, token=get_token())
             # signature de l'Espace (view_api du 06/12/2026) : vidéo, images max, personne (aucune : la seule
             # détectée), caméra statique, intervalle VGGT, post-traitement
-            resultat = client.predict(handle_file(str(video)), IMAGES_MAX, None, camera == "statique", 10, False,
+            resultat = client.predict(handle_file(str(video)), IMAGES_MAX, personne, camera == "statique", 10, False,
                                       api_name="/process_video")
             dernier = None
             break
@@ -96,6 +138,27 @@ def extraire_flowhmr(video: str | Path, dossier: str | Path, *, appareil: str = 
                 "journal": str(sortie / "flowhmr.log")}
     # Sorties de process_video : ticket, galerie, personne, visionneuse (manifeste), npz, fbx, état.
     manifeste = next((x for x in resultat if isinstance(x, dict) and "chunk_urls" in x), None)
+    if manifeste is None and personne is None:
+        # Plusieurs personnes : l'Espace rend la galerie de leurs vignettes et attend un choix. Le sujet filmé est
+        # la personne dont la vignette (recadrée sur sa piste) couvre le plus de pixels — loi générale, aucun nom.
+        def recuperer(chemin: str) -> Path:
+            cible = sortie / ("vignette_%d%s" % (abs(hash(chemin)) % 10 ** 8, Path(chemin).suffix))
+            erreurs = []
+            for prefixe in ("/gradio_api/file=", "/file="):   # gradio ≥ 5, puis gradio 4
+                try:
+                    return _telecharger(client, prefixe + chemin, cible)
+                except Exception as erreur:  # noqa: BLE001 - on essaie la convention suivante
+                    erreurs.append(str(erreur)[:200])
+            raise RuntimeError("; ".join(erreurs))
+
+        choix = sujet_principal(resultat, recuperer)
+        if choix is not None:
+            journal.append("plusieurs personnes : sujet principal %r (%s)" % (choix["valeur"], choix["motif"]))
+            (sortie / "flowhmr.log").write_text("\n".join(journal), encoding="utf-8")
+            r = extraire_flowhmr(video, dossier, appareil=appareil, camera=camera, cadence=cadence,
+                                 controle=controle, essais=essais, personne=choix["valeur"])
+            r.setdefault("source", {})["choix_personne"] = choix
+            return r
     if manifeste is None:
         texte = json.dumps(resultat, ensure_ascii=False, default=str)[:1500]
         return {"ok": False, "motif": "l'Espace n'a pas rendu de maillage (plusieurs personnes ou échec) : %s" % texte}

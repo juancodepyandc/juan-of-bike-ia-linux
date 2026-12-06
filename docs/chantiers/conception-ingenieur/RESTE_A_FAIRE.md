@@ -1,0 +1,123 @@
+# Chantier « conception d'ingénieur » : état et reste à faire
+
+Fichier de reprise : une autre IA, ou un modèle local, doit pouvoir continuer le chantier avec lui seul. À mettre à jour à chaque lot et à fusionner dans `main`.
+Référence d'architecture : `ARCHITECTURE_MAITRE.md` §1.56 (conception, dimensionnement, mise en volume) et §1.57 (validation physique). Lis `AGENTS.md` avant de commencer.
+
+## But
+
+Aurora conçoit seule des projets réels : drone, rover, bras, humanoïde de 1,70 m fonctionnel, etc.
+- Entrée : une demande en français.
+- Le modèle local écrit le cahier des charges.
+- Le moteur choisit les composants du catalogue, dimensionne (lois physiques), conçoit l'électricité et met en volume.
+- Le moteur vérifie (chocs, débattements, centre de gravité, masses), reboucle jusqu'au point fixe, puis exporte (STEP, STL, 3MF, OBJ, GLB, USD, rendus f3d).
+
+Règles :
+- Aucun cas codé en dur : chaque cote vient d'un calcul, d'une table anthropométrique citée ou du catalogue.
+
+## Où on en est (06/12/2026, `main` 35dceb0)
+
+| Élément | État |
+|---|---|
+| Banc des 13 demandes, mode cahiers (sans modèle) | 110/110 critères, 13 cas parfaits |
+| Banc, mode modèle local (Qwen3.8-27B sur le PC) | banc5 : 105/110 ; les deux échecs sont corrigés, et le rejeu banc6 tient 18/18 |
+| Humanoïde mis en volume (v7 sur le PC) | 12/12 contrôles, 34,3 kg, 129 pièces, centre de gravité à 70 mm du bord d'appui |
+| Quadrupède mis en volume | conforme (tests) |
+
+Modules :
+- `application/engineering_conception.py` : cahier lu par le modèle, normalisation, capteurs, architecture électrique (rails, régulateurs en cascade, fusible, fils AWG, connecteurs, brochage du microcontrôleur, schéma SVG).
+- `application/engineering_dimensionnement.py` : pattes (Winter), bras, pince (levier tiré de la main humaine), vol, roulage, batterie.
+- `application/engineering_catalogue.py` : composants réels avec leur source.
+- `application/engineering_mise_en_volume.py` : robots à pattes en B-rep build123d, coques, bassin, cou, mains, biellettes dimensionnées, `verifier`, `reboucler_sur_maquette`, exports, rendus.
+- `application/engineering_formats.py` et `engineering_reconstruction.py` : formats et rétro-conception (maillage ou scan vers STEP).
+
+## Objectif final (Juan, 06/12)
+
+Une seule demande de projet complexe doit suffire : Aurora pense à tout ce qui compte (finitions, électronique, mouvements), respecte l'échelle demandée, vérifie le fonctionnement et vise la qualité maximale. Ce chantier est le pivot : `depuis_demande` (engineering_conception) enchaîne cahier → concepts → dimensionnement → électricité et protections → netlist → mise en volume ou assemblage → dynamique → dossier → recette (`engineering_recette`, tests `tests_agi/test_engineering_recette.py`).
+
+Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec son contrôle dans la recette) :
+- cartes électroniques routées (fil « Concevoir des cartes électroniques pro ») : lit `netlist.json`, rendre son DRC dans la recette ;
+- validation physique (fil « Simuler et valider le fonctionnement réel », `engineering_physique.valider`) : déjà appelée par l'assemblage générique, pas par la mise en volume des robots à pattes ;
+- mouvements (fil « Perfectionner les mouvements ») : animer la maquette avec la marche simulée par `engineering_dynamique` ;
+- textures et rendu réaliste (fils textures et « Rendre les objets réalistes ») : finitions de surface sur la maquette livrée ;
+- firmware et faisceau (ce chantier, ci-dessous).
+
+## Reste à faire, par priorité
+
+0. **Organes d'usage dans le carénage 3D.** Fait pour les robots à pattes (`_percer_acces`, test `test_organes_d_usage_perces_discrets`) : trappe batterie, capot de service (charge, équilibrage, USB, interrupteur), arrêt d'urgence ; liste `acces` dans le dossier (centre et normale 3D, ouverture, capot) pour le fil cartes. Reste : le même découpage dans l'assemblage générique (`engineering_assembly_pipeline`, drones, rovers, boîtiers), les ouïes d'aération quand `organes_usage` les dit nécessaires, les corps de connecteurs et le voyant modélisés derrière la paroi, la recette qui contrôle `acces` au lieu de « non couvert ».
+
+1. **Électronique réelle complète.** Aujourd'hui : rails, régulateurs, fils, brochage et schéma de principe SVG.
+   - Fait (06/12) : netlist exportable, `application/engineering_netlist.py` (`construire`, `kicad`, `neutre`), écrite par `ecrire_dossier` en `netlist.net` (KiCad E) et `netlist.json` (`aurora.netlist.v1`, contrat avec le chantier « cartes électroniques pro »). Tests : `tests_agi/test_engineering_netlist.py` (13 cas).
+   - Prochaine étape demandée par le chantier « cartes électroniques pro » : brochage physique (numéro réel et empreinte KiCad) des modules au catalogue (Pico W, Teensy 4.1, Pololu, TB6612…) ; il génère en attendant une empreinte provisoire à 2,54 mm marquée « à relire ».
+   - LM7480-Q1 aux broches réelles de la fiche TI (WSON-12 DRR, empreinte `Package_SON:WSON-12-1EP_3x3mm_P0.5mm` à générer par le fil cartes), VS sur l'entrée, CAP 100 nF vers VS (valeur typique, à relire sur la fiche), OV à la masse, VSNS/SW marquées no_connect (à confirmer sur la fiche). Le fusible classe T 150 A ne tient sur aucun porte-fusible de carte : il est sur le faisceau.
+   - Limites de la netlist : broches logiques (pas de numéro physique de module), drones sans réseaux contrôleur de vol → ESC (DShot/PWM) ni télémétrie, pas de protections.
+   - Puis une carte de distribution routée (KiCad 8 et freerouting en local, sans service payant).
+   - Fait (06/12) : protections (`_proteger_bus` dans engineering_conception, tests `test_protections_*` et `test_un_engin_volant_*`) : fusible par tension assignée, TVS, découplage, LM7480 + MOSFET, rampe d'appel, arrêt d'urgence (> 80 W) ou désarmement radio.
+   - Reste sur les protections : coordination fusible / section du tronc (le fil doit tenir le calibre ; le catalogue AWG s'arrête à 8), capacité d'entrée réelle des pilotes (fiches), écrêtage actif (hacheur de freinage) quand la TVS dépasse la tenue des charges (remarque écrite dans le dossier), arrêt de catégorie 1 pour un bipède (s'accroupir avant de couper).
+   - Le faisceau : longueurs tirées de la maquette 3D (points d'attache des pièces), avec la chute de tension par branche.
+   - Un firmware de base généré depuis le brochage (Teensy ou ESP32, depuis `netlist.json` : bus CAN des actionneurs, lecture des capteurs, chien de garde).
+   - Critères : netlist sans broche flottante, règles DRC de KiCad passées, chute de tension inférieure à 3 % par branche, firmware qui compile (`arduino-cli` ou `pio`).
+2. **Lois physiques partout.**
+   - Le dimensionnement couvre les couples, le flambage des biellettes, la flexion des tubes, la batterie (crête réelle) et le vol.
+   - À ajouter : la thermique des actionneurs (courant RMS sur un cycle de marche contre le couple continu, échauffement), la fatigue des pièces imprimées et des plaques (S-N), la raideur des segments (flèche sous charge), les modes propres (FEM dans `engineering_fem.py`) et l'impact (chute).
+   - Chaque loi doit écrire une vérification dans le dossier.
+3. **Mise en volume, aspect.**
+   - Pieds anatomiques : talon, orteils articulés ou non, semelle bombée.
+   - Épaulières : la coiffe actuelle reste plate à l'œil. Il faut une coque coaxiale à l'axe 1, comme la paume.
+   - Paume aux arêtes arrondies.
+   - Coques de roulis de hanche raccordées au dos (elles dépassent d'environ 6 cm vers l'arrière).
+   - Jour entre bras et tronc.
+4. **Débattements non balayés.** Bras (axes 1 à 5), cheville (tangage et roulis à travers la biellette), lacet et roulis de hanche. Ajouter les plages dans `Liaison` et vérifier avec `verifier`.
+5. **Vitesse.**
+   - `verifier` prend environ 6 min par humanoïde au pas de 10° dans le nuage, car les booléens OpenCascade sont lents.
+   - Pré-filtrer avec manifold3d (déjà installé) sur des maillages, et ne garder OCC que pour confirmer.
+6. **Catalogue.** Pas de motoréducteur 24 V ; régulateurs 3,3 V à large entrée ; plus de capteurs (couple, force au pied).
+7. **CAO par code et rétro-conception.**
+   - Brancher `engineering_reconstruction` sur la sortie image vers 3D.
+   - Évaluer la génération build123d par le modèle local.
+
+## Commandes exactes
+
+Nuage, ou tout poste Linux avec venv (`numpy scipy shapely trimesh manifold3d rtree build123d usd-core pillow pytest`) :
+
+```bash
+PYTHONPATH=. python -m pytest -q tests_agi/test_engineering_conception.py tests_agi/test_lecture_demande_conception.py tests_agi/test_engineering_mise_en_volume.py   # ~7 min
+PYTHONPATH=. python scripts/evaluation/banc_conception.py --mode cahiers --sortie <dossier>     # 110/110 attendu
+PYTHONPATH=. python -m application.engineering_mise_en_volume conception.json --sortie <dossier> [--sans-rendu]
+python3 scripts/documentation/doc_master.py --write && python3 scripts/documentation/doc_master.py   # après toute modification de ARCHITECTURE_MAITRE.md
+```
+
+f3d dans le nuage : `apt-get install libosmesa6`, `pip install f3d`, `f3d.Engine.create_osmesa()`. Sur le PC : binaire `/home/juan/.local/bin/f3d`, car le module Python y échoue (OpenSSL 3.2).
+
+PC de Juan (via Remote Control) :
+- Mise en volume : worktree `/home/juan/AuroraIA.worktrees/volume`, `application/.venv/bin/python`, `PYTHONPATH=.`.
+- Cahier de l'humanoïde : `/home/juan/AuroraIA.worktrees/conception-sorties/banc4/modele/humanoide/journal.json` (clé `cahier`).
+- Sorties : `/home/juan/AuroraIA.worktrees/conception-sorties/humanoide_3d_vN/`, sans jamais écraser une version.
+- Banc en mode modèle : worktree `/home/juan/AuroraIA.worktrees/conception`. Ces calculs passent par le verrou lourd, par exemple `scripts/verrou_lourd.sh --nom "banc conception" -- application/.venv/bin/python scripts/evaluation/banc_conception.py --mode modele [--seulement cas…] --sortie /home/juan/AuroraIA.worktrees/conception-sorties/bancN`. Compter environ 1 h 30 pour les 13 cas.
+
+## Juges et critères
+
+- Banc : `scripts/evaluation/banc_conception.py` avec `tests_agi/fixtures/banc_conception.json` (13 demandes, 110 critères).
+- Maquette : `verifier`, avec ses règles :
+  - 0 interpénétration entre corps distincts, et rien ne traverse une coque ;
+  - débattements libres ;
+  - pieds au sol, centre de gravité dans l'appui ;
+  - hauteur à ±2 % ;
+  - masse à ±10 % ;
+  - toujours conforme après rebouclage.
+- Rendus f3d obligatoires pour tout livrable 3D (`AGENTS.md` §11).
+
+## Pièges connus
+
+- Le rebouclage peut rendre le projet infaisable, par exemple avec des mains lourdes : le genou dépasse le catalogue au-delà d'environ 38 kg. Toute pièce ajoutée au bout d'un bras ou d'une jambe se paie dans tous les actionneurs en amont. Il faut alléger par le calcul, jamais en baissant une exigence.
+- Une cote nulle dans `dimensions_max_mm` veut dire « non imposée », pas une limite de 0.
+- Un `intersect` build123d rend une ShapeList : il faut sommer les volumes.
+- Le push forcé de la branche de travail est refusé : prendre une nouvelle branche `claude/<sujet>-<horodatage>` par PR.
+- La CI runtime de `main` était rouge avant ce chantier (cv2, torch absents) : ce n'est pas un échec du chantier.
+
+## Règles du PC (impératives)
+
+- 30,5 Go de RAM et une carte de 16 Go. **Un seul calcul lourd à la fois**, toujours via `scripts/verrou_lourd.sh`, avec ticket et jamais de `flock` direct. Ne jamais modifier ce script en place.
+- Disque presque plein (il a déjà été plein le 06/12). Vérifier `df` avant tout calcul qui écrit, et garder au moins 2 Go libres.
+- Ne jamais supprimer les modèles Ollama utilisés ni SDXL. Ne rien supprimer sans Juan. Ne tuer aucun processus.
+- Ne pas toucher à `/home/juan/AuroraIA` (autre chantier). Aucun push depuis le PC.
+- Donner à Juan le chemin absolu de chaque fichier produit. Copier aussi les rendus dans `/mnt/project-files/conception/<version>/` quand il n'a pas accès au PC.

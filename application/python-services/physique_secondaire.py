@@ -39,7 +39,8 @@ La loi, sans rien savoir du sujet ni d'un nom d'os :
    de ses nœuds.
 7. **Jugement avant / après** par `juge_3d.secondaire` (et, en contrôle complet, `juge_3d.rig` et
    `juge_3d.mouvement`). Le fichier n'est remplacé que si la partie ne suit plus rigidement un membre éloigné
-   plus qu'avant, ne pénètre pas davantage le corps, ne s'étire pas davantage et ne tremble pas ; sinon il est
+   plus qu'avant, ne pénètre pas davantage le corps, ne s'étire pas davantage, ne tremble pas et n'est pas tenue
+   au-dessus de son attache contre la gravité plus qu'avant (ajout du 06/12/2026) ; sinon il est
    gardé tel quel, et le rapport dit pourquoi.
 
 Matières (la lecture de la demande les donne ; à défaut, la forme mesurée : une feuille est un tissu, une mèche des
@@ -75,6 +76,7 @@ PRE_ROULEMENT_S = 2.0             # secondes figées sur la première pose : la 
 DRAPE_S = 4.0                     # durée du drapé d'une livraison statique (deux périodes d'un pendule d'un mètre)
 COS_LATERAL_MAX = 0.9             # repère de nappe : voisin latéral à plus de ~26° du fil (sinon repère dégénéré)
 VOIE = "nappe"                    # voie par défaut : "nappe" (physique_nappe.py) ou "chaines"
+BALAYAGE_DES_HYPOTHESES = True     # voie nappe : toutes les hypothèses essayées, chaque partie garde la meilleure acceptée
 #   Banc distant du 06/12/2026 (escrimeuse qui salue puis se met en garde) : toutes les variantes « chaines » sont
 #   refusées par le juge (cape p99 1,06 → 2,8 et 3,2) ; la nappe est adoptée (p99 0,72, pénétration 0,27 → 0,01).
 MASSE_MIN_RELATIVE = 1e-3         # une particule a au moins ce rapport de la masse moyenne (anneau vide)
@@ -836,7 +838,7 @@ def _bilan(rapport: dict[str, Any], rangs: set[int] | None = None) -> dict[str, 
     """Grandeurs comparées avant / après, sommées sur les parties (premier clip) ; `rangs` : les seules parties
     comptées."""
     totaux = {"rigide_membre_eloigne": 0.0, "penetration": 0.0, "etirement_p99": 0.0, "inversions_excedent": 0.0,
-              "retard_s": 0.0}
+              "retard_s": 0.0, "tenue_contre_gravite": 0.0}
     aire = 0.0
     for p in rapport.get("parties", []):
         if rangs is not None and p.get("rang") not in rangs:
@@ -854,8 +856,9 @@ def _bilan(rapport: dict[str, Any], rangs: set[int] | None = None) -> dict[str, 
             totaux["inversions_excedent"] = max(totaux["inversions_excedent"], en["part_inversions_acceleration"]
                                                 - (en.get("inversions_acceleration_suivi_rigide") or 0.0))
         totaux["retard_s"] += a * ((c.get("retard") or {}).get("retard_s") or 0.0)
+        totaux["tenue_contre_gravite"] += a * ((c.get("tenue_contre_gravite") or {}).get("part_point_instant") or 0.0)
     if aire > 0:
-        for cle in ("rigide_membre_eloigne", "penetration", "retard_s"):
+        for cle in ("rigide_membre_eloigne", "penetration", "retard_s", "tenue_contre_gravite"):
             totaux[cle] /= aire
     return {k: _r(v) for k, v in totaux.items()}
 
@@ -875,10 +878,101 @@ def _meilleur(avant: dict[str, Any], apres: dict[str, Any], statique: bool) -> t
     if not statique:
         if (apres["rigide_membre_eloigne"] or 0) > (avant["rigide_membre_eloigne"] or 0) + tol:
             motifs.append("suivi rigide d'un membre éloigné accru")
+        # Ajout du 06/12/2026 (juge durci, rien relâché) : un pan ne peut pas être tenu au-dessus de son attache,
+        # sans appui, plus longtemps qu'un vol balistique, et pas plus qu'avant.
+        if (apres.get("tenue_contre_gravite") or 0) > (avant.get("tenue_contre_gravite") or 0) + tol:
+            motifs.append("tenue contre la gravité accrue (%.4f → %.4f)" % (avant.get("tenue_contre_gravite") or 0,
+                                                                            apres["tenue_contre_gravite"]))
         if (apres["inversions_excedent"] or 0) > max(avant["inversions_excedent"] or 0, 0.0) + 0.05:
             motifs.append("tremblement : excédent d'inversions %.3f → %.3f" % (avant["inversions_excedent"] or 0,
                                                                                 apres["inversions_excedent"]))
     return not motifs, motifs
+
+
+GRANDEURS_COMPAREES = ("penetration", "etirement_p99", "rigide_membre_eloigne", "tenue_contre_gravite",
+                       "inversions_excedent")
+GRANDEURS_STATIQUES = ("penetration", "etirement_p99")
+
+
+def _tolerances() -> dict[str, float]:
+    """Écart en dessous duquel deux mesures d'une grandeur sont égales : les mêmes que `_meilleur`."""
+    from juge_3d import secondaire
+
+    part = 1.0 / secondaire.POINTS_PAR_PARTIE
+    return {"penetration": part, "rigide_membre_eloigne": part, "tenue_contre_gravite": part,
+            "etirement_p99": 1e-6, "inversions_excedent": 0.05}
+
+
+def _gain(avant: dict[str, Any], apres: dict[str, Any], statique: bool) -> float:
+    """Gain d'une hypothèse acceptée sur une partie : somme des baisses ABSOLUES des grandeurs jugées. Toutes sont
+    des proportions sans unité (part des points, allongement relatif p99, part d'inversions) : leurs écarts
+    s'additionnent tels quels. Une baisse relative surpondérait une grandeur proche de zéro (lot 5, 06/12/2026 :
+    pénétration 0,01 → 0, soit « 100 % », l'emportait sur un étirement 0,40 → 0,48). Un écart sous la tolérance
+    du juge (`_tolerances`) ne compte pas."""
+    tol = _tolerances()
+    total = 0.0
+    for cle in (GRANDEURS_STATIQUES if statique else GRANDEURS_COMPAREES):
+        a, b = avant.get(cle) or 0.0, apres.get(cle) or 0.0
+        if abs(a - b) > tol[cle]:
+            total += a - b
+    return total
+
+
+def _balayer_hypotheses(peau: dict[str, Any], parties: list[dict[str, Any]], matieres: dict[int, str] | str | None,
+                        rapport: dict[str, Any], candidat: Path, avant: dict[str, Any], statique: bool
+                        ) -> tuple[dict[int, Any], list[int]]:
+    """Voie nappe : chaque hypothèse de `physique_nappe.HYPOTHESES` est essayée sur toutes les parties (l'attache
+    « tronc » seulement là où elle change le support), puis chaque partie garde l'hypothèse ACCEPTÉE au plus grand
+    gain (`_gain`) ; à égalité, la première dans l'ordre des hypothèses. Rend (hypothèse par partie, parties
+    acceptées sous au moins une hypothèse)."""
+    import physique_nappe
+    from juge_3d import secondaire
+
+    tous = list(range(len(parties)))
+    resultats: dict[int, list[tuple[float, int, Any]]] = {i: [] for i in tous}
+    distincts: set[int] = set()
+    rapport["balayage"] = []
+    for rang_h, h in enumerate(physique_nappe.HYPOTHESES):
+        retenus = [i for i in tous if h[0] == physique_nappe.SUPPORTS[0] or i in distincts]
+        if not retenus:
+            continue
+        essai = physique_nappe.essayer_nappes(peau, parties, retenus, matieres, rapport, candidat,
+                                              {i: h for i in retenus})
+        ligne: dict[str, Any] = {"hypothese": _hypothese_lisible(h, "nappe"), "parties": retenus}
+        rapport["balayage"].append(ligne)
+        if "motif" in essai:
+            ligne["motif"] = essai["motif"]
+            continue
+        for i in retenus:
+            if (rapport["parties"][i].get("nappe") or {}).get("tronc_distinct"):
+                distincts.add(i)
+        apres = secondaire.mesurer(candidat)
+        correspondance = _apparier(avant, apres)
+        ligne["par_partie"] = {}
+        for i in retenus:
+            j = correspondance.get(i)
+            if j is None:
+                ligne["par_partie"][str(i)] = {"acceptee": False, "motifs": ["partie plus trouvée après la cuisson"]}
+                continue
+            bilan = _bilan(apres, {j})
+            garde, motifs = _meilleur(rapport["avant_par_partie"][i], bilan, statique)
+            gain = _gain(rapport["avant_par_partie"][i], bilan, statique)
+            ligne["par_partie"][str(i)] = {"acceptee": garde, "motifs": motifs, "gain": _r(gain), "apres": bilan}
+            if garde:
+                resultats[i].append((gain, rang_h, h))
+    choix = {i: max(r, key=lambda t: (t[0], -t[1]))[2] for i, r in resultats.items() if r}
+    rapport["hypotheses_choisies"] = {str(i): _hypothese_lisible(h, "nappe") for i, h in sorted(choix.items())}
+    candidat.unlink(missing_ok=True)
+    return choix, sorted(choix)
+
+
+def _hypothese_lisible(valeur: Any, voie: str | None) -> Any:
+    """Hypothèse d'une partie pour le rapport : « attache » ou « tronc », suivie du nombre de projections."""
+    if (voie or VOIE) != "nappe":
+        return valeur or "attache"
+    import physique_nappe
+    attache, projections = physique_nappe.hypothese(valeur if valeur is not None else physique_nappe.HYPOTHESES[0])
+    return "%s, %d projections" % (attache, projections)
 
 
 def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[int, str] | str | None = None,
@@ -920,7 +1014,14 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
     candidat = cible.with_name(cible.stem + ".secondaire.glb")
     # Une partie n'est gardée que si SA mesure ne régresse pas ; les autres reprennent leurs poids d'origine et
     # l'essai recommence sans elles (au plus une fois par partie : l'ensemble retenu décroît strictement).
-    supports: dict[int, str] = {}
+    supports: dict[int, Any] = {}
+    if (voie or VOIE) == "nappe" and BALAYAGE_DES_HYPOTHESES:
+        # Meilleure hypothèse par partie (06/12/2026) : la première acceptée n'est pas toujours la meilleure
+        # (mèches lot 4 : 16 projections adoptées alors que 4 étiraient moins). L'essai qui suit rejuge le mélange.
+        supports, retenus = _balayer_hypotheses(peau, parties, matieres, rapport, candidat, avant, statique)
+        if not retenus:
+            rapport["essais"].append({"parties": [], "rejetees": {
+                str(i): ["refusée sous toutes les hypothèses"] for i in range(len(parties))}})
     while retenus:
         if (voie or VOIE) == "nappe":
             import physique_nappe
@@ -936,6 +1037,11 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
             Path(copie_du_candidat).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(candidat, copie_du_candidat)
             rapport["copie_du_candidat"] = str(copie_du_candidat)
+            # chaque essai garde aussi son candidat (diagnostic d'une partie refusée sous chaque hypothèse d'attache)
+            par_essai = Path(copie_du_candidat).with_name("%s.essai%d.glb" % (Path(copie_du_candidat).stem,
+                                                                              len(rapport["essais"])))
+            shutil.copyfile(candidat, par_essai)
+            rapport.setdefault("copies_par_essai", []).append(str(par_essai))
         apres = secondaire.mesurer(candidat)
         correspondance = _apparier(avant, apres)
         rejetees = {}
@@ -948,6 +1054,9 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
             if not garde:
                 rejetees[i] = motifs
         rapport["essais"].append({"parties": list(retenus), "rejetees": {str(k): v for k, v in rejetees.items()},
+                                  "apres_par_partie": {str(i): _bilan(apres, {correspondance[i]}) for i in retenus
+                                                       if i in correspondance},
+                                  "supports": {str(i): _hypothese_lisible(supports.get(i), voie) for i in retenus},
                                   "simulation": essai["simulation"], "ecriture": essai["ecriture"]})
         if not rejetees:
             rapport["simulation"], rapport["ecriture"] = essai["simulation"], essai["ecriture"]
@@ -955,20 +1064,22 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
             rapport["apres"] = _bilan(apres, {correspondance[i] for i in retenus})
             rapport["apres_par_partie"] = {i: _bilan(apres, {correspondance[i]}) for i in retenus}
             break
-        # Voie nappe : une partie refusée retente l'hypothèse d'attache suivante (si elle change le support) avant
-        # d'être écartée ; l'ensemble (partie, hypothèse) décroît strictement, la boucle termine.
+        # Voie nappe : une partie refusée retente l'hypothèse suivante (attache, puis nombre de projections) avant
+        # d'être écartée ; une hypothèse « tronc » qui ne change pas le support est sautée. L'ensemble (partie,
+        # hypothèse) décroît strictement, la boucle termine.
         reprises = set()
         if (voie or VOIE) == "nappe":
             import physique_nappe
+            hyps = physique_nappe.HYPOTHESES
             for i in rejetees:
-                courant = supports.get(i, physique_nappe.SUPPORTS[0])
-                rang_h = physique_nappe.SUPPORTS.index(courant)
-                if rang_h + 1 < len(physique_nappe.SUPPORTS) and \
-                        (rapport["parties"][i].get("nappe") or {}).get("tronc_distinct"):
-                    supports[i] = physique_nappe.SUPPORTS[rang_h + 1]
+                rang_h = hyps.index(physique_nappe.hypothese(supports.get(i, hyps[0])))
+                distinct = (rapport["parties"][i].get("nappe") or {}).get("tronc_distinct")
+                suivantes = [h for h in hyps[rang_h + 1:] if h[0] == physique_nappe.SUPPORTS[0] or distinct]
+                if suivantes:
+                    supports[i] = suivantes[0]
                     reprises.add(i)
         if reprises:
-            rapport["essais"][-1]["reprises"] = {str(i): supports[i] for i in sorted(reprises)}
+            rapport["essais"][-1]["reprises"] = {str(i): _hypothese_lisible(supports[i], voie) for i in sorted(reprises)}
         retenus = [i for i in retenus if i not in rejetees or i in reprises]
     else:
         rapport["motif"] = "aucune partie ne s'améliore à la mesure (" + " ; ".join(
