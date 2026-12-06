@@ -861,21 +861,47 @@ def generer_controleur_de_vol(d: dict[str, Any]) -> dict[str, Any] | None:
         lignes.append(f"set motor_poles = {poles}")
     else:
         notes.append("nombre de pôles du moteur inconnu au catalogue : motor_poles laissé par défaut (14)")
-    lignes.append("set dshot_bidir = OFF   # à passer à ON seulement si le variateur a un firmware bidirectionnel (Bluejay, AM32)")
+    # la CLI de Betaflight ne lit les commentaires qu'en début de ligne
+    lignes += ["# dshot_bidir à passer à ON seulement si le variateur a un firmware bidirectionnel (Bluejay, AM32)",
+               "set dshot_bidir = OFF"]
     lignes += [f"set vbat_max_cell_voltage = {vmax}", f"set vbat_min_cell_voltage = {vmin}",
                f"set vbat_warning_cell_voltage = {valerte}"]
     if "ExpressLRS" in (rx.get("ref") or "") or "CRSF" in (rx.get("ref") or ""):
         lignes.append("set serialrx_provider = CRSF")
     elif rx:
         notes.append(f"récepteur {rx.get('ref')} : protocole série à choisir à la main")
+    # ports série : depuis Betaflight 2026.12 (MSP 1.49), « serial » est en lecture seule ; chaque fonction a son
+    # réglage <fonction>_uart (rx_uart, gps_uart…). Récepteur sur le port que le fabricant lui destine, GNSS sur le
+    # premier port libre qui n'est pas réservé (Bluetooth, télémétrie des variateurs).
+    libres = [u for u in fc.get("uarts") or [] if u not in (fc.get("uart_reservees") or {})]
+    uart_rx = fc.get("uart_recepteur") if rx else None
+    if rx and uart_rx:
+        lignes.append(f"set rx_uart = {uart_rx}")
+    elif rx:
+        notes.append(f"port série du récepteur à choisir (set rx_uart = UARTn) : ports de {fc['ref']} inconnus au catalogue")
+    gaz = next((c["valeur"] for c in vol.get("calculs") or [] if c.get("grandeur") == "gaz en stationnaire"), None)
     if gnss:
-        lignes += ["feature GPS", "set gps_provider = UBLOX", "set failsafe_procedure = GPS-RESCUE"]
-        notes.append("GPS-RESCUE exige un failsafe_throttle de vol stationnaire, à régler après le premier vol (poussée/poids mesurée)")
+        uart_gps = next((u for u in libres if u != uart_rx), None)
+        lignes += ["feature GPS", "set gps_provider = UBLOX"]
+        if uart_gps:
+            lignes += [f"set gps_uart = {uart_gps}", "set gps_baud = 115200"]
+        else:
+            notes.append("aucun port série libre pour le GNSS : set gps_uart à choisir")
+        lignes.append("set failsafe_procedure = GPS-RESCUE")
     else:
         lignes.append("set failsafe_procedure = DROP")
+    if gaz is not None:
+        # gaz de vol stationnaire du dossier (courbe d'essai du moteur) en µs (1000 → 2000) ; la perte de liaison
+        # descend à 5 % sous le stationnaire (≈ 1 m/s), à confirmer au premier vol (onglet Blackbox)
+        stat = int(round(1000 + 10 * gaz))
+        lignes.append(f"set failsafe_throttle = {max(1000, stat - 50)}")
+        if gnss:
+            lignes.append(f"set gps_rescue_throttle_hover = {stat}")
+        notes.append(f"gaz de stationnaire calculé {gaz:.0f} % ({stat} µs) : vérifier au premier vol et corriger "
+                     "failsafe_throttle (descente ≈ 1 m/s)" + (" et gps_rescue_throttle_hover" if gnss else ""))
+    elif gnss:
+        notes.append("gaz de stationnaire absent du dossier : gps_rescue_throttle_hover à régler après le premier vol")
     lignes += ["set failsafe_delay = 15", "save"]
-    notes.append("ports série : affecter l'UART du récepteur et celui du GNSS dans l'onglet Ports (depuis Betaflight 2026.12, "
-                 "les affectations sont des réglages par fonction ; la commande « serial » n'écrit plus)")
     doc = [f"# Contrôleur de vol — {d.get('titre') or ''}", "", f"Carte : {fc['ref']} ; firmware : Betaflight.", "",
            "`betaflight_cli.txt` se colle dans l'onglet CLI. Réglages tirés du dossier : mixeur selon le nombre de rotors, "
            "protocole moteur selon le variateur et le gyroscope, pôles du moteur, seuils de batterie par élément "
