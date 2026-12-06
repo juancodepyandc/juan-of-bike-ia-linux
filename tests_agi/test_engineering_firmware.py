@@ -38,7 +38,9 @@ def test_humanoide_cinq_bus_can_et_son():
     assert p["env"] == "teensy41" and p["bus_can"] == 5
     assert main.count("FlexCAN_T4<CAN") == 3 and main.count("Mcp2515 can") == 2
     assert "AudioOutputI2S2" in main and "WDT_T4" in main
-    assert "tonton81/FlexCAN_T4" in p["fichiers"]["platformio.ini"]
+    ini = p["fichiers"]["platformio.ini"]
+    # FlexCAN_T4 vient du framework Teensy ; WDT_T4 de sa source (absent du registre PlatformIO)
+    assert "FlexCAN_T4" not in ini and "github.com/tonton81/WDT_T4" in ini
 
 
 def test_moteurs_et_arret_sur():
