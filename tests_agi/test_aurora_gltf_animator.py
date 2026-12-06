@@ -712,7 +712,13 @@ def test_coupled_mechanics_sibling_wheels_stay_attached_and_parent_child_no_doub
     # Center wheel geometry around origin & move offset to node translation under Chassis
     pc_nodes[c_i]["children"] = list(pc_nodes[c_i].get("children") or []) + w_is
     for wi in w_is:
-        pc_nodes[0]["children"] = [c for c in pc_nodes[0].get("children", []) if c != wi]
+        # Une roue n'a qu'un parent : la retirer de tout autre nœud et des racines de scène. trimesh < 5 posait
+        # un nœud racine « world » en 0 ; trimesh 5 met les pièces directement à la racine de la scène.
+        for k, n in enumerate(pc_nodes):
+            if k != c_i and n.get("children"):
+                n["children"] = [c for c in n["children"] if c != wi]
+        for scene in pc_doc.get("scenes", []):
+            scene["nodes"] = [c for c in scene.get("nodes", []) if c != wi]
         # Zero local mesh vertices to centroid and store offset in node.translation so piv ~ 0
         m_i = pc_nodes[wi]["mesh"]
         p_attr = pc_doc["meshes"][m_i]["primitives"][0]["attributes"]["POSITION"]

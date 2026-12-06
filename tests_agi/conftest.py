@@ -82,3 +82,19 @@ def pytest_make_collect_report(collector):
         rapport.longrepr = (str(getattr(collector, "path", collector.nodeid)), 0,
                             f"Skipped: dépendance lourde absente sur cette machine : {m.group(1)}")
         rapport.result = []
+
+
+# Même règle à l'exécution : un test qui importe une bibliothèque lourde à la demande (torch dans un enveloppeur de
+# moteur, numba dans une construction de tête…) et la trouve absente de cette machine est ignoré avec la raison.
+# Une erreur d'import sur toute autre bibliothèque, ou sur une bibliothèque lourde pourtant installée, reste un échec.
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    resultat = yield
+    rapport = resultat.get_result()
+    if not rapport.failed or call.excinfo is None or not call.excinfo.errisinstance(ModuleNotFoundError):
+        return
+    nom = (getattr(call.excinfo.value, "name", None) or "").split(".")[0]
+    if nom in DEPENDANCES_LOURDES and _iu.find_spec(nom) is None:
+        rapport.outcome = "skipped"
+        rapport.longrepr = (str(item.path), item.location[1] or 0,
+                            f"Skipped: dépendance lourde absente sur cette machine : {nom}")

@@ -1,7 +1,9 @@
 """Répartit les fichiers de test de la CI en N parts de durée voisine.
 
-Usage : python scripts/ci/decoupe_tests.py <part> <nombre_de_parts> [dossier ...]
-Affiche les fichiers de la part demandée (numérotée à partir de 1), un par ligne.
+Usage : python scripts/ci/decoupe_tests.py <part> <nombre_de_parts> [dossier ...] [-- options de pytest]
+Sans « -- », affiche les fichiers de la part demandée (numérotée à partir de 1), un par ligne. Avec « -- », lance
+pytest sur ces fichiers dans le même processus, avec les options qui suivent : aucune liste ne passe par le shell,
+ce qui évite les fins de ligne et les chemins propres à Windows.
 
 Les durées viennent de `durees_tests.json` (secondes par fichier, mesurées sur un passage complet de la suite) ;
 un fichier absent de la table pèse selon sa taille, à raison de 1 s par Ko. La répartition est gloutonne : du plus
@@ -33,12 +35,23 @@ def repartir(nombre: int, dossiers: list[str]) -> list[list[str]]:
 
 
 def main(argv: list[str]) -> int:
+    options_pytest = None
+    if "--" in argv:
+        i = argv.index("--")
+        argv, options_pytest = argv[:i], argv[i + 1:]
     part, nombre = int(argv[1]), int(argv[2])
     if not 1 <= part <= nombre:
         raise SystemExit(f"part {part} hors de 1..{nombre}")
     dossiers = argv[3:] or ["tests_agi", "tests_auto_rl"]
-    print("\n".join(repartir(nombre, dossiers)[part - 1]))
-    return 0
+    fichiers = repartir(nombre, dossiers)[part - 1]
+    if options_pytest is None:
+        print("\n".join(fichiers))
+        return 0
+    import os
+    import pytest
+    os.chdir(RACINE)
+    print(f"part {part}/{nombre} : {len(fichiers)} fichiers de test", flush=True)
+    return int(pytest.main([*fichiers, *options_pytest]))
 
 
 if __name__ == "__main__":

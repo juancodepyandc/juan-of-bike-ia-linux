@@ -56,13 +56,15 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - run: python -m pip install -e "aurora-remote-cli[test]" aiohttp flask flask-cors requests manifold3d pillow playwright scikit-image matplotlib opencv-python-headless pygltflib shapely rtree pytest-xdist pytest-timeout
+      - run: python -m pip install -e "aurora-remote-cli[test]" aiohttp flask flask-cors requests "trimesh>=4.3,<5" manifold3d pillow playwright scikit-image matplotlib opencv-python-headless pygltflib shapely rtree pytest-xdist pytest-timeout
       # Bibliothèques 3D compilées : installées quand une roue existe pour cette machine, sinon les tests qui en
       # dépendent sont ignorés avec la raison (tests_agi/conftest.py) au lieu d'échouer.
       - name: Optional 3D wheels
         shell: bash
         run: |
-          for paquet in xatlas pymeshlab fast-simplification; do
+          # pymeshlab charge ses filtres de maillage via libOpenGL, absente des images Ubuntu.
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get install -y -q libopengl0 >/dev/null || true; fi
+          for paquet in xatlas pymeshlab fast-simplification numba; do
             python -m pip install --only-binary=:all: "$paquet" || echo "::notice::$paquet indisponible sur ${{ matrix.os }} / ${{ matrix.python }}"
           done
       - run: python -m playwright install --with-deps chromium
@@ -70,5 +72,11 @@ jobs:
         shell: bash
         working-directory: AuroraIA
         run: |
-          python scripts/ci/decoupe_tests.py ${{ matrix.part }} 3 > "$RUNNER_TEMP/part.txt"
-          python -m pytest $(cat "$RUNNER_TEMP/part.txt") -q -n auto -rfE --durations=25 --timeout=600 -o faulthandler_timeout=300
+          python scripts/ci/decoupe_tests.py ${{ matrix.part }} 3 -- -q -n auto -rfE --durations=25 --timeout=600 -o faulthandler_timeout=300 --junitxml=junit.xml
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}-${{ matrix.python }}-part${{ matrix.part }}
+          path: AuroraIA/junit.xml
+          if-no-files-found: ignore
