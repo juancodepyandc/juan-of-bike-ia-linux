@@ -3745,11 +3745,17 @@ def decider_tri_visibilite(lecture: dict | None, interrupteur: str | None = None
     Mesuré le 21/11/2026 (`paroi_exterieure`) : 19 à 40 % seulement des triangles livrés se voient de l'extérieur.
     Le tri n'est demandé que si la lecture dit le sujet OPAQUE (`voit_au_travers.present is False` : rien dont on
     voie l'intérieur à travers ; inconnu ne vaut pas opaque, un contenu visible effacé ne se rattrape pas) ET si
-    l'interrupteur `AURORA_TRI_VISIBILITE` vaut « 1 ». Son défaut est « 0 » : la branche de l'export sans
-    remaillage n'est pas encore prouvée (chantier en cours) ; l'orchestrateur basculera le défaut.
+    l'interrupteur `AURORA_TRI_VISIBILITE` vaut « 1 », son défaut depuis le 06/12/2026. Origine de ce défaut :
+    jugement des deux lois en 1536_cascade (même référence, graine 1, code 3c600a8, générées sur l'A100, jugées par
+    `juge_3d.envers` et `juge_3d.verdict`, application/output/3d/juge/paroi/20261206/deux_lois_a100/) — avec le tri,
+    l'aire vue par l'envers tombe de 20,07 % à 0,21 % (remaillé) et de 5,92 % à 0,39 % (sans remaillage), l'écart
+    de relief à la référence de 28,6° à 5,5° et de 12,1° à 6,3°, l'intérieur visible de 0,22 % à 0,034 % et de
+    0,88 % à 0,029 %, la courbe d'auto-intersection de 152 à 7,1 ; recouvrement inchangé (0,957 contre 0,959). La
+    réparation du pipeline (`faces_retournees`) ne rattrape que la couleur du natif, pas sa géométrie.
+    « 0 » reste l'interrupteur de retour à l'export sans tri.
     Rend {"demande": bool, "raison": str, "interrupteur": str, "voit_au_travers": bool | None}.
     """
-    inter = str(os.environ.get("AURORA_TRI_VISIBILITE", "0") if interrupteur is None else interrupteur).strip()
+    inter = str(os.environ.get("AURORA_TRI_VISIBILITE", "1") if interrupteur is None else interrupteur).strip()
     lue = isinstance(lecture, dict) and lecture.get("source") == "llm"
     vat = (lecture or {}).get("voit_au_travers") if lue else None
     present = vat.get("present") if isinstance(vat, dict) else None
@@ -3763,8 +3769,8 @@ def decider_tri_visibilite(lecture: dict | None, interrupteur: str | None = None
         return {**base, "demande": False, "raison": "la lecture ne dit pas si l'on voit au travers du sujet : opacité "
                 "inconnue, rien n'est retiré"}
     if inter != "1":
-        return {**base, "demande": False, "raison": "sujet opaque, mais AURORA_TRI_VISIBILITE vaut « %s » (défaut 0 : "
-                "l'export sans remaillage n'est pas encore prouvé)" % inter}
+        return {**base, "demande": False, "raison": "sujet opaque, mais AURORA_TRI_VISIBILITE vaut « %s » (le défaut 1, "
+                "mesuré le 06/12/2026, est coupé)" % inter}
     return {**base, "demande": True, "raison": "sujet opaque (rien dont on voie l'intérieur à travers) et "
             "AURORA_TRI_VISIBILITE=1 : seule la paroi vue de l'extérieur est gardée"}
 
