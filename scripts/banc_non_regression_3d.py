@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Banc de non-régression 3D sur la tête de main, calculé sur les machines distantes.
+
+Pourquoi (06/12/2026) : une régression du module 3D (génération, empreinte, mesures du juge) ne se voyait qu'à la
+prochaine livraison jugée, parfois des jours plus tard. Ce déclencheur, léger et sans verrou de carte, regarde toutes les
+30 min si origin/main a changé ; si oui, il construit le paquet du banc (git archive de la tête + entrées fixes) et le
+dépose au répartiteur (scripts/repartiteur.py) sous un nom fixe, à priorité 0 : une version plus récente remplace celle
+qui attend encore, et un paquet déjà calculé avec succès est refusé par le répartiteur (empreinte identique), donc le
+banc ne tourne que pour une tête nouvelle. À chaque résultat rapatrié, les mesures sont comparées à celles du passage
+précédent et toute régression est écrite au journal.
+
+Le dépôt est privé et aucune machine distante n'a de jeton : le code voyage dans le paquet, jamais par un clone distant.
+
+Commandes :
+    banc_non_regression_3d.py construire [--tete SHA]     construit le dossier de job (sans le déposer)
+    banc_non_regression_3d.py deposer [--tete SHA]        construit et dépose au répartiteur
+    banc_non_regression_3d.py comparer                    compare les résultats rapatriés pas encore comparés
+    banc_non_regression_3d.py surveiller [--pas 1800]     les deux, en boucle (service léger)
+
+Une comparaison ne vaut que sur la même carte : les nombres flottants d'une T4 et d'une G4 diffèrent. Entre cartes
+différentes, l'écart est rapporté comme indicatif, jamais comme régression.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+RACINE = Path(__file__).resolve().parents[1]
+MODELE_JOB = Path(__file__).resolve().parent / "banc_non_regression_3d" / "main.py"
+NOM = "banc-non-regression-3d"
+SORTIES = Path("/home/juan/AuroraIA/application/output")
+JOBS = SORTIES / "calcul_distant" / "jobs"
+FAITS = SORTIES / "calcul_distant" / "repartiteur" / "faits"
+ETAT = SORTIES / "3d" / "juge" / "non_regression"
+REPARTITEUR = Path("/home/juan/AuroraIA/scripts/repartiteur.py")
+TRELLIS_RACINE = Path.home() / ".local/share/auroraia/external/TRELLIS.2"
+# pipeline.json de la révision af44b45 tel que le poste l'utilise (correctif local : DINOv3 lu sur camenduru/…)
+PIPELINE_POSTE = (Path.home() / ".cache/huggingface/hub/models--microsoft--TRELLIS.2-4B/snapshots/"
+                  "af44b45f2e35a493886929c6d786e563ec68364d/pipeline.json")
+REFERENCE = SORTIES / "3d/banc/20261128_nuit/personnage_invente_rig_t0/reference/face_detouree.png"
+CIBLES = "kaggle,colab,colab-g4"
+
+
+def maintenant() -> str:
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def journal(ligne: str) -> None:
+    ETAT.mkdir(parents=True, exist_ok=True)
+    with open(ETAT / "journal.log", "a", encoding="utf-8") as f:
+        f.write(f"{maintenant()} {ligne}\n")
+    print(ligne, flush=True)
+
+
+def lire_etat() -> dict:
+    try:
+        return json.loads((ETAT / "etat.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def ecrire_etat(etat: dict) -> None:
+    ETAT.mkdir(parents=True, exist_ok=True)
+    tmp = ETAT / "etat.json.tmp"
+    tmp.write_text(json.dumps(etat, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(ETAT / "etat.json")
+
+
+def tete_distante() -> str:
+    r = subprocess.run(["git", "-C", str(RACINE), "ls-remote", "origin", "refs/heads/main"], capture_output=True,
+                       text=True, timeout=120)
+    if r.returncode or not r.stdout.strip():
+        raise RuntimeError("origin/main illisible : " + (r.stderr.strip() or "réponse vide"))
+    return r.stdout.split()[0]
+
+
+def construire(tete: str | None = None) -> Path:
+    """Dossier de job : job.json, main.py (modèle du banc), entrees/paquet.tar.xz (code de la tête + entrées fixes)."""
+    tete = tete or tete_distante()
+    subprocess.run(["git", "-C", str(RACINE), "fetch", "-q", "origin", tete], check=True, timeout=600)
+    dossier = JOBS / f"banc_non_regression_3d_{tete[:10]}"
+    if dossier.exists():
+        shutil.rmtree(dossier)
+    (dossier / "entrees").mkdir(parents=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        (t / "aurora").mkdir()
+        archive = subprocess.run(["git", "-C", str(RACINE), "archive", tete, "application/python-services", "auto_rl"],
+                                 capture_output=True, check=True, timeout=600).stdout
+        with tarfile.open(fileobj=__import__("io").BytesIO(archive)) as a:
+            a.extractall(t / "aurora", filter="data")
+        shutil.rmtree(t / "aurora" / "auto_rl" / "backups", ignore_errors=True)
+        shutil.copytree(TRELLIS_RACINE, t / "trellis2_root", symlinks=False,
+                        ignore=shutil.ignore_patterns(".git", "build", "__pycache__", "*.egg-info"))
+        (t / "hf_correctifs").mkdir()
+        shutil.copyfile(PIPELINE_POSTE, t / "hf_correctifs" / "TRELLIS.2-4B_pipeline.json")
+        (t / "ref").mkdir()
+        shutil.copyfile(REFERENCE, t / "ref" / "face_detouree.png")
+        (t / "commit.txt").write_text(tete + "\n")
+        subprocess.run(["tar", "-C", str(t), "-cJf", str(dossier / "entrees" / "paquet.tar.xz"), "."], check=True)
+    shutil.copyfile(MODELE_JOB, dossier / "main.py")
+    (dossier / "job.json").write_text(json.dumps({
+        "nom": NOM, "entree": "main.py", "pip": [], "accelerateur": "t4x2", "gros": True, "carte_mo": 15000,
+        "internet": True, "duree_max_min": 120}, indent=1), encoding="utf-8")
+    return dossier
+
+
+def deposer(tete: str | None = None) -> dict:
+    tete = tete or tete_distante()
+    dossier = construire(tete)
+    r = subprocess.run([sys.executable, str(REPARTITEUR), "deposer", str(dossier), "--fil", "module 3D (non-régression)",
+                        "--cibles", CIBLES, "--priorite", "0"], capture_output=True, text=True, timeout=600)
+    lignes = [l for l in r.stdout.splitlines() if l.startswith("{")]
+    reponse = json.loads(lignes[-1]) if lignes else {"ok": False, "erreur": (r.stderr or r.stdout)[-400:]}
+    journal(f"DEPOT tete={tete[:10]} -> {json.dumps(reponse, ensure_ascii=False)[:300]}")
+    return reponse
+
+
+def resultats_rapatries() -> list[dict]:
+    """Résultats de banc rapatriés avec succès, du plus ancien au plus récent."""
+    sortie = []
+    for d in sorted(FAITS.glob(f"*-{NOM}")) if FAITS.is_dir() else []:
+        for f in d.glob("execution/*/sorties/resultat_banc.json"):
+            try:
+                r = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            r["_demande"], r["_fichier"] = d.name, str(f)
+            sortie.append(r)
+    return sortie
+
+
+def comparer_deux(avant: dict, apres: dict) -> dict:
+    """Écarts de mesure entre deux passages. Une mesure qui recule n'est une régression que sur la même carte."""
+    meme_carte = avant.get("carte") == apres.get("carte")
+    reculs, progres, disparus = [], [], []
+    ca, cp = avant.get("controles") or {}, apres.get("controles") or {}
+    for cle in sorted(set(ca) | set(cp)):
+        a, p = ca.get(cle), cp.get(cle)
+        if a is None or p is None:
+            disparus.append({"cle": cle, "avant": a and a.get("mesure"), "apres": p and p.get("mesure")})
+            continue
+        ma, mp, sens = a.get("mesure"), p.get("mesure"), a.get("sens") or p.get("sens")
+        if not isinstance(ma, (int, float)) or not isinstance(mp, (int, float)) or sens not in ("min", "max") or ma == mp:
+            if a.get("statut") == "tenu" and p.get("statut") != "tenu":
+                reculs.append({"cle": cle, "avant": ma, "apres": mp, "statut": p.get("statut")})
+            continue
+        ligne = {"cle": cle, "sens": sens, "avant": ma, "apres": mp, "statut_apres": p.get("statut")}
+        (progres if (mp > ma if sens == "min" else mp < ma) else reculs).append(ligne)
+    ea, ep = avant.get("empreinte") or {}, apres.get("empreinte") or {}
+    return {"avant": {"tete": avant.get("tete"), "carte": avant.get("carte"), "demande": avant.get("_demande")},
+            "apres": {"tete": apres.get("tete"), "carte": apres.get("carte"), "demande": apres.get("_demande")},
+            "meme_carte": meme_carte, "geometrie_identique": ea.get("geometrie_sha256") == ep.get("geometrie_sha256"),
+            "verdicts": [avant.get("verdict"), apres.get("verdict")],
+            "regressions": reculs if meme_carte else [], "ecarts_indicatifs": [] if meme_carte else reculs,
+            "progres": progres, "mesures_absentes_d_un_cote": disparus}
+
+
+def comparer() -> list[dict]:
+    etat = lire_etat()
+    deja = set(etat.get("compares", []))
+    resultats = [r for r in resultats_rapatries() if r.get("controles")]
+    rapports = []
+    for i, r in enumerate(resultats):
+        if r["_demande"] in deja or i == 0:
+            deja.add(r["_demande"])
+            continue
+        precedents = [p for p in resultats[:i] if p.get("carte") == r.get("carte")] or resultats[:i]
+        c = comparer_deux(precedents[-1], r)
+        nom = ETAT / f"comparaison_{r['_demande']}.json"
+        nom.write_text(json.dumps(c, indent=1, ensure_ascii=False), encoding="utf-8")
+        etat_mot = "REGRESSION" if c["regressions"] else "SANS_REGRESSION"
+        journal(f"{etat_mot} tete={str(r.get('tete'))[:10]} contre {str(c['avant']['tete'])[:10]} "
+                f"meme_carte={c['meme_carte']} reculs={len(c['regressions'])} progres={len(c['progres'])} -> {nom}")
+        rapports.append(c)
+        deja.add(r["_demande"])
+    etat["compares"] = sorted(deja)
+    ecrire_etat(etat)
+    return rapports
+
+
+def surveiller(pas: float) -> None:
+    while True:
+        try:
+            comparer()
+            tete = tete_distante()
+            etat = lire_etat()
+            if tete != etat.get("derniere_tete_deposee"):
+                r = deposer(tete)
+                if r.get("ok") or r.get("doublon"):
+                    etat = lire_etat()
+                    etat["derniere_tete_deposee"] = tete
+                    ecrire_etat(etat)
+        except Exception as exc:  # noqa: BLE001 — un tour raté est écrit, le suivant réessaie
+            journal(f"ERREUR {type(exc).__name__}: {exc}")
+        time.sleep(pas)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sous = p.add_subparsers(dest="commande", required=True)
+    for nom in ("construire", "deposer"):
+        s = sous.add_parser(nom)
+        s.add_argument("--tete")
+    sous.add_parser("comparer")
+    s = sous.add_parser("surveiller")
+    s.add_argument("--pas", type=float, default=1800.0)
+    a = p.parse_args(argv)
+    if a.commande == "construire":
+        print(construire(a.tete))
+    elif a.commande == "deposer":
+        print(json.dumps(deposer(a.tete), ensure_ascii=False))
+    elif a.commande == "comparer":
+        print(json.dumps(comparer(), ensure_ascii=False, indent=1))
+    else:
+        surveiller(a.pas)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
