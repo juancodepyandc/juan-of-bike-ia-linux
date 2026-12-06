@@ -1,6 +1,6 @@
 # Chantier « Objets générés réalistes » : état et reste à faire
 
-Mis à jour le 6/12/2026 (main 54e576f, PR 67). Lire en entier avant de reprendre.
+Mis à jour le 6/12/2026 au soir (après PR 67 et la loi des détails fonctionnels). Lire en entier avant de reprendre.
 
 ## But
 Ce chantier vise les objets assemblés : drones, voiture RC, radiocommande, robot à roues, bateau, avion, et tout autre objet.
@@ -46,7 +46,25 @@ PY
   Les sorties vont dans `/home/juan/AuroraIA/application/output/calcul_distant/repartiteur/faits/<id>/execution/<run>/sorties/<objet>/`.
 - Livrables visibles sans le PC : `/mnt/project-files/assemblages-styles-v2/<objet>/` (GLB, rendus studio, DOSSIER.md, rapport.json).
 
+## Fait récemment
+- Propulsion réelle et flottaison (PR 67), tube d'étambot, carène en V à relevé constant de 20°.
+- **Détails fonctionnels discrets** : aérations générées face aux sources de chaleur (`aerations`) et contrôle
+  `acces` (batterie, composants affleurants, chaleur). Tests : `test_voiture_aerations_discretes_et_acces_batterie`,
+  `test_acces_refuse_une_batterie_collee_sous_coque`. Voir ARCHITECTURE_MAITRE §1.53.
+
 ## Reste à faire (par priorité)
+0. **Suite des détails fonctionnels discrets** (demande de Juan du 6/12 : loi générale, sans liste par objet).
+   - **Écoutille ou trappe.** Aujourd'hui, la batterie d'un bateau n'est accessible qu'en dévissant la carène, ce qui est irréaliste.
+     Il faut une trappe dans le pont au-dessus de la batterie : une pièce découpée dans le porteur, avec lèvre et joint, tenue par
+     clips ou aimants (`liaison_clip` / `liaison_aimant`). Même chose pour une trappe à piles dans une coque de dessous
+     (télécommande, robot). Le contrôle `acces` devra alors refuser « dépose d'une carène » comme accès utilisateur.
+   - **Port de charge.** Une batterie qui se charge en place (télécommande, robot) a besoin d'une prise (USB-C, XT60, jack) sur la
+     face discrète la plus proche (arrière ou dessous). À coordonner avec le fil « cartes électroniques », qui place les connecteurs
+     sur la carte : l'ouverture se taille en face du connecteur, comme pour `AFFLEURANTES_*`.
+   - **Passe-câbles** entre sous-ensembles (moteur vers variateur, à travers une cloison).
+   - **Vis apparentes** noyées en lamage côté face visible, sinon tête placée sur la face cachée.
+   - **Charnières et boutons** : déjà gérés en partie (`liaison_charniere`, `AFFLEURANTES_DESSUS`). Reste à les placer par défaut sur
+     l'arête la moins visible.
 1. **Gouvernail du bateau.** Ajouter un safran profilé (galbe NACA symétrique déjà prévu pour « safran ») derrière l'hélice, sur une mèche qui traverse la coque dans un tube étanche, avec un servo et un palonnier.
    - Ajouter un contrôle générique de direction : tout véhicule radiocommandé a besoin d'un organe de direction (safran, roues directrices, gouvernes). Sinon, refus avec remède.
 2. **Arbre d'hélice incliné.** Le moteur ne pose une pièce que selon x, y ou z (rotation seulement autour de Z). Un vrai bateau incline l'arbre d'environ 8 à 12° pour passer une grande hélice sous la coque.
