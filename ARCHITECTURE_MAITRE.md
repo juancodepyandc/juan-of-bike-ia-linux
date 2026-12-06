@@ -2188,6 +2188,13 @@ pression avance du talon (30 % de la semelle) vers les métatarses (65 %) pendan
 La cinématique inverse suit ce tangage ; l'appui est lu sur `appuis` (hors balancement). Humanoïde du banc à 1 m/s :
 coût de transport 0,85 → 0,76, autonomie 80 → 88 min, écart de ZMP corps entier 45 → 30 mm. `DEROULE_PIED = False`
 rend le pied plat.
+Escalier (6 décembre, soir) : `avec_escalier` ajoute au modèle un escalier droit (17 × 29 cm, loi de Blondel), la première
+contremarche placée pour que le talon se pose 2 cm après chaque contremarche ; `hauteur_sol` donne la hauteur sous le
+pied. En montée, le pied se lève au-dessus du nez de marche (4 cm de garde) avant d'avancer, la hauteur du bassin est
+bornée par la portée de chaque jambe depuis la hauteur de son pied, le ZMP corps entier est calculé sur le plan de la
+marche d'appui. `monter_escalier` (appelée par `valider_bipede`, exigée si le cahier parle d'escalier) : humanoïde du
+banc, 6 marches montées sans chute avec ses actionneurs, genou 141 N·m de crête utile pour 151, cheville saturée 9 %
+du temps (120 N·m).
 
 ### 2.1 Architecture actuelle des parcours persistants
 

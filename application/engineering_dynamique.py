@@ -37,6 +37,11 @@ TANGAGE_ATTAQUE_DEG = 8.0             # pointe relevée à la pose du talon
 TANGAGE_DECOLLAGE_DEG = 15.0          # talon levé au décollage, le pied pivote sur sa pointe
 CENTRE_PRESSION_DEBUT = 0.30          # fraction de la semelle depuis le talon, début et fin du simple appui
 CENTRE_PRESSION_FIN = 0.65
+# escalier : marche normale (loi de Blondel 2h + g ≈ 0,63 m ; logement : h ≤ 17-18 cm, g ≥ 28 cm)
+HAUTEUR_MARCHE_M = 0.17
+GIRON_M = 0.29
+DUREE_PAS_ESCALIER_S = 0.9
+GARDE_NEZ_DE_MARCHE_M = 0.04          # le pied passe 4 cm au-dessus du nez de marche
 PASSES_FILTRE_DYNAMIQUE = 3
 # stabilisateur d'assiette : la hanche de la jambe d'appui ramène le bassin à plat (moitié de l'inclinaison mesurée,
 # amortie sur 0,1 s) ; celle de la jambe libre compense l'inclinaison pour garder le pied parallèle au sol.
@@ -207,6 +212,32 @@ def previsee_zmp(zmp_ref: np.ndarray, zc: float, dt: float, horizon_s: float = 1
     return out
 
 
+def avec_escalier(m: dict[str, Any], hauteur: float = HAUTEUR_MARCHE_M, giron: float = GIRON_M,
+                  n_marches: int = NOMBRE_DE_PAS + 2) -> dict[str, Any]:
+    """Le même robot devant un escalier droit : la première contremarche est placée pour que chaque pas pose le talon
+    2 cm après la contremarche (pas = giron)."""
+    pied_l = m["pied"][0]
+    if pied_l + 0.02 > giron:
+        raise ValueError(f"pied de {pied_l * 1000:.0f} mm : trop long pour un giron de {giron * 1000:.0f} mm")
+    x0 = giron - (0.25 * pied_l + 0.02)
+    boites = "\n".join(
+        f'    <geom name="marche_{k}" type="box" pos="{x0 + (k - 1) * giron + (n_marches - k + 1) * giron / 2 + 0.5:.4f} 0 '
+        f'{k * hauteur / 2:.4f}" size="{(n_marches - k + 1) * giron / 2 + 0.5:.4f} 1 {k * hauteur / 2:.4f}" '
+        f'rgba=".55 .5 .45 1"/>' for k in range(1, n_marches + 1))
+    xml = m["xml"].replace('<geom name="sol"', boites + '\n    <geom name="sol"', 1)
+    return {**m, "xml": xml, "escalier": {"hauteur_m": hauteur, "giron_m": giron, "n_marches": n_marches, "x0_m": x0}}
+
+
+def hauteur_sol(m: dict[str, Any], x) -> np.ndarray:
+    """Hauteur du sol (m) sous l'abscisse x de la cheville : 0 sans escalier."""
+    e = m.get("escalier")
+    x = np.asarray(x, dtype=float)
+    if not e:
+        return np.zeros_like(x)
+    k = np.clip(np.floor((x - e["x0_m"]) / e["giron_m"]) + 1, 0, e["n_marches"])
+    return k * e["hauteur_m"]
+
+
 def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: float, n_pas: int = NOMBRE_DE_PAS):
     """Pas alternés (gauche d'abord), ZMP au centre du pied d'appui, double appui interpolé ; trajectoires des pieds
     (montée en sinus, avance en cosinus) et du centre de masse (pré-visée du ZMP)."""
@@ -252,9 +283,20 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
         Z = zg if cote == "g" else zd
         X[:i0] = np.where(np.arange(i0) * dt >= 0, X[:i0], X[:i0])
         ph = np.clip((ts[i0:i1] - (t0 + t_ds)) / t_ss, 0, 1)
-        X[i0:i1] = xa + (xb - xa) * (1 - np.cos(np.pi * ph)) / 2
-        Z[i0:i1] = lever * np.sin(np.pi * ph)
+        za, zb = float(hauteur_sol(m, xa)), float(hauteur_sol(m, xb))
+        if zb > za + 1e-6:
+            # montée : le pied se lève d'abord au-dessus du nez de marche, avance ensuite, puis se pose
+            monte = np.clip(ph / 0.35, 0, 1)
+            avance = np.clip((ph - 0.35) / 0.5, 0, 1)
+            X[i0:i1] = xa + (xb - xa) * (1 - np.cos(np.pi * avance)) / 2
+            haut = zb + GARDE_NEZ_DE_MARCHE_M
+            Z[i0:i1] = np.where(ph < 0.85, za + (haut - za) * (1 - np.cos(np.pi * monte)) / 2,
+                                zb + (haut - zb) * (1 + np.cos(np.pi * (ph - 0.85) / 0.15)) / 2)
+        else:
+            X[i0:i1] = xa + (xb - xa) * (1 - np.cos(np.pi * ph)) / 2
+            Z[i0:i1] = za + (zb - za) * (1 - np.cos(np.pi * ph)) / 2 + lever * np.sin(np.pi * ph)
         X[i1:] = xb
+        Z[i1:] = zb
         cur[cote] = xb
     # avant son premier pas, chaque pied reste à 0
     pieds["g"][:, 0], pieds["d"][:, 0] = xg, xd
@@ -264,7 +306,7 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
     for (t0, cote, xa, xb) in pas:
         i0, i1 = int((t0 + t_ds) / dt), int((t0 + T_pas) / dt)
         appuis[cote][i0:i1] = False
-    if DEROULE_PIED:
+    if DEROULE_PIED and not m.get("escalier"):
         th_off, th_on = math.radians(TANGAGE_DECOLLAGE_DEG), math.radians(TANGAGE_ATTAQUE_DEG)
         for k, (t0, cote, xa, xb) in enumerate(pas):
             if abs(xb - xa) < 1e-6 or k == len(pas) - 1:
@@ -294,12 +336,13 @@ def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: flo
         ya = -w if appui == "d" else w
         i_a, i0, i1 = int(t0 / dt), int((t0 + t_ds) / dt), int((t0 + T_pas) / dt)
         x_appui = (xd if appui == "d" else xg)[i0] + (
-            pied_l * (CENTRE_PRESSION_DEBUT - 0.25) if DEROULE_PIED and abs(xb - xa) > 1e-6 else centre_pied)
+            pied_l * (CENTRE_PRESSION_DEBUT - 0.25) if DEROULE_PIED and not m.get("escalier") and abs(xb - xa) > 1e-6
+            else centre_pied)
         prec = zmp[i_a - 1].copy() if i_a > 0 else np.array([centre_pied, 0.0])
         ph = (ts[i_a:i0] - t0) / max(t_ds, 1e-9)
         zmp[i_a:i0, 0] = prec[0] + (x_appui - prec[0]) * ph
         zmp[i_a:i0, 1] = prec[1] + (ya - prec[1]) * ph
-        if DEROULE_PIED and abs(xb - xa) > 1e-6:
+        if DEROULE_PIED and not m.get("escalier") and abs(xb - xa) > 1e-6:
             # le centre de pression avance du talon vers les têtes métatarsiennes pendant le simple appui
             base = (xd if appui == "d" else xg)[i0] - 0.25 * pied_l
             ph = np.clip((ts[i0:i1] - (t0 + t_ds)) / t_ss, 0, 1)
@@ -420,19 +463,22 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
     larg = max(3, int(0.25 * T_pas / dt))
     for _ in range(3):
         plan = plan_de_marche(m, v, T_pas, zc, dt, n_pas)
-        d2 = np.zeros(len(plan["t"]))
+        # chaque pied borne la hauteur du bassin (portée de la jambe depuis la hauteur du pied : sur un escalier, le
+        # bassin monte avec le pied le plus bas) ; au repos, genoux fléchis de 20° au-dessus du pied le plus bas
+        z_brut = z_haut + np.minimum(plan["pieds"]["g"][:, 2], plan["pieds"]["d"][:, 2])
         for c, y in (("g", m["demi_hanches"]), ("d", -m["demi_hanches"])):
             dx = plan["pieds"][c][:, 0] - (plan["cdm"][:, 0] - cdm0[0])
             dy = plan["pieds"][c][:, 1] - (plan["cdm"][:, 1] - cdm0[1] + y)
-            d2 = np.maximum(d2, dx ** 2 + dy ** 2)
-        z_brut = np.minimum(z_haut, np.sqrt(np.maximum((PORTEE_JAMBE * 2 * l) ** 2 - d2, (0.5 * l) ** 2)) + hc)
+            z_brut = np.minimum(z_brut, plan["pieds"][c][:, 2] + hc + np.sqrt(
+                np.maximum((PORTEE_JAMBE * 2 * l) ** 2 - dx ** 2 - dy ** 2, (0.5 * l) ** 2)))
         # érosion puis moyenne glissante de même largeur : lisse sans jamais dépasser la hauteur atteignable
         z_bassin = uniform_filter1d(minimum_filter1d(z_brut, 2 * larg + 1, mode="nearest"), 2 * larg + 1, mode="nearest")
         zc_nouveau = float(cdm0[2]) - float(np.mean(z_haut - z_bassin))
         if abs(zc_nouveau - zc) < 1e-3:
             break
         zc = zc_nouveau
-    res_flexion_deg = math.degrees(2 * math.acos(min(1.0, (float(z_bassin.min()) - hc) / (2 * l))))
+    z_appui = np.minimum(plan["pieds"]["g"][:, 2], plan["pieds"]["d"][:, 2])
+    res_flexion_deg = math.degrees(2 * math.acos(min(1.0, (float((z_bassin - z_appui).min()) - hc) / (2 * l))))
     N = len(plan["t"])
     # écart bassin − centre de masse, mis à jour sur la posture planifiée
     ecart = np.array([0.0 - cdm0[0], 0.0 - cdm0[1]])
@@ -488,7 +534,7 @@ def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles
             di.qpos[:], di.qvel[:], di.qacc[:] = qpos[k], vel[k], acc[k]
             mujoco.mj_inverse(mi, di)
             F, T = di.qfrc_inverse[0:3], di.qfrc_inverse[3:6]
-            o = B[k]
+            o = B[k] - np.array([0.0, 0.0, z_appui[k]])      # ZMP sur le plan de la marche qui porte le robot
             fz = max(F[2], 1e-6)
             z[k] = [o[0] - (T[1] + o[2] * F[0]) / fz, o[1] + (T[0] - o[2] * F[1]) / fz]
         return z
@@ -668,6 +714,36 @@ def _energie_batterie_wh(c: dict[str, Any]) -> float | None:
     return 3.7 * float(s) * float(mah) / 1000.0 * float(c.get("quantite") or 1)
 
 
+def monter_escalier(m: dict[str, Any], hauteur: float = HAUTEUR_MARCHE_M, giron: float = GIRON_M,
+                    n_pas: int = 6) -> dict[str, Any]:
+    """Montée d'un escalier normal (17 × 29 cm) avec les actionneurs choisis : marche après marche, pied posé à plat,
+    levé au-dessus du nez de marche avant d'avancer, bassin qui monte avec le pied d'appui. Rend la chute éventuelle,
+    les couples de crête utiles comparés à la crête des actionneurs et la part du temps en saturation."""
+    try:
+        me = avec_escalier(m, hauteur, giron, n_marches=n_pas + 2)
+    except ValueError as exc:
+        return {"ok": False, "raison": str(exc), "hauteur_marche_m": hauteur, "giron_m": giron,
+                "remedes": [f"pied d'au plus {(giron - 0.02) * 1000:.0f} mm de long"]}
+    T = DUREE_PAS_ESCALIER_S
+    r = simuler_marche(me, giron / T, T, n_pas=n_pas, limites_reelles=True)
+    r.pop("_series", None)
+    marches = int(round(float(hauteur_sol(me, r["distance_m"])) / hauteur)) if not r["chute"] else None
+    couples = {}
+    for nom, a in r["articulations"].items():
+        if nom.endswith("_g"):
+            cr = m["actionneurs"][nom[:-2]]["couple_crete_Nm"]
+            couples[nom[:-2]] = {"crete_utile_Nm": a["couple_crete_utile_Nm"], "crete_actionneur_Nm": round(cr, 1),
+                                 "part_saturee": a["saturation_part"]}
+    sature = {k: v for k, v in couples.items() if v["part_saturee"] > 0.02}
+    ok = not r["chute"]
+    raison = (f"chute à {r['instant_chute_s']:.1f} s" if r["chute"] else
+              f"{len(sature)} articulation(s) saturée(s) plus de 2 % du temps" if sature else "")
+    remedes = [f"{k} : actionneur d'au moins {v['crete_utile_Nm'] * 1.2:.0f} N·m de crête" for k, v in sature.items()]
+    return {"ok": ok, "raison": raison, "hauteur_marche_m": hauteur, "giron_m": giron, "duree_pas_s": T,
+            "marches_montees": marches, "chute": r["chute"], "flexion_genou_max_deg": r["flexion_genou_max_deg"],
+            "couples": couples, "saturees": sorted(sature), "remedes": remedes}
+
+
 def valider_bipede(dossier: dict[str, Any]) -> dict[str, Any] | None:
     """Validation dynamique du sous-système de marche bipède d'un dossier de engineering_conception. None si le projet
     n'a pas de bipède ou si MuJoCo manque."""
@@ -753,10 +829,16 @@ def valider_bipede(dossier: dict[str, Any]) -> dict[str, Any] | None:
             ecarts.append(f"autonomie en marche continue {bilan['autonomie_marche_min']:.0f} min pour {duree:.0f} "
                           f"demandées ({bilan['puissance_totale_W']:.0f} W mesurés en simulation)")
             remedes.append(f"batterie d'au moins {besoin_wh:.0f} Wh")
+    escalier = monter_escalier(m)
+    import json as _json
+    if "escalier" in _json.dumps(cdc, ensure_ascii=False).lower() and not escalier["ok"]:
+        ecarts.append(f"le bipède ne monte pas l'escalier demandé : {escalier['raison']}")
+        remedes.extend(escalier.get("remedes", []))
     for r in (reel, ideal, marche_validee):
         if r is not None:
             r.pop("_series", None)
-    return {"methode": "MuJoCo, pré-visée du ZMP, cinématique inverse, couples bornés par l'enveloppe des actionneurs",
+    return {"escalier": escalier,
+            "methode": "MuJoCo, pré-visée du ZMP, cinématique inverse, couples bornés par l'enveloppe des actionneurs",
             "vitesse_m_s": v, "duree_pas_s": round(T_pas, 3), "vitesse_validee_m_s": round(v_validee, 3),
             "marche_reelle": reel, "marche_ideale": ideal,
             "marche_validee": marche_validee if marche_validee is not reel else None, "bilan": bilan,
