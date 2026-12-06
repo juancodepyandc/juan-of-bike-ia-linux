@@ -62,3 +62,35 @@ def test_une_livraison_statique_recoit_un_drape_par_la_nappe(tmp_path):
     assert rapport["modifie"] is True, rapport.get("motif")
     peau = secondaire.lire_peau(sortie)
     assert not peau["animations"]
+
+
+def test_l_anneau_d_attache_garde_ses_distances_et_suit_le_mouvement_rigide():
+    """Épingles aux peaux mêlées qui s'écartent : l'anneau rigide garde leurs distances mutuelles et retombe sur le
+    mouvement rigide exact quand toutes les peaux le suivent."""
+    rng = np.random.default_rng(1)
+    p = rng.normal(size=(6, 3))
+    t = np.linspace(0.0, 1.0, 5)
+    ang = 0.8 * t
+    r = np.stack([[[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]] for a in ang])
+    k = np.repeat(np.eye(4)[None, None], len(t), axis=0).repeat(2, axis=1)
+    k[:, 0, :3, :3] = r
+    k[:, 0, :3, 3] = t[:, None] * np.array([0.3, 0.0, 0.0])
+    k[:, 1] = k[:, 0]
+    k[:, 1, :3, 3] += t[:, None] * np.array([0.0, 0.5, 0.0])     # le second os s'écarte du premier
+    n = 6
+    peau = {"j": np.tile([0, 1, 0, 0], (n, 1)), "w": np.tile([0.5, 0.5, 0.0, 0.0], (n, 1))}
+    peau["w"][:3] = [1.0, 0.0, 0.0, 0.0]                          # trois épingles sur l'os 0, trois mêlées
+    nappe = {"graines": np.arange(n), "epingle": np.ones(n, bool), "repos": p, "porteur_commun": None,
+             "masse": np.ones(n)}
+    pos, rot = pn._poses_epingles(peau, nappe, k)
+    d0 = np.linalg.norm(p[:, None] - p[None], axis=-1)
+    d = np.linalg.norm(pos[:, :, None] - pos[:, None], axis=-1)
+    assert np.allclose(d, d0[None], atol=1e-9)
+    assert np.allclose(np.einsum("teij,tekj->teik", rot, rot), np.eye(3), atol=1e-9)
+    # Toutes les peaux sur le même os : mouvement rigide exact.
+    peau["j"][:] = [0, 0, 0, 0]
+    peau["w"][:] = [1.0, 0.0, 0.0, 0.0]
+    pos, rot = pn._poses_epingles(peau, nappe, k)
+    attendu = np.einsum("tij,ej->tei", r, p) + k[:, 0, None, :3, 3]
+    assert np.allclose(pos, attendu, atol=1e-9)
+    assert np.allclose(rot, r[:, None], atol=1e-9)

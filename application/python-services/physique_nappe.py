@@ -54,11 +54,20 @@ RAYON_FLEXION = 2.6               # second anneau : flexion (au-delà de deux ma
 VOISINS_MIN = 4                   # liens d'inextensibilité au moins par particule (rigidité d'un treillis plan)
 INFLUENCES = 4                    # glTF JOINTS_0 : quatre influences par sommet
 ITERATIONS = 4                    # projections des contraintes par sous-pas (une seule : treillis étiré de 14 % au p99)
-FLEXION_EN_PAS = 2.0              # longueur de flexion du treillis bornée en dessous par FLEXION_EN_PAS × Δp
+FLEXION_EN_PAS = 4.0              # longueur de flexion du treillis bornée en dessous par FLEXION_EN_PAS × Δp
 #   Banc distant du 06/12/2026 (cape de l'escrimeuse, Δp = Δ/4 = 4,5 cm, quatre itérations) : étirement p99 de la
-#   cape 0,95 sans plancher, 0,81 à 1·Δp, 0,72 à 2·Δp (avant : 1,06) ; pénétration 0,27 → 0,01 ; aucun tremblement.
+#   cape 0,95 sans plancher, 0,81 à 1·Δp, 0,72 à 2·Δp, 0,54 à 3·Δp, 0,48 à 4·Δp (avant : 1,06) ; pénétration 0,27 → 0,02 ;
+#   à 4·Δp la seconde pièce de tissu est aussi adoptée (0,94 → 0,85) ; aucun tremblement.
 LISSAGE_ROTATION = 1              # passes de moyenne des rotations sur les voisines (champ de rotations lisse)
 REGULARISATION_ROTATION = 0.05    # part de Σ|d₀|² ajoutée vers la rotation précédente (torsion indéterminée)
+CONTACTS_DANS_LA_BOUCLE = False   # contacts projetés à chaque itération, avant les distances
+CAPSULE_SOUS_L_ATTACHE = False    # rayon de capsule plafonné à sa distance aux épingles, à chaque instant
+#   Les deux lois redressent les mèches (banc distant du 06/12/2026, escrimeuse, flexion 2·Δp : mèches p99 0,65 →
+#   0,33, 1,37 → 0,52, 1,99 → 0,56, 2,80 → 0,97) sans les faire adopter (peau d'origine 0,07 à 0,24) ; sur la cape,
+#   les contacts dans la boucle étirent moins (0,67 → 0,60) mais laissent passer le corps (pénétration 1,1 → 2,4 %),
+#   et la capsule bornée par l'attache rétrécit les épaules qui portent la cape (0,72 ; pénétration 2,6 %).
+#   Désactivées tant qu'aucune livraison n'y gagne ; l'anneau rigide est neutre sur la cape (mesures identiques).
+ANNEAU_RIGIDE = True              # épingles portées par le mouvement rigide le plus proche de leurs peaux
 
 
 def _tirage_le_plus_eloigne(points: np.ndarray, pas: float, nombre_max: int,
@@ -196,7 +205,19 @@ def _poses_epingles(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray) 
         return pos, rot
     a = np.einsum("ei,teirc->terc", peau["w"][g], k[:, peau["j"][g]][:, :, :, :3, :])
     pos = np.einsum("terc,ec->ter", a[..., :3], p) + a[..., 3]
-    return pos, orthonormer(a[..., :3])
+    if not ANNEAU_RIGIDE or len(p) < 3:
+        return pos, orthonormer(a[..., :3])
+    # Anneau d'attache rigide : mouvement rigide le plus proche (Kabsch pondéré par la masse) des peaux d'origine.
+    # Les liens entre deux épingles sont exclus du treillis ; si chaque épingle suit sa propre peau mêlée
+    # (tête, cou, épaule), leurs distances mutuelles changent et le premier anneau libre se déchire.
+    m = nappe["masse"][nappe["epingle"]]
+    m = m / m.sum()
+    c0 = m @ p
+    ct = np.einsum("e,tei->ti", m, pos)
+    h = np.einsum("e,tei,ej->tij", m, pos - ct[:, None], p - c0)
+    r = orthonormer(h)
+    pos_r = np.einsum("tij,ej->tei", r, p - c0) + ct[:, None]
+    return pos_r, np.repeat(r[:, None], len(p), axis=1)
 
 
 def _flechir(x: np.ndarray, w: np.ndarray, flexion: np.ndarray, lf: np.ndarray, alpha: np.ndarray,
@@ -211,6 +232,24 @@ def _flechir(x: np.ndarray, w: np.ndarray, flexion: np.ndarray, lf: np.ndarray, 
         corr = np.where(ok, (l - lf[sel]) / np.where(ok, denom * l, 1.0), 0.0)[:, None] * d
         x[a] += w[a][:, None] * corr
         x[b] -= w[b][:, None] * corr
+
+
+def _contacts(x: np.ndarray, ep: np.ndarray, a: np.ndarray, b: np.ndarray, r_eff: np.ndarray) -> None:
+    """Sort chaque particule libre de la capsule la plus pénétrée (rayon plafonné à sa distance de repos)."""
+    ab = b - a
+    l2 = np.maximum(np.einsum("ck,ck->c", ab, ab), 1e-30)
+    tt = np.clip(np.einsum("nck,ck->nc", x[:, None, :] - a[None], ab) / l2, 0.0, 1.0)
+    proj = a[None] + tt[..., None] * ab[None]
+    dv = x[:, None, :] - proj
+    dist = np.linalg.norm(dv, axis=-1)
+    prof = r_eff - dist
+    prof[ep] = -np.inf
+    pire = np.argmax(prof, axis=1)
+    dedans = prof[np.arange(len(x)), pire] > 0
+    if dedans.any():
+        i = np.flatnonzero(dedans)
+        c = pire[i]
+        x[i] = proj[i, c] + dv[i, c] / np.maximum(dist[i, c], 1e-12)[:, None] * r_eff[i, c][:, None]
 
 
 def simuler_nappe(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray, caps: dict[str, np.ndarray] | None,
@@ -254,25 +293,32 @@ def simuler_nappe(peau: dict[str, Any], nappe: dict[str, Any], k: np.ndarray, ca
         x_prec = x.copy()
         x = x + vit * h
         x[ep] = pos_ep[t]
+        caps_t = None
+        if caps is not None:
+            ca, cb = caps["a"][t], caps["b"][t]
+            r_t = caps["rayon"]
+            if CAPSULE_SOUS_L_ATTACHE and ep.any():
+                # Une capsule approche le corps de l'intérieur : elle ne peut pas contenir la surface où la partie
+                # est attachée (les épingles sont des points de peau). Sinon aucun placement ne satisfait à la fois
+                # le contact et le lien vers l'épingle. Mesuré le 06/12/2026 : mèche posée sur l'épaule, épingles
+                # sur la tête, capsule d'épaule (10 cm) qui avale la racine quand l'épaule monte.
+                ab = cb - ca
+                l2 = np.maximum(np.einsum("ck,ck->c", ab, ab), 1e-30)
+                pe = pos_ep[t]
+                tt = np.clip(np.einsum("eck,ck->ec", pe[:, None, :] - ca[None], ab) / l2, 0.0, 1.0)
+                d_ep = np.linalg.norm(pe[:, None, :] - (ca[None] + tt[..., None] * ab[None]), axis=-1).min(axis=0)
+                r_t = np.minimum(r_t, d_ep[None, :])
+            caps_t = (ca, cb, r_t)
+        # Contacts projetés DANS la boucle, avant les distances : un contact appliqué après les contraintes les
+        # écrase. Mesuré le 06/12/2026 sur une mèche de l'escrimeuse (223 particules) : liens voisins des épingles
+        # étirés de 115 % au p99 par la capsule du cou qui balaie la racine ; sans capsules, 6 %.
         for _ in range(ITERATIONS):
+            if caps_t is not None and CONTACTS_DANS_LA_BOUCLE:
+                _contacts(x, ep, *caps_t)
             _projeter_distances(x, w, liens, l0, couleurs)
             _flechir(x, w, flexion, lf, alpha_f, couleurs_f)
-        if caps is not None:
-            a, b, r_eff = caps["a"][t], caps["b"][t], caps["rayon"]
-            ab = b - a
-            l2 = np.maximum(np.einsum("ck,ck->c", ab, ab), 1e-30)
-            tt = np.clip(np.einsum("nck,ck->nc", x[:, None, :] - a[None], ab) / l2, 0.0, 1.0)
-            proj = a[None] + tt[..., None] * ab[None]
-            dv = x[:, None, :] - proj
-            dist = np.linalg.norm(dv, axis=-1)
-            prof = r_eff - dist
-            prof[ep] = -np.inf
-            pire = np.argmax(prof, axis=1)
-            dedans = prof[np.arange(len(x)), pire] > 0
-            if dedans.any():
-                i = np.flatnonzero(dedans)
-                c = pire[i]
-                x[i] = proj[i, c] + dv[i, c] / np.maximum(dist[i, c], 1e-12)[:, None] * r_eff[i, c][:, None]
+        if caps_t is not None and not CONTACTS_DANS_LA_BOUCLE:
+            _contacts(x, ep, *caps_t)
         x[ep] = pos_ep[t]
         vit = (x - x_prec) / h
         if t >= pre_roulement and (t - pre_roulement) % SOUS_PAS == 0:
