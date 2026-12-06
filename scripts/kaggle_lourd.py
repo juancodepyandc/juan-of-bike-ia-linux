@@ -79,6 +79,7 @@ VERROU_DEFAUT = RACINE / "application" / "output" / "3d" / "juge" / "vague_20261
 ACCELERATEURS = {"t4x2": "NvidiaTeslaT4", "p100": "NvidiaTeslaP100", "l4": "NvidiaL4", "aucun": ""}
 SESSION_MAX_S = 12 * 3600
 SORTIES_MAX_OCTETS = 20 * 1024 ** 3
+DATASET_FICHIERS_MAX = 900             # Kaggle refuse un dataset de plus de 1 000 fichiers (06/12/2026)
 CODE_EMBARQUE_MAX = 900 * 1024          # au-delà, le code doit passer par entrees/ (le source d'un noyau reste petit)
 JOB_DEFAUT = {
     "nom": None,                 # identifiant stable du job (le noyau Kaggle est réutilisé et versionné à chaque envoi)
@@ -238,15 +239,23 @@ try:
             raise RuntimeError(f"dataset d'entrées {JOB['dataset']} non monté sous /kaggle/input")
         monte = marques[0].parent
         marque = json.loads(marques[0].read_text())
-        attendu, plat = marque["fichiers"], marque["plat"]
-        manquants = [n for n, s in attendu.items() if not (monte / plat[n]).is_file() or (monte / plat[n]).stat().st_size != s]
-        if manquants:
-            raise RuntimeError(f"{len(manquants)} entrées absentes ou tronquées, ex. {manquants[:3]}")
+        attendu = marque["fichiers"]
         entrees = TEMP / "entrees"
-        for nom in attendu:
-            lien = entrees / nom
-            lien.parent.mkdir(parents=True, exist_ok=True)
-            lien.symlink_to(monte / plat[nom])
+        if marque.get("paquet"):                    # plus de 1 000 fichiers : une archive à extraire
+            with tarfile.open(monte / marque["paquet"]) as archive:
+                archive.extractall(entrees, filter="data")
+            manquants = [n for n, s in attendu.items() if not (entrees / n).is_file() or (entrees / n).stat().st_size != s]
+            if manquants:
+                raise RuntimeError(f"{len(manquants)} entrées absentes ou tronquées, ex. {manquants[:3]}")
+        else:
+            plat = marque["plat"]
+            manquants = [n for n, s in attendu.items() if not (monte / plat[n]).is_file() or (monte / plat[n]).stat().st_size != s]
+            if manquants:
+                raise RuntimeError(f"{len(manquants)} entrées absentes ou tronquées, ex. {manquants[:3]}")
+            for nom in attendu:
+                lien = entrees / nom
+                lien.parent.mkdir(parents=True, exist_ok=True)
+                lien.symlink_to(monte / plat[nom])
         etape("entrees", dossier=str(entrees), fichiers=len(attendu))
     elif JOB.get("archive_entrees"):                # Colab : archive téléversée par le poste, vérifiée ici
         archive_entrees = Path(JOB["archive_entrees"])
@@ -356,15 +365,28 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
         # Kaggle DÉCOMPRESSE les archives d'un dataset (mesuré le 06/12/2026 : « depot.tar » est arrivé en dossier
         # « 00000_depot/ », et le noyau a refusé une entrée absente) : chaque nom plat reçoit un suffixe neutre, le
         # noyau recrée le nom d'origine par son lien symbolique.
-        plat = {nom: f"{i:05d}_" + re.sub(r"[^A-Za-z0-9._-]", "_", Path(nom).name) + ".aurora"
-                for i, nom in enumerate(fichiers)}
-        for nom in fichiers:
-            cible = etage / plat[nom]
-            try:
-                os.link(dossier_entrees / nom, cible)          # pas de copie des gros fichiers
-            except OSError:
-                shutil.copy2(dossier_entrees / nom, cible)
-        (etage / "_aurora_entrees.json").write_text(json.dumps({"dataset": reference, "fichiers": fichiers, "plat": plat}))
+        if len(fichiers) > DATASET_FICHIERS_MAX:
+            # Kaggle refuse un dataset de plus de 1 000 fichiers (mesuré le 06/12/2026) : les entrées partent en une
+            # archive au suffixe neutre (Kaggle ne la décompresse pas), que le noyau extrait puis vérifie.
+            paquet = "00000_entrees_paquet.aurora"
+            with tarfile.open(etage / paquet, "w") as archive:
+                for nom in fichiers:
+                    archive.add(dossier_entrees / nom, arcname=nom)
+            plat = {}
+            marque = {"dataset": reference, "fichiers": fichiers, "paquet": paquet}
+            attendus_publies = {paquet: (etage / paquet).stat().st_size}
+        else:
+            plat = {nom: f"{i:05d}_" + re.sub(r"[^A-Za-z0-9._-]", "_", Path(nom).name) + ".aurora"
+                    for i, nom in enumerate(fichiers)}
+            for nom in fichiers:
+                cible = etage / plat[nom]
+                try:
+                    os.link(dossier_entrees / nom, cible)          # pas de copie des gros fichiers
+                except OSError:
+                    shutil.copy2(dossier_entrees / nom, cible)
+            marque = {"dataset": reference, "fichiers": fichiers, "plat": plat}
+            attendus_publies = {plat[n]: t for n, t in fichiers.items()}
+        (etage / "_aurora_entrees.json").write_text(json.dumps(marque))
         titre = ("Aurora entrees " + reference.split("/")[1])[:50]
         (etage / "dataset-metadata.json").write_text(json.dumps({"title": titre, "id": reference,
                                                                  "licenses": [{"name": "other"}]}))
@@ -387,7 +409,7 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
             statut = str(a.dataset_status(reference)).lower()
         except Exception as exc:
             statut = f"erreur {exc}"
-        if "ready" in statut and _fichiers_publies(a, reference, {plat[n]: t for n, t in fichiers.items()}):
+        if "ready" in statut and _fichiers_publies(a, reference, attendus_publies):
             break
         if time.monotonic() > limite:
             raise SystemExit(f"kaggle_lourd: dataset {reference} toujours pas prêt après {delai_s} s ({statut[:120]})")
