@@ -109,7 +109,13 @@ def test_blur_sensor_and_restoration_four_synthetic_cases(monkeypatch):
     assert info_j["applique"] is True
     assert 1408 <= max(rest_j.shape[:2]) <= 1536
     assert abs(info_j["ratio_apres"] - info_j["ratio_avant"]) < 0.01
-    assert info_j["edge_width_apres_px"] <= info_j["edge_width_avant_px"]
+    if any(e.startswith("upscale:RealESRGAN") for e in info_j["etapes"]):
+        assert info_j["edge_width_apres_px"] <= info_j["edge_width_avant_px"]
+    else:
+        # Sans RealESRGAN (torch absent), l'agrandissement est un Lanczos renforcé : la largeur des contours se compare
+        # à la même échelle, ramenée à la taille d'origine (un contour net agrandi 4,5 fois mesure 4,5 fois plus).
+        echelle = max(rest_j.shape[:2]) / float(max(jpeg15.shape[:2]))
+        assert info_j["edge_width_apres_px"] / echelle <= info_j["edge_width_avant_px"]
 
     # 3. Flou optique defocus (sigma=3.5)
     defocus = cv2.GaussianBlur(sharp, (0, 0), sigmaX=3.5, sigmaY=3.5)
@@ -412,6 +418,9 @@ def test_pipeline_single_photo_semantic_style_kind_and_monoview_hero_skip(tmp_pa
     monkeypatch.setattr(pipe, "_assurer_comfyui", lambda **k: True)
     monkeypatch.setattr(pipe, "_free_gpu_before_shape", lambda *a, **k: None)
     monkeypatch.setattr(pipe, "trellis_is_available", lambda: True)
+    # Le moteur vérifie maintenant sa disponibilité dans l'interpréteur qui l'exécutera (torch, CUDA) avant de le
+    # lancer : comme le moteur lui-même (fake_run_neural plus bas), cette sonde est simulée ici.
+    monkeypatch.setattr(pipe, "neural_engine_readiness", lambda engine: {"available": True, "engine": engine, "error": None})
     monkeypatch.setattr(pipe, "route_pipeline", lambda *a, **k: {"pipeline": "ai_generation"})
     monkeypatch.setattr(pipe, "_record_pipeline_dispatch", lambda *a, **k: None)
     monkeypatch.setattr(pipe, "extract_kind", lambda p: {"kind": "generic", "confidence": 0.1, "matched_pattern": None})
@@ -424,8 +433,11 @@ def test_pipeline_single_photo_semantic_style_kind_and_monoview_hero_skip(tmp_pa
         out_glb = Path(cmd[3])
         out_glb.parent.mkdir(parents=True, exist_ok=True)
         m = trimesh.creation.box(extents=[0.4, 0.8, 0.35])
+        # UV projetées (non dégénérées) : des UV toutes nulles donnent une densité de texels sans sens, et les
+        # étapes de texture en aval rendent alors des vues de contrôle à la résolution maximale.
+        etendue = np.ptp(m.vertices[:, :2], axis=0)
         m.visual = trimesh.visual.TextureVisuals(
-            uv=np.zeros((len(m.vertices), 2), dtype=np.float32),
+            uv=((m.vertices[:, :2] - m.vertices[:, :2].min(axis=0)) / etendue).astype(np.float32),
             material=trimesh.visual.material.PBRMaterial(baseColorTexture=Image.new("RGB", (64, 64), (240, 240, 240))),
         )
         m.export(str(out_glb))
@@ -452,6 +464,10 @@ def test_pipeline_single_photo_semantic_style_kind_and_monoview_hero_skip(tmp_pa
     monkeypatch.setenv("AURORA_GEOMETRIE", "0")
     monkeypatch.setenv("AURORA_MATERIAL_INTEL", "0")
     monkeypatch.setenv("AURORA_ORGANISER", "1")
+    # Ce test porte sur la lecture de la photo et le routage, pas sur la qualité : le maillage du moteur simulé est
+    # une boîte. Le juge mesuré, qui décide désormais de la livraison, mesure et rapporte sans décider (« avis »),
+    # comme la porte de perfection simulée plus haut.
+    monkeypatch.setenv("AURORA_JUGE_MESURE", "avis")
 
     res = pipe._run_pipeline_core(
         "reproduire fidelement le sujet de la photo fournie",
@@ -461,7 +477,7 @@ def test_pipeline_single_photo_semantic_style_kind_and_monoview_hero_skip(tmp_pa
         force=True,
         animation="off",
     )
-    assert res["ok"] is True, res
+    assert res["ok"] is True, {k: res.get(k) for k in ("error", "error_code", "stage", "controles_manques")}
     assert res.get("kind") == "character"
     assert mv_calls == []  # 0 gaspillage de 60 min quand MONOVIEW_HERO=1
     assert captured_env and captured_env[0].get("AURORA_ROUGHNESS_FLOOR") == "0.72"
