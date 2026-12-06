@@ -48,6 +48,7 @@ import numpy as np
 from juge_3d.secondaire import MELANGE_SUSPECT, SEGMENTS
 
 NAPPE_MAX = 384                   # particules par partie au plus (budget : pistes de 384 os × T images)
+PAS_RELATIF = 0.5                 # pas des particules au plus fin, en pas Δ du juge (étendue / SEGMENTS)
 RAYON_LIENS = 1.6                 # premier anneau du treillis, en pas Δp (√2 < 1,6 < 2 : diagonales d'une maille)
 RAYON_FLEXION = 2.6               # second anneau : flexion (au-delà de deux mailles)
 VOISINS_MIN = 4                   # liens d'inextensibilité au moins par particule (rigidité d'un treillis plan)
@@ -82,11 +83,16 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
     v, att = partie["sommets"], partie["attache"]
     plancher = 1e-12 * peau["diag"]
     delta = partie["etendue"] / SEGMENTS
-    pas = max(0.5 * delta, math.sqrt(partie["aire"] / NAPPE_MAX))
+    pas = max(PAS_RELATIF * delta, math.sqrt(partie["aire"] / NAPPE_MAX))
     centre_y = float(np.average(s[v, 1], weights=np.maximum(aire[v], plancher)))
-    support = att[s[att, 1] >= centre_y]
+    # Épingles posées sur la PARTIE, au pied de son attache (premier anneau : g ≤ g_min + Δp/2), et non sur la surface voisine touchée :
+    # elles suivent ce qui tenait la partie. Mesuré le 06/12/2026 sur les mèches de l'escrimeuse : épingles sur
+    # l'épaule touchée, mèches tenues par la tête, étirement p99 0,07 → 1,2 à 1,7 (même défaut que la voie chaînes
+    # corrigé le 05/12/2026). Seul le pied au-dessus du centre de masse supporte (équilibre d'un corps suspendu).
+    pied = v[partie["g"] <= float(np.min(partie["g"])) + 0.5 * pas]
+    support = pied[s[pied, 1] >= centre_y]
     if not len(support):
-        support = att[[int(np.argmax(s[att, 1]))]]
+        support = pied[[int(np.argmax(s[pied, 1]))]]
     # Épingles : attache qui supporte, au pas Δp ; puis la partie, au même pas, loin des épingles.
     i_ep = _tirage_le_plus_eloigne(s[support], pas, NAPPE_MAX, premier=int(np.argmax(s[support, 1])))
     epingles = support[i_ep]
@@ -125,7 +131,10 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
     dominant = peau["j"][epingles, np.argmax(peau["w"][epingles], axis=1)]
     porteur_commun = None
     if partie.get("part_membres_eloignes", 0.0) > MELANGE_SUSPECT:
-        commun = secondaire.ancetre_commun(list({int(b) for b in dominant}), peau["parent"])
+        # Ancêtre commun de ce qui tient TOUT le pied de la partie (pas seulement les épingles qui supportent :
+        # sur un pan cousu aux deux bras, le pied au-dessus du centre de masse peut ne toucher qu'un bras).
+        dom_pied = peau["j"][pied, np.argmax(peau["w"][pied], axis=1)]
+        commun = secondaire.ancetre_commun(list({int(b) for b in dom_pied}), peau["parent"])
         if commun >= 0:
             porteur_commun = int(commun)
     parent_noeud = porteur_commun if porteur_commun is not None else \
