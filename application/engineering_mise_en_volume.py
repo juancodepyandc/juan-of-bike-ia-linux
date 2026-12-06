@@ -764,23 +764,7 @@ JEU_TRAPPE_MM = 5.0        # batterie ↔ bord de la trappe, par côté (doigts 
 
 
 def _face_organe(o: dict[str, Any]) -> tuple[list[float], str] | None:
-    """Ouverture (l, h) et forme (« rect » ou « rond ») d'un organe d'usage, tirées du catalogue."""
-    ref = o.get("ref") or ""
-    if o["organe"] == "trappe d'accès batterie":
-        return [float(x) for x in o["ouverture_mm"]], "rect"
-    if o["organe"] == "port de charge":
-        c = next((c for c in cat.CONNECTEURS if c["ref"] == ref), None)
-        return ([f + 3.0 for f in c["face_mm"]], "rect") if c and c.get("face_mm") else None
-    if o["organe"] == "prise d'équilibrage":
-        n = int(re.search(r"(\d+) broches", ref).group(1)) if re.search(r"(\d+) broches", ref) else 2
-        return [n * cat.PAS_JST_XH_MM + 2.4 + 3.0, 5.8 + 3.0], "rect"
-    if o["organe"] == "port de programmation":
-        return list(cat.FACE_USB_MM), "rect"
-    if o["organe"] == "commande marche/arrêt":
-        return [cat.TROU_INTERRUPTEUR_MM] * 2, "rond"
-    if o["organe"] == "arrêt d'urgence":
-        return [cat.TROU_ARRET_URGENCE_MM] * 2, "rond"
-    return None
+    return cat.face_organe(o)
 
 
 def _percer_acces(mq: "Maquette", d: dict[str, Any], coque, corps: str, centre: np.ndarray, dims: tuple[float, float, float],

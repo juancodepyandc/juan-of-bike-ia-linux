@@ -531,6 +531,31 @@ PAS_JST_XH_MM = 2.5
 TROU_ARRET_URGENCE_MM = 22.3
 TETE_ARRET_URGENCE_MM = (40.0, 28.0)      # diamètre et saillie de la tête coup de poing
 TROU_INTERRUPTEUR_MM = 12.0
+
+
+def face_organe(o: dict[str, Any]) -> tuple[list[float], str] | None:
+    """Ouverture (l, h) en mm et forme (« rect » ou « rond ») d'un organe d'usage du dossier, tirées des faces du
+    catalogue (fiche surmoulée comprise : + 3 mm)."""
+    import re as _re
+    ref = o.get("ref") or ""
+    if o["organe"] == "trappe d'accès batterie":
+        return [float(x) for x in o["ouverture_mm"]], "rect"
+    if o["organe"] == "port de charge":
+        c = next((c for c in CONNECTEURS if c["ref"] == ref), None)
+        return ([f + 3.0 for f in c["face_mm"]], "rect") if c and c.get("face_mm") else None
+    if o["organe"] == "prise d'équilibrage":
+        m = _re.search(r"(\d+) broches", ref)
+        n = int(m.group(1)) if m else 2
+        return [n * PAS_JST_XH_MM + 2.4 + 3.0, 5.8 + 3.0], "rect"
+    if o["organe"] == "port de programmation":
+        return list(FACE_USB_MM), "rect"
+    if o["organe"] == "commande marche/arrêt":
+        return [TROU_INTERRUPTEUR_MM] * 2, "rond"
+    if o["organe"] == "arrêt d'urgence":
+        return [TROU_ARRET_URGENCE_MM] * 2, "rond"
+    return None
+
+
 RESISTIVITE_CUIVRE = 0.0172   # Ω·mm²/m à 20 °C
 
 # Coefficients de résistance au roulement (roue caoutchouc) par sol : valeurs de la littérature (ordre de grandeur).
