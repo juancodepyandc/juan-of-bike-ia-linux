@@ -469,12 +469,12 @@ AWG: list[dict[str, Any]] = [
                     (18, 0.823, 16.0), (16, 1.31, 22.0), (14, 2.08, 32.0), (12, 3.31, 41.0), (10, 5.26, 55.0), (8, 8.37, 73.0)]
 ]
 CONNECTEURS: list[dict[str, Any]] = [
-    {"ref": "JST-PH 2,0 mm", "courant_A": 2.0, "usage": "signal"},
-    {"ref": "Dupont 2,54 mm", "courant_A": 3.0, "usage": "signal"},
-    {"ref": "JST-XH 2,5 mm", "courant_A": 3.0, "usage": "puissance"},
-    {"ref": "AMASS XT30", "courant_A": 15.0, "courant_crete_A": 30.0, "usage": "puissance"},
-    {"ref": "AMASS XT60", "courant_A": 30.0, "courant_crete_A": 60.0, "usage": "puissance"},
-    {"ref": "AMASS XT90", "courant_A": 40.0, "courant_crete_A": 90.0, "usage": "puissance"},
+    {"ref": "JST-PH 2,0 mm", "courant_A": 2.0, "usage": "signal", "face_mm": [6.0, 4.5]},
+    {"ref": "Dupont 2,54 mm", "courant_A": 3.0, "usage": "signal", "face_mm": [5.1, 2.5]},
+    {"ref": "JST-XH 2,5 mm", "courant_A": 3.0, "usage": "puissance", "face_mm": [7.4, 5.8]},
+    {"ref": "AMASS XT30", "courant_A": 15.0, "courant_crete_A": 30.0, "usage": "puissance", "face_mm": [10.2, 5.2]},
+    {"ref": "AMASS XT60", "courant_A": 30.0, "courant_crete_A": 60.0, "usage": "puissance", "face_mm": [15.8, 8.2]},
+    {"ref": "AMASS XT90", "courant_A": 40.0, "courant_crete_A": 90.0, "usage": "puissance", "face_mm": [21.0, 10.8]},
 ]
 FUSIBLES_A = [1, 2, 3, 5, 7.5, 10, 15, 20, 25, 30, 40]
 INTERRUPTEURS: list[dict[str, Any]] = [
@@ -523,6 +523,13 @@ CONDENSATEURS_TENSIONS_V = [16, 25, 35, 50, 63, 80, 100]
 CONDENSATEURS_VALEURS_UF = [100, 220, 330, 470, 680, 1000]
 ARRET_URGENCE: dict[str, Any] = {"ref": "Bouton d'arrêt d'urgence Ø22 à accrochage, contact NF (IEC 60947-5-5)",
                                  "masse_g": 45.0, "source": "bouton coup de poing normalisé (Schneider XB4/XB5, Eaton M22…)"}
+# Faces d'organes d'usage (mm) : prise USB du commerce (fiche surmoulée comprise), JST-XH au pas de 2,5 mm par broche,
+# trou de fixation d'un bouton d'arrêt d'urgence Ø22 et d'un interrupteur de panneau Ø12 (séries normalisées)
+FACE_USB_MM = [12.0, 7.0]
+PAS_JST_XH_MM = 2.5
+TROU_ARRET_URGENCE_MM = 22.3
+TETE_ARRET_URGENCE_MM = (40.0, 28.0)      # diamètre et saillie de la tête coup de poing
+TROU_INTERRUPTEUR_MM = 12.0
 RESISTIVITE_CUIVRE = 0.0172   # Ω·mm²/m à 20 °C
 
 # Coefficients de résistance au roulement (roue caoutchouc) par sol : valeurs de la littérature (ordre de grandeur).
