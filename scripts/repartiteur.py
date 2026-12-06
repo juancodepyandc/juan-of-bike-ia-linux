@@ -431,6 +431,9 @@ def vivant(pid):
 
 REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session count", "n'est pas connecté",
                     "quota GPU restant",
+                    # Kaggle a monté une version précédente du dataset d'entrées : le noyau refuse de tourner
+                    # dessus ; on relance après le repos, le temps que la nouvelle version se propage.
+                    "version périmée du dataset",
                     # réseau ou service injoignable avant que le job ne tourne (06/12/2026 : 499 de Kaggle à la
                     # création du dataset d'entrées, coupure SSL d'un téléversement Colab)
                     "499 Client Error", "Server Error", "ConnectionError", "ReadTimeout", "SSLError",
@@ -470,7 +473,8 @@ def clore():
             texte = (d / "lanceur.log").read_text(errors="replace")[-1500:] if (d / "lanceur.log").is_file() else ""
             res = {"ok": False, "erreur": "lanceur fini sans resultat.json", "fin_du_journal": texte}
         texte_lanceur = (d / "lanceur.log").read_text(errors="replace")[-4000:] if (d / "lanceur.log").is_file() else ""
-        refus = None if meta.get("remplace_par") else next((m for m in REFUS_DE_MACHINE if m in texte_lanceur), None)
+        refus = None if meta.get("remplace_par") else next((m for m in REFUS_DE_MACHINE
+                                                                  if m in texte_lanceur + str(res.get("erreur") or "")), None)
         if not res.get("ok") and refus and int(meta.get("essais", 0)) < ESSAIS_MAX:
             # La machine n'a pas été obtenue (capacité Colab, places GPU Kaggle) : le job n'a pas tourné. Il retourne
             # en file, et la machine se repose REPOS_REFUS_MIN avant qu'on lui redemande quoi que ce soit.

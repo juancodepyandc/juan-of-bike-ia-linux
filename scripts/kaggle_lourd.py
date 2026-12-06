@@ -236,12 +236,21 @@ try:
     entrees = None
     racine_entrees = Path("/kaggle/input")
     if JOB.get("dataset"):
-        marques = sorted(racine_entrees.rglob("_aurora_entrees.json")) if racine_entrees.is_dir() else []
+        marques = sorted(racine_entrees.rglob("_aurora_entrees*.json")) if racine_entrees.is_dir() else []
         marques = [m for m in marques if json.loads(m.read_text()).get("dataset") == JOB["dataset"]]
         if not marques:
             raise RuntimeError(f"dataset d'entrées {JOB['dataset']} non monté sous /kaggle/input")
-        monte = marques[0].parent
-        marque = json.loads(marques[0].read_text())
+        # Un job re-déposé sous le même nom versionne le même dataset, et Kaggle peut monter la version précédente
+        # (mesuré le 06/12/2026 : cape-nappe6 a tourné sur les anciennes entrées, mêmes noms et mêmes tailles).
+        # Seule l'empreinte du contenu, écrite dans l'entête au moment de l'envoi, désigne la bonne version.
+        bonnes = [m for m in marques if json.loads(m.read_text()).get("empreinte") == JOB.get("entrees_sha")]
+        if JOB.get("entrees_sha") and not bonnes:
+            vues = sorted({str(json.loads(m.read_text()).get("empreinte"))[:12] for m in marques})
+            raise RuntimeError(f"version périmée du dataset {JOB['dataset']} montée : empreinte attendue "
+                               f"{JOB['entrees_sha'][:12]}, trouvée {vues} ; aucune exécution sur d'anciennes entrées")
+        marque_choisie = (bonnes or marques)[0]
+        monte = marque_choisie.parent
+        marque = json.loads(marque_choisie.read_text())
         attendu = marque["fichiers"]
         entrees = TEMP / "entrees"
         if marque.get("paquet"):                    # plus de 1 000 fichiers : une archive à extraire
@@ -259,7 +268,17 @@ try:
                 lien = entrees / nom
                 lien.parent.mkdir(parents=True, exist_ok=True)
                 lien.symlink_to(monte / plat[nom])
-        etape("entrees", dossier=str(entrees), fichiers=len(attendu))
+        if marque.get("sha"):                       # contenu vérifié octet par octet, pas seulement la taille
+            def _sha(chemin):
+                h = hashlib.sha256()
+                with open(chemin, "rb") as f:
+                    for bloc in iter(lambda: f.read(1 << 22), b""):
+                        h.update(bloc)
+                return h.hexdigest()
+            faux = [n for n, h in marque["sha"].items() if _sha(entrees / n) != h]
+            if faux:
+                raise RuntimeError(f"{len(faux)} entrées au contenu différent de l'envoi, ex. {faux[:3]}")
+        etape("entrees", dossier=str(entrees), fichiers=len(attendu), empreinte=str(marque.get("empreinte"))[:12])
     elif JOB.get("archive_entrees"):                # Colab : archive téléversée par le poste, vérifiée ici
         archive_entrees = Path(JOB["archive_entrees"])
         if JOB.get("parties_entrees"):              # téléversée en morceaux : recollée dans l'ordre
@@ -305,11 +324,12 @@ if code:
 '''
 
 
-def construire_noyau(dossier_noyau, proprietaire, job, code, empreinte, dataset):
+def construire_noyau(dossier_noyau, proprietaire, job, code, empreinte, dataset, entrees_sha=None):
     titre = "Aurora Lourd " + job["nom"].replace("-", " ").title()
     slug_noyau = slug(titre)
     entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf")}
     entete["dataset"] = dataset
+    entete["entrees_sha"] = entrees_sha
     source = (AMORCE.replace("__JOB__", repr(entete)).replace("__PLATEFORME__", repr("kaggle")).replace("__SHA__", repr(empreinte))
               .replace("__CODE__", repr(base64.b64encode(code).decode())))
     dossier_noyau.mkdir(parents=True, exist_ok=True)
@@ -360,7 +380,12 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
     a = api()
     fichiers = {str(p.relative_to(dossier_entrees)): p.stat().st_size for p in sorted(dossier_entrees.rglob("*")) if p.is_file()}
     if not fichiers:
-        return None
+        return None, None
+    sha = {nom: _sha256_fichier(dossier_entrees / nom) for nom in fichiers}
+    empreinte = hashlib.sha256(json.dumps(sha, sort_keys=True).encode()).hexdigest()
+    # La marque porte l'empreinte dans son NOM : l'attente de publication ne passe que quand Kaggle liste la
+    # nouvelle version (mêmes noms plats et mêmes tailles ne distinguent pas deux versions).
+    nom_marque = f"_aurora_entrees_{empreinte[:16]}.json"
     with tempfile.TemporaryDirectory(prefix="aurora_entrees_") as tmp:
         etage = Path(tmp)
         # Kaggle aplatit ou archive les sous-dossiers d'un dataset : chaque fichier est envoyé à plat sous un nom
@@ -376,7 +401,7 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
                 for nom in fichiers:
                     archive.add(dossier_entrees / nom, arcname=nom)
             plat = {}
-            marque = {"dataset": reference, "fichiers": fichiers, "paquet": paquet}
+            marque = {"dataset": reference, "fichiers": fichiers, "paquet": paquet, "sha": sha, "empreinte": empreinte}
             attendus_publies = {paquet: (etage / paquet).stat().st_size}
         else:
             plat = {nom: f"{i:05d}_" + re.sub(r"[^A-Za-z0-9._-]", "_", Path(nom).name) + ".aurora"
@@ -387,9 +412,10 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
                     os.link(dossier_entrees / nom, cible)          # pas de copie des gros fichiers
                 except OSError:
                     shutil.copy2(dossier_entrees / nom, cible)
-            marque = {"dataset": reference, "fichiers": fichiers, "plat": plat}
+            marque = {"dataset": reference, "fichiers": fichiers, "plat": plat, "sha": sha, "empreinte": empreinte}
             attendus_publies = {plat[n]: t for n, t in fichiers.items()}
-        (etage / "_aurora_entrees.json").write_text(json.dumps(marque))
+        (etage / nom_marque).write_text(json.dumps(marque))
+        attendus_publies[nom_marque] = (etage / nom_marque).stat().st_size
         titre = ("Aurora entrees " + reference.split("/")[1])[:50]
         (etage / "dataset-metadata.json").write_text(json.dumps({"title": titre, "id": reference,
                                                                  "licenses": [{"name": "other"}]}))
@@ -417,7 +443,15 @@ def publier_entrees(dossier_entrees, reference, *, delai_s=1800):
         if time.monotonic() > limite:
             raise SystemExit(f"kaggle_lourd: dataset {reference} toujours pas prêt après {delai_s} s ({statut[:120]})")
         time.sleep(15)
-    return reference
+    return reference, empreinte
+
+
+def _sha256_fichier(chemin):
+    h = hashlib.sha256()
+    with open(chemin, "rb") as f:
+        for bloc in iter(lambda: f.read(1 << 22), b""):
+            h.update(bloc)
+    return h.hexdigest()
 
 
 def _fichiers_publies(a, reference, attendus):
@@ -504,12 +538,12 @@ def envoyer(dossier_job, *, sorties=None, verbeux=print):
                              f"{job['duree_max_s'] / 3600:.1f} h (renouvellement {q['renouvellement']}) : "
                              "réduire duree_max_min ou attendre")
     execution = dossier_execution(job, sorties)
-    dataset = None
+    dataset = entrees_sha = None
     entrees = dossier / "entrees"
     if entrees.is_dir() and any(p.is_file() for p in entrees.rglob("*")):
         verbeux(f"kaggle_lourd: publication des entrées en dataset privé…")
-        dataset = publier_entrees(entrees, f"{proprio}/aurora-lourd-{job['nom']}-entrees")
-    meta = construire_noyau(execution / "noyau", proprio, job, code, empreinte, dataset)
+        dataset, entrees_sha = publier_entrees(entrees, f"{proprio}/aurora-lourd-{job['nom']}-entrees")
+    meta = construire_noyau(execution / "noyau", proprio, job, code, empreinte, dataset, entrees_sha)
     reponse = api().kernels_push(str(execution / "noyau"), timeout=str(job["duree_max_s"]), acc=job["machine_shape"] or None)
     erreur = getattr(reponse, "error", None)
     if erreur:
