@@ -139,6 +139,16 @@ def lire_ses(chemin: Path) -> dict:
     return out
 
 
+def largeurs_classes_dsn(texte: str) -> dict[str, float]:
+    """Largeur (mm) de la classe de chaque réseau, lue dans le DSN exporté (largeurs de classe en µm)."""
+    larg: dict[str, float] = {}
+    for m in re.finditer(r"\(class\s+(\S+)((?:\s+(?!\()\S+)*)\s*(.*?)\(width\s+([\d.]+)\)", texte, re.S):
+        w = float(m.group(4)) / 1000.0
+        for net in m.group(2).split():
+            larg[net.strip('"')] = w
+    return larg
+
+
 def poser_routes(b, ses: dict, couches: dict[str, int]) -> None:
     nets = b.GetNetsByName()
     for w in ses["fils"]:
@@ -219,6 +229,10 @@ def reglages_conception(b, plan: dict) -> None:
     ds.m_SolderMaskMinWidth = MM(fab["masque_pont_min_mm"])
     ds.SetCopperLayerCount(plan["empilement"]["couches"])
     b.SetCopperLayerCount(plan["empilement"]["couches"])
+    if plan["empilement"]["couches"] == 4:
+        # couches internes déclarées « plans » : le routeur n'y pose pas de pistes, il s'y raccorde par des vias
+        for l in (pcbnew.In1_Cu, pcbnew.In2_Cu):
+            b.SetLayerType(l, pcbnew.LT_POWER)
     ds.SetBoardThickness(MM(plan["empilement"]["epaisseur_mm"]))
 
 
@@ -268,16 +282,47 @@ def lire_drc(chemin: Path) -> dict:
 
 
 def mesurer(b, couches_idx: dict[int, int]) -> dict:
+    """Géométrie posée, par réseau : pistes (extrémités, largeur, couche), vias, pastilles (position, rayon utile,
+    couches, référence et numéro) : de quoi résoudre le réseau résistif de chaque alimentation."""
     reseaux: dict[str, dict] = {}
+    mm = pcbnew.ToMM
     for t in b.GetTracks():
         n = t.GetNetname()
-        r = reseaux.setdefault(n, {"pistes": [], "vias": 0})
+        r = reseaux.setdefault(n, {"pistes": [], "vias": 0, "via_pos": [], "pastilles": []})
         if t.GetClass() == "PCB_VIA":
             r["vias"] += 1
+            r["via_pos"].append([mm(t.GetPosition().x), mm(t.GetPosition().y), mm(t.GetDrillValue())])
         else:
-            r["pistes"].append({"largeur_mm": pcbnew.ToMM(t.GetWidth()), "longueur_mm": pcbnew.ToMM(t.GetLength()),
-                                "couche": couches_idx.get(t.GetLayer(), 0)})
+            r["pistes"].append({"largeur_mm": mm(t.GetWidth()), "longueur_mm": mm(t.GetLength()),
+                                "couche": couches_idx.get(t.GetLayer(), 0),
+                                "a": [mm(t.GetStart().x), mm(t.GetStart().y)], "b": [mm(t.GetEnd().x), mm(t.GetEnd().y)]})
+    for fp in b.GetFootprints():
+        for pad in fp.Pads():
+            n = pad.GetNetname()
+            if not n:
+                continue
+            r = reseaux.setdefault(n, {"pistes": [], "vias": 0, "via_pos": [], "pastilles": []})
+            sz = pad.GetSize()
+            tht = pad.GetAttribute() == pcbnew.PAD_ATTRIB_PTH
+            r["pastilles"].append({"ref": fp.GetReference(), "num": pad.GetNumber(),
+                                   "x": mm(pad.GetPosition().x), "y": mm(pad.GetPosition().y),
+                                   "rayon": mm(max(sz.x, sz.y)) / 2, "couches": "toutes" if tht else
+                                   [couches_idx.get(pcbnew.F_Cu if pad.IsOnLayer(pcbnew.F_Cu) else pcbnew.B_Cu, 0)]})
     return reseaux
+
+
+def hors_contour(b, tolerance_mm: float = 0.05) -> list[str]:
+    """Empreintes dont le corps (sans les textes) déborde du contour de la carte : un composant posé dans le vide
+    ne se fabrique pas, même si le DRC ne voit rien (ses pastilles peuvent être loin du bord)."""
+    bb = b.GetBoardEdgesBoundingBox()
+    x0, y0, x1, y1 = (pcbnew.ToMM(v) for v in (bb.GetLeft(), bb.GetTop(), bb.GetRight(), bb.GetBottom()))
+    fautifs = []
+    for fp in b.GetFootprints():
+        r = fp.GetBoundingBox(False, False)
+        l, t, rr, bo = (pcbnew.ToMM(v) for v in (r.GetLeft(), r.GetTop(), r.GetRight(), r.GetBottom()))
+        if l < x0 - tolerance_mm or t < y0 - tolerance_mm or rr > x1 + tolerance_mm or bo > y1 + tolerance_mm:
+            fautifs.append(fp.GetReference())
+    return fautifs
 
 
 # --------------------------------------------------------------------------- chaîne
@@ -311,6 +356,20 @@ def principal(plan_path: Path, sortie: Path) -> None:
         w, h, dx, dy = boite(fp)
         e["boite_mm"] = [w, h]
         e["decalage_mm"] = [dx, dy]
+    # réseaux qu'aucune piste ne peut porter : la largeur de classe dépasse la plus grande pastille du réseau, la piste
+    # ne pourrait pas s'y raccorder ; ils deviennent des plans ou des surfaces de cuivre
+    pad_max: dict[str, float] = {}
+    n_pads: dict[str, int] = {}
+    for fp in fps.values():
+        for pad in fp.Pads():
+            n = pad.GetNetname()
+            if n:
+                n_pads[n] = n_pads.get(n, 0) + 1
+                sz = pad.GetSize()
+                pad_max[n] = max(pad_max.get(n, 0.0), pcbnew.ToMM(min(sz.x, sz.y)))
+    classes = plan["regles"]["classes"]
+    plans_requis = sorted((n for n, c in classes.items() if n in pad_max and c["largeur_mm"] > pad_max[n] and c["courant_A"] > 0),
+                          key=lambda n: (-classes[n]["courant_A"], -n_pads.get(n, 0)))   # le plan va au réseau le plus ramifié
     # trous de fixation M3 (ISO 273 moyen : 3,2 mm) aux quatre coins, hors zone de placement
     trou = pcbnew.FootprintLoad(str(lib / "MountingHole.pretty"), "MountingHole_3.2mm_M3")
     tw = boite(trou)[0] if trou else 6.4
@@ -323,6 +382,12 @@ def principal(plan_path: Path, sortie: Path) -> None:
     cote_min = max(max(e["boite_mm"]) for e in plan["empreintes"]) + 2 * tw
     largeur = max(cote_min, math.sqrt(aire * 1.3))
     hauteur = max(cote_min, aire / largeur)
+    # périmètre : tous les connecteurs déportés tiennent sur les bords, entre les trous des coins
+    bord = sum(max(e["boite_mm"]) + marge for e in plan["empreintes"] if e.get("bord"))
+    perimetre_utile = 2 * (largeur + hauteur) - 8 * (tw + marge)
+    if bord > perimetre_utile:
+        k = (bord + 8 * (tw + marge)) / (2 * (largeur + hauteur))
+        largeur, hauteur = largeur * k, hauteur * k
     largeur, hauteur = math.ceil(largeur), math.ceil(hauteur)
     coins = [(tw / 2 + 0.5, tw / 2 + 0.5), (largeur - tw / 2 - 0.5, tw / 2 + 0.5),
              (tw / 2 + 0.5, hauteur - tw / 2 - 0.5), (largeur - tw / 2 - 0.5, hauteur - tw / 2 - 0.5)]
@@ -336,6 +401,11 @@ def principal(plan_path: Path, sortie: Path) -> None:
                        graine=plan.get("graine", 1) * 10 + g, iterations=max(8000, 600 * len(empreintes_place)))
         if meilleur is None or (p["penalite"], p["cout"]) < (meilleur["penalite"], meilleur["cout"]):
             meilleur = p
+    if meilleur["penalite"] > 1e-6:
+        # aucune place légale (chevauchement ou débord) : inutile de router, la carte doit grandir
+        (sortie / "mesures.json").write_text(json.dumps({"placement_illegal": True, "penalite": meilleur["penalite"],
+                                                          "carte_mm": [largeur, hauteur]}))
+        return
     for e in plan["empreintes"]:
         x, y, ang = meilleur["positions"][e["ref"]]
         fp = fps[e["ref"]]
@@ -365,14 +435,41 @@ def principal(plan_path: Path, sortie: Path) -> None:
     bc = fab["bord_cuivre_min_mm"]
     gnd = next((n for n in nets if n.upper() in ("GND", "MASSE", "0V")), None)
     plans = {}
+    if nc == 2 and [n for n in plans_requis if n != gnd]:
+        # un réseau de puissance trop large pour des pistes : il faut un plan interne, donc 4 couches
+        (sortie / "mesures.json").write_text(json.dumps({"passer_4_couches": True, "plans_requis": plans_requis,
+                                                          "carte_mm": [largeur, hauteur]}))
+        return
     if nc == 4:
-        puis = max((n for n in plan["regles"]["classes"] if n != gnd), key=lambda n: plan["regles"]["classes"][n]["courant_A"], default=None)
+        puis = next((n for n in plans_requis if n != gnd), None) or max(
+            (n for n in classes if n != gnd), key=lambda n: classes[n]["courant_A"], default=None)
         if gnd:
             zone(b, nets[gnd], pcbnew.In1_Cu, bc, bc, largeur - bc, hauteur - bc, 0, iso)
             plans[gnd] = "In1.Cu"
         if puis:
             zone(b, nets[puis], pcbnew.In2_Cu, bc, bc, largeur - bc, hauteur - bc, 0, iso)
             plans[puis] = "In2.Cu"
+        # autres réseaux trop larges : surface de cuivre sur les deux faces externes, rectangle englobant leurs
+        # pastilles élargi de la demi-largeur de classe (priorité au-dessus des coulées de masse)
+        for n in plans_requis:
+            if n in plans:
+                continue
+            xs, ys = [], []
+            for fp in fps.values():
+                for pad in fp.Pads():
+                    if pad.GetNetname() == n:
+                        xs.append(pcbnew.ToMM(pad.GetPosition().x))
+                        ys.append(pcbnew.ToMM(pad.GetPosition().y))
+            d = classes[n]["largeur_mm"] / 2
+            for l in (pcbnew.F_Cu, pcbnew.B_Cu):
+                zone(b, nets[n], l, max(bc, min(xs) - d), max(bc, min(ys) - d), min(largeur - bc, max(xs) + d),
+                     min(hauteur - bc, max(ys) + d), 2, iso)
+            plans[n] = "surfaces F.Cu + B.Cu"
+    for n in plans:
+        # le raccord d'un plan aux pastilles se fait par une piste de la largeur de la pastille
+        if n in pad_max and classes[n]["largeur_mm"] > pad_max[n]:
+            classes[n]["largeur_mm"] = max(plan["regles"]["piste_min_mm"], round(0.9 * pad_max[n], 3))
+    plan["classes_kicad"] = {n: pcb._nom_classe(c) for n, c in classes.items()}
     base = sortie / "carte"
     # le projet (classes de réseaux) s'écrit APRÈS l'enregistrement, qui réécrit un .kicad_pro vide, et se relit dans
     # un processus neuf (KiCad garde en mémoire le projet ouvert pour ce chemin)
@@ -400,13 +497,25 @@ def suite(plan_path: Path, sortie: Path) -> None:
     pcbnew.ExportSpecctraDSN(b, str(dsn))
     journal = ""
     if plan.get("freerouting"):
-        r = subprocess.run(plan["freerouting"] + ["-de", str(dsn), "-do", str(ses), "-mp", "100", "--gui.enabled=false",
-                                                  "-dct", "0"], capture_output=True, text=True, timeout=1500)
-        journal = r.stdout[-4000:] + r.stderr[-2000:]
-    (sortie / "freerouting.log").write_text(journal)
+        with open(sortie / "freerouting.log", "w") as jl:
+            try:
+                subprocess.run(plan["freerouting"] + ["-de", str(dsn), "-do", str(ses), "-mp", "100", "--gui.enabled=false"],
+                               stdout=jl, stderr=subprocess.STDOUT, timeout=int(plan.get("delai_routage_s", 1800)))
+            except subprocess.TimeoutExpired:
+                jl.write("\n[aurora] délai de routage dépassé : session partielle\n")
     noms_couches = {b.GetLayerName(l): l for l in couches}
     if ses.exists():
-        poser_routes(b, lire_ses(ses), noms_couches)
+        fils = lire_ses(ses)
+        # le routeur peut rétrécir une piste pour passer entre deux obstacles : on lui rend la largeur de sa classe
+        # (IPC, calculée sur le courant). Si elle n'a plus la place, le DRC le dit et la boucle agrandit la carte.
+        larg = largeurs_classes_dsn(dsn.read_text())
+        retablies = 0
+        for w in fils["fils"]:
+            cible = larg.get(w["net"], 0.0)
+            if w["largeur"] < cible - 1e-4:
+                w["largeur"], retablies = cible, retablies + 1
+        etat["pistes_retablies"] = retablies
+        poser_routes(b, fils, noms_couches)
     # coulées de masse sur les couches externes, après routage
     if gnd:
         for l in (pcbnew.F_Cu, pcbnew.B_Cu):
@@ -418,7 +527,7 @@ def suite(plan_path: Path, sortie: Path) -> None:
     rpt = sortie / "drc.rpt"
     pcbnew.WriteDRCReport(b, str(rpt), pcbnew.EDA_UNITS_MILLIMETRES, True)
     idx = {l: i for i, l in enumerate(couches)}
-    mesures = {"drc": lire_drc(rpt), "reseaux": mesurer(b, idx), "carte_mm": [largeur, hauteur],
+    mesures = {"drc": lire_drc(rpt), "reseaux": mesurer(b, idx), "hors_contour": hors_contour(b), "pistes_retablies": etat.get("pistes_retablies", 0), "carte_mm": [largeur, hauteur],
                "plan_complete": {"plans": plans}, "placement": etat["placement"]}
     mesures["fichiers"] = exporter(b, base, sortie, plan)
     (sortie / "mesures.json").write_text(json.dumps(mesures, ensure_ascii=False, indent=1))

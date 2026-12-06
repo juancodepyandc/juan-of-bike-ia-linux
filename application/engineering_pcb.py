@@ -59,14 +59,107 @@ CONNECTEURS_CARTE: list[dict[str, Any]] = [
 ]
 
 PORTE_FUSIBLES: list[dict[str, Any]] = [
-    {"famille": "porte-fusible 5×20 mm", "courant_max_A": 10.0, "lib": "Fuse",
+    {"famille": "porte-fusible 5×20 mm", "courant_max_A": 10.0, "mots": ["5×20", "5x20"], "lib": "Fuse",
      "empreinte": "Fuseholder_Clip-5x20mm_Bel_FC-203-22_Lateral_P17.80x5.00mm_D1.17mm_Horizontal",
      "source": "Bel FC-203-22 (fusibles 5×20 jusqu'à 10 A)", "verifie": False},
-    {"famille": "porte-fusible lame mini", "courant_max_A": 30.0, "lib": "Fuse", "empreinte": "Fuseholder_Blade_Mini_Keystone_3568",
+    {"famille": "porte-fusible lame mini", "courant_max_A": 30.0, "mots": ["mini"], "lib": "Fuse", "empreinte": "Fuseholder_Blade_Mini_Keystone_3568",
      "source": "Keystone 3568 (fusibles lame mini, 30 A)", "verifie": False},
-    {"famille": "porte-fusible lame ATO", "courant_max_A": 40.0, "lib": "Fuse", "empreinte": "Fuseholder_Blade_ATO_Littelfuse_Pudenz_2_Pin",
+    {"famille": "porte-fusible lame ATO", "courant_max_A": 40.0, "mots": ["ATO"], "lib": "Fuse", "empreinte": "Fuseholder_Blade_ATO_Littelfuse_Pudenz_2_Pin",
      "source": "Littelfuse Pudenz (fusibles ATO, 40 A)", "verifie": False},
 ]
+
+# Brochage physique par famille de boîtier : nom logique de broche (netlist) → numéros des pastilles de l'empreinte
+# KiCad. Le motif s'applique au nom de l'empreinte. Sources : conventions des bibliothèques KiCad (KLC) et fiches.
+BROCHAGES_BOITIERS: list[dict[str, Any]] = [
+    {"motif": r"^D_(SMA|SMB|SMC|SOD|MELF|0[46]0[23]|1206)", "broches": {"K": ["1"], "A": ["2"]},
+     "source": "KLC : pastille 1 = cathode des diodes"},
+    {"motif": r"^TDSON-8", "broches": {"S": ["1", "2", "3"], "G": ["4"], "D": ["5"]},
+     "source": "Infineon PG-TDSON-8-1 (SuperSO8) : 1-3 source, 4 grille, languette drain ; empreinte KiCad TDSON-8-1"},
+    {"motif": r"^Infineon_PG-HSOF-8", "broches": {"G": ["1"], "S": ["2", "3", "4", "5", "6", "7", "8"], "D": ["9"]},
+     "source": "Infineon PG-HSOF-8 (TOLL) : 1 grille, 2-8 source, languette drain"},
+    {"motif": r"^SOT-23(-3)?$", "broches": {"G": ["1"], "S": ["2"], "D": ["3"]},
+     "source": "brochage usuel des MOSFET en SOT-23 (1 G, 2 S, 3 D), à confirmer par fiche"},
+    {"motif": r"^TO-252", "broches": {"G": ["1"], "D": ["2"], "S": ["3"]},
+     "source": "DPAK (TO-252) : 1 grille, 2 et languette drain, 3 source"},
+    {"motif": r"^(CP_|C_|R_|L_|Fuse_)", "broches": {"+": ["1"], "-": ["2"], "1": ["1"], "2": ["2"]},
+     "source": "KLC : pastille 1 = borne + des condensateurs polarisés"},
+]
+
+# Résistances à couche épaisse (Yageo RC, fiche « RC_L ») : puissance à 70 °C et tension maximale de service.
+BOITIERS_R = [("0402", 0.0625, 50.0), ("0603", 0.1, 75.0), ("0805", 0.125, 150.0), ("1206", 0.25, 200.0), ("2512", 1.0, 200.0)]
+# Condensateurs électrolytiques radiaux : diamètre usuel selon le produit C × V (µF·V), ordre de grandeur des séries
+# 105 °C (Panasonic FR, Nichicon UHE) ; à remplacer par la référence exacte quand la netlist la donne.
+DIAMETRES_ELECTROLYTIQUES = [(1000, 6.3, 2.5), (3300, 8.0, 3.5), (6800, 10.0, 5.0), (15000, 12.5, 5.0), (33000, 16.0, 7.5),
+                             (68000, 18.0, 7.5)]
+
+_KICAD_LIB = None
+
+
+def _fichier_empreinte(lib: str, nom: str) -> bool:
+    global _KICAD_LIB
+    if _KICAD_LIB is None:
+        for d in [os.environ.get("KICAD_FOOTPRINT_DIR"), "/usr/share/kicad/footprints", "/usr/local/share/kicad/footprints"]:
+            if d and Path(d).exists():
+                _KICAD_LIB = Path(d)
+                break
+    return _KICAD_LIB is None or (_KICAD_LIB / f"{lib}.pretty" / f"{nom}.kicad_mod").exists()
+
+
+def _valeur_si(t: str, unite: str) -> float | None:
+    """« 470 µF 63 V » → 470e-6 pour µF ; « 100 kΩ » → 1e5 pour Ω."""
+    m = re.search(r"([\d.,]+)\s*([pnµumkM]?)\s*" + unite, t)
+    if not m:
+        return None
+    mult = {"p": 1e-12, "n": 1e-9, "µ": 1e-6, "u": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "": 1.0}[m.group(2)]
+    return float(m.group(1).replace(",", ".")) * mult
+
+
+def empreinte_discrete(c: dict[str, Any], tension_max_V: float) -> dict[str, Any] | None:
+    """Empreinte d'un composant discret : celle que donne la netlist (champ « empreinte »), sinon déduite par le
+    calcul (R : puissance V²/R et tension de service ; C : céramique ou électrolytique selon la valeur et la
+    tension, marge de tension × 2). Rend aussi la correspondance pastille → broche de la netlist."""
+    lib = nom = None
+    hyp = None
+    if c.get("empreinte") and ":" in c["empreinte"]:
+        lib, nom = c["empreinte"].split(":", 1)
+    elif c["ref"].startswith("R"):
+        r = _valeur_si(c["valeur"], "Ω")
+        if r:
+            p = tension_max_V ** 2 / r
+            for boitier, pw, vmax in BOITIERS_R:
+                if p <= 0.5 * pw and tension_max_V <= vmax:
+                    lib, nom = "Resistor_SMD", f"R_{boitier}_{ {'0402': '1005', '0603': '1608', '0805': '2012', '1206': '3216', '2512': '6332'}[boitier]}Metric"
+                    hyp = f"{c['ref']} : boîtier {boitier} (P = V²/R = {p * 1000:.1f} mW ≤ 50 % de {pw * 1000:g} mW, {tension_max_V:g} V ≤ {vmax:g} V)"
+                    break
+    elif c["ref"].startswith("C"):
+        cf = _valeur_si(c["valeur"], "F")
+        vr = _valeur_si(c["valeur"], "V") or 2 * tension_max_V
+        if cf and cf > 10e-6:
+            cv = cf * 1e6 * vr
+            d, pas = next(((d, pas) for lim, d, pas in DIAMETRES_ELECTROLYTIQUES if cv <= lim), DIAMETRES_ELECTROLYTIQUES[-1][1:])
+            lib, nom = "Capacitor_THT", f"CP_Radial_D{d:.1f}mm_P{pas:.2f}mm"
+            hyp = f"{c['ref']} : électrolytique Ø{d:g} mm (C × V = {cv:.0f} µF·V, diamètre usuel des séries 105 °C, à confirmer)"
+        elif cf:
+            boitier = "0603" if vr <= 50 and cf <= 1e-6 else "0805" if vr <= 50 else "1206"
+            lib, nom = "Capacitor_SMD", f"C_{boitier}_{ {'0603': '1608', '0805': '2012', '1206': '3216'}[boitier]}Metric"
+            hyp = f"{c['ref']} : céramique {boitier} ({vr:g} V assignés)"
+    if not lib:
+        return None
+    if not _fichier_empreinte(lib, nom):
+        return {"manque": f"{lib}:{nom}"}
+    br = next((b for b in BROCHAGES_BOITIERS if re.search(b["motif"], nom)), None)
+    par_nom = {b["nom"]: b["num"] for b in c["broches"]}
+    pads: dict[str, str] = {}
+    if br:
+        for nom_b, num in par_nom.items():
+            for pad in br["broches"].get(nom_b, []):
+                pads[pad] = num
+    if len(pads) < len(par_nom):
+        # repli : broches dans l'ordre de la netlist (composant à deux bornes)
+        pads = {str(k + 1): b["num"] for k, b in enumerate(c["broches"])} if len(par_nom) <= 2 else pads
+    return {"lib": lib, "empreinte": nom, "broches": pads, "hypothese": hyp, "source": br["source"] if br else None,
+            "complet": len(set(pads.values())) == len(par_nom)}
+
 
 # Les listes du catalogue dont les articles sont des modules électroniques soudés sur la carte de commande.
 _LISTES_EMBARQUEES = ("REGULATEURS", "PILOTES_CC", "PILOTES_PAS_A_PAS", "MICROCONTROLEURS", "CONTROLEURS_DE_VOL", "EXTENSIONS")
@@ -137,10 +230,31 @@ def implanter(netlist: dict[str, Any]) -> dict[str, Any]:
         pins = [b for b in c["broches"] if (c["ref"], b["num"]) in noeuds]
         if not pins:
             continue
-        m = re.match(r"fusible ([\d.,]+) ?A", c["valeur"])
+        tension = max([noeuds[(c["ref"], b["num"])][3] for b in pins] + [0.0])
+        if c["ref"][:1] in "RCDQ" and not c["ref"].startswith("CN") or c.get("empreinte"):
+            d = empreinte_discrete(c, tension)
+            if d and d.get("manque"):
+                ecarts.append(f"{c['ref']} ({c['valeur'][:40]}) : empreinte {d['manque']} absente de la bibliothèque KiCad")
+                continue
+            if d:
+                if not d["complet"]:
+                    ecarts.append(f"{c['ref']} : brochage physique inconnu pour {d['empreinte']}")
+                    continue
+                if d["hypothese"]:
+                    hyp.append(d["hypothese"])
+                empreintes.append({"ref": c["ref"], "type": "bibliotheque", "lib": d["lib"], "empreinte": d["empreinte"],
+                                   "valeur": c["valeur"], "role": c["role"], "source": d["source"], "bord": False,
+                                   "broches": d["broches"], "decouple": c.get("decouple")})
+                continue
+        if c["ref"].startswith("U") and liste is None:
+            ecarts.append(f"{c['ref']} ({c['valeur'][:40]}) : circuit intégré sans empreinte dans la netlist ni le catalogue "
+                          "(boîtier et brochage physique à fournir)")
+            continue
+        m = re.match(r"fusible\D*?([\d.,]+)\s?A\b", c["valeur"])
         if m:
             cal = float(m.group(1).replace(",", "."))
-            ph = next((p for p in PORTE_FUSIBLES if p["courant_max_A"] >= cal), None)
+            fam = next((p for p in PORTE_FUSIBLES if any(k in c["valeur"] for k in p["mots"]) and p["courant_max_A"] >= cal), None)
+            ph = fam or next((p for p in PORTE_FUSIBLES if p["courant_max_A"] >= cal), None)
             if ph is None:
                 ecarts.append(f"{c['ref']} : aucun porte-fusible de carte pour {cal:g} A (fusible sur le faisceau)")
                 continue
@@ -305,14 +419,24 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
         p += max(0.0, marge + h / 2 - pos[a][1]) + max(0.0, pos[a][1] + h / 2 + marge - hauteur)
         return p
 
+    nets_de: dict[str, list[int]] = {r: [] for r in refs}
+    for k, (_, fps) in enumerate(nets):
+        for f in fps:
+            nets_de[f].append(k)
+
+    def cout_net(k: int) -> float:
+        wgt, fps = nets[k]
+        xs = [pos[f][0] for f in fps]
+        ys = [pos[f][1] for f in fps]
+        return wgt * (max(xs) - min(xs) + max(ys) - min(ys))
+
+    def cout_local(r: str) -> float:
+        """Part du coût qui dépend de r : ses réseaux, ses chevauchements, son débord (recalcul incrémental)."""
+        return sum(cout_net(k) for k in nets_de[r]) + 1000.0 * (sum(chevauchement(r, b) for b in refs if b != r) + hors(r))
+
     def cout() -> float:
-        c = 0.0
-        for wgt, fps in nets:
-            xs = [pos[f][0] for f in fps]
-            ys = [pos[f][1] for f in fps]
-            c += wgt * (max(xs) - min(xs) + max(ys) - min(ys))
         pen = sum(chevauchement(a, b) for i, a in enumerate(refs) for b in refs[i + 1:]) + sum(hors(a) for a in refs)
-        return c + 1000.0 * pen
+        return sum(cout_net(k) for k in range(len(nets))) + 1000.0 * pen
 
     c_act = cout()
     t0 = max(largeur, hauteur)
@@ -320,6 +444,7 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
         t = t0 * (1 - k / iterations) + 1e-3
         r = rnd.choice(mobiles)
         ancien = list(pos[r])
+        avant = cout_local(r)
         if par_ref[r]["bord"]:
             pos[r] = sur_bord(r) if rnd.random() < 0.3 else [ancien[0] + rnd.gauss(0, t / 3) * (ancien[2] in (0.0, 180.0)),
                                                               ancien[1] + rnd.gauss(0, t / 3) * (ancien[2] in (90.0, 270.0)), ancien[2]]
@@ -328,15 +453,60 @@ def placer(empreintes: list[dict[str, Any]], netlist: dict[str, Any], largeur: f
                 pos[r] = [ancien[0], ancien[1], (ancien[2] + 90.0) % 180.0]
             else:
                 pos[r] = [ancien[0] + rnd.gauss(0, t / 3), ancien[1] + rnd.gauss(0, t / 3), ancien[2]]
-        c_new = cout()
-        if c_new <= c_act or rnd.random() < math.exp(-(c_new - c_act) / max(t, 1e-6)):
-            c_act = c_new
+        delta = cout_local(r) - avant
+        if delta <= 0 or rnd.random() < math.exp(-delta / max(t, 1e-6)):
+            c_act += delta
         else:
             pos[r] = ancien
-    pen = sum(chevauchement(a, b) for i, a in enumerate(refs) for b in refs[i + 1:]) + sum(hors(a) for a in refs)
+    # légalisation : chaque empreinte encore en conflit essaie toutes les places d'une grille (bord pour un
+    # connecteur, intérieur sinon) et prend la moins coûteuse sans chevauchement
+    pas_l = max(1.0, min(largeur, hauteur) / 60)
+
+    def conflit(r: str) -> float:
+        return sum(chevauchement(r, b) for b in refs if b != r) + hors(r)
+
+    for _ in range(3):
+        fautifs = [r for r in mobiles if conflit(r) > 1e-9]
+        if not fautifs:
+            break
+        for r in sorted(fautifs, key=lambda r: -_boite(par_ref[r])[0] * _boite(par_ref[r])[1]):
+            ancien, meilleur_c = list(pos[r]), None
+            if par_ref[r]["bord"]:
+                cands = []
+                for ang in (90.0, 0.0, 270.0, 180.0):
+                    w, h = dims(r, ang)
+                    if ang in (90.0, 270.0):
+                        x = marge + w / 2 if ang == 90.0 else largeur - marge - w / 2
+                        cands += [[x, y, ang] for y in _plage(marge + h / 2, hauteur - marge - h / 2, pas_l)]
+                    else:
+                        y = marge + h / 2 if ang == 0.0 else hauteur - marge - h / 2
+                        cands += [[x, y, ang] for x in _plage(marge + w / 2, largeur - marge - w / 2, pas_l)]
+            else:
+                cands = [[x, y, a] for a in (0.0, 90.0) for x in _plage(marge, largeur - marge, pas_l)
+                         for y in _plage(marge, hauteur - marge, pas_l)]
+            for cnd in cands:
+                pos[r] = cnd
+                if conflit(r) > 1e-9:
+                    continue
+                c = sum(cout_net(k) for k in nets_de[r])
+                if meilleur_c is None or c < meilleur_c[0]:
+                    meilleur_c = (c, cnd)
+            pos[r] = meilleur_c[1] if meilleur_c else ancien
+    c_act = cout()
+    # légalité : seuls comptent les conflits d'une empreinte mobile (les trous fixes des coins débordent
+    # volontairement de la marge de courtoisie et ne bougeront pas)
+    pen = sum(chevauchement(a, b) for i, a in enumerate(refs) for b in refs[i + 1:]
+              if a in mobiles or b in mobiles) + sum(hors(a) for a in mobiles)
     pas = EXIGENCES_DEFAUT["pas_grille_mm"]
     return {"positions": {r: (round(p[0] / pas) * pas, round(p[1] / pas) * pas, p[2]) for r, p in pos.items()},
             "cout": c_act, "penalite": pen}
+
+
+def _plage(a: float, b: float, pas: float) -> list[float]:
+    if b < a:
+        return [(a + b) / 2]
+    n = int((b - a) / pas)
+    return [a + k * pas for k in range(n + 1)] + [b]
 
 
 # --------------------------------------------------------------------------- KiCad (sous-processus)
@@ -386,6 +556,91 @@ def executer_kicad(plan: dict[str, Any], sortie: Path, *, delai_s: int = 1800) -
     return json.loads(mes.read_text())
 
 
+# --------------------------------------------------------------------------- chute de tension : réseau résistif
+
+def chute_reseau(net: dict[str, Any], mes_net: dict[str, Any], plan: dict[str, Any], t_C: float) -> dict[str, Any] | None:
+    """Chute de tension (V) d'un réseau d'alimentation tel qu'il est routé : graphe de résistances (pistes à chaud,
+    vias, pastilles), courant injecté à la broche source (power_out), soutiré à chaque broche consommatrice selon son
+    courant ; potentiels par la loi des nœuds (laplacien, numpy). Rend la pire chute source → consommateur."""
+    try:
+        import numpy as np
+    except Exception:  # noqa: BLE001
+        return None
+    nl = plan["netlist"]
+    broche = {(c["ref"], b["num"]): b for c in nl["composants"] for b in c["broches"]}
+    # empreinte → (ref netlist, numéro netlist) de chaque pastille
+    pad_nl: dict[tuple[str, str], tuple[str, str]] = {}
+    for e in plan["empreintes"]:
+        rn = e.get("ref_netlist", e["ref"])
+        for pad_num, num_nl in e["broches"].items():
+            pad_nl[(e["ref"], str(pad_num) if e["type"] != "module" else str(pad_num))] = (rn, str(num_nl) if e["type"] != "module" else str(pad_num))
+    nc = plan["empilement"]["couches"]
+    oz = plan["empilement"]["cuivre_oz"]
+    noeuds: dict[tuple, int] = {}
+
+    def id_(cle: tuple) -> int:
+        return noeuds.setdefault(cle, len(noeuds))
+
+    aretes: list[tuple[int, int, float]] = []
+    pads = mes_net.get("pastilles") or []
+    for k, p in enumerate(pads):
+        couches = range(nc) if p["couches"] == "toutes" else p["couches"]
+        base = id_(("pad", k))
+        for l in couches:
+            aretes.append((base, id_(("padc", k, l)), 1e-6))
+
+    def accroche(x: float, y: float, l: int) -> int:
+        for k, p in enumerate(pads):
+            if (p["couches"] == "toutes" or l in p["couches"]) and math.hypot(x - p["x"], y - p["y"]) <= p["rayon"] + 1e-3:
+                return id_(("padc", k, l))
+        return id_(("pt", round(x, 3), round(y, 3), l))
+
+    for t in mes_net.get("pistes") or []:
+        l = t["couche"]
+        o = oz[0] if l in (0, nc - 1) else oz[l]
+        r = calc.resistance_piste(t["longueur_mm"], t["largeur_mm"], o, t_C)
+        aretes.append((accroche(*t["a"], l), accroche(*t["b"], l), max(r, 1e-7)))
+    for x, y, d in mes_net.get("via_pos") or []:
+        # fût : cuivre de 20 µm sur l'épaisseur de la carte
+        r_v = calc.RHO_CU_20 * plan["empilement"]["epaisseur_mm"] * 1e-3 / (math.pi * (d + 0.02) * 0.02 * 1e-6)
+        ids = [accroche(x, y, l) for l in range(nc)]
+        for a, b2 in zip(ids, ids[1:]):
+            aretes.append((a, b2, r_v / (nc - 1)))
+    src, puits = [], []
+    for k, p in enumerate(pads):
+        b = broche.get(pad_nl.get((p["ref"], p["num"]), ("", "")))
+        if not b:
+            continue
+        if b.get("type_elec") == "power_out":
+            src.append(k)
+        elif float(b.get("courant_A") or 0) > 0:
+            puits.append((k, float(b["courant_A"])))
+    if not src or not puits:
+        return None
+    n = len(noeuds)
+    G = np.zeros((n, n))
+    for a, b2, r in aretes:
+        g = 1.0 / r
+        G[a, a] += g
+        G[b2, b2] += g
+        G[a, b2] -= g
+        G[b2, a] -= g
+    i = np.zeros(n)
+    for k, cour in puits:
+        i[noeuds[("pad", k)]] -= cour
+    ref = noeuds[("pad", src[0])]
+    for k in src[1:]:
+        G[ref, :] += 0  # plusieurs sources : la première sert de référence
+    garde = [j for j in range(n) if j != ref]
+    try:
+        v = np.zeros(n)
+        v[garde] = np.linalg.solve(G[np.ix_(garde, garde)] + 1e-12 * np.eye(len(garde)), i[garde])
+    except np.linalg.LinAlgError:
+        return None
+    pire = min(puits, key=lambda kc: v[noeuds[("pad", kc[0])]])
+    return {"chute_V": float(-v[noeuds[("pad", pire[0])]]), "vers": pads[pire[0]]["ref"]}
+
+
 # --------------------------------------------------------------------------- 5. juge
 
 def juger(plan: dict[str, Any], mesures: dict[str, Any], ex: dict[str, Any]) -> dict[str, Any]:
@@ -400,6 +655,8 @@ def juger(plan: dict[str, Any], mesures: dict[str, Any], ex: dict[str, Any]) -> 
     drc = mesures["drc"]
     crit("DRC : violations de règles (erreurs)", drc["erreurs"], 0, "<=", "KiCad DRC", "; ".join(drc["exemples"][:5]))
     crit("connexions manquantes", drc["non_connectes"], 0, "<=", "KiCad DRC (unconnected items)")
+    hors = mesures.get("hors_contour") or []
+    crit("empreintes hors du contour de la carte", len(hors), 0, "<=", "boîte des empreintes contre Edge.Cuts", ", ".join(hors[:8]))
     classes = plan["regles"]["classes"]
     oz = plan["empilement"]["cuivre_oz"]
     plans = set(plan.get("plans") or {})
@@ -415,9 +672,14 @@ def juger(plan: dict[str, Any], mesures: dict[str, Any], ex: dict[str, Any]) -> 
         dT = calc.echauffement(i, w_min * calc.epaisseur_cuivre_mm(o)) if i > 0 else 0.0
         pires.append((dT, net, w_min, i))
         if i > 0.1 and cl.get("tension_V", 0) > 0:
-            # chute de tension : borne haute = toute la longueur routée du réseau parcourue par tout le courant
-            r = sum(calc.resistance_piste(p["longueur_mm"], p["largeur_mm"], o, ex["temperature_ambiante_C"] + dT) for p in m["pistes"])
-            chutes.append((100 * r * i / cl["tension_V"], net))
+            nd = next((x for x in (plan.get("netlist") or {}).get("nets", []) if x["nom"] == net), None)
+            res = chute_reseau(nd, m, plan, ex["temperature_ambiante_C"] + dT) if nd and m.get("pastilles") else None
+            if res is not None:
+                chutes.append((100 * res["chute_V"] / cl["tension_V"], net))
+            else:
+                # borne haute : toute la longueur routée du réseau parcourue par tout le courant
+                r = sum(calc.resistance_piste(p["longueur_mm"], p["largeur_mm"], o, ex["temperature_ambiante_C"] + dT) for p in m["pistes"])
+                chutes.append((100 * r * i / cl["tension_V"], net))
     if pires:
         dT, net, w, i = max(pires)
         crit("échauffement de la piste la plus sollicitée (K)", dT, ex["echauffement_K"], "<=",
@@ -425,7 +687,7 @@ def juger(plan: dict[str, Any], mesures: dict[str, Any], ex: dict[str, Any]) -> 
     if chutes:
         pct, net = max(chutes)
         crit("chute de tension sur la carte, pire réseau (%)", pct, ex["chute_max_pct"], "<=",
-             "R = ρ L / (w t) sur les pistes posées, courant total (borne haute)", net)
+             "réseau résistif des pistes et vias posés (loi des nœuds), courant de chaque broche", net)
         v[-1]["par_reseau"] = {n: round(p, 3) for p, n in chutes}
     # largeur posée ≥ largeur de classe (le routeur peut étrangler une piste à l'approche d'une pastille)
     etrangles = [f"{n}: {min(p['largeur_mm'] for p in m['pistes']):.3f} < {classes[n]['largeur_mm']:.3f}"
@@ -472,6 +734,19 @@ def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[st
                 "freerouting": freerouting(), "classes_kicad": {n: _nom_classe(c) for n, c in rg["classes"].items()}}
         d = sortie / f"essai_{essai}"
         mes = executer_kicad(plan, d)
+        if mes.get("passer_4_couches"):
+            historique.append({"essai": essai, "empilement": emp_nom, "echelle_surface": echelle, "conforme": False,
+                               "echecs": [f"réseaux trop larges pour des pistes, plan interne requis : {', '.join(mes['plans_requis'])}"],
+                               "dossier": str(d)})
+            forcer_4 = True
+            continue
+        if mes.get("placement_illegal"):
+            # les encombrements ne tiennent pas sur la surface (le recuit et la légalisation laissent un débord)
+            historique.append({"essai": essai, "empilement": emp_nom, "echelle_surface": echelle, "conforme": False,
+                               "echecs": [f"placement impossible sur {mes['carte_mm'][0]}×{mes['carte_mm'][1]} mm "
+                                          f"(pénalité {mes['penalite']:.1f}) : carte agrandie"], "dossier": str(d)})
+            echelle *= 1.2
+            continue
         plan.update(mes.get("plan_complete") or {})
         verdict = juger(plan, mes, ex)
         historique.append({"essai": essai, "empilement": emp_nom, "echelle_surface": echelle, "conforme": verdict["conforme"],
@@ -480,7 +755,7 @@ def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[st
             break
         echecs = " ".join(historique[-1]["echecs"])
         chute = next((c for c in verdict["criteres"] if c["critere"].startswith("chute") and not c["ok"]), None)
-        if chute and not ("manquantes" in echecs or "DRC" in echecs):
+        if chute and not ("manquantes" in echecs or "DRC" in echecs or "hors du contour" in echecs):
             # R ∝ 1/w : chaque réseau trop résistif est élargi du rapport (chute mesurée / chute admise), marge de 5 %
             el = dict(ex.get("elargir") or {})
             for net, pct in chute["par_reseau"].items():
@@ -488,7 +763,7 @@ def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[st
                     el[net] = el.get(net, 1.0) * pct / ex["chute_max_pct"] * 1.05
             ex["elargir"] = el
             continue
-        if "manquantes" in echecs or "DRC" in echecs:
+        if "manquantes" in echecs or "DRC" in echecs or "hors du contour" in echecs:
             if emp["couches"] == 2 and echelle >= 1.44:
                 forcer_4 = True
             else:
