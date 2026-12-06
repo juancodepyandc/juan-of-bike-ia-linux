@@ -76,7 +76,7 @@ def voiture(tmp_path_factory):
 
 def test_voiture_carenee_conforme_sans_coque_dessous(voiture):
     rapport, _ = voiture
-    assert rapport["verdict"] == "conforme", {k: c["ok"] for k, c in rapport["controles"].items()}
+    assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
     ids = {p["id"] for p in rapport["pieces"]}
     assert "coque_dessus" in ids
     assert "coque_dessous" not in ids                     # véhicule à roues : dessous libre (garde au sol)
@@ -137,7 +137,7 @@ def test_radiocommande_coque_ouverte_sur_ses_commandes():
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante, manifold
     calc = calculer(copy.deepcopy(TELECOMMANDE), "une radiocommande à deux manches avec écran et deux interrupteurs")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     pieces = calc["pieces"]
     coque = pieces["coque_dessus"]
     assert "coque_dessous" not in pieces
@@ -175,7 +175,7 @@ def test_robot_coque_ouverte_devant_son_capteur():
     from application.engineering_assembly import boite_englobante, manifold
     robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     pieces = calc["pieces"]
     coque, sonar = pieces["coque_dessus"], pieces["sonar"]
     assert coque.parametres["visiere"] is True                       # engin à roues : un nez
@@ -193,7 +193,7 @@ def test_bateau_carene_en_v_et_pont_au_plan():
     from application.engineering_assembly import boite_englobante
     bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(bateau), "une vedette radiocommandée de 40 cm avec moteur et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     # 40 cm : plus long que le plateau d'une imprimante courante, le pont et la carène s'impriment en tronçons
     assert {"pont", "coque_dessous"} <= set(calc["troncons"])
     assert all(r.get("troncon_de") for r in calc["controles"]["imprimabilite"]["pieces"] if r["piece"].startswith("pont"))
@@ -223,7 +223,7 @@ def test_bateau_propulsion_reelle_et_flottaison():
     calculée par Archimède. Sans hélice, ou avec une hélice qui sort de l'eau, la conception est refusée avec un remède."""
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante
-    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
+    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text(encoding="utf-8"))
     demande = "une vedette radiocommandée de 40 cm avec moteur et batterie"
     calc = calculer(copy.deepcopy(bateau), demande)
     prop = calc["controles"]["propulsion"]
@@ -265,7 +265,7 @@ def test_avion_surfaces_portantes_profilees():
     import trimesh
     avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(avion), "un avion radiocommandé d'un mètre d'envergure avec moteur et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     assert set(calc["galbe"]) == {"aile", "stabilisateur", "derive"}
     assert calc["galbe"]["aile"]["profil"] == "intrados plat" and calc["galbe"]["derive"]["profil"] == "symétrique"
     pieces = calc["pieces"]
@@ -320,7 +320,7 @@ def test_voiture_aerations_discretes_et_acces_batterie():
     variateur (sources de chaleur), jamais sur l'avant ; la batterie reste atteignable (coque vissée, batterie
     sanglée) ; le contrôle « accès » le vérifie point par point."""
     from application.engineering_assembly_pipeline import calculer
-    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(voiture), "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur")
     acces = calc["controles"]["acces"]
     assert acces["ok"], acces
@@ -335,7 +335,7 @@ def test_voiture_aerations_discretes_et_acces_batterie():
 def test_acces_refuse_une_batterie_collee_sous_coque():
     """Une batterie collée à demeure sous la coque ne peut être ni remplacée ni débranchée : refus avec remède."""
     from application.engineering_assembly_pipeline import calculer
-    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text(encoding="utf-8"))
     for l in voiture["liaisons"]:
         if "batterie" in l["entre"]:
             l.update(type="colle", demontable=False)

@@ -44,8 +44,10 @@ def _epaisseurs(p: Piece, mesh, n: int = 600) -> np.ndarray:
     solide = p.final
     if solide is None or len(mesh.faces) == 0:
         return np.array([])
-    pts, fid = mesh.sample(n, return_index=True, seed=7) if "seed" in mesh.sample.__code__.co_varnames else \
-        mesh.sample(n, return_index=True)
+    # Points tirés avec une graine fixe : Trimesh.sample n'en prend pas (le test sur ses paramètres retombait
+    # toujours sur un tirage au hasard, et le verdict de paroi mince changeait d'un calcul à l'autre).
+    import trimesh.sample as _echantillon
+    pts, fid = _echantillon.sample_surface(mesh, n, seed=7)[:2]
     normales = mesh.face_normals[fid]
     portee = float(np.max(mesh.extents)) * 1.5
     ep = []

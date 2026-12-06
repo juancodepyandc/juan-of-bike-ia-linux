@@ -1,6 +1,6 @@
 # Chantier « Tests de main verts » (CI Mission contracts) — reste à faire
 
-Mis à jour : 06/12/2026 ~19 h (heure de Paris). Branche `claude/project-thread-ncixxu`, PR 43 → `main`
+Mis à jour : 06/12/2026 ~21 h 45 (heure de Paris). Branche `claude/project-thread-ncixxu`, PR 43 → `main`
 (contient aussi la PR 35, répartiteur Kaggle/Colab).
 
 ## But
@@ -13,7 +13,7 @@ Windows et macOS (3.13), sans masquer de vrai échec : on corrige le code quand 
   par OS × Python : `scripts/ci/decoupe_tests.py PART 6 -- <options pytest>` (répartition gloutonne selon
   `scripts/ci/durees_tests.json`). 24 jobs, 120 min chacun, 2700 s par test.
 - Passage sur 2aa9a29 : 26/27 verts. Depuis, `main` (≈ 110 commits d'autres chantiers) a été fusionnée ; ses
-  échecs ont été corrigés ici ou par le chantier simulation (PR 63, 68). CI en cours sur 8527693.
+  échecs ont été corrigés ici ou par le chantier simulation (PR 63, 68). main fusionnée jusqu'à la PR 89 (AMG réutilisée entre itérations de contact).
 - Après fusion de la PR 43 : surveiller les exécutions sur `main` (déclenchées par les chemins listés en tête du
   workflow).
 
@@ -27,9 +27,11 @@ Windows et macOS (3.13), sans masquer de vrai échec : on corrige le code quand 
      physique → chantier simulation (fichiers `application/engineering_physique.py`, `engineering_fem.py`).
      Ce test dure ≈ 25-30 min ; il a dépassé 2700 s sur un job lent : si ça se répète, le scinder par sujet
      (paramétrer) plutôt que relever encore le délai.
-   - `test_engineering_style::test_radiocommande_coque_ouverte_sur_ses_commandes` : échoue avec `-n 3` en local,
-     passe seul → chercher un état partagé entre tests (cache module, variable d'environnement).
-   - `test_mecanisme_traversant::test_serre_piece_se_construit...` : imprimabilité refusée (1 job).
+   - Instabilité des tests de style (un test différent rouge à chaque passage, contrôle `imprimabilite`) :
+     CORRIGÉE — `engineering_fabrication._epaisseurs` tirait ses points au hasard (la graine n'était jamais
+     appliquée) ; maintenant `trimesh.sample.sample_surface(..., seed=7)`.
+   - Mémoire : un calcul FEM d'assemblage monte à ≈ 5,4 Go ; 3 tests en parallèle ont saturé 15 Go en local
+     (OOM). Si un job CI meurt (« node down »), limiter `-n` pour ce fichier ou le marquer en série.
 3. Tout vert → fusionner la PR 43 (squash ou merge), puis vérifier la CI sur `main`.
 4. Rafraîchir les durées après chaque passage complet : chaque part imprime `DUREE <s> <fichier>` ; prendre le
    maximum par fichier sur tous les jobs et réécrire `scripts/ci/durees_tests.json` (script en ligne dans
