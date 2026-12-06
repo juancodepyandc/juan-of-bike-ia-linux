@@ -117,3 +117,20 @@ def test_les_normales_en_espace_objet_sont_conservees(tmp_path):
     b = np.cross(n, t) * t1[0, 3]
     objet = lu[:, :1] * t + lu[:, 1:2] * b + lu[:, 2:3] * n
     assert np.degrees(np.arccos(np.clip(objet @ attendu, -1, 1))).max() < 3.0
+
+
+def test_densite_uniforme_entre_materiaux(tmp_path):
+    """Un petit objet ne reçoit pas un atlas aussi grand que le grand : même densité de texels, côté plus petit,
+    jamais sous la taille de son ancienne image."""
+    grand = _fab._primitive(*_fab._plan(1.0, 1.0, n=4), materiau=0, soupe=True)
+    petit = _fab._primitive(*_fab._plan(0.25, 0.25, n=4, origine=(2.0, 0.0, 0.0)), materiau=1, soupe=True)
+    entree = _fab._glb(tmp_path / "e.glb", [grand, petit],
+                       materiaux=[_fab._couleur(0, metallicFactor=0.0), _fab._couleur(1, metallicFactor=0.0)],
+                       images=[_degrade(), _degrade()[:64, :64].copy()])
+    r = atlas_8k.refaire(entree, tmp_path / "s.glb", resolution=1024)
+    assert r["ecrit"], r
+    cotes = sorted(g["cote"] for g in r["groupes"])
+    # Rapport des aires 1/16 → côté 1024 × 1/4 = 256 (au-dessus de l'ancienne image de 64).
+    assert cotes == [256, 1024], cotes
+    d = [g["densite"]["nouvelle_texels_par_unite"] for g in r["groupes"]]
+    assert max(d) / min(d) < 1.6, d

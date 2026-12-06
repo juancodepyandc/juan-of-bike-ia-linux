@@ -231,6 +231,21 @@ def _densites(groupe: list[dict[str, Any]], images: dict[str, np.ndarray], tpu: 
             "gain_lineaire": round(float(tpu) / max(ancienne, 1e-300), 3)}
 
 
+def _aire(p: dict[str, Any]) -> float:
+    s, f = p["sommets"], p["faces"]
+    return float(0.5 * np.linalg.norm(np.cross(s[f[:, 1]] - s[f[:, 0]], s[f[:, 2]] - s[f[:, 0]]), axis=1).sum())
+
+
+def gltf_image_taille(gltf, binaire, source: int) -> tuple[int, int]:
+    """(largeur, hauteur) d'une image du GLB, lue dans son en-tête sans la décoder."""
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = None
+    v = gltf["bufferViews"][gltf["images"][source]["bufferView"]]
+    d = int(v.get("byteOffset", 0))
+    return Image.open(io.BytesIO(bytes(binaire[d:d + int(v["byteLength"])]))).size
+
+
 def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION,
             ) -> dict[str, Any]:
     from monde import glb_lecture
@@ -286,10 +301,27 @@ def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION
         rapport["motif"] = "aucune primitive texturée à refaire"
         return rapport
 
+    # Côté de chaque atlas : densité de texels UNIFORME sur tout l'objet. Le groupe de plus grande surface reçoit
+    # `resolution`² ; les autres le côté qui donne la même densité (√ du rapport des aires), arrondi à la puissance
+    # de deux au-dessus, sans jamais descendre sous le côté de leur ancienne image (aucun détail perdu). Sans cette
+    # règle, un intérieur de 9 940 faces et 32 matériaux recevait 32 atlas de 8192² (2,1 milliards de texels, 49 Gio
+    # au juge, mesuré le 06/12/2026) pour la densité d'un seul.
+    aires = {sources: sum(_aire(p) for p in groupe) for sources, groupe in groupes.items()}
+    aire_max = max(aires.values()) or 1.0
+    cotes = {}
+    for sources in groupes:
+        ancien = max(max(gltf_image_taille(gltf, binaire, src)) for _, src in sources)
+        voulu = resolution * np.sqrt(aires[sources] / aire_max)
+        cote = 1 << int(np.ceil(np.log2(max(voulu, ancien, 1.0))))
+        cotes[sources] = int(min(cote, max(resolution, ancien)))
+    rapport["repartition"] = "densité uniforme, plus grand groupe à %d" % resolution
+
     for sources, groupe in groupes.items():
         rg: dict[str, Any] = {"primitives": [[p["maillage"], p["primitive"]] for p in groupe],
                               "images": {nom: int(src) for nom, src in sources}}
         td = time.time()
+        resolution = cotes[sources]
+        rg["cote"] = int(resolution)
         nouveaux, info = deplier([(p["sommets"], p["faces"], p["normales"]) for p in groupe], resolution)
         rg["depliage"] = info | {"duree_s": round(time.time() - td, 1)}
         images = {nom: _image(gltf, binaire, src) for nom, src in sources}
