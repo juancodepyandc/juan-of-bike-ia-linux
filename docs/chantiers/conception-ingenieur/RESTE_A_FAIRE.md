@@ -54,6 +54,7 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - Fait (06/12) : protections (`_proteger_bus` dans engineering_conception, tests `test_protections_*` et `test_un_engin_volant_*`) : fusible par tension assignée, TVS, découplage, LM7480 + MOSFET, rampe d'appel, arrêt d'urgence (> 80 W) ou désarmement radio.
    - Reste sur les protections : coordination fusible / section du tronc (le fil doit tenir le calibre ; le catalogue AWG s'arrête à 8), capacité d'entrée réelle des pilotes (fiches), écrêtage actif (hacheur de freinage) quand la TVS dépasse la tenue des charges (remarque écrite dans le dossier), arrêt de catégorie 1 pour un bipède (s'accroupir avant de couper).
    - Le faisceau : longueurs tirées de la maquette 3D (points d'attache des pièces), avec la chute de tension par branche.
+   - Fait (06/12) : le SPI des MCP2515 est sur le SPI matériel de chaque carte (`spi` au catalogue, test `test_spi_des_mcp2515_sur_les_broches_materielles`). Reste : l'I2S de l'ampli audio exige aussi des broches dédiées (Teensy : BCLK1 21, LRCLK1 20, TX1 7) et passe encore par des GPIO quelconques ; même travail à faire (`i2s` au catalogue).
    - Un firmware de base généré depuis le brochage (Teensy ou ESP32, depuis `netlist.json` : bus CAN des actionneurs, lecture des capteurs, chien de garde).
    - Critères : netlist sans broche flottante, règles DRC de KiCad passées, chute de tension inférieure à 3 % par branche, firmware qui compile (`arduino-cli` ou `pio`).
 2. **Lois physiques partout.**
