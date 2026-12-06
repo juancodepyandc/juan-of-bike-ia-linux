@@ -481,7 +481,13 @@ def raffineurs_rejoues(ancienne_sortie: str | Path) -> dict[str, Callable[..., d
             dossier.mkdir(parents=True, exist_ok=True)
             for f in ("raffine.glb", "moteur.json", "moteur.log"):
                 if (source / f).is_file():
-                    shutil.copy2(source / f, dossier / f)
+                    (dossier / f).unlink(missing_ok=True)
+                    try:
+                        # Lien dur : la surface (155 Mo sur le personnage) n'est pas dupliquée sur le disque, et
+                        # aucune étape de la porte ne réécrit raffine.glb.
+                        os.link(source / f, dossier / f)
+                    except OSError:
+                        shutil.copy2(source / f, dossier / f)
             return {"ok": True, "candidat": str(dossier / "raffine.glb"), "moteur_nom": nom, "moteur": moteur,
                     "duree_s": moteur.get("duree_s"), "rejoue_depuis": str(source)}
         return raffiner
