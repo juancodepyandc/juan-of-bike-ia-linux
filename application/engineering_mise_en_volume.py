@@ -1474,6 +1474,15 @@ def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = Tru
         ver["controles"].append({"controle": "masse de la maquette + charge utile = masse bouclée du dossier (écart ≤ 10 %)",
                                  "ok": abs(ecart) <= 0.10, "valeur": round(m_m, 1), "seuil": round(m_d, 1),
                                  "detail": f"écart {100 * ecart:+.1f} % (fils et visserie non modélisés)"})
+    # faisceau : longueurs mesurées sur la maquette, chute de tension par branche (sections relevées si besoin)
+    from application import engineering_faisceau as fs
+    fa = fs.faisceau(d, mq)
+    ko_f = [b["vers"] for b in fa.get("branches") or [] if not b["ok"]]
+    ver["controles"].append({"controle": "faisceau : chute de tension ≤ 3 % sur chaque branche, longueurs mesurées sur la maquette",
+                             "ok": bool(fa.get("branches")) and not ko_f, "valeur": fa.get("cuivre_m"), "seuil": None,
+                             "detail": ("; ".join(ko_f) or f"{len(fa.get('branches') or [])} branches, "
+                                        f"{fa.get('cuivre_m')} m de cuivre, sections relevées : "
+                                        f"{', '.join(fa.get('sections_augmentees') or []) or 'aucune'}")[:300]})
     ver["controles"].append({"controle": "dossier toujours conforme une fois redimensionné sur la masse de la maquette",
                              "ok": bool(d.get("conforme")), "valeur": len(historique), "seuil": None,
                              "detail": "; ".join(d.get("ecarts") or [])[:300]})
@@ -1482,7 +1491,7 @@ def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = Tru
                "corps": sorted({p.corps for p in mq.pieces}), "liaisons": [li.nom + " → " + li.enfant for li in mq.liaisons],
                "hypotheses": mq.hypotheses, "verification": ver, "fichiers": exp["fichiers"],
                "masse_structure_dossier_g": d.get("masse_structure_g"), "rebouclage": historique,
-               "conception_conforme": d.get("conforme"), "resume_conception": d.get("resume"),
+               "conception_conforme": d.get("conforme"), "resume_conception": d.get("resume"), "faisceau": fa,
                "nomenclature_3d": [{"piece": p.nom, "corps": p.corps, "origine": p.origine, "matiere": p.matiere,
                                     "reference": p.reference, "masse_g": round(p.masse(), 1)} for p in mq.pieces]}
     if rendre_f3d:
