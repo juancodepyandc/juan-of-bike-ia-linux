@@ -1,0 +1,990 @@
+"""Validation dynamique d'un robot à pattes bipède conçu par engineering_conception : il marche, ou non, dans un
+simulateur multicorps (MuJoCo), avec SES actionneurs (couple de crête, vitesse, couple continu) et SES masses.
+
+Le modèle est construit à partir du sous-système « locomotion_pattes » (segments, pieds, actionneurs choisis) et de la
+masse totale du projet ; rien n'est propre à un robot. La marche suit la méthode classique des humanoïdes de recherche :
+- plan de pas (longueur de pas = vitesse × durée de pas, la durée tirée de la foulée de la conception) ;
+- trajectoire du centre de masse par commande à pré-visée du ZMP sur le pendule inversé linéaire (Kajita 2003) ;
+- cinématique inverse des jambes (moindres carrés amortis sur les jacobiens du simulateur) ;
+- asservissement articulaire dont le couple est borné, à chaque pas de temps, par l'enveloppe couple-vitesse réelle de
+  l'actionneur (crête jusqu'à la vitesse nominale, puis décroissance linéaire jusqu'à la vitesse à vide).
+
+Mesures rendues : chute ou non, distance parcourue, couples de crête et efficaces (RMS) et vitesses par articulation,
+échauffement en régime établi (ΔT / ΔT nominal = (couple efficace / couple continu)², le couple continu d'un actionneur
+étant sa limite thermique), puissance électrique (mécanique + pertes Joule + veille) et coût de transport. Une seconde
+simulation, aux couples illimités, sépare une faiblesse des actionneurs d'une limite de la commande.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+G = 9.81
+RENDEMENT_ACTIONNEUR_NOMINAL = 0.80    # actionneurs robotiques à réducteur au point nominal (fiches CubeMars : 75 à 85 %)
+VEILLE_ACTIONNEUR_W = 2.0              # même hypothèse que le dimensionnement (pilote et codeur alimentés)
+PAS_SIMULATION_S = 0.001
+DUREE_DOUBLE_APPUI = 0.2               # part du pas en double appui (marche humaine : ≈ 20 % du pas)
+NOMBRE_DE_PAS = 10
+PASSES_FILTRE_DYNAMIQUE = 3
+# stabilisateur d'assiette : la hanche de la jambe d'appui ramène le bassin à plat (moitié de l'inclinaison mesurée,
+# amortie sur 0,1 s) ; celle de la jambe libre compense l'inclinaison pour garder le pied parallèle au sol.
+# Réglage retenu au banc (marche tenue de 0,3 à 1 m/s, durées de pas 0,505 à 0,52 s ; sans lui, chute en roulis)
+GAIN_ASSIETTE = 0.5
+AMORTISSEMENT_ASSIETTE_S = 0.1
+ITERATIONS_RECHERCHE_VITESSE = 4      # dichotomie sur [0, v] : précision v / 16
+IMAGES_PAR_S_FILM = 30.0
+TOURS_REBOUCLAGE = 4                   # conceptions successives sur les mesures de marche
+MARGE_COUPLE = 1.2                     # marge de couple de crête au choix d'un actionneur
+PORTEE_JAMBE = 0.97                    # part de la jambe tendue utilisable (marge avant la singularité du genou)
+
+
+def _actionneur(ref: str, tension_bus: float) -> dict[str, Any] | None:
+    from application.engineering_dimensionnement import candidats_actionneurs
+    return next((a for a in candidats_actionneurs(tension_bus) if a["ref"] == ref), None)
+
+
+# --------------------------------------------------------------------------- modèle
+
+def modele_bipede(ss: dict[str, Any], masse_totale_g: float, hauteur_m: float, tension_bus: float = 48.0) -> dict[str, Any]:
+    """MJCF d'un bipède à 6 articulations par jambe tiré de la conception, et la fiche de chaque actionneur."""
+    seg = ss["segments"]
+    l = seg["longueur_mm"] / 1000.0
+    pied_l, pied_w = (x / 1000.0 for x in (seg.get("pied_mm") or [0.152 * hauteur_m * 1000, 0.055 * hauteur_m * 1000]))
+    H = hauteur_m
+    demi_hanches = 0.05 * H
+    h_cheville = 0.039 * H                                      # Winter : malléole à 0,039 H
+    acts: dict[str, dict[str, Any]] = {}
+    for c in ss["composants"]:
+        if c.get("articulation"):
+            a = _actionneur(c["ref"], tension_bus)
+            if a is not None:
+                acts[c["articulation"]] = a
+    m_act = {k: a["masse_g"] / 1000.0 for k, a in acts.items()}
+    m_tube = {k: seg[k]["masse_g"] * 1.4 / 1000.0 for k in ("cuisse", "tibia")}
+    m_pied = 2.7e3 * pied_l * pied_w * 0.006 + 0.1                # plaque d'aluminium de 6 mm + semelle
+    M = masse_totale_g / 1000.0
+    # masse d'une jambe sous la hanche : cuisse (tube + actionneur de genou à son bout), tibia (tube + actionneurs de
+    # cheville à son bout), pied ; actionneurs de hanche portés par le bassin
+    m_cuisse = m_tube["cuisse"] + m_act.get("genou", 0.0)
+    m_tibia = m_tube["tibia"] + m_act.get("cheville_tangage", 0.0) + m_act.get("cheville_roulis", 0.0)
+    m_jambe = m_cuisse + m_tibia + m_pied
+    m_haut = M - 2 * m_jambe
+    if m_haut <= 0:
+        raise ValueError("masse des jambes supérieure à la masse totale")
+    # haut du corps (tronc, bras, tête, batterie, actionneurs de hanche) : centre de masse à 0,147 H au-dessus des hanches
+    # (corps humain : centre de masse à 0,55 H, jambes 32 % de la masse vers 0,28 H)
+    z_cdm_haut = 0.147 * H
+    tronc = (0.12 * H, 0.2 * H, 0.35 * H)
+
+    def inertie_boite(m, a, b, c):
+        return (m * (b * b + c * c) / 12, m * (a * a + c * c) / 12, m * (a * a + b * b) / 12)
+
+    def inertie_cylindre(m, r, L):
+        return (m * (3 * r * r + L * L) / 12, m * (3 * r * r + L * L) / 12, m * r * r / 2)
+
+    r_tube = seg["cuisse"]["diametre_mm"] / 2000.0
+    ic = inertie_cylindre(m_cuisse, r_tube, l)
+    it = inertie_cylindre(m_tibia, r_tube, l)
+    ip = inertie_boite(m_pied, pied_l, pied_w, 0.03)
+    ih = inertie_boite(m_haut, *tronc)
+    lim = {k: a["couple_crete_Nm"] for k, a in acts.items()}
+    frot = 1.0
+
+    def jambe(cote: str, y: float) -> str:
+        s = cote
+        return f"""
+      <body name="hanche_lacet_{s}" pos="0 {y:.4f} 0">
+        <inertial pos="0 0 0" mass="0.05" diaginertia="1e-4 1e-4 1e-4"/>
+        <joint name="hanche_lacet_{s}" axis="0 0 1" range="-0.6 0.6" damping="0.5" armature="0.02"/>
+        <body name="hanche_roulis_{s}">
+          <inertial pos="0 0 0" mass="0.05" diaginertia="1e-4 1e-4 1e-4"/>
+          <joint name="hanche_roulis_{s}" axis="1 0 0" range="-0.6 0.6" damping="0.5" armature="0.02"/>
+          <body name="cuisse_{s}">
+            <inertial pos="0 0 {-0.6 * l:.4f}" mass="{m_cuisse:.4f}" diaginertia="{ic[0]:.5f} {ic[1]:.5f} {ic[2]:.5f}"/>
+            <joint name="hanche_tangage_{s}" axis="0 1 0" range="-1.6 1.2" damping="0.5" armature="0.05"/>
+            <geom type="capsule" fromto="0 0 0 0 0 {-l:.4f}" size="{r_tube:.4f}" contype="0" conaffinity="0" rgba=".6 .6 .65 1"/>
+            <body name="tibia_{s}" pos="0 0 {-l:.4f}">
+              <inertial pos="0 0 {-0.75 * l:.4f}" mass="{m_tibia:.4f}" diaginertia="{it[0]:.5f} {it[1]:.5f} {it[2]:.5f}"/>
+              <joint name="genou_{s}" axis="0 1 0" range="-0.05 2.4" damping="0.5" armature="0.05"/>
+              <geom type="capsule" fromto="0 0 0 0 0 {-l:.4f}" size="{r_tube:.4f}" contype="0" conaffinity="0" rgba=".6 .6 .65 1"/>
+              <body name="cheville_{s}" pos="0 0 {-l:.4f}">
+                <inertial pos="0 0 0" mass="0.05" diaginertia="1e-4 1e-4 1e-4"/>
+                <joint name="cheville_tangage_{s}" axis="0 1 0" range="-1.0 1.0" damping="0.5" armature="0.05"/>
+                <body name="pied_{s}">
+                  <inertial pos="{0.25 * pied_l:.4f} 0 {-h_cheville:.4f}" mass="{m_pied:.4f}" diaginertia="{ip[0]:.5f} {ip[1]:.5f} {ip[2]:.5f}"/>
+                  <joint name="cheville_roulis_{s}" axis="1 0 0" range="-0.6 0.6" damping="0.5" armature="0.02"/>
+                  <geom name="semelle_{s}" type="box" pos="{0.25 * pied_l:.4f} 0 {-h_cheville + 0.005:.4f}" size="{pied_l / 2:.4f} {pied_w / 2:.4f} 0.005" friction="{frot} 0.02 0.001" rgba=".2 .2 .2 1"/>
+                  <site name="pied_{s}" pos="0 0 {-h_cheville:.4f}"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>"""
+
+    noms = ["hanche_lacet", "hanche_roulis", "hanche_tangage", "genou", "cheville_tangage", "cheville_roulis"]
+    # asservissement de position implicite (stable avec de petites inerties distales) ; son couple est borné à chaque
+    # pas par l'enveloppe couple-vitesse de l'actionneur (actuator_forcerange mis à jour pendant la simulation)
+    def servo(n, s):
+        a = acts.get(n)
+        kp = a["couple_crete_Nm"] / math.radians(3.0)
+        kv = 0.05 * kp
+        return (f'    <general name="{n}_{s}" joint="{n}_{s}" gainprm="{kp:.3f}" biastype="affine" '
+                f'biasprm="0 {-kp:.3f} {-kv:.3f}" forcelimited="true" forcerange="{-a["couple_crete_Nm"]:.3f} {a["couple_crete_Nm"]:.3f}"/>')
+    moteurs = "\n".join(servo(n, s) for s in ("g", "d") for n in noms)
+    xml = f"""<mujoco model="bipede">
+  <compiler angle="radian"/>
+  <option timestep="{PAS_SIMULATION_S}" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <worldbody>
+    <geom name="sol" type="plane" size="50 50 0.1" friction="{frot} 0.02 0.001"/>
+    <body name="bassin" pos="0 0 {2 * l + h_cheville:.4f}">
+      <freejoint name="racine"/>
+      <inertial pos="0 0 {z_cdm_haut:.4f}" mass="{m_haut:.4f}" diaginertia="{ih[0]:.4f} {ih[1]:.4f} {ih[2]:.4f}"/>
+      <geom type="box" pos="0 0 {z_cdm_haut:.4f}" size="{tronc[0] / 2:.4f} {tronc[1] / 2:.4f} {tronc[2] / 2:.4f}" contype="0" conaffinity="0" rgba=".7 .7 .75 .6"/>
+      <site name="bassin"/>{jambe("g", demi_hanches)}{jambe("d", -demi_hanches)}
+    </body>
+  </worldbody>
+  <actuator>
+{moteurs}
+  </actuator>
+</mujoco>"""
+    return {"xml": xml, "actionneurs": acts, "articulations": noms, "l": l, "h_cheville": h_cheville,
+            "demi_hanches": demi_hanches, "pied": (pied_l, pied_w), "masse_kg": M, "masse_jambe_kg": m_jambe,
+            "limites": lim}
+
+
+# --------------------------------------------------------------------------- planification de la marche
+
+def previsee_zmp(zmp_ref: np.ndarray, zc: float, dt: float, horizon_s: float = 1.6) -> np.ndarray:
+    """Centre de masse (position) qui suit le ZMP de référence : commande à pré-visée du pendule inversé linéaire
+    (Kajita et al., ICRA 2003). zmp_ref : (N,) ; renvoie (N,)."""
+    from scipy.linalg import solve_discrete_are
+    A = np.array([[1, dt, dt * dt / 2], [0, 1, dt], [0, 0, 1]])
+    B = np.array([[dt ** 3 / 6], [dt * dt / 2], [dt]])
+    C = np.array([[1, 0, -zc / G]])
+    Qe, R = 1.0, 1e-6
+    # système augmenté (erreur intégrée)
+    Ab = np.block([[np.eye(1), C @ A], [np.zeros((3, 1)), A]])
+    Bb = np.vstack([C @ B, B])
+    Q = np.zeros((4, 4))
+    Q[0, 0] = Qe
+    P = solve_discrete_are(Ab, Bb, Q, R * np.eye(1))
+    K = np.linalg.solve(R + Bb.T @ P @ Bb, Bb.T @ P @ Ab)
+    Ki, Kx = K[0, 0], K[0, 1:]
+    Ac = Ab - Bb @ K
+    n_prev = int(horizon_s / dt)
+    I = np.zeros((4, 1))
+    I[0, 0] = 1.0
+    Xp = -Ac.T @ P @ I
+    Gd = np.zeros(n_prev)
+    Gd[0] = -Ki
+    for j in range(1, n_prev):
+        Gd[j] = float((np.linalg.solve(R + Bb.T @ P @ Bb, Bb.T) @ Xp)[0, 0])
+        Xp = Ac.T @ Xp
+    N = len(zmp_ref)
+    ref = np.concatenate([zmp_ref, np.full(n_prev, zmp_ref[-1])])
+    x = np.array([zmp_ref[0], 0.0, 0.0])
+    e = 0.0
+    out = np.zeros(N)
+    for k in range(N):
+        y = float((C @ x)[0])
+        e += y - ref[k]
+        u = -Ki * e - Kx @ x - Gd[1:] @ ref[k + 1:k + n_prev]
+        x = A @ x + (B * u).ravel()
+        out[k] = x[0]
+    return out
+
+
+def plan_de_marche(m: dict[str, Any], v: float, T_pas: float, zc: float, dt: float, n_pas: int = NOMBRE_DE_PAS):
+    """Pas alternés (gauche d'abord), ZMP au centre du pied d'appui, double appui interpolé ; trajectoires des pieds
+    (montée en sinus, avance en cosinus) et du centre de masse (pré-visée du ZMP)."""
+    w = m["demi_hanches"]
+    s = v * T_pas
+    pied_l = m["pied"][0]
+    lever = max(0.03, 0.4 * m["h_cheville"] + 0.02)
+    t_init, t_fin = 1.0, 1.5
+    pas = []                                  # (temps de début, côté qui bouge, x départ, x arrivée)
+    x_pieds = {"g": 0.0, "d": 0.0}
+    t = t_init
+    for k in range(n_pas + 1):
+        cote = "g" if k % 2 == 0 else "d"
+        # le pied qui balance avance d'une foulée (deux pas) ; le premier et le dernier, d'un seul pas
+        pas_k = s if k == 0 else (2 * s if k < n_pas else s)
+        if k == n_pas:
+            # le dernier pas ramène le pied à côté de l'autre
+            autre = x_pieds["d" if cote == "g" else "g"]
+            pas_k = autre - x_pieds[cote]
+        pas.append((t, cote, x_pieds[cote], x_pieds[cote] + pas_k))
+        x_pieds[cote] += pas_k
+        t += T_pas
+    T_tot = t + t_fin
+    N = int(T_tot / dt)
+    ts = np.arange(N) * dt
+    pieds = {c: np.zeros((N, 3)) for c in ("g", "d")}
+    for c, y in (("g", w), ("d", -w)):
+        pieds[c][:, 1] = y
+    zmp = np.zeros((N, 2))
+    t_ds = DUREE_DOUBLE_APPUI * T_pas
+    t_ss = T_pas - t_ds
+    centre_pied = 0.25 * pied_l              # le centre de la semelle est en avant de la cheville
+    # positions des pieds au cours du temps
+    xg = np.zeros(N)
+    xd = np.zeros(N)
+    zg = np.zeros(N)
+    zd = np.zeros(N)
+    cur = {"g": 0.0, "d": 0.0}
+    for (t0, cote, xa, xb) in pas:
+        i0 = int((t0 + t_ds) / dt)
+        i1 = int((t0 + T_pas) / dt)
+        X = xg if cote == "g" else xd
+        Z = zg if cote == "g" else zd
+        X[:i0] = np.where(np.arange(i0) * dt >= 0, X[:i0], X[:i0])
+        ph = np.clip((ts[i0:i1] - (t0 + t_ds)) / t_ss, 0, 1)
+        X[i0:i1] = xa + (xb - xa) * (1 - np.cos(np.pi * ph)) / 2
+        Z[i0:i1] = lever * np.sin(np.pi * ph)
+        X[i1:] = xb
+        cur[cote] = xb
+    # avant son premier pas, chaque pied reste à 0
+    pieds["g"][:, 0], pieds["d"][:, 0] = xg, xd
+    pieds["g"][:, 2], pieds["d"][:, 2] = zg, zd
+    # ZMP : entre les pieds au repos, sur le pied d'appui en simple appui, glissant en double appui
+    zmp[:, 0] = (xg + xd) / 2 + centre_pied
+    zmp[:, 1] = 0.0
+    for (t0, cote, xa, xb) in pas:
+        appui = "d" if cote == "g" else "g"
+        ya = -w if appui == "d" else w
+        i_a, i0, i1 = int(t0 / dt), int((t0 + t_ds) / dt), int((t0 + T_pas) / dt)
+        x_appui = (xd if appui == "d" else xg)[i0] + centre_pied
+        prec = zmp[i_a - 1].copy() if i_a > 0 else np.array([centre_pied, 0.0])
+        ph = (ts[i_a:i0] - t0) / max(t_ds, 1e-9)
+        zmp[i_a:i0, 0] = prec[0] + (x_appui - prec[0]) * ph
+        zmp[i_a:i0, 1] = prec[1] + (ya - prec[1]) * ph
+        zmp[i0:i1, 0] = x_appui
+        zmp[i0:i1, 1] = ya
+    # retour au milieu des pieds à la fin
+    i_f = int((pas[-1][0] + T_pas) / dt)
+    fin = np.array([(xg[-1] + xd[-1]) / 2 + centre_pied, 0.0])
+    n_r = int(t_ds / dt)
+    if i_f < N:
+        a = zmp[i_f - 1].copy()
+        k = np.arange(N - i_f)
+        r = np.clip(k / max(n_r, 1), 0, 1)[:, None]
+        zmp[i_f:] = a + (fin - a) * r
+    cdm = np.stack([previsee_zmp(zmp[:, 0], zc, dt), previsee_zmp(zmp[:, 1], zc, dt)], axis=1)
+    return {"t": ts, "pieds": pieds, "zmp": zmp, "cdm": cdm, "pas": pas, "longueur_pas_m": s, "lever_m": lever,
+            "distance_prevue_m": float(cur["g"] + cur["d"]) / 2}
+
+
+# --------------------------------------------------------------------------- cinématique inverse
+
+class CinematiqueInverse:
+    def __init__(self, model, mujoco):
+        self.mj = mujoco
+        self.m = model
+        self.d = mujoco.MjData(model)
+        self.sites = {c: model.site(f"pied_{c}").id for c in ("g", "d")}
+        self.dofs = {c: [model.joint(f"{n}_{c}").dofadr[0] for n in ("hanche_lacet", "hanche_roulis", "hanche_tangage",
+                                                                       "genou", "cheville_tangage", "cheville_roulis")]
+                     for c in ("g", "d")}
+        self.qadr = {c: [model.joint(f"{n}_{c}").qposadr[0] for n in ("hanche_lacet", "hanche_roulis", "hanche_tangage",
+                                                                        "genou", "cheville_tangage", "cheville_roulis")]
+                     for c in ("g", "d")}
+
+    def resoudre(self, bassin: np.ndarray, cibles: dict[str, np.ndarray], q0: np.ndarray, iterations: int = 6) -> np.ndarray:
+        mj, m, d = self.mj, self.m, self.d
+        d.qpos[:] = q0
+        d.qpos[0:3] = bassin
+        d.qpos[3:7] = [1, 0, 0, 0]
+        jp = np.zeros((3, m.nv))
+        jr = np.zeros((3, m.nv))
+        for _ in range(iterations):
+            mj.mj_kinematics(m, d)
+            mj.mj_comPos(m, d)
+            err_max = 0.0
+            for c in ("g", "d"):
+                sid = self.sites[c]
+                e_p = cibles[c] - d.site_xpos[sid]
+                R = d.site_xmat[sid].reshape(3, 3)
+                # pied à plat, sans lacet : erreur d'orientation = ½ Σ eᵢ × rᵢ
+                e_r = 0.5 * (np.cross(R[:, 0], [1, 0, 0]) + np.cross(R[:, 1], [0, 1, 0]) + np.cross(R[:, 2], [0, 0, 1]))
+                mj.mj_jacSite(m, d, jp, jr, sid)
+                cols = self.dofs[c]
+                J = np.vstack([jp[:, cols], jr[:, cols]])
+                e = np.concatenate([e_p, e_r])
+                err_max = max(err_max, float(np.abs(e_p).max()))
+                dq = J.T @ np.linalg.solve(J @ J.T + 1e-6 * np.eye(6), e)
+                for k, a in enumerate(self.qadr[c]):
+                    d.qpos[a] += dq[k]
+            if err_max < 1e-5:
+                break
+        mj.mj_kinematics(m, d)
+        mj.mj_comPos(m, d)
+        return d.qpos.copy()
+
+    def centre_de_masse(self, q: np.ndarray) -> np.ndarray:
+        self.d.qpos[:] = q
+        self.mj.mj_kinematics(self.m, self.d)
+        self.mj.mj_comPos(self.m, self.d)
+        return self.d.subtree_com[1].copy()
+
+
+# --------------------------------------------------------------------------- simulation
+
+def _enveloppe(a: dict[str, Any], omega_deg_s: np.ndarray, echelle: float) -> np.ndarray:
+    """Couple disponible (N·m) à la vitesse donnée : crête jusqu'à la vitesse nominale, puis linéaire jusqu'à 0 à vide."""
+    w = np.abs(omega_deg_s)
+    w_nom, w_vide = a["vitesse_nominale_deg_s"], a["vitesse_vide_deg_s"]
+    frac = np.clip((w_vide - w) / max(w_vide - w_nom, 1e-9), 0.0, 1.0)
+    return echelle * a["couple_crete_Nm"] * np.where(w <= w_nom, 1.0, frac)
+
+
+def simuler_marche(m: dict[str, Any], v: float, T_pas: float, *, limites_reelles: bool = True,
+                   n_pas: int = NOMBRE_DE_PAS, images_par_s: float | None = None) -> dict[str, Any]:
+    import mujoco
+    model = mujoco.MjModel.from_xml_string(m["xml"])
+    data = mujoco.MjData(model)
+    ik = CinematiqueInverse(model, mujoco)
+    l, hc = m["l"], m["h_cheville"]
+    cibles0 = {"g": np.array([0, m["demi_hanches"], hc]), "d": np.array([0, -m["demi_hanches"], hc])}
+    dt = PAS_SIMULATION_S
+
+    def posture(theta):
+        q0 = model.qpos0.copy()
+        for c in ("g", "d"):                          # genou plié au départ : jambe tendue = jacobien singulier
+            q0[model.joint(f"hanche_tangage_{c}").qposadr[0]] = -theta / 2
+            q0[model.joint(f"genou_{c}").qposadr[0]] = theta
+            q0[model.joint(f"cheville_tangage_{c}").qposadr[0]] = -theta / 2
+        z = 2 * l * math.cos(theta / 2) + hc
+        qq = ik.resoudre(np.array([0, 0, z]), cibles0, q0, iterations=40)
+        return z, qq, ik.centre_de_masse(qq)
+
+    # hauteur du bassin : genoux fléchis de 20° à l'arrêt ; en marche, le bassin descend là où les pieds sont écartés
+    # (double appui, comme le centre de masse humain) juste assez pour que la jambe atteigne le pied le plus éloigné
+    # (hanche-cheville ≤ 97 % de la jambe tendue). Hauteur du pendule = hauteur moyenne ; le filtre dynamique corrige
+    # l'effet de la montée et de la descente sur le ZMP.
+    from scipy.ndimage import minimum_filter1d, uniform_filter1d
+    theta0 = math.radians(20.0)
+    z_haut, q, cdm0 = posture(theta0)
+    zc = float(cdm0[2])
+    larg = max(3, int(0.25 * T_pas / dt))
+    for _ in range(3):
+        plan = plan_de_marche(m, v, T_pas, zc, dt, n_pas)
+        d2 = np.zeros(len(plan["t"]))
+        for c, y in (("g", m["demi_hanches"]), ("d", -m["demi_hanches"])):
+            dx = plan["pieds"][c][:, 0] - (plan["cdm"][:, 0] - cdm0[0])
+            dy = plan["pieds"][c][:, 1] - (plan["cdm"][:, 1] - cdm0[1] + y)
+            d2 = np.maximum(d2, dx ** 2 + dy ** 2)
+        z_brut = np.minimum(z_haut, np.sqrt(np.maximum((PORTEE_JAMBE * 2 * l) ** 2 - d2, (0.5 * l) ** 2)) + hc)
+        # érosion puis moyenne glissante de même largeur : lisse sans jamais dépasser la hauteur atteignable
+        z_bassin = uniform_filter1d(minimum_filter1d(z_brut, 2 * larg + 1, mode="nearest"), 2 * larg + 1, mode="nearest")
+        zc_nouveau = float(cdm0[2]) - float(np.mean(z_haut - z_bassin))
+        if abs(zc_nouveau - zc) < 1e-3:
+            break
+        zc = zc_nouveau
+    res_flexion_deg = math.degrees(2 * math.acos(min(1.0, (float(z_bassin.min()) - hc) / (2 * l))))
+    N = len(plan["t"])
+    # écart bassin − centre de masse, mis à jour sur la posture planifiée
+    ecart = np.array([0.0 - cdm0[0], 0.0 - cdm0[1]])
+    noms = [f"{n}_{c}" for c in ("g", "d") for n in m["articulations"]]
+    qadr = np.array([model.joint(n).qposadr[0] for n in noms])
+    dadr = np.array([model.joint(n).dofadr[0] for n in noms])
+    acts = [m["actionneurs"].get(n[:-2]) for n in noms]
+    echelle = 1.0 if limites_reelles else 20.0
+    if not limites_reelles:
+        # robot aux actionneurs suffisants : la raideur d'asservissement ne doit pas rester celle d'un actionneur faible
+        # (raideur = crête / 3°) ; plancher = couple d'appui d'une jambe fléchie, m g l, sur 3°
+        plancher = m["masse_kg"] * G * l / math.radians(3.0)
+        g = np.maximum(model.actuator_gainprm[:, 0], plancher)
+        model.actuator_gainprm[:, 0] = g
+        model.actuator_biasprm[:, 1] = -g
+        model.actuator_biasprm[:, 2] = -0.05 * g
+    kp = model.actuator_gainprm[:, 0].copy()
+    kv = -model.actuator_biasprm[:, 2].copy()
+    # trajectoire articulaire planifiée
+    def trajectoire(cible_cdm):
+        Q = np.zeros((N, len(noms)))
+        B = np.zeros((N, 3))
+        e = ecart.copy()
+        qk = q.copy()
+        for k in range(N):
+            cdm = cible_cdm[k]
+            bassin = np.array([cdm[0] + e[0], cdm[1] + e[1], z_bassin[k]])
+            cib = {c: plan["pieds"][c][k] + np.array([0, 0, hc]) for c in ("g", "d")}
+            qk = ik.resoudre(bassin, cib, qk, iterations=3)
+            # recalage continu bassin − centre de masse (constante de temps 0,1 s : pas de saut de consigne)
+            e += (dt / 0.1) * (cdm - ik.d.subtree_com[1][:2])
+            Q[k], B[k] = qk[qadr], bassin
+        return Q, B
+
+    def zmp_multicorps(Q, B):
+        """ZMP du mouvement planifié, corps entier (dynamique inverse sans contact) : le modèle du pendule ignore
+        l'inertie des jambes, qui compte à grande vitesse."""
+        mi = mujoco.MjModel.from_xml_string(m["xml"])
+        mi.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+        di = mujoco.MjData(mi)
+        qpos = np.zeros((N, mi.nq))
+        qpos[:] = q
+        qpos[:, 0:3] = B
+        qpos[:, 3:7] = [1, 0, 0, 0]
+        qpos[:, qadr] = Q
+        vel = np.zeros((N, mi.nv))
+        vel[:, 0:3] = _derivee(B, dt)
+        vel[:, dadr] = _derivee(Q, dt)
+        acc = _derivee(vel, dt)
+        z = np.zeros((N, 2))
+        for k in range(N):
+            di.qpos[:], di.qvel[:], di.qacc[:] = qpos[k], vel[k], acc[k]
+            mujoco.mj_inverse(mi, di)
+            F, T = di.qfrc_inverse[0:3], di.qfrc_inverse[3:6]
+            o = B[k]
+            fz = max(F[2], 1e-6)
+            z[k] = [o[0] - (T[1] + o[2] * F[0]) / fz, o[1] + (T[0] - o[2] * F[1]) / fz]
+        return z
+
+    # filtre dynamique (Nishiwaki) : le centre de masse est corrigé par la pré-visée de l'écart de ZMP du corps entier
+    cible_cdm = plan["cdm"].copy()
+    ecart_zmp_mm = []
+    for passe in range(PASSES_FILTRE_DYNAMIQUE + 1):
+        Q, B = trajectoire(cible_cdm)
+        if passe == PASSES_FILTRE_DYNAMIQUE:
+            break
+        err = plan["zmp"] - zmp_multicorps(Q, B)
+        err[: int(0.2 / dt)] = 0.0                    # bord de la dérivée lissée, robot immobile
+        ecart_zmp_mm.append(round(1000 * float(np.abs(err).max()), 1))
+        cible_cdm = cible_cdm + np.stack([previsee_zmp(err[:, 0], zc, dt), previsee_zmp(err[:, 1], zc, dt)], axis=1)
+    Qd = _derivee(Q, dt)
+    # simulation
+    jambes = {c: (noms.index(f"hanche_roulis_{c}"), noms.index(f"hanche_tangage_{c}")) for c in ("g", "d")}
+    appui = {c: plan["pieds"][c][:, 2] <= 1e-6 for c in ("g", "d")}
+    data.qpos[:] = q
+    data.qpos[qadr] = Q[0]
+    mujoco.mj_forward(model, data)
+    couples = np.zeros((N, len(noms)))
+    vitesses = np.zeros((N, len(noms)))
+    puissance = np.zeros((N, len(noms)))
+    chute_t = None
+    hauteur0 = float(data.qpos[2])
+    sat = np.zeros(len(noms))
+    x_hist = np.zeros(N)
+    images: list[np.ndarray] = []
+    for k in range(N):
+        wj = data.qvel[dadr]
+        tmax = _enveloppe_vec(acts, np.degrees(wj), echelle)
+        model.actuator_forcerange[:, 0] = -tmax
+        model.actuator_forcerange[:, 1] = tmax
+        # consigne : position planifiée, avance de vitesse et compensation de gravité et de Coriolis
+        ff = data.qfrc_bias[dadr]
+        qd = Q[k].copy()
+        # stabilisateur d'assiette
+        ka, kd = GAIN_ASSIETTE, GAIN_ASSIETTE * AMORTISSEMENT_ASSIETTE_S
+        qw = data.qpos[3:7]
+        roul = math.atan2(2 * (qw[0] * qw[1] + qw[2] * qw[3]), 1 - 2 * (qw[1] ** 2 + qw[2] ** 2))
+        tang = math.asin(max(-1.0, min(1.0, 2 * (qw[0] * qw[2] - qw[3] * qw[1]))))
+        wx, wy = data.qvel[3], data.qvel[4]
+        for c, (jr, jt) in jambes.items():
+            if appui[c][k]:
+                qd[jr] += ka * roul + kd * wx
+                qd[jt] += ka * tang + kd * wy
+            else:
+                qd[jr] -= roul
+                qd[jt] -= tang
+        data.ctrl[:] = qd + (kv * Qd[k] + ff) / kp
+        mujoco.mj_step(model, data)
+        tau = data.actuator_force.copy()
+        sat += np.abs(tau) >= tmax - 1e-6
+        couples[k], vitesses[k] = tau, data.qvel[dadr]
+        x_hist[k] = data.qpos[0]
+        if images_par_s and k % max(1, int(round(1.0 / (images_par_s * dt)))) == 0:
+            images.append(data.qpos.copy())
+        puissance[k] = tau * data.qvel[dadr]
+        R = data.xmat[1].reshape(3, 3)
+        if data.qpos[2] < 0.7 * hauteur0 or R[2, 2] < math.cos(math.radians(35)):
+            chute_t = k * dt
+            break
+    n = k + 1
+    x_final = float(data.qpos[0])
+    x_hist = x_hist[:k + 1]
+    # régime établi : du 2e pas à l'avant-dernier
+    i0 = int((plan["pas"][1][0]) / dt)
+    i1 = min(n, int((plan["pas"][-1][0]) / dt))
+    reg = slice(i0, max(i0 + 1, i1))
+    i_pose = int(0.3 / dt)                 # 0,3 s de pose au sol écartés des crêtes (contact initial)
+    res = {"limites_reelles": limites_reelles, "flexion_genou_max_deg": round(res_flexion_deg, 1), "ecart_zmp_multicorps_mm": ecart_zmp_mm, "chute": chute_t is not None, "instant_chute_s": chute_t,
+           "duree_simulee_s": round(n * dt, 3), "distance_m": round(x_final, 3),
+           "distance_prevue_m": round(plan["distance_prevue_m"], 3), "longueur_pas_m": round(plan["longueur_pas_m"], 3),
+           # vitesse en régime établi (du 2e pas à l'avant-dernier), mesurée sur le bassin
+           "vitesse_moyenne_m_s": round(float(x_hist[reg.stop - 1] - x_hist[reg.start]) / max((reg.stop - 1 - reg.start) * dt, 1e-9), 3)
+           if chute_t is None else None,
+           "articulations": {}}
+    for j, nom in enumerate(noms):
+        cj, wj = couples[reg, j], vitesses[reg, j]
+        res["articulations"][nom] = {
+            "couple_crete_Nm": round(float(np.abs(couples[i_pose:n, j]).max()) if n > i_pose else 0.0, 2),
+            # crête utile : 99,5e centile (les chocs de pose d'un pied rigide sur un sol rigide durent < 1 ms et
+            # sont absorbés en réalité par la semelle et l'élasticité de la transmission)
+            "couple_crete_utile_Nm": round(float(np.percentile(np.abs(couples[i_pose:n, j]), 99.5)) if n > i_pose else 0.0, 2),
+            "couple_efficace_Nm": round(float(np.sqrt(np.mean(cj ** 2))) if len(cj) else 0.0, 2),
+            "vitesse_max_deg_s": round(float(np.degrees(np.abs(vitesses[:n, j]).max())), 1),
+            "saturation_part": round(float(sat[j] / n), 4)}
+    t_marche = plan["pas"][-1][0] + T_pas - plan["pas"][0][0]
+    if images_par_s:
+        res["_images_qpos"] = np.array(images)
+    res["_series"] = {"couples": couples[:n], "vitesses": vitesses[:n], "puissance": puissance[:n], "regime": reg, "noms": noms}
+    return res
+
+
+def _derivee(X: np.ndarray, dt: float) -> np.ndarray:
+    """Dérivée lissée (Savitzky-Golay, fenêtre 31 ms) : la cinématique inverse pas à pas laisse un bruit que la
+    différence finie amplifie."""
+    from scipy.signal import savgol_filter
+    n = min(31, len(X) - (1 - len(X) % 2))
+    return savgol_filter(X, n, 3, deriv=1, delta=dt, axis=0) if n > 4 else np.gradient(X, dt, axis=0)
+
+
+def _enveloppe_vec(acts, omega_deg_s, echelle):
+    return np.array([_enveloppe(a, np.array([w]), echelle)[0] for a, w in zip(acts, omega_deg_s)])
+
+
+# --------------------------------------------------------------------------- thermique et énergie
+
+def thermique_et_energie(m: dict[str, Any], sim: dict[str, Any], v: float, puissance_autres_W: float = 0.0,
+                         energie_batterie_Wh: float | None = None) -> dict[str, Any]:
+    """Échauffement en régime établi et puissance électrique de la marche simulée.
+
+    Pertes Joule : courant = couple / kt (kt de sortie = couple nominal / courant nominal de la fiche) ; résistance
+    équivalente tirée du rendement nominal (pertes au point nominal = P_méca nominale × (1/η − 1), toutes en cuivre).
+    Puissance absorbée : Σ max(τ ω, 0) + pertes Joule + veille ; la puissance négative (freinage) n'est pas récupérée."""
+    s = sim["_series"]
+    reg = s["regime"]
+    noms = s["noms"]
+    therm, p_j, p_meca = {}, 0.0, 0.0
+    for j, nom in enumerate(noms):
+        a = m["actionneurs"][nom[:-2]]
+        tau, w = s["couples"][reg, j], s["vitesses"][reg, j]
+        kt = a["couple_continu_Nm"] / max(a["courant_nominal_A"], 1e-9)
+        p_nom = a["couple_continu_Nm"] * math.radians(a["vitesse_nominale_deg_s"])
+        r_eq = p_nom * (1 / RENDEMENT_ACTIONNEUR_NOMINAL - 1) / max(a["courant_nominal_A"], 1e-9) ** 2
+        i = tau / kt
+        pj = float(np.mean(r_eq * i * i))
+        pm = float(np.mean(np.clip(tau * w, 0, None)))
+        p_j += pj
+        p_meca += pm
+        t_eff = float(np.sqrt(np.mean(tau ** 2)))
+        therm[nom] = {"couple_efficace_Nm": round(t_eff, 2), "couple_continu_Nm": a["couple_continu_Nm"],
+                      "echauffement_relatif": round((t_eff / a["couple_continu_Nm"]) ** 2, 3),
+                      "ok": t_eff <= a["couple_continu_Nm"]}
+    p_veille = VEILLE_ACTIONNEUR_W * len(noms)
+    p_tot = p_meca + p_j + p_veille + puissance_autres_W
+    M = m["masse_kg"]
+    out = {"thermique": therm, "puissance_mecanique_W": round(p_meca, 1), "pertes_joule_W": round(p_j, 1),
+           "veille_W": p_veille, "autres_W": round(puissance_autres_W, 1), "puissance_totale_W": round(p_tot, 1),
+           "cout_de_transport": round((p_meca + p_j + p_veille) / (M * G * max(v, 1e-9)), 3),
+           "cout_de_transport_actionneurs": round((p_meca + p_j) / (M * G * max(v, 1e-9)), 3)}
+    if energie_batterie_Wh:
+        out["autonomie_marche_min"] = round(60.0 * 0.8 * energie_batterie_Wh / max(p_tot, 1e-9), 1)
+    return out
+
+
+# --------------------------------------------------------------------------- validation d'un projet
+
+def _energie_batterie_wh(c: dict[str, Any]) -> float | None:
+    """Énergie nominale (Wh) d'une batterie LiPo : champs de la fiche, sinon sa désignation (« 8S 22000 mAh »)."""
+    import re
+    if c.get("energie_Wh"):
+        return float(c["energie_Wh"])
+    s, mah = c.get("cellules"), c.get("capacite_mAh")
+    if not (s and mah):
+        t = str(c.get("ref") or "")
+        a, b = re.search(r"(\d+)\s*S\b", t), re.search(r"(\d+)\s*mAh", t)
+        if not (a and b):
+            return None
+        s, mah = int(a.group(1)), int(b.group(1))
+    return 3.7 * float(s) * float(mah) / 1000.0 * float(c.get("quantite") or 1)
+
+
+def valider_bipede(dossier: dict[str, Any]) -> dict[str, Any] | None:
+    """Validation dynamique du sous-système de marche bipède d'un dossier de engineering_conception. None si le projet
+    n'a pas de bipède ou si MuJoCo manque."""
+    try:
+        import mujoco  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return None
+    ss = next((s for s in dossier.get("sous_systemes", []) if s.get("fonction") == "locomotion_pattes"
+               and s.get("segments", {}).get("pied_mm")), None)
+    if ss is None or ss.get("nombre_actionneurs", 0) != 12:
+        return None
+    cdc = dossier.get("cahier_des_charges", {})
+    par = next((f.get("parametres", {}) for f in cdc.get("fonctions", []) if f.get("id") == ss["id"]), {})
+    H = float(par.get("hauteur_mm") or 1000.0) / 1000.0
+    v = float(ss.get("vitesse_m_s") or 0.5)
+    calc = {c["grandeur"]: c["valeur"] for c in ss.get("calculs", []) if isinstance(c, dict) and "grandeur" in c}
+    T_cycle = float(calc.get("période du cycle") or 1.0)
+    T_pas = T_cycle / 2
+    m = modele_bipede(ss, dossier["masse_totale_g"], H)
+    autres = 0.0
+    energie = None
+    for s in dossier.get("sous_systemes", []):
+        if s is ss:
+            continue
+        for c in s.get("consommateurs", []):
+            autres += float(c.get("puissance_moyenne_W") or 0.0) * float(c.get("quantite") or 1)
+        for c in s.get("composants", []):
+            if c.get("categorie") == "batterie_lipo":
+                energie = _energie_batterie_wh(c) or energie
+    reel = simuler_marche(m, v, T_pas, limites_reelles=True)
+    ideal, v_validee, marche_validee = None, v, reel
+    ecarts, remedes = [], []
+    if reel["chute"]:
+        ideal = simuler_marche(m, v, T_pas, limites_reelles=False)
+        # vitesse la plus haute que le robot tient avec SES actionneurs (même cadence, pas plus courts) : dichotomie
+        bas, haut, marche_validee = 0.0, v, None
+        for _ in range(ITERATIONS_RECHERCHE_VITESSE):
+            essai = 0.5 * (bas + haut)
+            r = simuler_marche(m, essai, T_pas, limites_reelles=True)
+            if r["chute"]:
+                haut = essai
+            else:
+                bas, marche_validee = essai, r
+        v_validee = bas if marche_validee is not None else 0.0
+        if not ideal["chute"]:
+            # la commande sait marcher à cette vitesse : ce sont les actionneurs qui manquent
+            trop = [(k, a) for k, a in ideal["articulations"].items() if k.endswith("_g")
+                    and max(a["couple_crete_utile_Nm"], ideal["articulations"][k[:-2] + "_d"]["couple_crete_utile_Nm"])
+                    > m["actionneurs"][k[:-2]]["couple_crete_Nm"]]
+            besoin = {k[:-2]: max(a["couple_crete_utile_Nm"], ideal["articulations"][k[:-2] + "_d"]["couple_crete_utile_Nm"])
+                      for k, a in trop}
+            if not besoin:       # aucune crête dépassée : c'est la vitesse (enveloppe couple-vitesse) qui manque
+                besoin = {k[:-2]: a["couple_crete_utile_Nm"] for k, a in sorted(
+                    ideal["articulations"].items(), key=lambda x: -x[1]["vitesse_max_deg_s"])[:2]}
+            ecarts.append(f"le bipède tombe à {reel['instant_chute_s']:.1f} s à {v:g} m/s avec ses actionneurs (il marche "
+                          f"avec des actionneurs sans limite) ; demandes : " + ", ".join(
+                              f"{k} {b:.0f} N·m pour {m['actionneurs'][k]['couple_crete_Nm']:.0f} disponibles"
+                              for k, b in besoin.items())
+                          + f" ; vitesse tenue avec les actionneurs choisis : {v_validee:.2f} m/s")
+            remedes.append("choisis pour " + ", ".join(f"{k} un actionneur d'au moins {MARGE_COUPLE * b:.0f} N·m de crête"
+                                                       for k, b in besoin.items())
+                           + f", ou limite la vitesse de marche à {v_validee:.2f} m/s")
+        else:
+            ecarts.append(f"le bipède tombe à {reel['instant_chute_s']:.1f} s à {v:g} m/s même avec des actionneurs sans "
+                          f"limite (pas de {reel['longueur_pas_m'] * 100:.0f} cm toutes les {T_pas:.2f} s) ; vitesse tenue "
+                          f"avec les actionneurs choisis : {v_validee:.2f} m/s")
+            remedes.append(f"limite la vitesse de marche à {v_validee:.2f} m/s, ou allonge les jambes / la durée du pas")
+    # bilan thermique et énergétique à la vitesse demandée si une marche l'a tenue (couples réellement demandés),
+    # sinon à la vitesse tenue
+    base = reel if not reel["chute"] else (ideal if ideal is not None and not ideal["chute"] else marche_validee)
+    v_bilan = v if base is reel or base is ideal else v_validee
+    bilan = thermique_et_energie(m, base, v_bilan, autres, energie) if base is not None else None
+    if bilan is not None:
+        bilan["vitesse_m_s"] = round(v_bilan, 3)
+        for nom, t in bilan["thermique"].items():
+            if not t["ok"] and nom.endswith("_g"):
+                ecarts.append(f"{nom[:-2]} chauffe à {v_bilan:.2f} m/s : couple efficace {t['couple_efficace_Nm']:.1f} N·m "
+                              f"pour {t['couple_continu_Nm']:.1f} N·m continus (échauffement × {t['echauffement_relatif']:.2f})")
+                remedes.append(f"{nom[:-2]} : actionneur d'au moins {t['couple_efficace_Nm'] * 1.1:.0f} N·m continus")
+        duree = float(cdc.get("autonomie_min") or 0.0)
+        if duree and bilan.get("autonomie_marche_min") is not None and bilan["autonomie_marche_min"] < duree:
+            besoin_wh = bilan["puissance_totale_W"] * duree / 60.0 / 0.8
+            ecarts.append(f"autonomie en marche continue {bilan['autonomie_marche_min']:.0f} min pour {duree:.0f} "
+                          f"demandées ({bilan['puissance_totale_W']:.0f} W mesurés en simulation)")
+            remedes.append(f"batterie d'au moins {besoin_wh:.0f} Wh")
+    for r in (reel, ideal, marche_validee):
+        if r is not None:
+            r.pop("_series", None)
+    return {"methode": "MuJoCo, pré-visée du ZMP, cinématique inverse, couples bornés par l'enveloppe des actionneurs",
+            "vitesse_m_s": v, "duree_pas_s": round(T_pas, 3), "vitesse_validee_m_s": round(v_validee, 3),
+            "marche_reelle": reel, "marche_ideale": ideal,
+            "marche_validee": marche_validee if marche_validee is not reel else None, "bilan": bilan,
+            "actionneurs": {k: {"ref": a["ref"], "tension_nominale_V": a.get("tension_nominale_V")} for k, a in m["actionneurs"].items()},
+            "ok": not ecarts, "ecarts": ecarts, "remedes": remedes}
+
+
+def appliquer_au_dossier(dossier: dict[str, Any]) -> dict[str, Any] | None:
+    """Ajoute la validation dynamique au dossier de conception (en place) : section « dynamique », vérifications
+    chiffrées (marche sans chute à la vitesse demandée, échauffement de chaque articulation, autonomie simulée), écarts
+    et remèdes ; le verdict « conforme » en tient compte. Rien si le projet n'a pas de bipède ou si MuJoCo manque, ou
+    si AURORA_SANS_DYNAMIQUE est posé (bancs rapides)."""
+    import os
+    if os.environ.get("AURORA_SANS_DYNAMIQUE"):
+        return None
+    r = valider_bipede(dossier)
+    if r is None:
+        return None
+    ss = next(s for s in dossier["sous_systemes"] if s.get("fonction") == "locomotion_pattes")
+    v = [{**_verif("marche simulée sans chute à la vitesse demandée (m/s)", r["vitesse_validee_m_s"], r["vitesse_m_s"]),
+          "sous_systeme": ss["id"]}]
+    b = r.get("bilan") or {}
+    for nom, t in (b.get("thermique") or {}).items():
+        if nom.endswith("_g"):
+            v.append({**_verif(f"{nom[:-2]} : couple efficace en marche ≤ couple continu (N·m)", t["couple_efficace_Nm"],
+                               t["couple_continu_Nm"], "<="), "sous_systeme": ss["id"]})
+    duree = float(dossier.get("cahier_des_charges", {}).get("autonomie_min") or 0.0)
+    if duree and b.get("autonomie_marche_min") is not None:
+        v.append({**_verif("autonomie en marche simulée ≥ demandée (min)", b["autonomie_marche_min"], duree),
+                  "sous_systeme": ss["id"]})
+    dossier["dynamique"] = r
+    dossier["verifications"] = list(dossier.get("verifications") or []) + v
+    dossier["ecarts"] = list(dossier.get("ecarts") or []) + [f"dynamique : {e}" for e in r["ecarts"]]
+    dossier["remedes"] = list(dossier.get("remedes") or []) + r["remedes"]
+    dossier["conforme"] = bool(dossier.get("conforme")) and r["ok"] and all(x["ok"] for x in v)
+    return r
+
+
+def _verif(critere: str, valeur: float, seuil: float, sens: str = ">=") -> dict[str, Any]:
+    from application.engineering_dimensionnement import verif
+    return verif(critere, valeur, seuil, sens)
+
+
+def ecrire_modele(dossier: dict[str, Any], sortie) -> dict[str, str]:
+    """Écrit le modèle MuJoCo du bipède (bipede.xml, ouvrable dans le visualiseur MuJoCo) et le relevé de la marche."""
+    import json
+    import os
+    from pathlib import Path
+    ss = next((s for s in dossier.get("sous_systemes", []) if s.get("fonction") == "locomotion_pattes"
+               and s.get("segments", {}).get("pied_mm")), None)
+    if ss is None or not dossier.get("dynamique"):
+        return {}
+    cdc = dossier.get("cahier_des_charges", {})
+    par = next((f.get("parametres", {}) for f in cdc.get("fonctions", []) if f.get("id") == ss["id"]), {})
+    m = modele_bipede(ss, dossier["masse_totale_g"], float(par.get("hauteur_mm") or 1000.0) / 1000.0)
+    sortie = Path(sortie)
+    sortie.mkdir(parents=True, exist_ok=True)
+    (sortie / "bipede.xml").write_text(m["xml"], encoding="utf-8")
+    (sortie / "marche_dynamique.json").write_text(json.dumps(dossier["dynamique"], ensure_ascii=False, indent=2,
+                                                             default=str), encoding="utf-8")
+    out = {"mujoco": str(sortie / "bipede.xml"), "marche": str(sortie / "marche_dynamique.json")}
+    # film de la marche tenue avec les actionneurs choisis (à la vitesse validée)
+    r = dossier["dynamique"]
+    v = r.get("vitesse_validee_m_s") or 0.0
+    if v > 0 and not os.environ.get("AURORA_SANS_FILM"):
+        sim = simuler_marche(m, v, r["duree_pas_s"], limites_reelles=True, images_par_s=IMAGES_PAR_S_FILM)
+        f = filmer(m, sim["_images_qpos"], sortie / "marche.mp4", IMAGES_PAR_S_FILM)
+        out.update({k: f[k] for k in ("film", "planche") if k in f})
+        r["film"] = {"moteur": f["moteur"], "images": f["images"], "vitesse_m_s": v}
+    return out
+
+
+def mesures_pour_conception(r: dict[str, Any]) -> dict[str, Any] | None:
+    """Ce que la marche simulée a réellement demandé, pour redimensionner : par articulation (côté le plus chargé) la
+    crête utile, le couple efficace et la vitesse, plus le coût de transport des actionneurs. Pris sur la marche qui a
+    tenu la vitesse demandée (actionneurs choisis, sinon couples illimités)."""
+    reelle_tient = not r["marche_reelle"]["chute"]
+    base = r["marche_reelle"] if reelle_tient else r.get("marche_ideale")
+    if base is None or base["chute"]:
+        return None
+    # si le robot marche avec ses actionneurs, une crête bornée par l'actionneur (saturation brève) n'est pas un besoin
+    # mesuré : seuls le couple efficace (thermique) et l'énergie comptent ; la crête et la vitesse ne viennent que de
+    # la marche aux couples illimités, quand celle aux actionneurs choisis est tombée
+    cles = ("couple_efficace_Nm",) if reelle_tient else ("couple_crete_utile_Nm", "couple_efficace_Nm", "vitesse_max_deg_s")
+    art: dict[str, dict[str, float]] = {}
+    for k, a in base["articulations"].items():
+        n = k[:-2]
+        cur = art.setdefault(n, {c: 0.0 for c in cles})
+        for c in cur:
+            cur[c] = max(cur[c], float(a.get(c) or 0.0))
+    out: dict[str, Any] = {"articulations": art,
+                           "tension_bus_V": max(float(a.get("tension_nominale_V") or 0.0) for a in r["actionneurs"].values())}
+    b = r.get("bilan")
+    if b and b.get("vitesse_m_s") == r["vitesse_m_s"]:
+        out["cout_de_transport_actionneurs"] = b["cout_de_transport_actionneurs"]
+    return out
+
+
+def reboucler(dossier: dict[str, Any], *, tours: int = TOURS_REBOUCLAGE) -> dict[str, Any]:
+    """Conception → marche simulée → redimensionnement sur les mesures → nouvelle marche, jusqu'à un dossier conforme
+    ou des mesures stables. Les mesures ne font que croître d'un tour à l'autre (maximum des tours) : la boucle ne peut
+    pas osciller. Rend le dernier dossier, avec l'historique dans dossier["rebouclage_dynamique"]."""
+    from application.engineering_conception import concevoir_projet, resume
+    r = appliquer_au_dossier(dossier)
+    if r is None:
+        return dossier
+    ss = next(s for s in dossier["sous_systemes"] if s.get("fonction") == "locomotion_pattes")
+    cdc = dossier["cahier_des_charges"]
+    m_struct = (dossier.get("rebouclage") or {}).get("masse_structure_mesuree_g")
+    historique = [_etat(dossier, r)]
+    cumul: dict[str, Any] | None = None
+    for _ in range(tours):
+        if dossier["conforme"] or not dossier.get("faisable", True):
+            break
+        mes = mesures_pour_conception(r)
+        if mes is None:
+            break
+        if cumul is not None:
+            for n, a in mes["articulations"].items():
+                prev = cumul["articulations"].get(n, {})
+                mes["articulations"][n] = {c: max(v, prev.get(c, 0.0)) for c, v in a.items()}
+            if "cout_de_transport_actionneurs" in cumul:
+                mes["cout_de_transport_actionneurs"] = max(mes.get("cout_de_transport_actionneurs", 0.0),
+                                                           cumul["cout_de_transport_actionneurs"])
+            if mes == cumul:
+                break
+        cumul = mes
+        nouveau = concevoir_projet(cdc, masse_structure_mesuree_g=m_struct, mesures_dynamiques={ss["id"]: mes})
+        if not nouveau.get("faisable"):
+            historique.append({"faisable": False, "ecarts": nouveau.get("ecarts")})
+            break
+        r = appliquer_au_dossier(nouveau)
+        dossier = nouveau
+        if r is None:
+            break
+        historique.append(_etat(dossier, r))
+    dossier["rebouclage_dynamique"] = historique
+    dossier["resume"] = resume(dossier)
+    return dossier
+
+
+def _etat(d: dict[str, Any], r: dict[str, Any]) -> dict[str, Any]:
+    ss = next(s for s in d["sous_systemes"] if s.get("fonction") == "locomotion_pattes")
+    b = r.get("bilan") or {}
+    bat = next((c["ref"] for s in d["sous_systemes"] for c in s.get("composants", []) if c.get("categorie") == "batterie_lipo"), None)
+    return {"conforme": d["conforme"], "masse_totale_g": d.get("masse_totale_g"), "batterie": bat,
+            "actionneurs": {c["articulation"]: c["ref"] for c in ss["composants"] if c.get("articulation")},
+            "vitesse_validee_m_s": r["vitesse_validee_m_s"], "autonomie_marche_min": b.get("autonomie_marche_min"),
+            "ecarts": r["ecarts"]}
+
+
+# --------------------------------------------------------------------------- film de la marche
+
+def filmer(m: dict[str, Any], qpos: np.ndarray, chemin, images_par_s: float = 30.0, taille: tuple[int, int] = (960, 540)) -> dict[str, Any]:
+    """Film MP4 de la marche simulée (et une planche PNG de 8 vues). Rendu MuJoCo hors écran s'il est disponible
+    (MUJOCO_GL=egl/osmesa), sinon rendu logiciel des formes du modèle (ombrage de Lambert, peintre) : le film se fait
+    sur n'importe quelle machine, carte graphique ou non."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    import mujoco
+    from PIL import Image
+    chemin = Path(chemin)
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    model = mujoco.MjModel.from_xml_string(m["xml"])
+    data = mujoco.MjData(model)
+    W, H = taille
+    rendu = None
+    try:
+        r = mujoco.Renderer(model, H, W)
+        cam = mujoco.MjvCamera()
+        cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+        cam.trackbodyid = 1
+        cam.distance, cam.azimuth, cam.elevation = 3.0, 120.0, -15.0
+
+        def rendu(d):
+            r.update_scene(d, cam)
+            return r.render()
+        moteur = "MuJoCo (hors écran)"
+    except Exception:  # noqa: BLE001 — pas de contexte OpenGL : rendu logiciel
+        moteur = "logiciel (formes du modèle, ombrage de Lambert)"
+        maillages = _maillages_geoms(model)
+
+        def rendu(d):
+            return _rendu_logiciel(model, d, maillages, W, H)
+    images = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, q in enumerate(qpos):
+            data.qpos[:] = q
+            mujoco.mj_kinematics(model, data)
+            img = rendu(data)
+            Image.fromarray(img).save(Path(tmp) / f"{i:05d}.png")
+            images.append(img)
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", f"{images_par_s:g}", "-i", str(Path(tmp) / "%05d.png"),
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", str(chemin)], check=True)
+    sorties = {"film": str(chemin)} if chemin.exists() else {}
+    if images:
+        idx = np.linspace(0, len(images) - 1, 8).astype(int)
+        petites = [Image.fromarray(images[i]).resize((W // 2, H // 2)) for i in idx]
+        planche = Image.new("RGB", (W * 2, H))
+        for j, im in enumerate(petites):
+            planche.paste(im, ((j % 4) * W // 2, (j // 4) * H // 2))
+        p = chemin.with_name(chemin.stem + "_planche.png")
+        planche.save(p)
+        sorties["planche"] = str(p)
+    return {"moteur": moteur, "images": len(images), **sorties}
+
+
+def _maillages_geoms(model) -> list[tuple[int, np.ndarray, np.ndarray]]:
+    """(géométrie, sommets locaux, triangles) des boîtes, capsules, cylindres et sphères du modèle (le sol à part)."""
+    out = []
+    for g in range(model.ngeom):
+        t, sz = model.geom_type[g], model.geom_size[g]
+        if t == 6:                                                     # boîte
+            c = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=float) * sz
+            f = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],
+                          [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+        elif t in (2, 3, 5):                                           # sphère, capsule, cylindre : anneaux en z
+            n = 14
+            r, hl = sz[0], (0.0 if t == 2 else sz[1])
+            if t == 5:
+                zs, rs = [-hl, -hl, hl, hl], [0.0, r, r, 0.0]
+            else:
+                a = np.linspace(-np.pi / 2, np.pi / 2, 7)
+                zs = list(-hl + r * np.sin(a[:4])) + list(hl + r * np.sin(a[3:]))
+                rs = list(r * np.cos(a[:4])) + list(r * np.cos(a[3:]))
+            ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+            c = np.array([[rr * np.cos(u), rr * np.sin(u), zz] for zz, rr in zip(zs, rs) for u in ang])
+            f = []
+            for i in range(len(zs) - 1):
+                for j in range(n):
+                    a0, a1 = i * n + j, i * n + (j + 1) % n
+                    b0, b1 = a0 + n, a1 + n
+                    f += [[a0, b0, b1], [a0, b1, a1]]
+            f = np.array(f)
+        else:
+            continue
+        out.append((g, c, f))
+    return out
+
+
+def _rendu_logiciel(model, data, maillages, W: int, H: int) -> np.ndarray:
+    from PIL import Image, ImageDraw
+    cible = data.xpos[1].copy()
+    cible[2] *= 0.6
+    az, el, dist = math.radians(120.0), math.radians(-15.0), 3.0
+    avant = np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])   # el < 0 : vue plongeante
+    oeil = cible - avant * dist
+    droite = np.cross(avant, [0, 0, 1.0])
+    droite /= np.linalg.norm(droite)
+    haut = np.cross(droite, avant)
+    focale = 0.5 * H / math.tan(math.radians(45.0) / 2)
+    lumiere = np.array([0.4, 0.3, 0.85])
+    lumiere /= np.linalg.norm(lumiere)
+    tris = []                                                          # (profondeur, points écran, couleur)
+
+    def projeter(P):
+        rel = P - oeil
+        z = rel @ avant
+        return np.stack([W / 2 + focale * (rel @ droite) / z, H / 2 - focale * (rel @ haut) / z], axis=-1), z
+
+    # sol : damier de 0,5 m autour du robot
+    pas = 0.5
+    x0, y0 = math.floor(cible[0] / pas) * pas, math.floor(cible[1] / pas) * pas
+    for i in range(-8, 9):
+        for j in range(-6, 7):
+            q = np.array([[x0 + i * pas, y0 + j * pas, 0], [x0 + (i + 1) * pas, y0 + j * pas, 0],
+                          [x0 + (i + 1) * pas, y0 + (j + 1) * pas, 0], [x0 + i * pas, y0 + (j + 1) * pas, 0]])
+            pts, z = projeter(q)
+            if np.all(z > 0.1):
+                gris = 205 if (i + j) % 2 == 0 else 180
+                tris.append((float(z.mean()) + 1e3, pts, (gris, gris, gris + 5)))
+    for g, c, f in maillages:
+        R = data.geom_xmat[g].reshape(3, 3)
+        V = c @ R.T + data.geom_xpos[g]
+        rgba = model.geom_rgba[g]
+        T = V[f]
+        n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+        centre = T.mean(axis=1)
+        visibles = np.einsum("ij,ij->i", n, centre - oeil) < 0
+        pts, z = projeter(T.reshape(-1, 3))
+        pts, z = pts.reshape(-1, 3, 2), z.reshape(-1, 3)
+        k = 0.35 + 0.65 * np.clip(n @ lumiere, 0, 1)
+        for t in np.nonzero(visibles & np.all(z > 0.1, axis=1))[0]:
+            col = tuple(int(255 * min(1.0, rgba[i] * k[t])) for i in range(3))
+            tris.append((float(z[t].mean()), pts[t], col))
+    img = Image.new("RGB", (W, H), (236, 240, 246))
+    dr = ImageDraw.Draw(img)
+    for _, pts, col in sorted(tris, key=lambda x: -x[0]):
+        dr.polygon([tuple(p) for p in pts], fill=col)
+    return np.asarray(img)

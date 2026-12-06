@@ -22,6 +22,7 @@ Rien n'est propre à un sujet : les mêmes lois servent pour un drone, un robot,
 from __future__ import annotations
 
 import json
+import os
 import math
 import re
 import unicodedata
@@ -60,9 +61,10 @@ def _schema_fonction(t: str) -> dict[str, Any]:
     premier niveau) ne peut pas s'y glisser."""
     return {"type": "object", "properties": {
         "id": {"type": "string"}, "type": {"type": "string", "enum": [t]}, "description": {"type": "string"},
+        "citation": {"type": "string"},
         "parametres": {"type": "object", "properties": {k: {"type": v} for k, v in PARAMETRES_FONCTION[t].items()},
                        "additionalProperties": False}},
-        "required": ["id", "type", "description", "parametres"], "additionalProperties": False}
+        "required": ["id", "type", "description", "citation", "parametres"], "additionalProperties": False}
 
 
 # champs de premier niveau : tous requis, à null quand la demande ne les fixe pas et qu'aucune hypothèse n'est utile —
@@ -117,6 +119,9 @@ CONSIGNE = (
     "- autonomie_min en minutes ; charge_utile_kg = ce que l'objet transporte en plus de lui-même. Ces champs de premier "
     "niveau (charge_utile_kg, masse_max_kg, dimensions_max_mm, autonomie_min, alimentation, environnement, commande) "
     "sont TOUJOURS écrits : la valeur de la demande, sinon ton hypothèse, sinon null.\n"
+    "- citation de chaque fonction = les mots EXACTS de la demande qui l'exigent. Une fonction que tu ajoutes de toi-même "
+    "(utile mais non demandée : stabilisateur, éclairage d'appoint…) a une citation vide : elle sera gardée seulement si "
+    "le projet reste conforme avec elle, sinon proposée en option.\n"
     "- Une fonction ne porte que SES paramètres (liste ci-dessus) ; n'écris pas un paramètre à 0 pour le remplir : "
     "omets-le. N'invente aucune limite que la demande n'impose pas (diamètre d'hélice maximal, masse maximale, "
     "dimensions) : le dimensionnement choisit lui-même.\n"
@@ -263,8 +268,17 @@ def ajuster_a_la_demande(demande: str, cdc: dict[str, Any]) -> list[str]:
         for k in [k for k in p if k in CHOIX_DU_DIMENSIONNEMENT]:
             if not _trace_dans_demande(k, p[k], demande):
                 faites.append(f"{f.get('id')}.{k} = {p.pop(k)} retiré : laissé au dimensionnement")
-    vals = _valeurs_du_cahier(cdc)
     t = _sans_accents(demande)
+    # « porte 5 kg avec ses deux bras » : la charge est partagée, pas portée par chaque bras (sauf « chaque », « par »)
+    total = cdc.get("charge_utile_kg")
+    if total and not re.search(r"\bchaque\b|\bchacun|\bpar (bras|main|axe|pince)", t):
+        for f in cdc.get("fonctions") or []:
+            p = f.get("parametres") or {}
+            q = int(p.get("quantite") or 1)
+            if q > 1 and p.get("charge_kg") and abs(float(p["charge_kg"]) - float(total)) <= 1e-6 * max(float(total), 1.0):
+                p["charge_kg"] = float(total) / q
+                faites.append(f"{f.get('id')}.charge_kg : {total:g} kg partagés entre {q} → {p['charge_kg']:g} kg chacun")
+    vals = _valeurs_du_cahier(cdc)
     for g in grandeurs_de_demande(demande):
         if g["grandeur"] not in ("duree", "masse"):
             continue
@@ -930,8 +944,10 @@ def _masse_structure_estimee(cdc: dict[str, Any], masse_utile_g: float) -> tuple
 
 
 def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | None = None,
-                     longueur_branche_m: float | None = None) -> dict[str, Any]:
-    """Dimensionnement complet d'un cahier normalisé. Rend le dossier de conception (dict sérialisable)."""
+                     longueur_branche_m: float | None = None,
+                     mesures_dynamiques: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Dimensionnement complet d'un cahier normalisé. Rend le dossier de conception (dict sérialisable).
+    `mesures_dynamiques` : {id de fonction: mesures de la marche simulée} (voir engineering_dynamique.reboucler)."""
     cdc, _ = normaliser_cahier(cdc)
     hyp = list(cdc.get("hypotheses") or [])
     charge = float(cdc.get("charge_utile_kg") or 0.0) * 1000.0
@@ -959,6 +975,8 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
         for f in autres_f:
             fn = dim.DIMENSIONNEURS[f["type"]]
             p = {**f["parametres"], "id": f["id"]}
+            if mesures_dynamiques and f["id"] in mesures_dynamiques:
+                p["mesures_dynamiques"] = mesures_dynamiques[f["id"]]
             if f["type"] in ("roulage", "locomotion_pattes"):
                 ss = fn(p, masse_totale, tension_bus)
             elif f["type"] in ("translation", "rotation_continue"):
@@ -1024,9 +1042,22 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
         pilotes, verifs_pil, ecarts_pil = choisir_pilotes(cons_tous, v_bus)
         commande = choisir_commande(cdc, cons_tous[:len(cons)], vol if vol and vol["faisable"] else None)
         arch = architecture_electrique(cdc, cons_tous, source, commande, longueur_branche_m)
+        if (source.get("type") not in ("secteur",) and not (vol and vol["faisable"]) and source.get("courant_max_A")
+                and arch["courant_crete_A"] > source["courant_max_A"] and v_est is not None):
+            # la crête recalculée à la tension réelle du pack dépasse son débit : pack redimensionné sur cette crête
+            # jamais moins d'énergie que le pack qu'il remplace (son autonomie a été vérifiée sur le bilan complet)
+            e_utile = max(arch["puissance_moyenne_W"] / 0.95 * (autonomie or 60.0) / 60.0,
+                          float(source.get("energie_Wh") or 0.0) * dim.PROFONDEUR_DECHARGE)
+            plus, _ = choisir_batterie_projet(lo_b, hi, e_utile, arch["courant_crete_A"])
+            if plus is not None:
+                source = plus
+                v_bus = (source["tension_min_V"], source["tension_max_V"])
+                pilotes, verifs_pil, ecarts_pil = choisir_pilotes(cons_tous, v_bus)
+                arch = architecture_electrique(cdc, cons_tous, source, commande, longueur_branche_m)
         elec = dim.sous_systeme("energie_electricite", "energie_electricite")
         if not (vol and vol["faisable"]):
-            elec["composants"].append(dim.composant("source d'énergie", source, 1, source.get("categorie")))
+            elec["composants"].append(dim.composant("source d'énergie", source, 1, source.get("categorie"),
+                                                    **({"energie_Wh": round(float(source["energie_Wh"]), 1)} if source.get("energie_Wh") else {})))
         elec["composants"] += pilotes + arch["composants"]
         elec["verifications"] += verifs_pil + arch["verifications"]
         for e in ecarts_pil + arch["ecarts"]:
@@ -1368,13 +1399,42 @@ def ecrire_dossier(dossier: dict[str, Any], sortie: Path) -> dict[str, str]:
     (sortie / "conception.json").write_text(json.dumps(dossier, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     (sortie / "CONCEPTION.md").write_text(dossier_markdown(dossier), encoding="utf-8")
     (sortie / "schema_electrique.svg").write_text(schema_svg(dossier), encoding="utf-8")
-    return {"json": str(sortie / "conception.json"), "md": str(sortie / "CONCEPTION.md"), "svg": str(sortie / "schema_electrique.svg")}
+    fichiers = {"json": str(sortie / "conception.json"), "md": str(sortie / "CONCEPTION.md"), "svg": str(sortie / "schema_electrique.svg")}
+    if dossier.get("dynamique"):
+        from application import engineering_dynamique as dyn
+        fichiers.update(dyn.ecrire_modele(dossier, sortie))
+    return fichiers
 
 
 def _f(x: Any) -> str:
     if isinstance(x, float):
         return f"{x:.3g}" if abs(x) < 100 else f"{x:.0f}"
     return str(x)
+
+
+def _dynamique_markdown(r: dict[str, Any]) -> list[str]:
+    mr = r["marche_reelle"]
+    L = ["### Marche simulée (MuJoCo)", "",
+         f"Méthode : {r['methode']}. Vitesse demandée {r['vitesse_m_s']:g} m/s, pas de {r['duree_pas_s']:g} s ; "
+         f"vitesse tenue avec les actionneurs choisis : **{r['vitesse_validee_m_s']:g} m/s**.", ""]
+    if mr["chute"]:
+        L.append(f"- Avec les actionneurs choisis : chute à {mr['instant_chute_s']:.2f} s après {mr['distance_m']:.2f} m.")
+    else:
+        L.append(f"- Avec les actionneurs choisis : {mr['distance_m']:.2f} m parcourus sans chute, "
+                 f"{mr['vitesse_moyenne_m_s']:g} m/s mesurés en régime établi.")
+    b = r.get("bilan")
+    if b:
+        L += ["", f"Bilan à {b['vitesse_m_s']:g} m/s : puissance mécanique {b['puissance_mecanique_W']:g} W, pertes Joule "
+                  f"{b['pertes_joule_W']:g} W (majorant), veille {b['veille_W']:g} W, autres {b['autres_W']:g} W, total "
+                  f"{b['puissance_totale_W']:g} W ; coût de transport {b['cout_de_transport']:g}"
+                  + (f" ; autonomie en marche {b['autonomie_marche_min']:g} min." if b.get("autonomie_marche_min") else "."), "",
+              "| Articulation | Couple efficace | Couple continu | Échauffement relatif |", "|---|---|---|---|"]
+        L += [f"| {k[:-2]} | {t['couple_efficace_Nm']:.1f} N·m | {t['couple_continu_Nm']:.1f} N·m | × {t['echauffement_relatif']:.2f} |"
+              for k, t in b["thermique"].items() if k.endswith("_g")]
+    L += ["", "| Articulation | Crête utile | Crête max | Vitesse max |", "|---|---|---|---|"]
+    L += [f"| {k[:-2]} | {a['couple_crete_utile_Nm']:.0f} N·m | {a['couple_crete_Nm']:.0f} N·m | {a['vitesse_max_deg_s']:.0f} °/s |"
+          for k, a in mr["articulations"].items() if k.endswith("_g")]
+    return L + [""]
 
 
 def dossier_markdown(d: dict[str, Any]) -> str:
@@ -1385,6 +1445,8 @@ def dossier_markdown(d: dict[str, Any]) -> str:
              f"(structure : {d.get('origine_masse_structure')}).")
     if d["ecarts"]:
         L += ["", "**Écarts :**"] + [f"- {e}" for e in d["ecarts"]]
+    if d.get("remedes"):
+        L += ["", "**Remèdes chiffrés :**"] + [f"- {e}" for e in d["remedes"]]
     L += ["", "## 1. Cahier des charges", "", f"Besoin : {cdc.get('besoin', '')}", ""]
     for k in ("charge_utile_kg", "masse_max_kg", "dimensions_max_mm", "autonomie_min", "alimentation", "environnement", "commande"):
         if cdc.get(k) not in (None, "", []):
@@ -1411,6 +1473,8 @@ def dossier_markdown(d: dict[str, Any]) -> str:
             L.append("<details><summary>Articles écartés</summary>\n")
             L += [f"- {e['ref']} : {e['raison']}" for e in ss["ecartes"][:12]]
             L.append("\n</details>\n")
+    if d.get("dynamique"):
+        L += _dynamique_markdown(d["dynamique"])
     a = d.get("architecture_electrique")
     if a:
         L += ["## 3. Architecture électrique", "",
@@ -1597,6 +1661,40 @@ def reboucler_masse(cdc: dict[str, Any], dossier: dict[str, Any], masses_assembl
 
 # --------------------------------------------------------------------------- lecture par le modèle local
 
+def fonctions_non_demandees(demande: str, cdc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fonctions dont la citation n'est pas un passage de la demande (vide ou inventée) : ajouts de l'ingénieur."""
+    t = " ".join(_sans_accents(demande).split())
+    out = []
+    for f in cdc.get("fonctions") or []:
+        c = " ".join(_sans_accents(f.get("citation") or "").strip(" «»\"'.").split())
+        if "citation" in f and (len(c) < 3 or c not in t):
+            out.append(f)
+    return out
+
+
+def sans_ajouts_qui_empechent(demande: str, cdc: dict[str, Any], d: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Un ajout non demandé ne doit pas faire échouer ce qui est demandé : si le projet n'est pas conforme et qu'il le
+    devient sans ses fonctions non demandées, elles sont retirées et rendues en options chiffrées."""
+    ajouts = fonctions_non_demandees(demande, cdc)
+    if d.get("conforme") or not ajouts:
+        return cdc, d
+    ids = {f.get("id") for f in ajouts}
+    cdc2 = json.loads(json.dumps(cdc))
+    cdc2["fonctions"] = [f for f in cdc2.get("fonctions") or [] if f.get("id") not in ids]
+    if not cdc2["fonctions"]:
+        return cdc, d
+    d2 = concevoir_projet(cdc2)
+    if not d2.get("conforme"):
+        return cdc, d
+    pourquoi = " ; ".join(d.get("ecarts") or [v["critere"] for v in d.get("verifications") or [] if not v.get("ok")])[:400]
+    d2["options_non_retenues"] = [{"fonction": f.get("id"), "type": f.get("type"), "description": f.get("description"),
+                                   "raison": f"non demandée ; avec elle le projet n'est pas conforme : {pourquoi}"}
+                                  for f in ajouts]
+    cdc2.setdefault("hypotheses", []).append("fonctions non demandées retirées (le projet n'était pas conforme avec "
+                                             "elles) : " + ", ".join(sorted(str(i) for i in ids)))
+    return cdc2, d2
+
+
 def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str, str]]], str] | None = None,
                             modele: str | None = None, reparations: int = 3,
                             journal: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -1618,8 +1716,12 @@ def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str
             return {"ok": False, "raison": choix["raison"]}
         nom = choix["modele"]
 
+        # le délai n'est qu'un garde-fou contre un appel mort : un modèle en partie sur le processeur a dépassé 20 min
+        # sur un seul tour (banc du 06/12) ; il ne doit jamais couper une lecture qui avance
+        delai = float(os.environ.get("AURORA_CONCEPTION_DELAI_S", "5400"))
+
         def interroger(messages):  # noqa: E306
-            return req._interroger(nom, messages, format_impose=SCHEMA_JSON)
+            return req._interroger(nom, messages, timeout_s=delai, format_impose=SCHEMA_JSON)
     messages = [{"role": "system", "content": CONSIGNE}, {"role": "user", "content": demande}]
     derniere = None
     for tour in range(reparations + 1):
@@ -1642,6 +1744,7 @@ def lire_cahier_des_charges(demande: str, *, interroger: Callable[[list[dict[str
                 ecarts = verifier_cahier_fidele(demande, cdc)
                 if not ecarts:
                     d = concevoir_projet(cdc)
+                    cdc, d = sans_ajouts_qui_empechent(demande, cdc, d)
                     # infaisable au catalogue : le modèle peut avoir mal lu (unité, ordre de grandeur) ; l'écart chiffré
                     # lui revient une fois, puis le verdict est rendu tel quel (une demande impossible reste impossible)
                     if not d["faisable"] and tour < reparations and not any(j.get("infaisable_signale") for j in journal):
@@ -1727,6 +1830,11 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
                         "conception": d, "ok": d["conforme"] and rapport.get("verdict") == "conforme"})
         else:
             res.update({"assemblage": {"verdict": "lecture refusée", "raison": lecture.get("raison")}, "ok": False})
+    from application import engineering_dynamique as dyn
+    d_avant = res["conception"]
+    res["conception"] = dyn.reboucler(d_avant)
+    if res["conception"].get("dynamique"):
+        res["ok"] = bool(res["ok"]) and res["conception"]["conforme"]
     res["fichiers"] = ecrire_dossier(res["conception"], sortie)
     return res
 
@@ -1743,6 +1851,8 @@ def main() -> int:
     args = a.parse_args()
     if args.cahier:
         d = concevoir_projet(json.loads(Path(args.cahier).read_text(encoding="utf-8")))
+        from application import engineering_dynamique as dyn
+        d = dyn.reboucler(d)
         sortie = Path(args.sortie or "conception_sortie")
         f = ecrire_dossier(d, sortie)
         print(json.dumps({"conforme": d["conforme"], "resume": d["resume"], "ecarts": d["ecarts"], "fichiers": f}, ensure_ascii=False, indent=2))

@@ -182,3 +182,22 @@ def test_sangle_autour_du_bac_serre_traverse_la_piece_porteuse(id_lecture):
     ecart = verifier_fidele(sujet["demande"])(lecture) or ""
     import re
     assert not re.search(r"liaison sangle entre [^;]*impossible", ecart)
+
+
+@pytest.mark.parametrize("id_lecture", ["p6e0_t2_tour1", "p6e0_t3_tour1"])
+def test_carte_decalee_depuis_le_coin_sur_plots_colles(id_lecture):
+    """Passe réelle 27B à 3 tirages (06/12) : carte de 80 × 50 « dedans » un bac de 100 × 70 avec un décalage
+    [10, 10] et collée au fond, « sur entretoises » non déclarées, à 10 mm de hauteur.
+    - Lu depuis le centre, le décalage la mettait dans la paroi ; lu depuis le coin du bac, elle y tient entière et
+      centrée (hypothèse tracée).
+    - Le collage à 10 mm d'écart se fait sur des plots venus du bac imprimé (hypothèse tracée).
+    Les bossages d'angle des vis du couvercle trouvent alors leur place : lecture conforme."""
+    from application.engineering_assembly_pipeline import calculer, verifier_fidele
+    sujet = _sujet("boitier_electronique")
+    lecture = copy.deepcopy(next(l["lecture"] for l in sujet["lectures"] if l["id"] == id_lecture))
+    assert verifier_fidele(sujet["demande"])(copy.deepcopy(lecture)) is None
+    calcul = calculer(lecture, sujet["demande"])
+    carte = calcul["pieces"]["carte_electronique"]
+    assert abs(float(carte.centre[0])) < 0.5 and abs(float(carte.centre[1])) < 0.5
+    hyp = [d["decision"] for d in calcul["decisions"] if d.get("hypothese")]
+    assert any("lu depuis le coin" in h for h in hyp) and any("plot(s)" in h for h in hyp)

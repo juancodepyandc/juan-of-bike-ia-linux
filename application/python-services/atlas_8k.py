@@ -216,17 +216,20 @@ def deplier(maillages: list[tuple[np.ndarray, np.ndarray, np.ndarray | None]], r
                       "cote_occupe_px": max(w, h), "essais": essais}
 
 
-def _densites(groupe: list[dict[str, Any]], images: dict[str, np.ndarray], tpu: float) -> dict[str, Any]:
-    """Densité linéaire de texels (texels par unité de longueur de surface), ancienne et nouvelle : la mesure de
-    ce que le nouvel atlas apporte. Ancienne : √(aire UV × largeur × hauteur / aire de la surface)."""
-    h, w = next(iter(images.values())).shape[:2]
+def densite_ancienne(groupe: list[dict[str, Any]], w: int, h: int) -> float:
+    """Densité linéaire de texels (texels par unité de longueur de surface) de l'atlas d'origine :
+    √(aire UV × largeur × hauteur / aire de la surface). Une texture répétée compte chaque répétition."""
     a_uv = a_3d = 0.0
     for p in groupe:
         f, uv, s = p["faces"], p["uv"], p["sommets"]
         e1, e2 = uv[f[:, 1]] - uv[f[:, 0]], uv[f[:, 2]] - uv[f[:, 0]]
         a_uv += float(0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]).sum())
         a_3d += float(0.5 * np.linalg.norm(np.cross(s[f[:, 1]] - s[f[:, 0]], s[f[:, 2]] - s[f[:, 0]]), axis=1).sum())
-    ancienne = float(np.sqrt(a_uv * w * h / max(a_3d, 1e-300)))
+    return float(np.sqrt(a_uv * w * h / max(a_3d, 1e-300)))
+
+
+def _densites(ancienne: float, tpu: float) -> dict[str, Any]:
+    """Densités ancienne et nouvelle : la mesure de ce que le nouvel atlas apporte."""
     return {"ancienne_texels_par_unite": round(ancienne, 4), "nouvelle_texels_par_unite": round(float(tpu), 4),
             "gain_lineaire": round(float(tpu) / max(ancienne, 1e-300), 3)}
 
@@ -311,13 +314,38 @@ def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION
     # règle, un intérieur de 9 940 faces et 32 matériaux recevait 32 atlas de 8192² (2,1 milliards de texels, 49 Gio
     # au juge, mesuré le 06/12/2026) pour la densité d'un seul.
     aires = {sources: sum(_aire(p) for p in groupe) for sources, groupe in groupes.items()}
-    aire_max = max(aires.values()) or 1.0
+    tailles = {sources: [gltf_image_taille(gltf, binaire, src) for _, src in sources] for sources in groupes}
+    anciennes = {sources: densite_ancienne(groupe, max(t[0] for t in tailles[sources]),
+                                           max(t[1] for t in tailles[sources]))
+                 for sources, groupe in groupes.items()}
+
+    def plafond(sources) -> int:
+        return int(max(resolution, max(max(t) for t in tailles[sources])))
+
+    # Borne mesurée, pas forme des UV : un atlas unique de côté c ne dépasse jamais c / √aire texels par unité
+    # (utilisation 1). Un groupe dont l'ancienne densité atteint déjà cette borne AU CÔTÉ MAXIMAL (texture RÉPÉTÉE :
+    # sol de 500 m aux UV de −125 à 125, 192 texels par unité, 36 au mieux en 4096², extérieur du banc 20261128,
+    # 06/12/2026) reste tel quel, et la densité uniforme se répartit entre les autres seulement (le sol ne fixe plus
+    # l'échelle). Des UV simplement hors de [0, 1] ne suffisent pas : l'intérieur du même banc a 51 primitives sur 57
+    # aux UV centrées sur 0, qui gagnaient ×1,1 à ×2,4 ; écartées sur ce seul critère, l'intérieur ne gagnait rien.
+    for sources in [s for s in groupes if anciennes[s] >= plafond(s) / np.sqrt(max(aires[s], 1e-300))]:
+        for p in groupes.pop(sources):
+            rapport["laisses"].append({"maillage": p["maillage"], "primitive": p["primitive"],
+                                       "motif": "texture répétée : %.4g texels par unité, hors d'atteinte d'un "
+                                       "atlas unique" % anciennes[sources]})
     cotes = {}
-    for sources in groupes:
-        ancien = max(max(gltf_image_taille(gltf, binaire, src)) for _, src in sources)
-        voulu = resolution * np.sqrt(aires[sources] / aire_max)
-        cote = 1 << int(np.ceil(np.log2(max(voulu, ancien, 1.0))))
-        cotes[sources] = int(min(cote, max(resolution, ancien)))
+    if groupes:
+        aire_max = max(aires[s] for s in groupes) or 1.0
+        for sources in groupes:
+            ancien = max(max(t) for t in tailles[sources])
+            # Côté de la densité uniforme, jamais sous celui qui garde l'ancienne densité (marge √2 pour le
+            # remplissage réel de xatlas, ~50 %), jamais au-delà du plafond.
+            voulu = max(resolution * np.sqrt(aires[sources] / aire_max),
+                        anciennes[sources] * np.sqrt(2.0 * aires[sources]), ancien, 1.0)
+            cotes[sources] = int(min(1 << int(np.ceil(np.log2(voulu))), plafond(sources)))
+    if not groupes:
+        rapport["motif"] = "aucun groupe ne gagnerait en densité"
+        return rapport
     rapport["repartition"] = "densité uniforme, plus grand groupe à %d" % resolution
 
     for sources, groupe in groupes.items():
@@ -329,7 +357,13 @@ def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION
         nouveaux, info = deplier([(p["sommets"], p["faces"], p["normales"]) for p in groupe], resolution)
         rg["depliage"] = info | {"duree_s": round(time.time() - td, 1)}
         images = {nom: _image(gltf, binaire, src) for nom, src in sources}
-        rg["densite"] = _densites(groupe, images, info["texels_par_unite"])
+        rg["densite"] = _densites(anciennes[sources], info["texels_par_unite"])
+        if rg["densite"]["gain_lineaire"] < 1.0:
+            # Garde : un atlas refait ne doit jamais avoir moins de texels par mètre que l'ancien.
+            for p in groupe:
+                rapport["laisses"].append({"maillage": p["maillage"], "primitive": p["primitive"],
+                                           "motif": "le nouvel atlas serait moins dense", "densite": rg["densite"]})
+            continue
         cibles = {nom: np.zeros((resolution, resolution, im.shape[2] if im.ndim == 3 else 1), np.uint8)
                   for nom, im in images.items()}
         couvert = np.zeros(resolution * resolution, bool)

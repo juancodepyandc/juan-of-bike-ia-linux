@@ -226,10 +226,11 @@ def test_feuille_ouverte_refusee(tmp_path):
     assert "solide" in r["motif"] or "mince" in r["motif"]
 
 
-def test_coque_mince_ouverte_refusee(tmp_path):
+def test_coque_mince_ouverte_epaissie(tmp_path):
     """Buste creux ouvert par-dessous : une demi-sphère de paroi 0,2 % du rayon, fermée sur elle-même (deux
-    feuillets reliés au bord), mais ouverte sur l'intérieur. L'extérieur y entre ; la paroi est plus mince que la
-    grille : rien d'imprimable, et le module le dit."""
+    feuillets reliés au bord), ouverte sur l'intérieur. La paroi est plus mince que la grille ; elle borde de la
+    matière (w ≈ 1 entre ses deux faces) : elle est épaissie à l'épaisseur résolue (2 pas), et le buste sort en
+    une coque imprimable au lieu d'être perdu. (Jusqu'au 06/12/2026 le module la refusait.)"""
     R = 0.05
     coque = trimesh.boolean.difference([trimesh.creation.icosphere(subdivisions=4, radius=R),
                                         trimesh.creation.icosphere(subdivisions=4, radius=R * 0.998)],
@@ -239,9 +240,16 @@ def test_coque_mince_ouverte_refusee(tmp_path):
     demi = _vers_y_haut(trimesh.boolean.difference([coque, dessous], engine="manifold"))
     source = _ecrire_glb(tmp_path / "buste.glb", demi.vertices, demi.faces)
     r = si.fabriquer(source, tmp_path / "buste.stl", budget_memoire_octets=BUDGET, tri_visible=False)
-    assert r["imprimable"] is False
-    assert r["sortie"] is None
-    assert "solide" in r["motif"] or "mince" in r["motif"], r["motif"]
+    _verifie(r)
+    assert r["etapes"]["signe"]["noeuds_de_paroi_mince_epaissie"] > 0
+    assert r["apres"]["coques"] == 1
+    h = r["etapes"]["grille"]["pas_mm"]
+    # Épaisseur : deux pas visés ; la mesure de l'instrument et l'interpolation de l'isosurface s'en écartent d'au
+    # plus un pas.
+    assert abs(r["apres"]["epaisseur_mm"]["mediane"] - si.EPAISSEUR_RESOLUE * h) <= h
+    # Volume : aire de la demi-sphère × épaisseur visée, à un pas d'épaisseur près.
+    aire_cm2 = 2 * math.pi * (R * 100) ** 2
+    assert abs(r["volume_cm3"] - aire_cm2 * si.EPAISSEUR_RESOLUE * h / 10) <= aire_cm2 * h / 10
 
 
 def test_echelle_en_millimetres(tmp_path):
@@ -273,3 +281,25 @@ def test_fichier_absent_ou_illisible(tmp_path):
     assert r["imprimable"] is False and r["motif"] and r["sortie"] is None
     r = si.fabriquer(faux, tmp_path / "z.stl", plus_grande_dimension_mm=-3)
     assert r["imprimable"] is False and "invalide" in r["motif"]
+
+
+def test_pas_impose_et_decimation_a_la_limite_verifiable(tmp_path, monkeypatch):
+    """Grille imposée plus fine que ce que l'instrument vérifie : « decimer » garde la grille et réduit l'isosurface à
+    la limite ; le fichier écrit (réduit) est vérifié et son volume reste celui de la boule. « elargir » refait la grille."""
+    R = 0.04
+    source = _ecrire_glb(tmp_path / "boule.glb", *(lambda b: (b.vertices, b.faces))(
+        trimesh.creation.icosphere(subdivisions=5, radius=R)))
+    limite = 20_000
+    monkeypatch.setattr(si, "FACES_VERIFIABLES", limite)
+    pas = 1.0  # mm : ~ 4·π·40² / 1² ≈ 2 × 10⁴ cellules de surface, soit davantage de faces que la limite
+    r = si.fabriquer(source, tmp_path / "decime.stl", tri_visible=False, pas_mm=pas, depassement="decimer")
+    _verifie(r)
+    d = r["etapes"]["decimation"]
+    assert d["faces_avant"] > limite >= d["faces_apres"] and r["apres"]["faces"] == d["faces_apres"]
+    assert r["etapes"]["grille"]["pas_mm"] == pytest.approx(pas)
+    volume = 4.0 / 3.0 * math.pi * (R * 1000) ** 3 / 1000.0
+    assert r["volume_cm3"] == pytest.approx(volume, rel=3 * pas / (R * 1000))
+    e = si.fabriquer(source, tmp_path / "elargi.stl", tri_visible=False, pas_mm=pas, mesurer_avant=False)
+    _verifie(e)
+    assert "decimation" not in e["etapes"] and e["etapes"]["grille"]["pas_mm"] > pas
+    assert e["etapes"]["grille"]["premier_essai_trop_fin"]["faces"] > limite

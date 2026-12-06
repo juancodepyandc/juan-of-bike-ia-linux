@@ -321,20 +321,40 @@ print("BVH_OK", spec["bvh"], flush=True)
 
 def ecrire_bvh_momask(positions: np.ndarray, bvh: str | Path, *, cadence: float = CADENCE_SORTIE,
                       iterations: int = 20) -> dict[str, Any]:
-    """Positions (T,22,3) ordre SMPL → BVH au gabarit de MoMask (cinématique inverse, pieds recalés)."""
+    """Positions (T,22,3) ordre SMPL → BVH au gabarit de MoMask (cinématique inverse, pieds recalés).
+
+    Le convertisseur de MoMask pose les pieds en appui sur y = 0 (remove_fs, force_on_floor) : un clip dont le sol
+    est ailleurs voit ses jambes repliées par la cinématique inverse jusqu'à ce plan (banc du 06/12/2026 : sol à
+    −0,22 m, corps accroupi de 20 cm). Le sol mesuré du clip est donc ramené à y = 0 pour la conversion, puis la
+    racine du BVH écrit reprend sa hauteur d'origine : le clip reste dans son repère."""
     import mouvement_source as ms
+    from juge_3d import source_mouvement as sm
+    import transfert_mouvement as tm
     bvh = Path(bvh).resolve()
     bvh.parent.mkdir(parents=True, exist_ok=True)
     npy = bvh.with_suffix(".positions.npy")
-    np.save(npy, np.asarray(positions, dtype=np.float32))
+    positions = np.asarray(positions, dtype=np.float64)
+    haut = np.array([0.0, 1.0, 0.0])
+    h = float(np.max(np.ptp(positions @ haut, axis=1))) if len(positions) else 0.0
+    sol = sm.hauteur_du_sol(positions, 1.0 / float(cadence), h) if h > 0 else 0.0
+    np.save(npy, (positions - sol * haut).astype(np.float32))
     code, texte = ms._executer_dans_env(ms.MOMASK_ENV, ms.MOMASK, _PROGRAMME_BVH,
                                         {"positions": str(npy), "bvh": str(bvh), "iterations": int(iterations),
                                          "dispositif": "cpu"},
                                         bvh.with_suffix(".conversion.log"), 1800.0)
     if code != 0 or not bvh.is_file():
         return {"ok": False, "motif": "conversion en BVH échouée (code %s) : %s" % (code, texte.strip()[-1200:])}
+    # le gabarit écrit la racine en absolu dans ses canaux alors que la norme BVH lui ajoute l'OFFSET de l'en-tête
+    # (−0,22 m) : le sol relu est donc mesuré dans le fichier écrit, et la racine décalée de l'écart au sol voulu
+    b = tm.lire_bvh(bvh)
+    cin = tm.cinematique_bvh(b)
+    ecart = sol - sm.hauteur_du_sol(cin["positions"], float(b["pas_s"]), h)
+    if abs(ecart) > 1e-6 * max(h, 1e-9):
+        racine = list(b["parents"]).index(-1)
+        ms.ecrire_bvh(b, tm.locales_depuis_monde(cin["rotations"], b["parents"]),
+                      cin["positions"][:, racine] + ecart * haut, bvh)
     ms._corriger_cadence_bvh(bvh, cadence)
-    return {"ok": True, "bvh": str(bvh)}
+    return {"ok": True, "bvh": str(bvh), "sol_ramene_m": round(float(sol), 5)}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -413,12 +433,21 @@ def _ecrire(chemin: Path, donnees: Any) -> None:
     ms._ecrire_json(chemin, donnees)
 
 
+def _extracteur(nom: str) -> Callable[..., dict[str, Any]]:
+    if nom == "flowhmr":
+        import flowhmr_espace
+        return flowhmr_espace.extraire_flowhmr
+    return extraire_gvhmr
+
+
 def main(arguments: list[str] | None = None) -> int:
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     a.add_argument("video")
     a.add_argument("--dossier", required=True)
     a.add_argument("--appareil", choices=("cpu", "cuda"), default="cpu")
     a.add_argument("--camera", choices=CAMERAS, default="statique")
+    a.add_argument("--extracteur", choices=("gvhmr", "flowhmr"), default="gvhmr",
+                   help="gvhmr (local) ou flowhmr (Espace des auteurs, voir flowhmr_espace.py)")
     a.add_argument("--debut", type=float, default=None, help="début de la coupe (s)")
     a.add_argument("--duree", type=float, default=None, help="durée de la coupe (s)")
     a.add_argument("--phrase", default=None, help="phrase que le mouvement doit porter (anglais, évaluateur HumanML3D)")
@@ -427,7 +456,7 @@ def main(arguments: list[str] | None = None) -> int:
                    help="rendre aussi la vidéo de contrôle (corps reconstruit sur la vidéo ; demande le modèle SMPL)")
     x = a.parse_args(arguments)
     r = extraire(x.video, x.dossier, appareil=x.appareil, camera=x.camera, debut_s=x.debut, duree_s=x.duree,
-                 phrase=x.phrase, temoins=x.temoin, controle=x.controle)
+                 phrase=x.phrase, temoins=x.temoin, controle=x.controle, extracteur=_extracteur(x.extracteur))
     resume = {k: r.get(k) for k in ("ok", "motif", "temps_s", "convention", "bvh_final", "juge_final")}
     if r.get("appuis"):
         resume["appuis_avant"] = r["appuis"].get("avant")
