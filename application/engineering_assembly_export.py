@@ -564,6 +564,23 @@ def _blender() -> list[str] | None:
     return None
 
 
+DOSSIER_RENDU = Path(__file__).resolve().parent / "assets" / "rendu"
+
+
+def _hdri_studio() -> str | None:
+    """Carte d'environnement du rendu studio : AURORA_HDRI, sinon la première .hdr/.exr de application/assets/rendu
+    (photos de studio CC0 téléchargées par scripts/assets_rendu.py), sinon aucune (dégradé et sources surfaciques)."""
+    import os
+    v = os.environ.get("AURORA_HDRI")
+    if v and Path(v).is_file():
+        return v
+    for motif in ("*.hdr", "*.exr"):
+        trouves = sorted(DOSSIER_RENDU.glob(motif))
+        if trouves:
+            return str(trouves[0])
+    return None
+
+
 def rendre_studio(dossier_apercus: Path, assemble: Path, eclate: Path, chrono: dict[str, Any],
                   resolution=(1440, 1080), echantillons: int = 64) -> dict[str, str]:
     """Rendus photoréalistes (Blender Cycles, plateau de studio) en plus des planches f3d de contrôle : trois quarts
@@ -578,6 +595,7 @@ def rendre_studio(dossier_apercus: Path, assemble: Path, eclate: Path, chrono: d
             ("studio_03_profil.png", assemble, [-1.0, 0.18, 0.0], t),
             ("studio_04_eclate.png", eclate, [-1.0, 0.75, 1.2], None)]
     requete = {"glb": str(assemble), "resolution": list(resolution), "echantillons": echantillons,
+               "hdri": _hdri_studio(),
                "gpu": os.environ.get("AURORA_BLENDER_GPU") == "1",
                "vues": [{"sortie": str(dossier_apercus / nom), "glb": str(f), "direction": d, "temps_s": tt}
                         for nom, f, d, tt in vues]}
