@@ -19,9 +19,9 @@ import numpy as np
 from application import engineering_standards as normes
 from application.engineering_assembly import Piece, boite_englobante, vers_trimesh
 
-# Plateau d'une imprimante FDM courante (Prusa MK4 250×210×220, Bambu P1S/X1 256³, Ender 3 220×220×250) : le plus
-# petit commun, pour qu'une pièce passe sur la machine que l'utilisateur a le plus probablement. Réglable.
-PLATEAU_MM = tuple(float(x) for x in os.environ.get("AURORA_PLATEAU_MM", "220x210x220").lower().split("x"))
+# Plateau par défaut : Prusa MK4 (250×210×220), l'imprimante à matériel libre de référence ; une pièce qui y tient
+# tient aussi sur une Bambu P1S/X1 (256³). Une Ender 3 (220×220×250) ou toute autre machine : AURORA_PLATEAU_MM.
+PLATEAU_MM = tuple(float(x) for x in os.environ.get("AURORA_PLATEAU_MM", "250x210x220").lower().split("x"))
 ANGLE_PORTE_A_FAUX_DEG = 45.0          # règle FDM : au-delà de 45° sous l'horizontale, il faut un support
 PONT_MAX_MM = 10.0                     # un pont horizontal court s'imprime sans support (règle courante)
 TOLERANCE_PAROI = 0.95                 # une paroi n'est « mince » que sous 95 % du minimum du procédé
@@ -115,8 +115,11 @@ def imprimabilite_piece(p: Piece) -> dict[str, Any]:
         defauts.append("plateau")
     sans_support = p.procede == "impression_sls"       # poudre : la pièce est portée par la poudre
     rel = meilleure["volume_support_mm3"] / vol
+    avertissements = []
     if not sans_support and rel > SUPPORT_RELATIF_MAX:
-        defauts.append("supports")
+        # une pièce qui demande des supports s'imprime quand même et fonctionne : avertissement (coût, état de
+        # surface), pas un refus
+        avertissements.append("supports")
     if mince > PART_MINCE_MAX:
         defauts.append("paroi_mince")
     return {"piece": p.id, "procede": p.procede, "orientation": nom, **meilleure,
@@ -124,7 +127,7 @@ def imprimabilite_piece(p: Piece) -> dict[str, Any]:
             "epaisseur_min_mm": round(float(np.percentile(ep, 1)), 2) if len(ep) else None,
             "epaisseur_parois_minces_mm": round(float(np.median(sous)), 2) if len(sous) else None,
             "part_sous_paroi_min": round(mince, 4), "paroi_min_mm": proc["paroi_min"],
-            "orientations": essais, "defauts": defauts, "ok": not defauts}
+            "orientations": essais, "defauts": defauts, "avertissements": avertissements, "ok": not defauts}
 
 
 # --------------------------------------------------------------------------- slicer réel (optionnel)

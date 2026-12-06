@@ -288,10 +288,11 @@ def valider_physique(calcul: dict[str, Any]) -> None:
     calcul["masse"] = {**calcul["masse"], "masses_g": {**calcul["masse"]["masses_g"], **phys["masses_g"]},
                        "masse_totale_g": phys["masse_totale_g"], "centre_gravite_mm": phys["centre_gravite_mm"],
                        "provenance_masses": phys["provenance_masses"]}
-    # un objet posé doit tenir debout seul : la stabilité devient exigée (un engin volant ou un objet fixé ne pose pas)
+    # un objet PASSIF posé (meuble, rangement, support) doit tenir debout seul : la stabilité devient exigée. Un engin
+    # volant ou un objet fixé ne pose pas ; un appareil actif (télécommande, robot) relève de son équilibre dynamique
     reelle = masse_et_stabilite(calcul["pieces"], phys["masses_g"])
     controles["stabilite"].update({k: v for k, v in reelle.items() if k != "masses_g"})
-    if phys["contexte"]["type"] == "sol":
+    if phys["contexte"]["type"] == "sol" and not phys["contexte"].get("actif"):
         stab = controles["stabilite"]
         stab["exigee"] = True
         stab["ok"] = bool(stab.get("stable_au_repos", True)) or stab.get("marge_stabilite_mm") is None

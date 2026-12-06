@@ -490,7 +490,8 @@ def test_lecture_libre_motif_redondant_et_entraxe_conserve(tmp_path):
           "liaisons": [{"entre": ["plateau_central", "bras"], "type": "vis"}, {"entre": ["bras", "support"], "type": "vis"}]}
     rapport = concevoir(ex, tmp_path, rendre_f3d=False)
     assert rapport["verdict"] == "conforme", {k: v["ok"] for k, v in rapport["controles"].items()}
-    assert all(p["matiere"] == "aluminium" and p["procede"] == "usinage" for p in rapport["pieces"] if p["origine"] == "fabrique")
+    # « Aluminium 7075-T6 » : la nuance est lue (503 MPa), pas ramenée au 6061
+    assert all(p["matiere"] == "aluminium_7075" and p["procede"] == "usinage" for p in rapport["pieces"] if p["origine"] == "fabrique")
     assert any("une par instance" in d["decision"] for d in rapport["decisions"])
     raccourci = [d for d in rapport["decisions"] if d["decision"].startswith("longueur ramenée")]
     assert raccourci and "150" in raccourci[0]["raison"]

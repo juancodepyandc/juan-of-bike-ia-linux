@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 
 from application import engineering_standards as normes
-from application.engineering_assembly import Piece, boite_englobante, volume
+from application.engineering_assembly import Piece, boite_englobante, vers_trimesh, volume
 
 G = 9.81
 RHO_AIR = 1.225                       # kg/m³, air standard au niveau de la mer
@@ -64,6 +64,12 @@ ROLES_PORTEURS = (
     (("assise", "siege", "banc", "tabouret", "marche"), {"force_n": 1300.0, "nature": "personne assise (EN 1728)"}),
     (("tablette", "etagere", "rayon"), {"pression_n_m2": 1470.0, "nature": "tablette chargée à 1,5 kg/dm² (EN 16122)"}),
 )
+# Impression FDM courante : 3 périmètres de 0,4 mm (et autant en dessus / dessous), remplissage 20 % (réglage par
+# défaut des slicers libres PrusaSlicer et Cura, 15 à 20 %)
+PAROIS_FDM_MM = 1.2
+REMPLISSAGE_FDM = 0.20
+CATEGORIES_ACTIVES = ("moteur", "servo", "motoreducteur", "batterie", "carte", "capteur", "camera", "helice", "ecran",
+                      "esc", "controleur", "pompe", "verin", "actionneur")
 # Pièces de l'environnement (non fabriquées, infiniment raides) auxquelles l'objet est fixé
 ROLES_ENVIRONNEMENT = ("mur", "cloison", "plafond", "sol", "etabli", "plan_de_travail", "poutre_existante", "chassis_existant")
 
@@ -112,6 +118,18 @@ def masse_g(p: Piece, d: dict[str, Any] | None = None) -> tuple[float, str]:
     if p.origine == "achete" and p.categorie in DENSITE_APPARENTE:
         env = np.prod(p.taille_locale()) * 1e-3 if p.forme in ("bloc",) else v_cm3
         return float(env) * DENSITE_APPARENTE[p.categorie], f"densité apparente d'un {p.categorie} du commerce"
+    if p.procede == "impression_fdm" and solide is not None:
+        # une pièce imprimée en dépôt de fil n'est pas pleine : parois (périmètres, dessus, dessous) puis remplissage
+        try:
+            aire = float(vers_trimesh(solide).area)
+        except Exception:  # noqa: BLE001
+            aire = 0.0
+        v = v_cm3 * 1e3
+        coque = min(v, aire * PAROIS_FDM_MM)
+        v_eff = (coque + REMPLISSAGE_FDM * (v - coque)) * 1e-3
+        return v_eff * normes.MATIERES[p.matiere]["densite"], (
+            f"impression FDM : parois {PAROIS_FDM_MM:g} mm + remplissage {REMPLISSAGE_FDM * 100:.0f} % "
+            f"({normes.MATIERES[p.matiere]['nom']})")
     return v_cm3 * normes.MATIERES[p.matiere]["densite"], f"volume × densité ({normes.MATIERES[p.matiere]['nom']})"
 
 
@@ -139,10 +157,28 @@ def rotors_portants(pieces: dict[str, Piece]) -> list[Piece]:
             and (p.forme in ("cylindre", "tube")) and getattr(p, "axe", "z") == "z"]
 
 
+def est_actif(pieces) -> bool:
+    """Objet actif : il porte un actionneur, une source d'énergie ou de l'électronique (pas un meuble passif)."""
+    vals = pieces.values() if isinstance(pieces, dict) else pieces
+    return any(q.origine != "fabrique" and str(q.categorie or "").startswith(CATEGORIES_ACTIVES) for q in vals)
+
+
 def contexte_de_service(pieces: dict[str, Piece], graphe: dict[str, Any]) -> dict[str, Any]:
+    ctx = _contexte(pieces, graphe)
+    ctx["actif"] = est_actif(pieces)
+    return ctx
+
+
+def _contexte(pieces: dict[str, Piece], graphe: dict[str, Any]) -> dict[str, Any]:
     env = [p.id for p in pieces.values() if est_environnement(p, donnee_de_lecture(graphe, p))]
     rot = rotors_portants(pieces)
-    if len(rot) >= 1 and not env:
+    fabriquees = [p for p in pieces.values() if p.origine == "fabrique" and not p.est_quincaillerie]
+    if not fabriquees:
+        return {"type": "aucun", "raison": "aucune pièce fabriquée : assemblage de composants du commerce seuls"}
+    # engin volant : au moins deux rotors portants (multirotor, coaxial) ou un rotor portant et une autre hélice
+    # (rotor de queue) ; un seul rotor sans anticouple est un banc moteur, pas un engin
+    autres_helices = [p for p in pieces.values() if p.categorie == "helice" and p not in rot]
+    if (len(rot) >= 2 or (len(rot) == 1 and autres_helices)) and not env:
         return {"type": "vol", "rotors": [p.id for p in rot],
                 "raison": f"{len(rot)} pièce(s) tournante(s) portante(s) d'axe vertical : engin volant"}
     if env:
@@ -524,7 +560,10 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                 nds = contact[trouver(p.id)] if porte[et] else np.unique(elements_noeuds(_faces_libres_dessus(M, et)))
                 charge_noeuds(nds, FACTEUR_USAGE * c["force_n"] / len(cibles) * np.asarray(c["direction"], dtype=float), f)
             appliquees.append({**c, "majoration": FACTEUR_USAGE})
-        if not declarees:
+        # charges normatives de MOBILIER (table, assise, tablette) : seulement pour un objet passif. Un engin qui porte
+        # un actionneur, une source d'énergie ou de l'électronique n'est pas un meuble : son « plateau » est un châssis
+        actif = est_actif(liste)
+        if not declarees and not actif:
             for p in structure:
                 if p.id in env:
                     continue
@@ -587,7 +626,8 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                 efforts[lid] = dict(F)
             else:
                 for k, v in F.items():
-                    efforts[lid][k] = max(efforts[lid][k], v)
+                    a = efforts[lid].get(k)
+                    efforts[lid][k] = v if a is None else (a if v is None else max(a, v))
     # appuis : singularité ponctuelle écartée de la contrainte maximale (Saint-Venant, une maille)
     exclus = np.zeros(nn, dtype=bool)
     for c in cas:
@@ -713,9 +753,16 @@ def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs
     e = _epaisseur_piece(p)
     v = volume(solide)
     hf = float(max(0.25, e / MAILLES_DANS_L_EPAISSEUR, (v / BUDGET_SOUS_MODELE) ** (1.0 / 3.0)))
-    if e > 0:                       # un nombre entier de mailles dans l'épaisseur : pas de couche partielle en peau
-        hf = e / math.ceil(e / hf - 1e-6)
-    lab, o, frac = voxeliser([solide], hf, sur=SUR_ECHANTILLONNAGE)
+    if e >= hf:                     # un nombre entier de mailles dans l'épaisseur : pas de couche partielle en peau
+        hf = e / max(1, round(e / hf))   # (arrondi au plus proche : jamais plus de mailles que le budget n'en permet)
+    for _ in range(4):
+        lab, o, frac = voxeliser([solide], hf, sur=SUR_ECHANTILLONNAGE)
+        n_mailles = int(np.count_nonzero(lab >= 0))
+        if n_mailles <= 1.25 * BUDGET_SOUS_MODELE:
+            break
+        # coque ou pièce très découpée : les mailles de bord partiellement pleines dépassent le budget estimé sur le
+        # volume ; le nombre de mailles d'une coque varie comme 1/h² (au plus 1/h³) — pas agrandi en conséquence
+        hf *= (n_mailles / BUDGET_SOUS_MODELE) ** 0.5
     Mf = Modele(lab, o, hf, np.array([_module(p)]), np.array([rho_g_cm3]),
                 frac=np.where(frac > 0, np.maximum(frac, PHI_MIN_FIN), 0.0)).preparer()
     if Mf.ne == 0:
@@ -828,7 +875,11 @@ def _resume_effort(x: np.ndarray, fc: np.ndarray, vers: np.ndarray | None = None
     plan = (x - c) - np.outer((x - c) @ n, n)
     rayon = float(np.sqrt(np.mean(np.sum(plan ** 2, axis=1)))) if len(x) > 1 else 0.0
     rn = float(R @ n)
+    fn = fc @ n
     return {"resultante_n": float(np.linalg.norm(R)), "normale_n": abs(rn),
+            # somme des seules forces nodales qui OUVRENT la liaison (flexion comprise : le côté tendu) — le côté
+            # comprimé appuie face contre face ; c'est ce que les vis doivent retenir
+            "ouverture_n": float(np.sum(np.clip(fn, 0.0, None))) if vers is not None else None,
             "traction_n": max(rn, 0.0) if vers is not None else abs(rn),
             "compression_n": max(-rn, 0.0) if vers is not None else 0.0,
             "tangentielle_n": float(np.linalg.norm(R - rn * n)),
@@ -889,8 +940,9 @@ def arrachement_filet(hote: Piece, d: float, prise: float) -> float:
 
 
 def controle_vis(pieces: dict[str, Piece], resultats, efforts: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Chaque liaison vissée : effort par vis (traction = part TIRANTE de la normale/n + moment/(n·r) — la part qui
-    appuie les faces l'une contre l'autre passe par le contact, pas par les vis —, cisaillement = tangentielle/n)
+    """Chaque liaison vissée : effort par vis (traction = somme des forces nodales qui OUVRENT l'interface, divisée
+    par le nombre de vis — la part qui appuie les faces l'une contre l'autre passe par le contact ; à défaut, normale/n
+    + moment/(n·r) —, cisaillement = tangentielle/n)
     comparé à la capacité de la vis (section résistante × limite de sa classe) et à l'arrachement de son filet dans la
     pièce taraudée (cisaillement de la matière hôte sur π·d·longueur en prise·0,5)."""
     res = []
@@ -902,7 +954,11 @@ def controle_vis(pieces: dict[str, Piece], resultats, efforts: dict[str, dict[st
         n = len(vis)
         d = float(vis[0].article["d"])
         r_int = max(F["rayon_interface_mm"], d)
-        traction = F.get("traction_n", F["normale_n"]) / n + F["moment_flexion_nmm"] / (n * r_int)
+        if F.get("ouverture_n") is not None:
+            # interface de contact : les vis retiennent les forces nodales qui ouvrent la liaison (flexion comprise)
+            traction = F["ouverture_n"] / n
+        else:
+            traction = F.get("traction_n", F["normale_n"]) / n + F["moment_flexion_nmm"] / (n * r_int)
         cisaillement = F["tangentielle_n"] / n
         classe = str(vis[0].article.get("classe") or "8.8")
         rm = normes.CLASSES.get(classe, 400.0)
@@ -934,7 +990,9 @@ def analyser(calcul: dict[str, Any]) -> dict[str, Any]:
     try:
         struct = resistance(pieces, graphe, resultats, contexte, mass, vol)
     except Exception as exc:  # noqa: BLE001 — la validation ne fait jamais tomber la conception : panne dite telle quelle
-        struct = {"ok": True, "applicable": False, "panne": repr(exc)[:300]}
+        import traceback
+        struct = {"ok": True, "applicable": False, "panne": repr(exc)[:300],
+                  "trace": traceback.format_exc()[-1500:]}
     return {"contexte": contexte, "masse_totale_g": round(mass["total_g"], 1),
             "centre_gravite_mm": [round(float(v), 1) for v in mass["cg"]],
             "masses_g": {k: round(v, 2) for k, v in mass["masses_g"].items()}, "provenance_masses": mass["provenance"],

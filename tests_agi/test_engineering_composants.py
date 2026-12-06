@@ -181,4 +181,10 @@ def test_lecture_incomplete_du_modele_local_completee_par_le_catalogue(tmp_path)
     assert any("écrou d'arbre" in h for h in g["hypotheses"]) and any("trous de fixation non déclarés" in h
                                                                        for h in g["hypotheses"])
     rapport = concevoir(copy.deepcopy(ex), tmp_path, rendre_f3d=False)
-    assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
+    from application.engineering_assembly_pipeline import CONTROLES_PHYSIQUES
+    assert all(c["ok"] for k, c in rapport["controles"].items() if k not in CONTROLES_PHYSIQUES), \
+        {k: c for k, c in rapport["controles"].items() if not c["ok"]}
+    # validation physique : le support Ø 30 mm reçoit le motif 16 × 16 mm du catalogue ; ses lamages Ø 6,4 mm passent
+    # à 0,5 mm du bord (rayon 11,3 + 3,2 = 14,5 mm pour 15) — vrai défaut d'impression, vu et chiffré
+    imp = rapport["controles"]["imprimabilite"]
+    assert not imp["ok"] and all(p["defauts"] == ["paroi_mince"] for p in imp["pieces"] if not p["ok"])

@@ -193,7 +193,11 @@ def test_bateau_carene_en_v_et_pont_au_plan():
     from application.engineering_assembly import boite_englobante
     bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
     calc = calculer(copy.deepcopy(bateau), "une vedette radiocommandée de 40 cm avec moteur et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    from application.engineering_assembly_pipeline import CONTROLES_PHYSIQUES
+    assert all(c["ok"] for k, c in calc["controles"].items() if k not in CONTROLES_PHYSIQUES), \
+        {k: c["ok"] for k, c in calc["controles"].items()}
+    # 40 cm d'un seul tenant : plus long que le plateau d'une imprimante courante, vu par la validation physique
+    assert "plateau" in {d for p in calc["controles"]["imprimabilite"]["pieces"] for d in p["defauts"]}
     assert calc["style"]["nautique"]
     pieces = calc["pieces"]
     carene, pont = pieces["coque_dessous"], pieces["pont"]
@@ -218,7 +222,11 @@ def test_avion_surfaces_portantes_profilees():
     import trimesh
     avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text())
     calc = calculer(copy.deepcopy(avion), "un avion radiocommandé d'un mètre d'envergure avec moteur et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    from application.engineering_assembly_pipeline import CONTROLES_PHYSIQUES
+    assert all(c["ok"] for k, c in calc["controles"].items() if k not in CONTROLES_PHYSIQUES), \
+        {k: c["ok"] for k, c in calc["controles"].items()}
+    # aile d'un mètre d'un seul tenant : ne tient sur aucun plateau courant, vu par la validation physique
+    assert "plateau" in next(p for p in calc["controles"]["imprimabilite"]["pieces"] if p["piece"] == "aile")["defauts"]
     assert set(calc["galbe"]) == {"aile", "stabilisateur", "derive"}
     assert calc["galbe"]["aile"]["profil"] == "intrados plat" and calc["galbe"]["derive"]["profil"] == "symétrique"
     pieces = calc["pieces"]
