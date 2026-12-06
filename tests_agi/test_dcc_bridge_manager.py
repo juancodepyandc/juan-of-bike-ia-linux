@@ -126,7 +126,7 @@ class DCCBridgeManagerTests(unittest.TestCase):
             # Desktop priority remains ahead of dcc_apps if present
             desk = fake_home / "Desktop"
             desk.mkdir()
-            desk_blender = desk / "blender-4.5.0" / "blender"
+            desk_blender = desk / "blender-4.5.0" / ("blender.exe" if os.name == "nt" else "blender")
             desk_blender.parent.mkdir(parents=True)
             desk_blender.write_text("#!/bin/sh\necho Blender 4.5.0\n", encoding="utf-8")
             desk_blender.chmod(0o755)
