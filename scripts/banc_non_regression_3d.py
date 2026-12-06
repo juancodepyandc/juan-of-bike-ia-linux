@@ -24,8 +24,11 @@ Commandes :
     banc_non_regression_3d.py comparer                    compare les résultats rapatriés pas encore comparés
     banc_non_regression_3d.py surveiller [--pas 1800]     les deux, en boucle (service léger)
 
-Une comparaison ne vaut que sur la même carte : les nombres flottants d'une T4 et d'une G4 diffèrent. Entre cartes
-différentes, l'écart est rapporté comme indicatif, jamais comme régression.
+Une comparaison ne vaut que sur la même carte : les nombres flottants d'une T4 et d'une G4 diffèrent. Chaque type de
+carte (A100, L4, G4, T4…) garde sa propre référence : le dernier passage accepté par le juge et sans régression sur cette
+carte. Un passage se compare à la référence de SA carte ; s'il n'en existe pas encore, il est comparé à la dernière
+référence d'une autre carte à titre seulement indicatif, et devient la première référence de sa carte s'il est accepté.
+Un passage en régression ne devient jamais référence : la barre d'une carte ne descend pas.
 """
 from __future__ import annotations
 
@@ -186,9 +189,15 @@ def resultats_rapatries() -> list[dict]:
     return sortie
 
 
+def type_de_carte(passage: dict) -> str:
+    """Modèle de la carte, premier champ de `nvidia-smi --query-gpu=name,compute_cap,memory.total` (ex. « NVIDIA L4 »).
+    Le modèle seul fixe l'arithmétique flottante ; la mémoire libre ou le pilote n'y entrent pas."""
+    return (str(passage.get("carte") or "").split(",")[0].strip()) or "inconnue"
+
+
 def comparer_deux(avant: dict, apres: dict) -> dict:
     """Écarts de mesure entre deux passages. Une mesure qui recule n'est une régression que sur la même carte."""
-    meme_carte = avant.get("carte") == apres.get("carte")
+    meme_carte = type_de_carte(avant) == type_de_carte(apres)
     reculs, progres, disparus = [], [], []
     ca, cp = avant.get("controles") or {}, apres.get("controles") or {}
     for cle in sorted(set(ca) | set(cp)):
@@ -212,25 +221,47 @@ def comparer_deux(avant: dict, apres: dict) -> dict:
             "progres": progres, "mesures_absentes_d_un_cote": disparus}
 
 
+def references_par_carte(resultats: list[dict]) -> tuple[dict[str, dict], list[tuple[dict, dict | None, dict | None]]]:
+    """Rejoue tous les passages dans l'ordre. Rend la référence finale de chaque carte et, pour chaque passage, sa
+    comparaison et la référence contre laquelle il a été jugé. La référence d'une carte n'avance que sur un passage
+    accepté par le juge et sans régression contre elle."""
+    refs: dict[str, dict] = {}
+    derniere_acceptee: dict | None = None
+    jugements = []
+    for r in resultats:
+        carte = type_de_carte(r)
+        ref = refs.get(carte) or derniere_acceptee
+        c = comparer_deux(ref, r) if ref is not None else None
+        if c is not None:
+            c["reference"] = "meme_carte" if carte in refs else "autre_carte_indicative"
+        if r.get("verdict") == "accepte" and (c is None or not c["regressions"]):
+            refs[carte] = r
+            derniere_acceptee = r
+        jugements.append((r, ref, c))
+    return refs, jugements
+
+
 def comparer() -> list[dict]:
     etat = lire_etat()
     deja = set(etat.get("compares", []))
     resultats = [r for r in resultats_rapatries() if r.get("controles")]
+    refs, jugements = references_par_carte(resultats)
     rapports = []
-    for i, r in enumerate(resultats):
-        if r["_demande"] in deja or i == 0:
-            deja.add(r["_demande"])
+    for r, ref, c in jugements:
+        if r["_demande"] in deja:
             continue
-        precedents = [p for p in resultats[:i] if p.get("carte") == r.get("carte")] or resultats[:i]
-        c = comparer_deux(precedents[-1], r)
+        deja.add(r["_demande"])
+        if c is None:
+            journal(f"PREMIERE_REFERENCE tete={str(r.get('tete'))[:10]} carte={type_de_carte(r)} verdict={r.get('verdict')}")
+            continue
         nom = ETAT / f"comparaison_{r['_demande']}.json"
         nom.write_text(json.dumps(c, indent=1, ensure_ascii=False), encoding="utf-8")
         etat_mot = "REGRESSION" if c["regressions"] else "SANS_REGRESSION"
-        journal(f"{etat_mot} tete={str(r.get('tete'))[:10]} contre {str(c['avant']['tete'])[:10]} "
-                f"meme_carte={c['meme_carte']} reculs={len(c['regressions'])} progres={len(c['progres'])} -> {nom}")
+        journal(f"{etat_mot} tete={str(r.get('tete'))[:10]} carte={type_de_carte(r)} contre {str(c['avant']['tete'])[:10]} "
+                f"reference={c['reference']} reculs={len(c['regressions'])} progres={len(c['progres'])} -> {nom}")
         rapports.append(c)
-        deja.add(r["_demande"])
     etat["compares"] = sorted(deja)
+    etat["references"] = {carte: {"tete": r.get("tete"), "demande": r["_demande"]} for carte, r in sorted(refs.items())}
     ecrire_etat(etat)
     return rapports
 

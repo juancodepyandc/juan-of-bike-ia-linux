@@ -419,11 +419,41 @@ def normaliser_cahier(cdc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                 except (TypeError, ValueError):
                     ecarts.append(f"fonctions[{i}].parametres.{k} = {v!r} n'est pas un nombre")
         f["parametres"] = params
+    if "dimensions_max_mm" in out:
+        _normaliser_dimensions(out, ecarts)
     if out.get("alimentation") not in (None, "batterie", "secteur"):
         ecarts.append(f"alimentation « {out.get('alimentation')} » : batterie ou secteur")
     if ecarts:
         raise ErreurCahier(" ; ".join(ecarts))
     return out, ecarts
+
+
+def _normaliser_dimensions(out: dict[str, Any], ecarts: list[str]) -> None:
+    """Enveloppe maximale [x, y, z] en mm. Une cote nulle, négative ou vide n'est pas une limite : la demande ne la fixe
+    pas (« 15 × 15 cm » ne dit rien de la hauteur). Les cotes étant positionnelles, on garde les cotes positives jusqu'à
+    la première cote non fixée ; avec moins de deux cotes, l'enveloppe ne contraint rien et disparaît."""
+    dims = out["dimensions_max_mm"]
+    if not isinstance(dims, list):
+        ecarts.append(f"dimensions_max_mm = {dims!r} : liste [x, y, z] en mm attendue")
+        return
+    gardees = []
+    for x in dims[:3]:
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            v = 0.0
+        if not math.isfinite(v) or v <= 0:
+            break
+        gardees.append(v)
+    if len(gardees) == len(dims):
+        out["dimensions_max_mm"] = gardees
+        return
+    if len(gardees) >= 2:
+        out["dimensions_max_mm"] = gardees
+        out["hypotheses"].append(f"dimensions_max_mm = {dims} : cote non fixée par la demande, enveloppe limitée à {gardees}")
+    else:
+        del out["dimensions_max_mm"]
+        out["hypotheses"].append(f"dimensions_max_mm = {dims} : moins de deux cotes fixées, aucune enveloppe imposée")
 
 
 class ErreurCahier(ValueError):
@@ -454,6 +484,16 @@ def choisir_capteurs(cdc: dict[str, Any]) -> dict[str, Any]:
                                                     k["courant_A"] * 1.5, k["signaux"], rail=f"{k['tension_V']:g}V"))
         if portee:
             ss["verifications"].append(dim.verif(f"portée de {k['ref']} (m)", k.get("portee_m", 0), portee))
+    if cdc.get("vision") and not any(c.get("mesure") == "image" for c in cdc.get("capteurs") or []):
+        # reconnaître des images exige une caméra, même si le cahier ne l'a pas listée parmi les capteurs
+        cam = min((k for k in cat.CAPTEURS if k["mesure"] == "image"), key=lambda k: (k["masse_g"], k.get("courant_A", 0)), default=None)
+        if cam is not None:
+            ss["hypotheses"].append(f"vision demandée sans capteur d'image au cahier : {cam['ref']} ajoutée")
+            ss["composants"].append(dim.composant("capteur de image", cam, 1, cam.get("categorie") or "carte_electronique",
+                                                  raison="vision demandée"))
+            ss["consommateurs"].append(dim.consommateur(cam["ref"], 1, (cam["tension_V"] * 0.95, cam["tension_V"] * 1.05),
+                                                        cam["courant_A"], cam["courant_A"] * 1.5, cam["signaux"],
+                                                        rail=f"{cam['tension_V']:g}V"))
     for role in cdc.get("interfaces") or []:
         it = next((i for i in cat.INTERFACES if i["role"] == role), None)
         if it is None:
@@ -740,6 +780,49 @@ def _regulateur(tension: float, courant: float, entree: tuple[float, float]) -> 
     return None
 
 
+def _deriver_rail(nom: str, tension: float, charges: list[dict[str, Any]], moy: float, crete: float,
+                  v_rng: tuple[float, float], rails: dict[str, list[dict[str, Any]]], file_rails: list[str],
+                  servis: set[str], arch: dict[str, Any]) -> bool:
+    """Aucun régulateur ne tire ce rail du bus (entrée trop haute) : il est tiré d'un rail intermédiaire plus haut,
+    existant ou créé, que le bus sait servir (étage abaisseur en cascade : 42 V → 5 V → 3,3 V). Le rail intermédiaire
+    reçoit la consommation de l'étage aval, rendement compris, et passe ensuite dans la file comme tout rail. Rend
+    True si l'étage est posé."""
+    hautes = sorted({r["sortie_V"] for r in cat.REGULATEURS if r["sortie_V"] and r["sortie_V"] > tension}
+                    | {_v(n) for n in rails if _v(n) > tension})
+    for v_i in hautes:
+        n_i = f"{v_i:g}V"
+        if n_i in servis or any(n.startswith(n_i + "#") for n in servis):
+            continue
+        aval = _regulateur(tension, crete * 1.25, (0.95 * v_i, 1.05 * v_i))
+        if aval is None:
+            continue
+        eta = aval["rendement"] or tension / v_i
+        derive = {"nom": f"rail {nom} (via {aval['ref']})", "quantite": 1, "tension_V": [0.95 * v_i, 1.05 * v_i],
+                  "courant_moyen_A": tension * moy / eta / v_i, "courant_crete_A": tension * crete / eta / v_i,
+                  "signaux": {}, "pilote": None, "rail": n_i, "_rail_derive": True}
+        charge_i = rails.get(n_i, []) + [derive]
+        moy_i = sum(c["courant_moyen_A"] * c["quantite"] for c in charge_i)
+        crete_i = max(moy_i + max(c["courant_crete_A"] - c["courant_moyen_A"] for c in charge_i),
+                      0.6 * sum(c["courant_crete_A"] * c["quantite"] for c in charge_i))
+        if _regulateur(v_i, crete_i * 1.25, v_rng) is None:
+            continue
+        rails[n_i] = charge_i
+        if n_i not in file_rails:
+            file_rails.append(n_i)
+            file_rails.sort(key=lambda n: (_v(n), n))
+        arch["composants"].append(dim.composant(f"régulateur du rail {nom} (depuis le rail {n_i})", aval, 1, "carte_electronique",
+                                                reglage=None if aval["sortie_V"] else f"régler la sortie à {tension:g} V à vide"))
+        arch["rails"].append({"rail": nom, "tension_V": tension, "courant_A": round(crete, 3), "source": f"{aval['ref']} sur le rail {n_i}",
+                              "charges": [c["nom"] for c in charges], "pertes_W": round(tension * moy * (1 / eta - 1), 2)})
+        arch["verifications"].append(dim.verif(f"régulateur {nom} : courant ≥ 1,25 × crête du rail (A)", aval["courant_A"], 1.25 * crete))
+        return True
+    return False
+
+
+def _v(n: str) -> float:
+    return float(n.split(":")[-1].split("#")[0].rstrip("V"))
+
+
 def fenetre_bus(consommateurs: list[dict[str, Any]], pilotes: list[dict[str, Any]]) -> tuple[float, float, list[str]]:
     """Plage de tension du bus batterie : intersection des plages des charges branchées sur le bus et des pilotes."""
     lo, hi, raisons = 0.0, 1000.0, []
@@ -828,9 +911,13 @@ def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, A
             c["rail"] = r
         rails.setdefault(r, []).append(c)
     bec_fc = commande.get("bec_5V_A", 0.0)
-    file_rails = sorted(rails)
+
+    # tensions croissantes : un rail bas qui ne peut pas être tiré du bus se tire d'un rail plus haut, encore à servir
+    file_rails = sorted(rails, key=lambda n: (_v(n), n))
+    servis: set[str] = set()
     while file_rails:
         nom = file_rails.pop(0)
+        servis.add(nom)
         charges = rails[nom]
         tension = float(nom.split(":")[-1].split("#")[0].rstrip("V"))
         moy = sum(c["courant_moyen_A"] * c["quantite"] for c in charges)
@@ -867,6 +954,8 @@ def architecture_electrique(cdc: dict[str, Any], consommateurs: list[dict[str, A
                     rails[f"{nom}#{k}"] = br
                     file_rails.append(f"{nom}#{k}")
                 continue
+        if reg is None and _deriver_rail(nom, tension, charges, moy, crete, v_rng, rails, file_rails, servis, arch):
+            continue
         if reg is None:
             arch["ecarts"].append(f"aucun régulateur {tension:g} V {crete * 1.25:.1f} A pour une entrée {entree[0]:.1f}-{entree[1]:.1f} V")
             continue
@@ -952,6 +1041,16 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
     hyp = list(cdc.get("hypotheses") or [])
     charge = float(cdc.get("charge_utile_kg") or 0.0) * 1000.0
     fonctions = [f for f in cdc.get("fonctions") or [] if f.get("type") in TYPES_FONCTION]
+    # mains d'un humanoïde : à l'échelle de sa stature (bras de levier du serrage tiré de la main humaine)
+    bip = next((f for f in fonctions if f["type"] == "locomotion_pattes" and f["parametres"].get("hauteur_mm")
+                and int(f["parametres"].get("nombre_pattes") or 0) == 2), None)
+    for f in fonctions:
+        if bip is not None and f["type"] == "prehension":
+            H_b = float(bip["parametres"]["hauteur_mm"])
+            if not f["parametres"].get("bras_levier_mm"):
+                f["parametres"]["bras_levier_mm"] = round(dim.bras_levier_main_humaine(H_b), 1)
+                hyp.append(f"{f['id']} : main à l'échelle d'une stature de {H_b:g} mm, serrage à "
+                           f"{f['parametres']['bras_levier_mm']:g} mm de l'articulation des doigts (½ longueur de main, 0,108 H)")
     for f in fonctions:
         if cdc.get("autonomie_min") and f["type"] in ("vol_multirotor", "roulage", "locomotion_pattes") and not f["parametres"].get("autonomie_min"):
             f["parametres"]["autonomie_min"] = cdc["autonomie_min"]
@@ -1801,7 +1900,16 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
     res: dict[str, Any] = {"ok": d["conforme"], "dossier": str(sortie), "conception": d, "tours_cahier": lec["tours"],
                            "concepts": None if concepts is None else {k: concepts[k] for k in
                                                                       ("recommandee", "front_pareto", "propositions_innovantes", "justification")}}
-    if assembler and d["faisable"]:
+    if assembler and d["faisable"] and any(ss.get("geometrie") for ss in d.get("sous_systemes") or []):
+        # robot à pattes : mis en volume directement depuis le dossier calculé (géométrie, actionneurs, tubes), puis
+        # vérifié en 3D (chocs, débattements, appuis, centre de gravité, masse rendue au bouclage)
+        from application import engineering_mise_en_volume as mv
+        rv = mv.mettre_en_volume(d, sortie / "maquette_3d", rendre_f3d=rendre_f3d)
+        res.update({"assemblage": {"verdict": "conforme" if rv["verification"]["ok"] else "non conforme",
+                                   "controles": {c["controle"]: c["ok"] for c in rv["verification"]["controles"]},
+                                   "fichiers": rv["fichiers"], "rebouclage": rv["rebouclage"]},
+                    "conception": rv["conception"], "ok": rv["conception"]["conforme"] and rv["verification"]["ok"]})
+    elif assembler and d["faisable"]:
         from application.engineering_requirements import lire_exigences
         demande_meca = demande + "\n\n" + consigne_pour_lecture(d)
         verif_base = pipe.verifier_fidele(demande)

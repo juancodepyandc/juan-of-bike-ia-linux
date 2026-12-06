@@ -2535,7 +2535,8 @@ def origine_de_l_interieur_visible(fichier: str, *, orienter: bool = False, dire
 def rejouer_l_aval_sur_processeur(fichier: str, *, remaillage: bool = False, orienter: bool = False,
                                   directions_simulees: int = 26, vue: str = "simulee",
                                   directions_tramees: int = 64, resolution_tramee: int = 1024,
-                                  reglages: dict[str, Any] | None = None) -> dict[str, Any]:
+                                  reglages: dict[str, Any] | None = None,
+                                  maillage_sortie: str | None = None) -> dict[str, Any]:
     """Rejoue, sur processeur, ce que l'export fait de la surface APRÈS l'orientation, et mesure à chaque étape
     l'étanchéité du juge (`_topologie_du_juge`) et ce qu'une étape suivante pourrait encore réduire
     (`_copies_et_aires_nulles`).
@@ -2555,7 +2556,11 @@ def rejouer_l_aval_sur_processeur(fichier: str, *, remaillage: bool = False, ori
     vue AVEC occultation, le tramage vectorisé du juge (`dessiner_image_par_le_tramage_du_juge`), sur
     `directions_tramees` directions à `resolution_tramee` pixels de côté : moins fin que la carte (256 directions,
     2 048 pixels), donc une face vue de peu peut y passer pour cachée ; c'est une estimation processeur, pas la loi
-    de l'export."""
+    de l'export.
+
+    `maillage_sortie` : chemin où écrire la surface à la fin de la borne « aucune couture » (après la dernière
+    hygiène), format choisi par l'extension (trimesh) ; son chemin, ses faces et sa somme sha256 sont rapportés
+    (`maillage_sortie`). C'est la géométrie que le juge mesure ensuite (fidélité, relief, envers)."""
     if vue not in ("simulee", "tramage"):
         raise ValueError("vue : « simulee » ou « tramage »")
     import trimesh
@@ -2626,6 +2631,15 @@ def rejouer_l_aval_sur_processeur(fichier: str, *, remaillage: bool = False, ori
             lignes.append(dict(mesure("hygiène topologique (2)", np.asarray(m.vertices, np.float64),
                                       np.asarray(m.faces, np.int64)), rapport_de_l_etape=r))
         rapport["bornes"][borne] = lignes
+        if maillage_sortie and borne == "aucune couture":
+            import hashlib
+            from pathlib import Path
+
+            chemin_sortie = Path(maillage_sortie)
+            chemin_sortie.parent.mkdir(parents=True, exist_ok=True)
+            m.export(chemin_sortie)
+            rapport["maillage_sortie"] = {"chemin": str(chemin_sortie), "borne": borne, "faces": int(len(m.faces)),
+                                          "sha256": hashlib.sha256(chemin_sortie.read_bytes()).hexdigest()}
     rapport["duree_s"] = round(time.monotonic() - debut, 1)
     return rapport
 
@@ -2994,6 +3008,8 @@ def main(arguments: list[str] | None = None) -> int:
                             "interieur : appliquer d'abord la loi entière (vue tramée, processeur)")
         g.add_argument("--vue-tramee", action="store_true",
                        help="aval --orienter : la loi entière avec une vue tramée AVEC occultation (processeur)")
+        g.add_argument("--maillage-sortie", default=None,
+                       help="aval : écrire la surface de fin de la borne « aucune couture » (format par l'extension)")
         for option, aide in (("--sans-torsions-cachees", "loi : ne pas retirer les faces cachées sur une torsion"),
                              ("--sans-coupe-des-torsions", "loi : ne pas couper les torsions restantes"),
                              ("--sans-plis-vus", "loi : ne pas retirer les plis vus"),
@@ -3013,7 +3029,7 @@ def main(arguments: list[str] | None = None) -> int:
         else:
             resultat = rejouer_l_aval_sur_processeur(a_g.fichier, remaillage=a_g.remaillage, orienter=a_g.orienter,
                                                      vue="tramage" if a_g.vue_tramee else "simulee",
-                                                     reglages=reglages_loi)
+                                                     reglages=reglages_loi, maillage_sortie=a_g.maillage_sortie)
         Path(a_g.sortie).parent.mkdir(parents=True, exist_ok=True)
         Path(a_g.sortie).write_text(json.dumps(resultat, ensure_ascii=False, indent=1), encoding="utf-8")
         print(json.dumps({k: w for k, w in resultat.items() if not isinstance(w, (list, dict)) or k == "torsion"},

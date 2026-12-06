@@ -169,7 +169,20 @@ def decouper(p: Piece, orientation: str, slicer: str, *, temps_max_s: float = 24
 
 
 def imprimabilite(pieces: dict[str, Piece], *, slicer: bool = True) -> dict[str, Any]:
-    res = [imprimabilite_piece(p) for p in pieces.values() if _imprimee(p) and p.final is not None]
+    import dataclasses
+    res = []
+    for p in pieces.values():
+        if not _imprimee(p) or p.final is None:
+            continue
+        troncons = (p.parametres or {}).get("troncons")
+        if troncons:
+            # pièce imprimée en tronçons (tronconner) : chaque tronçon est une impression à part entière
+            for k, s_ in enumerate(troncons):
+                r = imprimabilite_piece(dataclasses.replace(p, final=s_, id=f"{p.id}_t{k + 1}"))
+                r["troncon_de"] = p.id
+                res.append(r)
+        else:
+            res.append(imprimabilite_piece(p))
     chemin = trouver_slicer() if slicer else None
     if chemin:
         for r in res:
@@ -181,6 +194,159 @@ def imprimabilite(pieces: dict[str, Piece], *, slicer: bool = True) -> dict[str,
             "slicer": chemin, "pieces": res,
             "regles": {"angle_porte_a_faux_deg": ANGLE_PORTE_A_FAUX_DEG, "pont_max_mm": PONT_MAX_MM,
                        "support_relatif_max": SUPPORT_RELATIF_MAX}}
+
+
+# --------------------------------------------------------------------------- tronçons d'une pièce trop grande
+
+# Diamètres de pions cylindriques ISO 8734 (goupilles de centrage) essayés au joint, du plus gros au plus petit
+PIONS_ISO_8734 = (8.0, 6.0, 5.0, 4.0, 3.0, 2.5, 2.0, 1.5)
+JEU_PION_IMPRIME = 0.2                 # perçage imprimé : Ø + 0,2 mm pour un pion collé
+TRONCONS_MAX = 12
+
+
+def _tient(solide) -> bool:
+    m = vers_trimesh(solide)
+    return any(evaluer_orientation(m, R)["tient_sur_plateau"] for R in ORIENTATIONS.values())
+
+
+def _vers_axe_z(axe: int) -> np.ndarray:
+    """Matrice (3×4) qui amène l'axe local `axe` sur Z (rotation propre)."""
+    P = np.zeros((3, 4))
+    autres = [i for i in range(3) if i != axe]
+    P[0, autres[0]], P[1, autres[1]], P[2, axe] = 1.0, 1.0, 1.0
+    if np.linalg.det(P[:, :3]) < 0:
+        P[0, autres[0]] = -1.0
+    return P
+
+
+def _points_de_pions(section, d: float, paroi: float) -> list[tuple[float, float]]:
+    """Un ou deux centres de pions dans la section du joint, chacun entouré d'au moins une paroi minimale, aussi
+    écartés que possible (deux pions bloquent aussi la rotation autour de l'axe de coupe)."""
+    from shapely.geometry import Polygon, MultiPolygon, LineString
+    from shapely.ops import unary_union
+    polys = [Polygon(q) for q in section.to_polygons() if len(q) >= 3]
+    if not polys:
+        return []
+    aire = unary_union([q.buffer(0) for q in polys if q.area > 0] or [Polygon()])
+    trous = [q for q in polys if q.exterior.is_ccw is False]
+    zone = aire.buffer(-(d / 2.0 + paroi), join_style=1)
+    if zone.is_empty:
+        return []
+    parts = list(zone.geoms) if isinstance(zone, MultiPolygon) else [zone]
+    zone = max(parts, key=lambda g: g.area)
+    x0, y0, x1, y1 = zone.bounds
+    if x1 - x0 >= y1 - y0:
+        coupe = LineString([((x0 + x1) / 2, y0 - 1), ((x0 + x1) / 2, y1 + 1)])
+    else:
+        coupe = LineString([(x0 - 1, (y0 + y1) / 2), (x1 + 1, (y0 + y1) / 2)])
+    from shapely.ops import split
+    moities = [g for g in split(zone, coupe).geoms if g.area > 0]
+    pts = [g.representative_point() for g in moities] if len(moities) >= 2 else [zone.representative_point()]
+    if len(pts) == 2 and pts[0].distance(pts[1]) < 2.5 * d:
+        pts = [zone.representative_point()]
+    return [(float(q.x), float(q.y)) for q in pts[:2]]
+
+
+def tronconner(pieces: dict[str, Piece], decisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Une pièce imprimée plus grande que le plateau s'imprime en tronçons réels : coupes droites perpendiculaires à
+    sa plus grande dimension, aussi peu nombreuses que possible, déplacées pour ne traverser ni perçage ni
+    quincaillerie ; chaque joint est collé et centré par des pions ISO 8734 logés dans des perçages des deux tronçons
+    (le plus gros pion que la section entoure d'une paroi minimale du procédé), ou simplement collé bout à bout
+    quand la section est une paroi trop mince pour un pion. Les tronçons (`parametres["troncons"]`) sont ceux que le
+    contrôle d'imprimabilité juge ; la pièce montée reste l'union des tronçons."""
+    from application.engineering_assembly import manifold, volume
+    m3 = manifold()
+    bilan: dict[str, Any] = {}
+    for p in pieces.values():
+        if not _imprimee(p) or p.final is None or p.final.is_empty() or _tient(p.final):
+            continue
+        T = p.repere()
+        Tinv = np.linalg.inv(T)
+        loc = p.final.transform(Tinv[:3, :4])
+        b = boite_englobante(loc)
+        ext = b[1] - b[0]
+        axe = int(np.argmax(ext))
+        P = _vers_axe_z(axe)
+        Pinv = np.linalg.inv(np.vstack([P, [0, 0, 0, 1]]))[:3, :4]
+        z = loc.transform(P)                       # pièce couchée : l'axe de coupe est Z
+        bz = boite_englobante(z)
+        lo, hi = float(bz[0][2]), float(bz[1][2])
+        usinages = p.usinages.transform(Tinv[:3, :4]).transform(P) if p.usinages is not None and not p.usinages.is_empty() else None
+        autres = []                                # ce qui traverse la pièce (vis, inserts) : une coupe l'évite
+        bp = boite_englobante(p.final)
+        for q in pieces.values():
+            if q.id == p.id or q.final is None or q.final.is_empty() or not q.est_quincaillerie:
+                continue
+            bq = boite_englobante(q.final)
+            if np.all(bq[0] <= bp[1] + 0.5) and np.all(bq[1] >= bp[0] - 0.5):
+                autres.append(q.final.transform(Tinv[:3, :4]).transform(P))
+        genants = [g for g in ([usinages] if usinages is not None else []) + autres]
+        paroi = float(normes.PROCEDES[p.procede]["paroi_min"])
+        choix = None
+        for n in range(2, TRONCONS_MAX + 1):
+            pas = (hi - lo) / n
+            coupes = []
+            for k in range(1, n):
+                c0 = lo + k * pas
+                retenue = None
+                for dz in sorted(np.linspace(-0.2 * pas, 0.2 * pas, 17), key=abs):
+                    c = c0 + float(dz)
+                    tranche = m3.Manifold.cube((1e4, 1e4, 2.0), True).translate((0.0, 0.0, c))
+                    if all((g ^ tranche).is_empty() for g in genants):
+                        retenue = c
+                        break
+                if retenue is None:
+                    break
+                coupes.append(retenue)
+            if len(coupes) != n - 1:
+                continue
+            bornes = [lo - 1.0] + coupes + [hi + 1.0]
+            morceaux = [z ^ m3.Manifold.cube((1e4, 1e4, bornes[k + 1] - bornes[k]), True).translate(
+                (0.0, 0.0, (bornes[k] + bornes[k + 1]) / 2.0)) for k in range(n)]
+            if any(mc.is_empty() or len(mc.decompose()) != 1 for mc in morceaux):
+                continue
+            if all(_tient(mc) for mc in morceaux):
+                choix = (coupes, morceaux)
+                break
+        if choix is None:
+            continue
+        coupes, morceaux = choix
+        joints = []
+        for k, c in enumerate(coupes):
+            section = z.slice(c)
+            pion, centres = None, []
+            for d in PIONS_ISO_8734:
+                centres = _points_de_pions(section, d, paroi)
+                prof = min(2.0 * d, 0.45 * min(c - (coupes[k - 1] if k else lo), (coupes[k + 1] if k + 1 < len(coupes) else hi) - c))
+                if centres and prof >= 1.5 * d:
+                    pion = (d, prof)
+                    break
+            if pion is None:
+                joints.append({"coupe_mm": round(c - lo, 1), "assemblage": "collé bout à bout"})
+                continue
+            d, prof = pion
+            trous = m3.Manifold.batch_boolean([m3.Manifold.cylinder(2 * prof, (d + JEU_PION_IMPRIME) / 2.0,
+                                                                     (d + JEU_PION_IMPRIME) / 2.0, 32, True)
+                                               .translate((x, y, c)) for x, y in centres], m3.OpType.Add)
+            morceaux[k] = morceaux[k] - trous
+            morceaux[k + 1] = morceaux[k + 1] - trous
+            joints.append({"coupe_mm": round(c - lo, 1), "assemblage": "collé, centré par pions",
+                           "pions": {"norme": "ISO 8734", "nombre": len(centres), "diametre_mm": d,
+                                     "longueur_mm": float(2 * math.floor(prof)), "designation":
+                                         f"ISO 8734 - {d:g} x {2 * math.floor(prof):g} - A - St"}})
+        retour = T @ np.vstack([Pinv, [0, 0, 0, 1]])
+        troncons = [mc.transform(retour[:3, :4]) for mc in morceaux]
+        p.parametres = {**(p.parametres or {}), "troncons": troncons, "joints": joints}
+        bilan[p.id] = {"troncons": len(troncons), "axe": "xyz"[axe], "longueur_mm": round(hi - lo, 1), "joints": joints}
+    if bilan:
+        decisions.append({"sujet": "fabrication", "decision": f"{len(bilan)} pièce(s) imprimée(s) en tronçons",
+                          "raison": "plus grande(s) que le plateau "
+                                    f"{PLATEAU_MM[0]:g}×{PLATEAU_MM[1]:g}×{PLATEAU_MM[2]:g} mm : "
+                                    + " ; ".join(f"{k} en {v['troncons']} tronçons ("
+                                                 + ", ".join(sorted({j['assemblage'] + (f" Ø{j['pions']['diametre_mm']:g} ×{j['pions']['nombre']}" if 'pions' in j else '') for j in v['joints']}))
+                                                 + ")" for k, v in bilan.items())
+                                    + " ; coupes hors perçages et quincaillerie"})
+    return bilan
 
 
 # --------------------------------------------------------------------------- véhicule à roues

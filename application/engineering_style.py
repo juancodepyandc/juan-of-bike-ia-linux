@@ -241,7 +241,7 @@ def profil_aile(porteur: bool, n: int = 64) -> tuple[np.ndarray, np.ndarray, np.
     return x, e / 2.0, -e / 2.0
 
 
-def _section_profil(c: float, t: float, porteur: bool, partie: str = "profil"):
+def _section_profil(c: float, t: float, porteur: bool, partie: str = "profil", e_min: float = 0.0):
     """Section du profil dans le plan (corde, épaisseur), centrée sur la boîte c × t, bord d'attaque vers −corde.
     `partie` : « profil », « sous » (entre la face inférieure de la boîte et l'intrados) ou « sur » (entre l'extrados
     et la face supérieure) : ces deux bandes servent de méplats d'appui là où une pièce voisine porte."""
@@ -250,6 +250,11 @@ def _section_profil(c: float, t: float, porteur: bool, partie: str = "profil"):
     z0 = -t / 2.0 if porteur else 0.0
     u = -c / 2.0 + x * c
     zh, zb = z0 + haut * t, z0 + bas * t
+    # bord de fuite tronqué à l'épaisseur minimale imprimable ou usinable (un bord de fuite réel n'est jamais un fil)
+    zh = np.maximum(zh, np.minimum(zb + e_min, z0 + t if porteur else t / 2.0))
+    if not porteur:
+        zb = np.minimum(zb, -(zh - zb) / 2.0)
+        zh = -zb
     if partie == "profil":
         pts = list(zip(u[::-1], zh[::-1])) + list(zip(u[1:], zb[1:]))
     elif partie == "sous":
@@ -309,7 +314,9 @@ def galber(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict
             return m3.Manifold.extrude(sec, L + 4.0).transform(
                 np.array([[1.0, 0, 0, 0], [0, 0, -1.0, L / 2.0 + 2.0], [0, 1.0, 0, 0]]))
 
-        profil = prisme(_section_profil(c, t, porteur))
+        # épaisseur minimale du procédé, avec une marge : la mesure se fait sur un maillage facetté
+        e_min = 1.3 * float(normes.PROCEDES.get(p.procede, {}).get("paroi_min", 1.0))
+        profil = prisme(_section_profil(c, t, porteur, e_min=e_min))
         marge = 1.0 + 0.15 * t
         meplats = []
         for face, partie in ((1.0, "sur"), (-1.0, "sous")):
@@ -328,7 +335,7 @@ def galber(pieces: dict[str, Piece], style: dict[str, Any], decisions: list[dict
             if empreintes:
                 zone = m3.CrossSection.batch_boolean(empreintes, m3.OpType.Add).offset(marge, m3.JoinType.Round, 2.0, 24)
                 colonne = m3.Manifold.extrude(zone, t + 2.0).translate((0.0, 0.0, -t / 2.0 - 1.0))
-                meplats.append(colonne ^ prisme(_section_profil(c, t, porteur, partie)))
+                meplats.append(colonne ^ prisme(_section_profil(c, t, porteur, partie, e_min=e_min)))
         forme = m3.Manifold.batch_boolean([profil] + meplats, m3.OpType.Add) if meplats else profil
         # bouts libres arrondis en plan (saumons) : coins adoucis au quart de la corde ; un bout qui s'appuie sur une
         # pièce (emplanture d'une dérive, d'une aile en deux parties) garde son contour droit, comme sous un appui
@@ -772,9 +779,10 @@ def fond_de(genre: str):
 
 
 def carene(a: float, b: float, D: float, z_haut: float = 0.0, stations: int = 36, entree: float = 0.15,
-           genre: str = "carene"):
+           genre: str = "carene", retrait: float = 0.0):
     """Carène fermée (ou fuseau, `genre`) : demi-largeur a, demi-longueur b, creux D, bord à z_haut (repère local,
-    z vers le bas)."""
+    z vers le bas). `retrait` : surface décalée vers l'intérieur d'autant à chaque station (peau intérieure d'une
+    paroi d'épaisseur constante, même là où la forme s'effile)."""
     m3 = manifold()
     vs = np.linspace(-1.0, 1.0, stations)
     sections = []
@@ -782,7 +790,7 @@ def carene(a: float, b: float, D: float, z_haut: float = 0.0, stations: int = 36
     section = _SECTION_U if genre == "fuseau" else _SECTION_V
     for v in vs:
         lw, kd = profil(v, entree)
-        w, d = a * float(lw), max(D * float(kd), 0.5)
+        w, d = max(a * float(lw) - retrait, 0.3), max(D * float(kd) - retrait, 0.5)
         pts = [(sx * w * u, b * v, z_haut + (d - z_haut) * zr if zr > 0 else z_haut)
                for (u, zr) in section for sx in ((-1, 1) if u > 0 else (1,))]
         sections.append(pts)
@@ -879,12 +887,14 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         if nautique:
             if abs(py) >= bi:
                 return 2.0
-            return abs(px) / (ai * float(prof(py / bi, n)[0]))
+            # peau intérieure à paroi constante : demi-largeur a·l(v) − e (ai = a − e ici)
+            return abs(px) / max((ai + e) * float(prof(py / bi, n)[0]) - e, 1e-6)
         return abs(px / ai) ** n + abs(py / bi) ** n
 
     def hauteur_requise(px, py, pz, ai, bi, n, m, s_):
         if nautique:
-            return pz / max(float(prof(py / bi, n)[1]) * float(fond(s_)), 1e-6)
+            # creux intérieur H·k(v) − e : la hauteur totale H = H_i + e doit loger le coin
+            return (pz / max(float(fond(s_)), 1e-6) + e) / max(float(prof(py / bi, n)[1]), 1e-6) - e
         return pz / ((1.0 - s_) ** (1.0 / m) * float(galbe(py / bi, profile)))
 
     valides = []
@@ -939,7 +949,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
     # la coque repose sur ses bossages : sa lèvre garde un jour d'assise au-dessus du porteur (pas de double appui)
     if nautique:
         ext = carene(a, b, H, z_haut=JOUR_LEVRE, entree=n, genre=forme)
-        inte = carene(a - e, b - e, H_i, z_haut=-2.0, entree=n, genre=forme)
+        inte = carene(a, b - e, H, z_haut=-2.0, entree=n, genre=forme, retrait=e)
     else:
         ext = superellipsoide(a, b, H, n, m, z_bas=JOUR_LEVRE, profile=profile)
         inte = superellipsoide(a - e, b - e, H_i, n, m, z_bas=-2.0, profile=profile)
@@ -1011,7 +1021,7 @@ def _coque_sur_face(R: Piece, sens: int, couverts: list[str], pieces: dict[str, 
         return None
     # le bossage se fond dans le milieu de la paroi, jamais dans sa peau : une colonne tangente à la surface
     # extérieure y laisserait des lamelles (maillage ouvert)
-    ame = carene(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, z_haut=0.0, entree=n, genre=forme) if nautique else \
+    ame = carene(a, b - 0.5 * e, H, z_haut=0.0, entree=n, genre=forme, retrait=0.5 * e) if nautique else \
         superellipsoide(a - 0.5 * e, b - 0.5 * e, H - 0.5 * e, n, m, z_bas=0.0, profile=profile)
     puits_l = []
     for px, py in bossages:

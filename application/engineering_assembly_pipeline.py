@@ -229,6 +229,8 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     for p in pieces.values():
         f = habillage.finition(p, style)
         p.parametres = {**(p.parametres or {}), "livree": style["livree"], **({"finition": f} if f else {})}
+    from application.engineering_fabrication import tronconner
+    troncons = tronconner(pieces, decisions)
     solides = controle_solides(pieces)
     reg = registre(resultats)
     interferences = controle_interferences(pieces, reg)
@@ -259,7 +261,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     }
     calcul = {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
               "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "galbe": galbe,
-              "demande": demande, "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse,
+              "troncons": troncons, "demande": demande, "decisions": decisions, "cinematique": cinematique, "gamme": gamme, "masse": masse,
               "controles": controles, "registre": reg}
     valider_physique(calcul)
     return calcul

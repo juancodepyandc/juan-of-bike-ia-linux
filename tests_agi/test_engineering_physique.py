@@ -135,9 +135,9 @@ def _etagere(epaisseur: float) -> dict:
 
 
 def test_etagere_trop_mince_puis_corrigee_par_son_remede():
-    """Tablette de 836 mm en contreplaqué de 6 mm sous la charge normative d'une tablette (EN 16122, 314 N) : elle
-    plie de 13 mm (poutre bi-encastrée à la main : q L⁴ / 384 E I = 13,2 mm), plus que L/100 ; le remède chiffré dit
-    l'épaisseur (8 mm) et la tablette corrigée passe."""
+    """Tablette de 836 mm en contreplaqué de 6 mm sous la charge normative d'une tablette (EN 16122, 314 N) : vissée
+    sur ses montants (liaison semi-rigide), elle plie de 24 mm (entre la poutre bi-encastrée, 13,2 mm, et l'appui
+    simple), plus que L/100 ; le remède chiffré dit l'épaisseur et la tablette corrigée passe."""
     from application.engineering_assembly_pipeline import verifier_fidele
     demande = "une étagère en contreplaqué avec une tablette entre deux montants"
     v = verifier_fidele(demande)
@@ -226,3 +226,31 @@ def test_paroi_mince_tolerance_et_plateau():
     geante = imprimabilite_piece(next(p for p in calculer(plaque(400, 300, 4))["pieces"].values()
                                       if p.origine == "fabrique"))
     assert "plateau" in geante["defauts"]
+
+
+def test_raideur_des_vis_eurocode5_et_acier():
+    """EN 1995-1-1 tableau 7.1 : K_ser = ρm^1,5 d / 23 pour une vis dans le bois ; dans le métal, tige E A_s / L_k."""
+    from application.engineering_assembly import Piece
+    from application.engineering_physique import _raideur_vis
+    bois, alu = Piece.__new__(Piece), Piece.__new__(Piece)
+    bois.matiere, alu.matiere = "contreplaque", "aluminium"
+    rho = normes.MATIERES["contreplaque"]["densite"] * 1000
+    k_ax, k_lat = _raideur_vis(4.0, 18.0, [bois, alu])
+    assert k_ax == pytest.approx(rho ** 1.5 * 4 / 23) and k_lat == k_ax
+    k_ax, _ = _raideur_vis(5.0, 10.0, [alu, alu])
+    assert k_ax == pytest.approx(210000.0 * normes.SECTION_RESISTANTE[5.0] / 10.0)
+
+
+def test_liaison_vissee_semi_rigide_entre_encastrement_et_appui_simple():
+    """Tablette de 6 mm vissée sur deux montants (3 vis de 2,5 mm par côté) : collée, elle est bi-encastrée (flèche
+    q L⁴ / 384 E I ≈ 13,2 mm à la main) ; vissée pour de vrai (vis à la raideur de l'Eurocode 5, contact unilatéral
+    hors des cônes de pression), son bord se soulève et elle plie davantage, sans atteindre l'appui simple (× 5)."""
+    from application import engineering_physique as ph
+    from application.engineering_assembly_pipeline import calculer
+    c = calculer(_etagere(6))
+    res = c["physique"]["resistance"]
+    f = next(p for p in res["pieces"] if p["piece"] == "tablette")["fleche_mm"]
+    assert 1.3 * 13.2 < f < 5 * 13.2
+    assert all(i.get("contact_converge") for i in res["cas"])
+    assert any(i.get("faces_ouvertes", 0) > 0 for i in res["cas"])
+    assert ph.LIAISONS_SEMI_RIGIDES

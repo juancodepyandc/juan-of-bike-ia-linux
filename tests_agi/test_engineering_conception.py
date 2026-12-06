@@ -425,3 +425,35 @@ def test_humanoide_lu_par_le_modele_reste_faisable():
         {"id": "b", "type": "articulation", "description": "", "parametres": {"charge_kg": 5, "quantite": 2}}]}
     ec.ajuster_a_la_demande(chacun, cdc)
     assert cdc["fonctions"][0]["parametres"]["charge_kg"] == 5
+
+
+def test_cote_nulle_de_l_enveloppe_n_est_pas_une_limite():
+    """« 15 × 15 cm » ne fixe pas la hauteur : une cote 0 écrite par le modèle ne doit pas rendre l'enveloppe nulle."""
+    base = {"fonctions": [{"type": "roulage", "parametres": {"vitesse_max_m_s": 0.3}}]}
+    cdc, _ = ec.normaliser_cahier({**base, "dimensions_max_mm": [150, 150, 0]})
+    assert cdc["dimensions_max_mm"] == [150.0, 150.0]
+    assert any("non fixée" in h for h in cdc["hypotheses"])
+    cdc, _ = ec.normaliser_cahier({**base, "dimensions_max_mm": [150, 0, 80]})
+    assert "dimensions_max_mm" not in cdc
+    cdc, _ = ec.normaliser_cahier({**base, "dimensions_max_mm": [150, 150, 80]})
+    assert cdc["dimensions_max_mm"] == [150.0, 150.0, 80.0]
+    d = ec.concevoir_projet({**base, "dimensions_max_mm": [150, 150, 0]})
+    assert not any("enveloppe permise" in v["critere"] for v in d["verifications"])
+
+
+def test_rail_bas_tire_en_cascade_quand_le_bus_est_trop_haut():
+    """Batterie 10S (42 V pleine charge) : aucun régulateur 3,3 V n'accepte cette entrée ; le 3,3 V est tiré du rail 5 V
+    (étage en cascade) au lieu de rendre le projet infaisable, et le rail 5 V porte la consommation de l'étage aval."""
+    source = {"ref": "LiPo 10S essai", "tension_nominale_V": 37.0, "tension_min_V": 32.0, "tension_max_V": 42.0,
+              "type": "batterie", "courant_max_A": 400.0}
+
+    def charge(nom, v, i):
+        return {"nom": nom, "quantite": 1, "tension_V": [0.95 * v, 1.05 * v], "courant_moyen_A": i, "courant_crete_A": i,
+                "signaux": {}, "pilote": None, "rail": None, "tension_nominale_V": v}
+    conso = [charge("capteur 3,3 V", 3.3, 0.25), charge("calculateur 5 V", 5.0, 2.0)]
+    arch = ec.architecture_electrique({}, conso, source, {}, 0.3)
+    assert not arch["ecarts"], arch["ecarts"]
+    r33 = next(r for r in arch["rails"] if r["tension_V"] == 3.3)
+    assert "rail 5V" in r33["source"]
+    r5 = next(r for r in arch["rails"] if r["tension_V"] == 5.0)
+    assert any("rail 3.3V" in c for c in r5["charges"]) and r5["courant_A"] > 2.0

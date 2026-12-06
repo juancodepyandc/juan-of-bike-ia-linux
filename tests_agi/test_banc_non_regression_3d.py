@@ -75,3 +75,43 @@ def test_la_tete_en_attente_part_quand_le_passage_courant_est_revenu(monkeypatch
 
 def test_le_banc_passe_devant_le_travail_ordinaire():
     assert b.PRIORITE > 50  # 50 : priorité par défaut du répartiteur
+
+
+def _rapatrie(demande, carte, relief, recouvrement, verdict="accepte"):
+    r = _passage(carte, relief, recouvrement)
+    r.update({"_demande": demande, "tete": demande, "verdict": verdict, "carte": carte + ", 8.9, 23034 MiB"})
+    return r
+
+
+def test_chaque_carte_garde_sa_reference_et_se_compare_a_elle():
+    passages = [_rapatrie("1", "NVIDIA A100", 9.9, 0.95), _rapatrie("2", "NVIDIA L4", 9.0, 0.90),
+                _rapatrie("3", "NVIDIA A100", 9.9, 0.94)]
+    refs, jug = b.references_par_carte(passages)
+    assert jug[1][2]["reference"] == "autre_carte_indicative" and jug[1][2]["regressions"] == []
+    assert jug[2][1]["_demande"] == "1" and jug[2][2]["reference"] == "meme_carte"
+    assert [x["cle"] for x in jug[2][2]["regressions"]] == ["fidelite.recouvrement"]
+    assert refs["NVIDIA L4"]["_demande"] == "2"
+
+
+def test_contre_un_passage_en_regression_ou_refuse_ne_devient_jamais_reference():
+    passages = [_rapatrie("1", "NVIDIA L4", 9.9, 0.95), _rapatrie("2", "NVIDIA L4", 9.9, 0.90),
+                _rapatrie("3", "NVIDIA L4", 9.9, 0.99, verdict="refuse"), _rapatrie("4", "NVIDIA L4", 9.9, 0.93)]
+    refs, jug = b.references_par_carte(passages)
+    assert jug[3][1]["_demande"] == "1" and jug[3][2]["regressions"]
+    assert refs["NVIDIA L4"]["_demande"] == "1"
+
+
+def test_le_type_de_carte_ignore_capacite_et_memoire():
+    assert b.type_de_carte({"carte": "NVIDIA L4, 8.9, 23034 MiB"}) == b.type_de_carte({"carte": "NVIDIA L4, 8.9, 22000 MiB"})
+    assert b.type_de_carte({}) == "inconnue"
+
+
+def test_comparer_ecrit_la_reference_de_chaque_carte(monkeypatch, tmp_path):
+    monkeypatch.setattr(b, "ETAT", tmp_path / "etat")
+    passages = [_rapatrie("1", "NVIDIA A100", 9.9, 0.95), _rapatrie("2", "NVIDIA L4", 9.0, 0.90)]
+    monkeypatch.setattr(b, "resultats_rapatries", lambda: passages)
+    rapports = b.comparer()
+    assert len(rapports) == 1 and rapports[0]["reference"] == "autre_carte_indicative"
+    etat = b.lire_etat()
+    assert set(etat["references"]) == {"NVIDIA A100", "NVIDIA L4"} and etat["compares"] == ["1", "2"]
+    assert b.comparer() == []
