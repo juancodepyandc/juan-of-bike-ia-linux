@@ -784,8 +784,16 @@ def _grille_d_instants(montres_pos: list[np.ndarray], montres: list[int], parent
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    demi = 0.6 * h
-    bas, haut = -0.08 * h, max(1.12 * h, haut_max + 0.04 * h)
+    # Cadrage sur le volume balayé par les instants montrés (06/12/2026) : une case fixe d'1,12 taille de haut sur
+    # 1,2 de large laissait un corps couché (pompes) sur un dixième de la case ; la case suit maintenant l'étendue
+    # réelle (marge d'un dixième de taille), au moins une demi-taille de côté.
+    ecarts = [np.abs((p - p[racine]) @ axe_h).max() for p in montres_pos]
+    demi = max(0.3 * h, float(max(ecarts)) + 0.1 * h)
+    bas, haut = -0.08 * h, max(0.5 * h, haut_max + 0.1 * h)
+    enfants = {q for q in parents if q >= 0}
+    centrales = [k for k in range(len(parents)) if k not in enfants and parents[k] >= 0 and couleur[k] == "#222222"]
+    # la tête : l'extrémité de la chaîne centrale (hors membres jumeaux) la plus haute à la première image
+    tete = max(centrales, key=lambda k: float(montres_pos[0][k] @ HAUT)) if centrales else None
     colonnes = int(math.ceil(len(montres_pos) / 2.0)) if len(montres_pos) > 1 else 1
     rangees = 2 if len(montres_pos) > 1 else 1
     l_cellule = 2.4
@@ -803,6 +811,8 @@ def _grille_d_instants(montres_pos: list[np.ndarray], montres: list[int], parent
             if q >= 0:
                 ax.plot([x[q], x[k]], [y[q], y[k]], color=couleur[k], lw=3.4, solid_capstyle="round")
         ax.scatter(x, y, s=9, color="#111111", zorder=3)
+        if tete is not None:
+            ax.add_patch(plt.Circle((x[tete], y[tete]), 0.06 * h, color="#222222", zorder=4))
         ax.axhline(0.0, color="#6b4f2a", lw=2.2)
         c0 = float(centre @ axe_h)
         pas_rep = 0.25 * h
