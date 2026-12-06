@@ -76,9 +76,125 @@ def graphe(image_comfy: str, texte: str, graine: int) -> dict[str, Any]:
     }
 
 
+# --- Contrôle d'orientation -------------------------------------------------------------------------------
+# La LoRA ne suit pas toujours le côté demandé : le 06/12/2026, « left side view » (270°) a rendu un trois-quarts
+# tourné du même côté que la vue à 90°. Le miroir du sujet par son plan de symétrie envoie l'azimut a sur 360 − a :
+# la silhouette d'une vue doit donc ressembler à celle de sa vue partenaire RETOURNÉE plus qu'à la vue partenaire
+# telle quelle. Mesure : g = (IoU(vue, miroir(partenaire)) − IoU(vue, partenaire)) / asymétrie(partenaire), où
+# l'asymétrie vaut 1 − IoU(partenaire, miroir(partenaire)). g = +1 pour un miroir parfait, −1 pour une copie du
+# même côté. Verdict par tiers de cet intervalle (définition) ; sous ASYMETRIE_MIN, la silhouette partenaire ne
+# porte pas de sens et le contrôle est indéterminé.
+COTE_SILHOUETTE = 256          # hauteur de la silhouette normalisée, en pixels
+SEUIL_VERDICT = 1.0 / 3.0      # tiers de l'intervalle [−1, 1] de g (définition)
+# Bruit de la mesure : le miroir exact d'une vue détourée donne g = 0,89 au lieu de 1 (perte d'IoU 0,028 au cadrage,
+# mesurée le 06/12/2026 sur vue_090.png) ; une asymétrie sous 3 × 0,03 ne se distingue plus de ce bruit.
+ASYMETRIE_MIN = 0.09
+ESSAIS_ORIENTATION = 3         # nouvelles graines avant le passage par un azimut voisin
+
+
+def partenaire_miroir(azimut: int) -> int | None:
+    """Azimut vu dans le miroir du plan de symétrie du sujet ; None pour la face et le dos (leur propre miroir)."""
+    a = (360 - azimut) % 360
+    return None if a == azimut else a
+
+
+def _masque_otsu(rgb: Any) -> Any:
+    import numpy as np
+
+    rgb = rgb.astype(float)
+    bord = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
+    d = np.linalg.norm(rgb - np.median(bord, axis=0), axis=2)
+    h, _ = np.histogram(d, 256, (0.0, float(d.max()) + 1e-6))
+    p = h / max(1, h.sum())
+    w, mu = np.cumsum(p), np.cumsum(p * np.arange(256))
+    inter = (mu[-1] * w - mu) ** 2 / (w * (1.0 - w) + 1e-12)
+    return d > (int(np.argmax(inter)) + 0.5) * (float(d.max()) + 1e-6) / 256
+
+
+def masque_sujet(image: Any, detoureur: Any = None) -> tuple[Any, str]:
+    """Masque du sujet : alpha s'il porte un détourage, sinon `detoureur(image) -> RGBA`, sinon Otsu sur la distance
+    au fond (approximatif : il perd une fourrure blanche sur fond clair, vu le 06/12/2026)."""
+    import numpy as np
+    from scipy import ndimage
+
+    rgba = np.asarray(image.convert("RGBA"))
+    alpha = rgba[..., 3]
+    if alpha.min() < 128 <= alpha.max():
+        m, source = alpha > 127, "alpha"
+    elif detoureur is not None:
+        m, source = np.asarray(detoureur(image.convert("RGB")).convert("RGBA"))[..., 3] > 127, "detoureur"
+    else:
+        m, source = _masque_otsu(rgba[..., :3]), "otsu"
+    etiquettes, n = ndimage.label(m)
+    if n > 1:
+        m = etiquettes == 1 + int(np.argmax(ndimage.sum(m, etiquettes, range(1, n + 1))))
+    return ndimage.binary_fill_holes(m), source
+
+
+def silhouette_normalisee(masque: Any) -> Any:
+    """Silhouette ramenée à COTE_SILHOUETTE de haut, centrée sur le centre de sa boîte (cadrage et échelle ôtés)."""
+    import numpy as np
+    from PIL import Image
+
+    lignes, colonnes = np.nonzero(masque)
+    if not len(lignes):
+        return np.zeros((COTE_SILHOUETTE, 2 * COTE_SILHOUETTE), bool)
+    y0, y1, x0, x1 = lignes.min(), lignes.max() + 1, colonnes.min(), colonnes.max() + 1
+    echelle = COTE_SILHOUETTE / (y1 - y0)
+    largeur = min(2 * COTE_SILHOUETTE, max(1, round((x1 - x0) * echelle)))
+    reduit = np.asarray(Image.fromarray(masque[y0:y1, x0:x1].astype(np.uint8) * 255)
+                        .resize((largeur, COTE_SILHOUETTE), Image.BILINEAR)) > 127
+    toile = np.zeros((COTE_SILHOUETTE, 2 * COTE_SILHOUETTE), bool)
+    gauche = COTE_SILHOUETTE - largeur // 2
+    toile[:, gauche:gauche + largeur] = reduit
+    return toile
+
+
+def _iou(a: Any, b: Any) -> float:
+    return float((a & b).sum()) / max(1, int((a | b).sum()))
+
+
+def controle_orientation(vue: Any, partenaire: Any, detoureur: Any = None) -> dict[str, Any]:
+    """Compare la vue à sa vue partenaire miroir (voir l'en-tête de section). Rend le verdict et les mesures."""
+    mv, sv = masque_sujet(vue, detoureur)
+    mp, sp = masque_sujet(partenaire, detoureur)
+    v, p = silhouette_normalisee(mv), silhouette_normalisee(mp)
+    pm = p[:, ::-1]
+    iou_miroir, iou_meme, asymetrie = _iou(v, pm), _iou(v, p), 1.0 - _iou(p, pm)
+    r: dict[str, Any] = {"iou_miroir": round(iou_miroir, 4), "iou_meme_cote": round(iou_meme, 4),
+                         "asymetrie_partenaire": round(asymetrie, 4), "masques": [sv, sp]}
+    if asymetrie < ASYMETRIE_MIN:
+        r.update(verdict="indetermine", g=None, raison="silhouette partenaire presque symétrique")
+        return r
+    g = (iou_miroir - iou_meme) / asymetrie
+    r["g"] = round(g, 4)
+    r["verdict"] = "oriente" if g > SEUIL_VERDICT else ("inverse" if g < -SEUIL_VERDICT else "indetermine")
+    return r
+
+
+def detoureur_par_defaut() -> Any:
+    """Détourage processeur léger (rembg, `photo_rectifier`) pour le contrôle ; None s'il est absent."""
+    try:
+        import photo_rectifier
+    except Exception:  # noqa: BLE001 - le contrôle retombe alors sur Otsu, signalé dans le rapport
+        return None
+
+    def detourer(image: Any) -> Any:
+        return photo_rectifier.detourer_sujet_intelligent(image, use_frontier_instance=False)[0]
+
+    return detourer
+
+
 def generer(face: str | Path, dossier: str | Path, azimuts: list[int], *, elevation: int = 0,
-            distance: str = "medium", graine: int = 42, detourage: bool = True) -> dict[str, Any]:
-    """Une vue par azimut, détourée (sauf `detourage=False`), dans `dossier`. Rend chemins, invites et pannes."""
+            distance: str = "medium", graine: int = 42, detourage: bool = True,
+            partenaires: dict[int, str | Path] | None = None, controle: bool = True,
+            essais_orientation: int = ESSAIS_ORIENTATION, detoureur: Any = "defaut") -> dict[str, Any]:
+    """Une vue par azimut, détourée (sauf `detourage=False`), dans `dossier`. Rend chemins, invites et pannes.
+
+    Chaque vue latérale est contrôlée contre sa vue partenaire miroir (`partenaires` {azimut: chemin} pour des vues
+    déjà faites, sinon celles de ce même appel) : si elle est tournée du mauvais côté, elle est refaite avec
+    `essais_orientation` nouvelles graines, puis en partant d'une vue voisine (azimut ± 45°) au lieu de la face.
+    """
     import comfy_client
     from PIL import Image
 
@@ -93,30 +209,70 @@ def generer(face: str | Path, dossier: str | Path, azimuts: list[int], *, elevat
     if not nom_comfy:
         rapport["pannes"].append("téléversement de la vue de face refusé par ComfyUI")
         return rapport
+    if detoureur == "defaut":
+        detoureur = None if detourage else detoureur_par_defaut()
+    deja: dict[int, Any] = {int(a): Image.open(c) for a, c in (partenaires or {}).items()}
+
+    def rendre(az: int, entree: str, graine_vue: int, suffixe: str = "") -> tuple[Any, Any, Path, Path]:
+        texte = invite(az, elevation, distance)
+        pid = comfy_client.submit_workflow(graphe(entree, texte, graine_vue))
+        octets = comfy_client.poll_job_completion(pid, timeout_s=1800.0)
+        brute = Image.open(io.BytesIO(octets)).convert("RGB")
+        brute_chemin = dossier / ("vue_%03d%s_brute.png" % (az, suffixe))
+        brute.save(brute_chemin)
+        image, chemin = brute, brute_chemin
+        if detourage:
+            import volume_multivues
+
+            image = volume_multivues.detourer(brute)
+            chemin = dossier / ("vue_%03d%s.png" % (az, suffixe))
+            image.save(chemin)
+        return brute, image, brute_chemin, chemin
+
     for az in azimuts:
         texte = invite(az, elevation, distance)
         t = time.time()
+        essais: list[dict[str, Any]] = []
         try:
-            pid = comfy_client.submit_workflow(graphe(nom_comfy, texte, graine + az))
-            octets = comfy_client.poll_job_completion(pid, timeout_s=1800.0)
+            brute, image, brute_chemin, chemin = rendre(az, nom_comfy, graine + az)
+            partenaire = partenaire_miroir(az)
+            if controle and partenaire is not None and partenaire in deja:
+                verdict = controle_orientation(image, deja[partenaire], detoureur)
+                essais.append(dict(verdict, graine=graine + az, depart="face"))
+                # Nouvelles graines, puis départ d'une vue voisine : la LoRA lit la pose de l'image d'entrée.
+                plans = [(nom_comfy, graine + az + 1000 * k, "face", "_essai%d" % k)
+                         for k in range(1, essais_orientation + 1)]
+                voisins = [v % 360 for v in (az + 45, az - 45) if v % 360 not in (0, 180, partenaire)]
+                for numero, plan in enumerate(plans + [None] * len(voisins)):
+                    if verdict["verdict"] != "inverse":
+                        break
+                    if plan is None:
+                        voisin = voisins[numero - len(plans)]
+                        _, img_v, _, chemin_v = rendre(voisin, nom_comfy, graine + voisin, "_voisine")
+                        nom_v = comfy_client.upload_reference_image(chemin_v)
+                        if not nom_v:
+                            continue
+                        plan = (nom_v, graine + az, "vue %d" % voisin, "_depuis%03d" % voisin)
+                    entree, g_vue, depart, suffixe = plan
+                    b2, i2, bc2, c2 = rendre(az, entree, g_vue, suffixe)
+                    verdict = controle_orientation(i2, deja[partenaire], detoureur)
+                    essais.append(dict(verdict, graine=g_vue, depart=depart))
+                    if verdict["verdict"] != "inverse":
+                        brute, image, brute_chemin, chemin = b2, i2, bc2, c2
+                if verdict["verdict"] == "inverse":
+                    rapport["pannes"].append("azimut %d : tournée du côté de la vue %d après %d essais"
+                                             % (az, partenaire, len(essais)))
         except (RuntimeError, OSError) as erreur:
             # OSError couvre TimeoutError : le 05/12/2026, ComfyUI a accepté le graphe mais répondu après les 30 s
             # de `submit_workflow` ; l'exception non rattrapée arrêtait le script et laissait le travail tourner seul.
             rapport["pannes"].append("azimut %d : %s: %s" % (az, type(erreur).__name__, str(erreur)[:400]))
             continue
-        brute = Image.open(io.BytesIO(octets)).convert("RGB")
-        brute_chemin = dossier / ("vue_%03d_brute.png" % az)
-        brute.save(brute_chemin)
-        chemin = brute_chemin
-        if detourage:
-            import volume_multivues
-
-            rgba = volume_multivues.detourer(brute)
-            chemin = dossier / ("vue_%03d.png" % az)
-            rgba.save(chemin)
+        deja[az] = image
         rapport["vues"].append({"azimut_deg": az, "invite": texte, "chemin": str(chemin),
                                 "brute": str(brute_chemin), "detouree": detourage, "taille": list(brute.size),
-                                "duree_s": round(time.time() - t, 1)})
+                                "duree_s": round(time.time() - t, 1),
+                                "orientation": {"partenaire": partenaire_miroir(az), "essais": essais,
+                                                "verdict": essais[-1]["verdict"] if essais else "sans partenaire"}})
     (dossier / "vues.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1))
     return rapport
 
@@ -129,6 +285,9 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--elevation", type=int, default=0, choices=sorted(ELEVATIONS))
     a.add_argument("--distance", default="medium", choices=sorted(DISTANCES))
     a.add_argument("--graine", type=int, default=42)
+    a.add_argument("--partenaire", action="append", default=[], metavar="AZ=CHEMIN",
+                   help="vue déjà faite servant au contrôle d'orientation (ex. 90=vue_090.png)")
+    a.add_argument("--sans-controle", action="store_true", help="pas de contrôle d'orientation")
     a.add_argument("--sans-detourage", action="store_true",
                    help="écrit seulement la vue brute ; détourer ensuite à part, Qwen-Image-Edit déchargé")
     o = a.parse_args(sys.argv[1:] if arguments is None else arguments)
@@ -138,7 +297,8 @@ def main(arguments: list[str] | None = None) -> int:
         print(json.dumps({"erreur": "azimuts hors de la LoRA : %s" % inconnus}))
         return 2
     r = generer(o.face, o.dossier, azimuts, elevation=o.elevation, distance=o.distance, graine=o.graine,
-                detourage=not o.sans_detourage)
+                detourage=not o.sans_detourage, controle=not o.sans_controle,
+                partenaires={int(x.split("=", 1)[0]): x.split("=", 1)[1] for x in o.partenaire})
     print(json.dumps(r, ensure_ascii=False, indent=1))
     return 0 if r["vues"] and not r["pannes"] else 1
 

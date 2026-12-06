@@ -80,17 +80,7 @@ def main():
     import torch
     rapport["carte"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
     rapport["torch"] = torch.__version__
-    import vues_angles_qwen
-    t = time.time()
-    r = vues_angles_qwen.generer(entrees / "face.png", sorties, azimuts, detourage=False)
-    rapport["etapes"]["vues_s"] = round(time.time() - t, 1)
-    rapport["vues"] = r
-    serveur.terminate()
-    shutil.copy(temp / "comfy.log", sorties / "comfy.log")
-    if r["pannes"]:
-        (sorties / "rapport.json").write_text(json.dumps(rapport, indent=1, ensure_ascii=False))
-        return 2
-    # Détourage processeur, identique au poste.
+    # Détourage processeur, identique au poste (installé avant : le contrôle d'orientation s'en sert).
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "rembg==2.0.76", "onnxruntime==1.27.0"], check=True)
     import rembg, photo_rectifier
     from PIL import Image
@@ -102,6 +92,19 @@ def main():
     rapport["modeles_detourage_identiques"] = not ecarts
     if ecarts:
         raise RuntimeError("modèles de détourage différents : %s" % ecarts)
+    import vues_angles_qwen
+    t = time.time()
+    # Vues déjà faites (entrees/partenaire_<azimut>.png) : partenaires du contrôle d'orientation.
+    partenaires = {int(c.stem.split("_")[1]): c for c in sorted(entrees.glob("partenaire_*.png"))}
+    rapport["partenaires"] = {a: str(c) for a, c in partenaires.items()}
+    r = vues_angles_qwen.generer(entrees / "face.png", sorties, azimuts, detourage=False, partenaires=partenaires)
+    rapport["etapes"]["vues_s"] = round(time.time() - t, 1)
+    rapport["vues"] = r
+    serveur.terminate()
+    shutil.copy(temp / "comfy.log", sorties / "comfy.log")
+    if r["pannes"]:
+        (sorties / "rapport.json").write_text(json.dumps(rapport, indent=1, ensure_ascii=False))
+        return 2
     t = time.time()
     for v in r["vues"]:
         rgba, _ = photo_rectifier.detourer_sujet_intelligent(Image.open(v["brute"]).convert("RGB"),

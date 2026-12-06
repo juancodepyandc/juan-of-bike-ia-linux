@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import sys
 import types
 
 import numpy as np
+import pytest
 from PIL import Image
 
 import vues_angles_qwen as vaq
@@ -102,3 +104,108 @@ def test_comfy_absent_donne_une_panne(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "comfy_client", faux)
     r = vaq.generer(tmp_path / "face.png", tmp_path / "vues", [180])
     assert r["pannes"] and not r["vues"]
+
+
+def _profil(miroir: bool = False, fond: int = 0) -> Image.Image:
+    """Silhouette asymétrique sur fond transparent : corps, et un nez et des pieds pointés vers la droite."""
+    a = np.zeros((200, 160, 4), np.uint8)
+    a[30:190, 60:100] = (90, 120, 160, 255)
+    a[40:60, 100:125] = (200, 160, 140, 255)     # nez
+    a[180:190, 100:140] = (60, 60, 60, 255)      # pieds
+    if miroir:
+        a = a[:, ::-1].copy()
+    return Image.fromarray(a, "RGBA")
+
+
+def test_partenaire_miroir():
+    assert vaq.partenaire_miroir(90) == 270 and vaq.partenaire_miroir(315) == 45
+    assert vaq.partenaire_miroir(0) is None and vaq.partenaire_miroir(180) is None
+
+
+def test_controle_orientation_silhouettes():
+    assert vaq.controle_orientation(_profil(True), _profil())["verdict"] == "oriente"
+    r = vaq.controle_orientation(_profil(), _profil())
+    assert r["verdict"] == "inverse" and r["g"] < -0.9
+    symetrique = np.zeros((200, 160, 4), np.uint8)
+    symetrique[30:190, 50:110] = 255
+    s = Image.fromarray(symetrique, "RGBA")
+    assert vaq.controle_orientation(s, s)["verdict"] == "indetermine"
+
+
+def test_controle_insensible_au_cadrage():
+    decale = Image.new("RGBA", (400, 500))
+    decale.paste(_profil(True).resize((240, 300)), (130, 150))
+    assert vaq.controle_orientation(decale, _profil())["verdict"] == "oriente"
+
+
+def test_vue_inversee_refaite_avec_une_autre_graine(tmp_path, monkeypatch):
+    def octets(img):
+        tampon = io.BytesIO()
+        fond = Image.new("RGBA", img.size, (255, 255, 255, 255))
+        fond.alpha_composite(img)
+        fond.convert("RGB").save(tampon, format="PNG")
+        return tampon.getvalue()
+
+    soumis = []
+    reponses = {}
+    faux = types.ModuleType("comfy_client")
+    faux.check_comfy_health = lambda: {"online": True}
+    faux.upload_reference_image = lambda chemin: "face_aurora.png"
+
+    def soumettre(g):
+        soumis.append(g["14"]["inputs"]["seed"])
+        pid = "id%d" % len(soumis)
+        # Première réponse du même côté que la vue partenaire, la suivante retournée.
+        reponses[pid] = octets(_profil(miroir=len(soumis) > 1))
+        return pid
+
+    faux.submit_workflow = soumettre
+    faux.poll_job_completion = lambda pid, timeout_s: reponses[pid]
+    monkeypatch.setitem(sys.modules, "comfy_client", faux)
+    partenaire = tmp_path / "vue_090.png"
+    _profil().save(partenaire)
+    face = tmp_path / "face.png"
+    _profil().save(face)
+    # Masque du contrôle : tout ce qui n'est pas blanc (le détourage réel est rembg).
+    detoureur = lambda im: Image.fromarray(  # noqa: E731
+        np.dstack([np.asarray(im), np.where(np.asarray(im).min(axis=2) < 250, 255, 0).astype(np.uint8)]), "RGBA")
+    r = vaq.generer(face, tmp_path / "vues", [270], detourage=False, partenaires={90: partenaire},
+                    detoureur=detoureur)
+    assert not r["pannes"], r["pannes"]
+    o = r["vues"][0]["orientation"]
+    assert [e["verdict"] for e in o["essais"]] == ["inverse", "oriente"] and o["verdict"] == "oriente"
+    assert soumis == [42 + 270, 42 + 270 + 1000]
+    assert r["vues"][0]["brute"].endswith("vue_270_essai1_brute.png")
+
+
+def test_vue_toujours_inversee_signalee(tmp_path, monkeypatch):
+    tampon = io.BytesIO()
+    fond = Image.new("RGBA", (160, 200), (255, 255, 255, 255))
+    fond.alpha_composite(_profil())
+    fond.convert("RGB").save(tampon, format="PNG")
+    faux = types.ModuleType("comfy_client")
+    faux.check_comfy_health = lambda: {"online": True}
+    faux.upload_reference_image = lambda chemin: "x.png"
+    faux.submit_workflow = lambda g: "id"
+    faux.poll_job_completion = lambda pid, timeout_s: tampon.getvalue()
+    monkeypatch.setitem(sys.modules, "comfy_client", faux)
+    partenaire = tmp_path / "p.png"
+    _profil().save(partenaire)
+    r = vaq.generer(partenaire, tmp_path / "v", [270], detourage=False, partenaires={90: partenaire},
+                    essais_orientation=1, detoureur=None)
+    # 1 essai de base + 1 nouvelle graine + 2 départs voisins (315° et 225°).
+    assert len(r["vues"][0]["orientation"]["essais"]) == 4
+    assert any("tournée du côté" in p for p in r["pannes"])
+
+
+VUES_0612 = Path("/home/juan/AuroraIA/application/output/calcul_distant/texture-hd/vues_qwen/"
+                 "20261206-010611-704778/sorties")
+
+
+@pytest.mark.skipif(not (VUES_0612 / "vue_270.png").exists(), reason="vues du 06/12/2026 absentes")
+def test_vraie_vue_270_du_06_12_reconnue_inversee():
+    r = vaq.controle_orientation(Image.open(VUES_0612 / "vue_270.png"), Image.open(VUES_0612 / "vue_090.png"))
+    assert r["verdict"] == "inverse"
+    from PIL import ImageOps
+    miroir = ImageOps.mirror(Image.open(VUES_0612 / "vue_090.png"))
+    assert vaq.controle_orientation(miroir, Image.open(VUES_0612 / "vue_090.png"))["verdict"] == "oriente"

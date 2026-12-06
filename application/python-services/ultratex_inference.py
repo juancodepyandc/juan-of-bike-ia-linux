@@ -239,6 +239,11 @@ def executer(a: argparse.Namespace) -> dict[str, Any]:
     from ultratex.backbones.flux2.model import configure_sparse_attention
     from ultratex.backbones.flux2.util import load_ae
 
+    from accelerate import PartialState
+
+    # train_flux2 journalise par accelerate.logging, qui refuse d'écrire tant qu'aucun état n'existe
+    # (RuntimeError mesurée le 06/12/2026 au chargement du décodeur) : un état mono-processus suffit.
+    PartialState()
     debut = time.time()
     appareil = torch.device("cuda")
     rapport: dict[str, Any] = {"schema": "aurora.ultratex-inference.v1", "tache": a.tache,
