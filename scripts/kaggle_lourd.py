@@ -600,6 +600,8 @@ def verifier_sorties(execution, racine, *, statut=None, verbeux=print):
 # l'amorce y tourne dans le noyau, puis la VM est rendue. La connexion Google est faite une fois (jeton au trousseau).
 # Les chemins de upload/download sont relatifs à la RACINE du serveur Jupyter de la VM (« / », mesuré le 06/12/2026),
 # pas à /content ; un dossier parent absent fait échouer le téléversement (erreur 500).
+# Mémoire de chaque carte, lue par nvidia-smi sur les VM obtenues (06/12/2026).
+MEMOIRE_CARTE_MO = {"T4": 15360, "L4": 23034, "A100": 40960, "G4": 97887}
 COLAB_MORCEAU = int(os.environ.get("AURORA_COLAB_MORCEAU_MO", "24")) * 1024 * 1024
 COLAB_GPU = {"t4x2": "T4", "t4": "T4", "p100": "T4", "l4": "L4", "aucun": None}
 
@@ -692,7 +694,14 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
         # Une liste de cartes est essayée dans l'ordre : la G4 du second compte peut être occupée (une seule à la fois,
         # refus « precondition failed » mesuré le 06/12/2026) alors que l'A100 et la L4 du même compte sont libres.
         refus = []
-        for carte in (gpu if isinstance(gpu, (list, tuple)) else [gpu]):
+        cartes = list(gpu) if isinstance(gpu, (list, tuple)) else [gpu]
+        # Une carte trop petite pour la mémoire déclarée du job n'est pas demandée (06/12/2026 : un job qui exige plus
+        # de 23 Go a reçu une L4 et s'est arrêté au bout de 2 s, « VRAM insuffisante »).
+        if job.get("carte_mo"):
+            cartes = [c for c in cartes if not c or MEMOIRE_CARTE_MO.get(c, 10 ** 9) >= int(job["carte_mo"])]
+            if not cartes:
+                raise SystemExit(f"kaggle_lourd: aucune carte de ce compte n'a {job['carte_mo']} Mio")
+        for carte in cartes:
             r = colab("new", "-s", session, *(["--gpu", carte] if carte else []), timeout=900, profil=profil)
             if r.returncode == 0:
                 gpu = carte
