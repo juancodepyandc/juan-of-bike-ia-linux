@@ -1,0 +1,44 @@
+[
+ {
+  "nom": "radiocommande",
+  "fixture": "lecture_telecommande_rc.json",
+  "tour": null,
+  "demande": "une radiocommande à deux manches avec écran de télémétrie, deux interrupteurs et batterie LiPo"
+ },
+ {
+  "nom": "robot-roues",
+  "fixture": "lecture_robot_roues.json",
+  "tour": null,
+  "demande": "un robot mobile à quatre roues avec capteur à ultrasons, carte microcontrôleur, motoréducteur et batterie"
+ },
+ {
+  "nom": "voiture-rc",
+  "fixture": "lecture_voiture_rc.json",
+  "tour": null,
+  "demande": "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur"
+ },
+ {
+  "nom": "drone-photo",
+  "fixture": "lecture_libre_drone_qwen27b.json",
+  "tour": 0,
+  "demande": "un drone quadrirotor photo avec quatre moteurs brushless, hélices et batterie LiPo"
+ },
+ {
+  "nom": "drone-course",
+  "fixture": "lecture_libre_drone_qwen27b.json",
+  "tour": 0,
+  "demande": "un drone de course FPV avec quatre moteurs brushless, hélices et batterie LiPo"
+ },
+ {
+  "nom": "bateau-rc",
+  "fixture": "lecture_bateau_rc.json",
+  "tour": null,
+  "demande": "une vedette radiocommandée de 40 cm avec moteur et batterie"
+ },
+ {
+  "nom": "avion-rc",
+  "fixture": "lecture_avion_rc.json",
+  "tour": null,
+  "demande": "un avion radiocommandé d'un mètre d'envergure avec moteur brushless, hélice, batterie LiPo et servo"
+ }
+]
