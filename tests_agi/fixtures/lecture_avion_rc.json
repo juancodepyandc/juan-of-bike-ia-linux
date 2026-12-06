@@ -1,0 +1,323 @@
+{
+ "titre": "Avion radiocommandé d'un mètre d'envergure",
+ "procede": "impression_fdm",
+ "matiere": "pla",
+ "fonctions": [
+  "voler",
+  "porter la propulsion et l'électronique"
+ ],
+ "hypotheses": [],
+ "pieces": [
+  {
+   "id": "fuselage",
+   "nom": "Poutre de fuselage",
+   "fonction": "porter les équipements, les ailes et l'empennage",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    60,
+    520,
+    5
+   ],
+   "origine": "fabrique",
+   "matiere": "pla",
+   "procede": "impression_fdm"
+  },
+  {
+   "id": "aile",
+   "nom": "Aile",
+   "fonction": "portance",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    1000,
+    170,
+    16
+   ],
+   "origine": "fabrique",
+   "matiere": "pla",
+   "procede": "impression_fdm",
+   "position": {
+    "par_rapport_a": "fuselage",
+    "cote": "dessus",
+    "decalage_mm": [
+     0,
+     -40
+    ]
+   }
+  },
+  {
+   "id": "stabilisateur",
+   "nom": "Stabilisateur horizontal",
+   "fonction": "stabilité en tangage",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    320,
+    90,
+    8
+   ],
+   "origine": "fabrique",
+   "matiere": "pla",
+   "procede": "impression_fdm",
+   "position": {
+    "par_rapport_a": "fuselage",
+    "cote": "dessus",
+    "alignement": {
+     "y": "max"
+    }
+   }
+  },
+  {
+   "id": "derive",
+   "nom": "Dérive",
+   "fonction": "stabilité en lacet",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    8,
+    90,
+    110
+   ],
+   "origine": "fabrique",
+   "matiere": "pla",
+   "procede": "impression_fdm",
+   "position": {
+    "par_rapport_a": "stabilisateur",
+    "cote": "dessus"
+   }
+  },
+  {
+   "id": "couple_moteur",
+   "nom": "Couple moteur (cloison pare-feu)",
+   "fonction": "porter le moteur à l'avant du fuselage",
+   "quantite": 1,
+   "forme": "plaque",
+   "dimensions_mm": [
+    60,
+    6,
+    50
+   ],
+   "origine": "fabrique",
+   "matiere": "pla",
+   "procede": "impression_fdm",
+   "position": {
+    "par_rapport_a": "fuselage",
+    "cote": "avant"
+   }
+  },
+  {
+   "id": "moteur",
+   "nom": "Moteur brushless 2212",
+   "fonction": "propulsion",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "y",
+   "dimensions_mm": [
+    28,
+    30
+   ],
+   "origine": "achete",
+   "categorie": "moteur_brushless",
+   "position": {
+    "par_rapport_a": "couple_moteur",
+    "cote": "avant"
+   },
+   "trous_existants": {
+    "vis": "M3",
+    "diametre_cercle_mm": 19,
+    "nombre": 2,
+    "profondeur_mm": 5
+   }
+  },
+  {
+   "id": "helice",
+   "nom": "Hélice 9x5",
+   "fonction": "traction",
+   "quantite": 1,
+   "forme": "cylindre",
+   "axe": "y",
+   "dimensions_mm": [
+    228,
+    8
+   ],
+   "origine": "achete",
+   "categorie": "helice",
+   "position": {
+    "par_rapport_a": "moteur",
+    "cote": "avant"
+   }
+  },
+  {
+   "id": "batterie",
+   "nom": "Batterie LiPo 3S 2200 mAh",
+   "fonction": "énergie",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    34,
+    105,
+    25
+   ],
+   "origine": "achete",
+   "categorie": "batterie_lipo",
+   "position": {
+    "par_rapport_a": "fuselage",
+    "cote": "dessous",
+    "decalage_mm": [
+     0,
+     -190
+    ]
+   }
+  },
+  {
+   "id": "variateur",
+   "nom": "Variateur 30 A",
+   "fonction": "commander le moteur",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    25,
+    50,
+    10
+   ],
+   "origine": "achete",
+   "categorie": "carte_electronique",
+   "position": {
+    "par_rapport_a": "fuselage",
+    "cote": "dessous",
+    "decalage_mm": [
+     0,
+     80
+    ]
+   }
+  },
+  {
+   "id": "recepteur",
+   "nom": "Récepteur radio",
+   "fonction": "recevoir les ordres",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    22,
+    40,
+    12
+   ],
+   "origine": "achete",
+   "categorie": "carte_electronique",
+   "position": {
+    "par_rapport_a": "fuselage",
+    "cote": "dessus",
+    "decalage_mm": [
+     0,
+     100
+    ]
+   }
+  },
+  {
+   "id": "servo_profondeur",
+   "nom": "Servo de profondeur",
+   "fonction": "braquer la gouverne de profondeur",
+   "quantite": 1,
+   "forme": "bloc",
+   "dimensions_mm": [
+    23,
+    12,
+    26
+   ],
+   "origine": "achete",
+   "categorie": "servomoteur",
+   "position": {
+    "par_rapport_a": "fuselage",
+    "cote": "dessous",
+    "decalage_mm": [
+     0,
+     140
+    ]
+   }
+  }
+ ],
+ "liaisons": [
+  {
+   "entre": [
+    "aile",
+    "fuselage"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "aile démontable pour le transport"
+  },
+  {
+   "entre": [
+    "stabilisateur",
+    "fuselage"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "empennage démontable"
+  },
+  {
+   "entre": [
+    "derive",
+    "stabilisateur"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "dérive collée"
+  },
+  {
+   "entre": [
+    "couple_moteur",
+    "fuselage"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "cloison collée à l'époxy"
+  },
+  {
+   "entre": [
+    "moteur",
+    "couple_moteur"
+   ],
+   "type": "vis",
+   "demontable": true,
+   "justification": "trous du fabricant"
+  },
+  {
+   "entre": [
+    "batterie",
+    "fuselage"
+   ],
+   "type": "sangle",
+   "demontable": true,
+   "justification": "remplacement rapide"
+  },
+  {
+   "entre": [
+    "variateur",
+    "fuselage"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif double face"
+  },
+  {
+   "entre": [
+    "recepteur",
+    "fuselage"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "adhésif double face"
+  },
+  {
+   "entre": [
+    "servo_profondeur",
+    "fuselage"
+   ],
+   "type": "colle",
+   "demontable": false,
+   "justification": "servo collé à chaud"
+  }
+ ]
+}
