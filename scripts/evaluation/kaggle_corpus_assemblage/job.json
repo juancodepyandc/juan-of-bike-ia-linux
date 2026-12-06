@@ -1,0 +1,10 @@
+{
+  "nom": "corpus-assemblages",
+  "entree": "main.py",
+  "arguments": [],
+  "pip": ["trimesh", "manifold3d", "shapely", "scipy"],
+  "hf": [],
+  "accelerateur": "t4x2",
+  "internet": true,
+  "duree_max_min": 480
+}

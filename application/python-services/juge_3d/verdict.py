@@ -33,6 +33,7 @@ from juge_3d import mesures, seuils
 from juge_3d.exigences import BESOINS, EXIGENCES, Contexte, Controle, Rapports, instruments_utiles
 
 SCHEMA = "aurora.juge-3d.verdict.v1"
+_AUCUN_CONTROLE = "aucun contrôle n'est encore écrit pour cette exigence"
 
 def _juger_controle(c: Controle, rapports: Rapports, contexte: Contexte, etat: dict[str, Any]) -> dict[str, Any]:
     ligne: dict[str, Any] = {"cle": c.cle, "libelle": c.libelle, "instrument": c.instrument, "sens": c.sens,
@@ -40,11 +41,15 @@ def _juger_controle(c: Controle, rapports: Rapports, contexte: Contexte, etat: d
     if c.applicable is not None and not c.applicable(rapports, contexte):
         ligne.update({"statut": "sans_objet", "mesure": None})
         return ligne
+    # Une mesure calculée peut dire pourquoi elle est impossible (un texte au lieu d'un nombre) : ce motif est
+    # rendu, plutôt qu'une absence sans explication.
+    brute = c.mesure(rapports, contexte) if callable(c.mesure) else None
     valeur = c.lire(rapports, contexte)
     ligne["mesure"] = valeur
     if valeur is None:
         rapport = (rapports.get("instruments") or rapports).get(c.instrument)
-        motif = (rapport or {}).get("motif") if isinstance(rapport, dict) else None
+        motif = brute if isinstance(brute, str) and brute else \
+            (rapport or {}).get("motif") if isinstance(rapport, dict) else None
         ligne.update({"statut": "non_mesure", "motif": motif or "mesure absente du rapport de l'instrument"})
         if c.avis:
             ligne["statut"] = "avis"
@@ -77,14 +82,19 @@ def juger(livrable: str | Path | None, exigences: list[str], *, contexte: Contex
     for exigence in exigences:
         controles = EXIGENCES.get(exigence)
         if not controles:
-            sortie["exigences"][exigence] = {"statut": "non_jugee", "controles": [],
-                                             "motif": "aucun contrôle n'est encore écrit pour cette exigence"}
+            sortie["exigences"][exigence] = {"statut": "non_jugee", "controles": [], "motif": _AUCUN_CONTROLE}
             sortie["non_jugees"].append(exigence)
             continue
         lignes = [_juger_controle(c, rapports, contexte, etat) for c in controles]
         appliques = [l for l in lignes if l["statut"] != "sans_objet"]
         fautifs = [l for l in appliques if l["statut"] in ("manque", "non_mesure")]
         manquants = [b for b in BESOINS.get(exigence, ()) if not contexte.get(b)]
+        if not appliques and exigence in _controles.MOTIF_SI_RIEN_NE_S_APPLIQUE:
+            # La demande a dit quelque chose qu'aucun contrôle écrit ne sait mesurer : ce n'est pas « sans objet ».
+            sortie["exigences"][exigence] = {"statut": "non_jugee", "controles": lignes,
+                                             "motif": _controles.MOTIF_SI_RIEN_NE_S_APPLIQUE[exigence](contexte)}
+            sortie["non_jugees"].append(exigence)
+            continue
         if not appliques:
             statut = "sans_objet"
         elif fautifs:
@@ -196,8 +206,10 @@ def juger_une_livraison(statique: str | Path | None, anime: str | Path | None, e
 
 def resume(verdict: dict[str, Any]) -> str:
     """Une phrase par contrôle manqué, pour le journal et pour l'utilisateur."""
-    reserves = ["%s : %s — mesuré %s, attendu %s %.4g (avis, ne refuse pas)" % (
-        a["exigence"], a["libelle"], "?" if a.get("mesure") is None else "%.4g" % a["mesure"],
+    # Un avis qui n'a rien pu mesurer le dit avec son motif : il ne passe pas pour une mesure tenue.
+    reserves = ["%s : %s — %s, attendu %s %.4g (avis, ne refuse pas)" % (
+        a["exigence"], a["libelle"],
+        "non mesuré (%s)" % (a.get("motif") or "?") if a.get("mesure") is None else "mesuré %.4g" % a["mesure"],
         "au plus" if a.get("sens") == "max" else "au moins", a["seuil"]) for a in verdict.get("avis") or []]
     if verdict.get("verdict") == "accepte":
         return " ; ".join(["accepté : %d exigence(s) tenue(s)" % len(verdict.get("exigences") or {})] + reserves)
@@ -220,7 +232,8 @@ def resume(verdict: dict[str, Any]) -> str:
             lignes.append("%s : %s — mesuré %.4g, attendu %s %.4g" % (
                 m["exigence"], m["libelle"], m["mesure"], "au plus" if m["sens"] == "max" else "au moins", m["seuil"]))
     for e in verdict.get("non_jugees") or []:
-        lignes.append("%s : non jugée (aucun contrôle écrit)" % e)
+        motif = ((verdict.get("exigences") or {}).get(e) or {}).get("motif")
+        lignes.append("%s : non jugée (%s)" % (e, motif if motif and motif != _AUCUN_CONTROLE else "aucun contrôle écrit"))
     return " ; ".join(lignes + reserves)
 
 

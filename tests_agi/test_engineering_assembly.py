@@ -249,8 +249,12 @@ def test_queue_aronde_tenon_sur_l_enfant_rainure_dans_le_parent(tmp_path):
     [qa] = _liaisons(rapport, "queue_aronde")
     assert qa["calculs"]["largeur_tete_mm"] > qa["calculs"]["largeur_racine_mm"]
     assert rapport["controles"]["interferences"]["ok"] and rapport["controles"]["montage"]["ok"]
-    m = {p["id"]: p["masse_g"] for p in rapport["pieces"]}
-    assert m["socle"] < 80 * 60 * 20 * 1.24e-3 and m["coulisseau"] > 80 * 30 * 15 * 1.24e-3
+    # la rainure est retirée du socle et le tenon ajouté au coulisseau : comparé en VOLUME (la masse rendue est celle
+    # d'une pièce imprimée, parois + remplissage, et ne dit plus la géométrie)
+    from application.engineering_assembly import volume
+    from application.engineering_assembly_pipeline import calculer
+    v = {p.id: volume(p.final) for p in calculer(json.loads(json.dumps(ex)))["pieces"].values() if p.origine == "fabrique"}
+    assert v["socle"] < 80 * 60 * 20 and v["coulisseau"] > 80 * 30 * 15
 
 
 def test_soudure_entre_aciers_et_refus_entre_matieres_non_soudables(tmp_path):
@@ -281,7 +285,9 @@ def test_collision_non_voulue_est_detectee():
     pieces = placer(g, dec)
     construire(pieces, [])
     res = controle_interferences(pieces, registre([]))
-    assert not res["ok"] and res["collisions"][0]["volume_mm3"] == pytest.approx(40 * 40 * 3, rel=1e-3)
+    # contour aux coins adoucis (r = 2 mm en FDM, engineering_assembly.RAYON_ARETE_PROCEDE) : aire 40² − (4 − π) r²
+    assert not res["ok"] and res["collisions"][0]["volume_mm3"] == pytest.approx((40 * 40 - (4 - math.pi) * 2.0 ** 2) * 3,
+                                                                                  rel=1e-3)
 
 
 def test_quincaillerie_hors_norme_refusee():
@@ -379,12 +385,24 @@ def test_un_composant_achete_n_est_jamais_usine(tmp_path):
           "pieces": [{"id": "plaque", "nom": "Plaque", "forme": "plaque", "dimensions_mm": [120, 80, 4], "origine": "fabrique"},
                      {"id": "batterie", "nom": "Batterie", "forme": "bloc", "dimensions_mm": [70, 35, 25], "origine": "achete",
                       "position": {"par_rapport_a": "plaque", "cote": "dessus"}}],
-          "liaisons": [{"entre": ["batterie", "plaque"], "type": "vis", "demontable": True}]}
-    rapport = concevoir(ex, tmp_path, rendre_f3d=False)
+          "liaisons": [{"entre": ["batterie", "plaque"], "type": "vis", "demontable": False}]}
+    rapport = concevoir(json.loads(json.dumps(ex)), tmp_path / "fixe", rendre_f3d=False)
     [erreur] = rapport["controles"]["liaisons_realisees"]["erreurs"]
     assert "acheté" in erreur["raison"]
     batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
-    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * normes.MATIERES["composant"]["densite"] * 1e-3, abs=0.01)
+    # volume d'enveloppe intact (rien n'est usiné) × masse volumique apparente des batteries du catalogue (≈ 1,8 g/cm³)
+    from application.engineering_catalogue import densite_enveloppe
+    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * densite_enveloppe("batterie_lipo") * 1e-3, abs=0.01)
+    # démontable : la vis refusée (on ne perce pas la batterie) se replie sur une sangle, batterie toujours intacte
+    ex["liaisons"][0]["demontable"] = True
+    rapport = concevoir(json.loads(json.dumps(ex)), tmp_path / "demontable", rendre_f3d=False)
+    [l] = rapport["liaisons"]
+    assert l["type"] == "sangle" and l["type_demande"] == "vis"
+    assert any("acheté" in x for x in l["calculs"]["replis"])
+    batterie = next(p for p in rapport["pieces"] if p["id"] == "batterie")
+    # volume d'enveloppe intact (rien n'est usiné) × masse volumique apparente des batteries du catalogue (≈ 1,8 g/cm³)
+    from application.engineering_catalogue import densite_enveloppe
+    assert batterie["masse_g"] == pytest.approx(70 * 35 * 25 * densite_enveloppe("batterie_lipo") * 1e-3, abs=0.01)
 
 
 def test_un_bac_sans_epaisseur_de_paroi_recoit_un_panneau_standard_consigne():
@@ -476,7 +494,8 @@ def test_lecture_libre_motif_redondant_et_entraxe_conserve(tmp_path):
           "liaisons": [{"entre": ["plateau_central", "bras"], "type": "vis"}, {"entre": ["bras", "support"], "type": "vis"}]}
     rapport = concevoir(ex, tmp_path, rendre_f3d=False)
     assert rapport["verdict"] == "conforme", {k: v["ok"] for k, v in rapport["controles"].items()}
-    assert all(p["matiere"] == "aluminium" and p["procede"] == "usinage" for p in rapport["pieces"] if p["origine"] == "fabrique")
+    # « Aluminium 7075-T6 » : la nuance est lue (503 MPa), pas ramenée au 6061
+    assert all(p["matiere"] == "aluminium_7075" and p["procede"] == "usinage" for p in rapport["pieces"] if p["origine"] == "fabrique")
     assert any("une par instance" in d["decision"] for d in rapport["decisions"])
     raccourci = [d for d in rapport["decisions"] if d["decision"].startswith("longueur ramenée")]
     assert raccourci and "150" in raccourci[0]["raison"]
@@ -513,6 +532,10 @@ def test_les_quantites_de_la_demande_sont_exigees_de_la_lecture():
     assert nombres_d_exemplaires("une table de 120 cm avec 4 pieds") == {4}
     assert nombres_d_exemplaires("un boîtier imprimé en 3D, couvercle de 2 mm") == set()
     assert nombres_d_exemplaires("une étagère avec trois tablettes") == {3}
+    # une échelle ou un rapport n'est pas une quantité, un nombre décimal non plus
+    assert nombres_d_exemplaires("une voiture radiocommandée au 1/10 avec quatre roues") == {4}
+    assert nombres_d_exemplaires("une maquette à l'échelle 1:24 avec 2 portes") == {2}
+    assert nombres_d_exemplaires("un réducteur de rapport 3/1 avec 2,5 de marge et 6 vis") == {6}
     un_bras = {"titre": "x", "pieces": [{"id": "plaque", "nom": "Plaque", "forme": "plaque", "dimensions_mm": [100, 100, 3]},
                                         {"id": "bras", "nom": "Bras", "forme": "barre", "dimensions_mm": [120, 18, 4], "quantite": 1,
                                          "position": {"par_rapport_a": "plaque", "cote": "dessus"}}],
@@ -539,3 +562,15 @@ def test_deux_composants_achetes_s_assemblent_selon_leur_fabricant(tmp_path):
     assert rapport["verdict"] == "conforme", {k: v["ok"] for k, v in rapport["controles"].items()}
     [f] = _liaisons(rapport, "fournisseur")
     assert f["entre"] == ["moteur", "helice"] and "notice" in f["etapes"][0]
+
+
+def test_assemblage_livre_aussi_en_step_3mf_obj_usdz_relus_sans_ecart(drone):
+    pytest.importorskip("OCP")
+    pytest.importorskip("pxr")
+    rapport, _ = drone
+    f = rapport["formats"]
+    assert f["ok"], f
+    assert set(f["fichiers"]) == {"step", "3mf", "obj", "usdz"}
+    n = len(rapport["pieces"])
+    assert all(c["pieces_relues"] == n for c in f["controle"].values())
+    assert 0 < f["step_faces_planes"] <= f["step_faces"]

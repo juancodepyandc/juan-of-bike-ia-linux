@@ -1,0 +1,2 @@
+{"nom": "vues-qwen-angles", "entree": "main.py", "arguments": ["270"], "pip": [], "hf": [],
+ "accelerateur": "l4", "gros": true, "internet": true, "duree_max_min": 120, "carte_mo": 30000}

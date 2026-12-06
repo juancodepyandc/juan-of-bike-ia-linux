@@ -11,7 +11,9 @@ de faces égal et sur les mêmes exigences :
 
 Aucun raffineur ne gagne partout : il n'est donc ni appliqué d'office ni écarté, il est jugé à chaque livraison. Le
 moteur par défaut est Direct3D-V3 (licence MIT, le seul adopté par la mesure) ; UltraShape s'ajoute par
-`AURORA_RAFFINAGE_MOTEURS=direct3d_v3,ultrashape`. `AURORA_RAFFINAGE_FORME=0` coupe la porte.
+`AURORA_RAFFINAGE_MOTEURS=direct3d_v3,ultrashape`. `AURORA_RAFFINAGE_FORME=0` coupe la porte. Hi3D v1.0 (Sparc3D,
+Hi3D Open License 1.0, `hi3d_moteur.py`, environnement `envs/hi3d`) est enregistré sous « hi3d » : candidat
+seulement sur demande (`AURORA_RAFFINAGE_MOTEURS=direct3d_v3,hi3d`) tant qu'aucune livraison ne l'a fait adopter.
 
 Étapes, chacune rendue dans le rapport avec son motif quand elle n'aboutit pas (jamais avalée) :
 1. le moteur régénère la surface depuis le maillage livré et la référence détourée (environnement à part) ;
@@ -108,6 +110,102 @@ def raffiner_direct3d(maillage: str | Path, image: str | Path, dossier: str | Pa
     return rapport
 
 
+HI_RACINE = Path(os.environ.get("AURORA_HI3D_ROOT", str(BASE / "external" / "Hi3Dv1.0"))).expanduser()
+HI_PYTHON = Path(os.environ.get("AURORA_HI3D_PYTHON", str(BASE / "envs" / "hi3d" / "bin" / "python"))).expanduser()
+HI_MOTEUR = Path(__file__).resolve().parent / "hi3d_moteur.py"
+HI_DEPOT = "hi3d-official/Hi3Dv1.0"
+# Fichiers qu'exige le chargeur de Hi3D pour un dossier local (sparc3d/pipelines/loader.py, _REQUIRED_FILES).
+HI_FICHIERS = ("model_index.json", "scheduler/scheduler_config.json", "vae/config.json", "vae/model.safetensors",
+               "transformer_512/config.json", "transformer_512/model.safetensors", "transformer_1024/config.json",
+               "transformer_1024/model.safetensors")
+# Encodeurs du conditionnement, chargés à part depuis le cache du Hub (sparc3d/models/conditioners/image.py).
+HI_ENCODEURS = ("facebook/dinov2-large", "openai/clip-vit-large-patch14")
+# Aucune exécution sur la carte n'est encore mesurée : délais de Direct3D-V3 en attendant la première mesure.
+HI_DELAI_S = D3_DELAI_S
+HI_ATTENTE_CARTE_S = D3_ATTENTE_CARTE_S
+
+
+def _instantane(depot: str, fichiers: tuple[str, ...]) -> Path | None:
+    """Dernier instantané du cache local du Hub qui porte tous `fichiers` (aucun téléchargement)."""
+    cache = Path(os.environ.get("HF_HUB_CACHE", str(Path.home() / ".cache" / "huggingface" / "hub")))
+    instantanes = sorted(p for p in (cache / ("models--" + depot.replace("/", "--")) / "snapshots").glob("*")
+                         if all((p / f).is_file() for f in fichiers))
+    return instantanes[-1] if instantanes else None
+
+
+def poids_hi3d() -> Path | None:
+    """Dossier local complet des poids de Hi3D v1.0 : variable d'environnement, puis cache du Hub."""
+    env = os.environ.get("AURORA_HI3D_MODELE", "").strip()
+    if env:
+        p = Path(env).expanduser()
+        return p if all((p / f).is_file() for f in HI_FICHIERS) else None
+    return _instantane(HI_DEPOT, HI_FICHIERS)
+
+
+def resolution_hi3d() -> int:
+    """Résolution d'extraction demandée à Hi3D (512, 1024 ou 1536) : `AURORA_HI3D_RESOLUTION`, sinon la plus haute
+    que le code accepte."""
+    brut = os.environ.get("AURORA_HI3D_RESOLUTION", "").strip()
+    return int(brut) if brut in ("512", "1024", "1536") else 1536
+
+
+def disponibilite_hi3d() -> dict[str, Any]:
+    manques = []
+    if not (HI_RACINE / "sparc3d").is_dir():
+        manques.append("code Hi3D v1.0 absent (%s)" % HI_RACINE)
+    if not HI_PYTHON.is_file():
+        manques.append("environnement à part absent (%s)" % HI_PYTHON)
+    if poids_hi3d() is None:
+        manques.append("poids %s absents ou incomplets dans le cache local" % HI_DEPOT)
+    for depot in HI_ENCODEURS:
+        if _instantane(depot, ("config.json", "model.safetensors")) is None:
+            manques.append("encodeur %s absent du cache local" % depot)
+    return {"pret": not manques, "manques": manques}
+
+
+def raffiner_hi3d(maillage: str | Path, image: str | Path, dossier: str | Path, *, delai_s: float = HI_DELAI_S,
+                  attente_carte_s: float = HI_ATTENTE_CARTE_S, resolution: int | None = None,
+                  lanceur: Callable[..., subprocess.CompletedProcess] | None = None) -> dict[str, Any]:
+    """Lance `hi3d_moteur.py` ; écrit `dossier/raffine.glb`, `moteur.json`, `moteur.log`. Même contrat que
+    `raffiner_direct3d` : {"ok", "candidat", "moteur", "motif", "duree_s"}."""
+    debut = time.monotonic()
+    maillage, image, dossier = Path(maillage), Path(image), Path(dossier)
+    rapport: dict[str, Any] = {"ok": False, "candidat": None, "moteur_nom": "hi3d"}
+    etat = disponibilite_hi3d()
+    if not etat["pret"]:
+        rapport["motif"] = "Hi3D v1.0 indisponible : " + " ; ".join(etat["manques"])
+        return rapport
+    if not maillage.is_file() or not image.is_file():
+        rapport["motif"] = "maillage ou image introuvable"
+        return rapport
+    dossier.mkdir(parents=True, exist_ok=True)
+    candidat, json_moteur = dossier / "raffine.glb", dossier / "moteur.json"
+    for ancien in (candidat, json_moteur):
+        ancien.unlink(missing_ok=True)
+    commande = [str(HI_PYTHON), "-u", str(HI_MOTEUR), "--racine", str(HI_RACINE), "--modele", str(poids_hi3d()),
+                "--image", str(image.resolve()), "--mesh", str(maillage.resolve()), "--sortie", str(candidat),
+                "--rapport", str(json_moteur), "--attente-carte-s", str(int(attente_carte_s)),
+                "--resolution", str(resolution or resolution_hi3d())]
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTHONNOUSERSITE": "1"}
+    lancer = lanceur or subprocess.run
+    with (dossier / "moteur.log").open("w", encoding="utf-8") as journal:
+        try:
+            fin = lancer(commande, cwd=str(HI_RACINE), env=env, stdout=journal, stderr=subprocess.STDOUT,
+                         timeout=delai_s, check=False)
+        except subprocess.TimeoutExpired:
+            rapport.update({"motif": "Hi3D v1.0 hors délai (%.0f s)" % delai_s,
+                            "duree_s": round(time.monotonic() - debut, 1)})
+            return rapport
+    moteur = json.loads(json_moteur.read_text(encoding="utf-8")) if json_moteur.is_file() else None
+    rapport.update({"moteur": moteur, "duree_s": round(time.monotonic() - debut, 1)})
+    if fin.returncode != 0 or not (moteur or {}).get("ok") or not candidat.is_file() or candidat.stat().st_size == 0:
+        rapport["motif"] = "moteur en échec (code %s) : %s" % (fin.returncode, (moteur or {}).get(
+            "motif", "aucun rapport du moteur"))
+        return rapport
+    rapport.update({"ok": True, "candidat": str(candidat)})
+    return rapport
+
+
 def _raffiner_ultrashape(maillage, image, dossier, **_):
     import raffinage_ultrashape as ru
 
@@ -117,7 +215,8 @@ def _raffiner_ultrashape(maillage, image, dossier, **_):
 
 
 RAFFINEURS: dict[str, Callable[..., dict[str, Any]]] = {"direct3d_v3": raffiner_direct3d,
-                                                         "ultrashape": _raffiner_ultrashape}
+                                                         "ultrashape": _raffiner_ultrashape,
+                                                         "hi3d": raffiner_hi3d}
 
 
 def moteurs_demandes() -> tuple[str, ...]:
@@ -178,6 +277,51 @@ def _gain(epreuve: dict[str, Any]) -> float:
     return total
 
 
+VERROU_CARTE_ATTENTE_S = 7200.0
+
+
+class carte_reservee:
+    """Verrou partagé de la carte graphique (`AURORA_VERROU_CARTE` : chemin d'un fichier `flock` commun aux chantiers
+    qui se partagent la carte), pris SEULEMENT autour d'une étape qui tourne sur la carte et rendu dès sa fin.
+    Mesuré le 05/12/2026 : une porte qui gardait le verrou pendant tout son passage tenait la carte réservée près
+    d'une heure pendant le dépliage UV du report de texture, qui tourne sur le processeur. Sans variable, rien n'est
+    pris (le pont a sa propre réservation). Rend la durée d'attente en secondes (None sans verrou) ; une attente
+    au-delà de `AURORA_VERROU_CARTE_ATTENTE_S` lève TimeoutError."""
+
+    def __init__(self, chemin: str | None = None):
+        self.chemin = chemin if chemin is not None else os.environ.get("AURORA_VERROU_CARTE")
+        self.flux = None
+
+    def __enter__(self):
+        if not self.chemin:
+            return None
+        import fcntl
+        limite = float(os.environ.get("AURORA_VERROU_CARTE_ATTENTE_S", VERROU_CARTE_ATTENTE_S))
+        self.flux = open(self.chemin, "a+")
+        debut = time.monotonic()
+        while True:
+            try:
+                fcntl.flock(self.flux.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return round(time.monotonic() - debut, 1)
+            except BlockingIOError:
+                if time.monotonic() - debut > limite:
+                    self.flux.close()
+                    self.flux = None
+                    raise TimeoutError("verrou de la carte non obtenu en %.0f s (%s)" % (limite, self.chemin))
+                time.sleep(5)
+
+    def __exit__(self, *exc):
+        if self.flux is not None:
+            import fcntl
+            fcntl.flock(self.flux.fileno(), fcntl.LOCK_UN)
+            self.flux.close()
+            self.flux = None
+        return False
+
+
+EXIGENCE_TOUJOURS_MESUREE = "fidelite_reference"
+
+
 def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], contexte: dict[str, Any],
           dossier: str | Path, *, moteurs: tuple[str, ...] | None = None,
           raffineurs: dict[str, Callable[..., dict[str, Any]]] | None = None,
@@ -205,6 +349,16 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
         return fin("porte coupée (AURORA_RAFFINAGE_FORME=0)")
     if not image or not Path(image).is_file():
         return fin("aucune référence détourée : le moteur et la fidélité ont besoin de la silhouette")
+    # Chaque moteur redessine la forme d'après la référence : l'épreuve mesure donc toujours la fidélité à cette
+    # référence, que la demande l'exige ou non. Mesuré le 05/12/2026 sur le buste de lion (demande « sculpture
+    # imprimable », sans exigence de fidélité) : UltraShape adopté sur les seules mesures d'impression (solide 0 → 1,
+    # auto-intersections 9,3 → 0,2) alors que la planche f3d montre une surface granuleuse, un socle lisse grêlé et un
+    # visage moins net — rien de la référence ne l'avait mesuré.
+    exigences = list(dict.fromkeys([*exigences, EXIGENCE_TOUJOURS_MESUREE]))
+    rapport["exigences"] = exigences
+    # …et la mesure de fidélité lit la référence dans le contexte : la référence détourée de la porte y est mise
+    # quand le contexte n'en porte pas (sans elle, l'instrument de fidélité ne mesure rien).
+    contexte = {**contexte, "reference": contexte.get("reference") or str(image)}
     raffineurs = raffineurs or RAFFINEURS
     transferer = transferer or __import__("transfert_texture").transferer
     juger = juger or ru.epreuve
@@ -220,7 +374,13 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
             ligne["motif"] = "moteur inconnu"
             continue
         ici = dossier / nom
-        r = raffineurs[nom](maillage, image, ici / "moteur")
+        try:
+            with carte_reservee() as attente:
+                r = raffineurs[nom](maillage, image, ici / "moteur")
+        except TimeoutError as exc:
+            ligne["motif"] = str(exc)
+            continue
+        ligne["attente_verrou_carte_s"] = attente
         ligne["raffinage"] = {k: r.get(k) for k in ("ok", "candidat", "motif", "duree_s")}
         if not r.get("ok"):
             ligne["motif"] = r.get("motif") or "moteur en échec"
@@ -265,3 +425,48 @@ def porte(maillage: str | Path, image: str | Path | None, exigences: list[str], 
         return fin("aucun candidat adopté par le juge : le maillage livré reste l'original")
     rapport.update({"adopte": True, "maillage": meilleur[1]["candidat"], "moteur": meilleur[1]["moteur"]})
     return fin()
+
+
+def porte_sur_un_run_du_banc(run: str | Path, sortie: str | Path) -> dict[str, Any]:
+    """La porte rejouée sur un run livré du banc (`application/output/3d/banc/<vague>/<cas>`), comme le pipeline la
+    pose (`aurora_3d_pipeline._raffiner_la_forme`) : maillage `modele/modele_couleurs.glb`, référence
+    `reference/face.png` détourée dans `sortie` si elle ne l'est pas (`juge_livraison.reference_detouree`),
+    exigences du juge de livraison sur le fichier statique. Écrit `sortie/porte.json` et les planches f3d
+    `sortie/apercus/` du fichier d'origine (« avant ») et du fichier rendu (« apres »). Le run n'est jamais modifié.
+    Sous le verrou des calculs lourds (`scripts/verrou_lourd.sh`), laisser `AURORA_VERROU_CARTE` vide : le verrou est
+    déjà tenu pour toute la porte."""
+    import juge_livraison
+    from monde.rendu import rendre_vues
+
+    run, sortie = Path(run), Path(sortie)
+    sortie.mkdir(parents=True, exist_ok=True)
+    maillage = run / "modele" / "modele_couleurs.glb"
+    deja = run / "reference" / "face_detouree.png"
+    if deja.is_file():
+        detouree, motif = str(deja), None
+    else:
+        detouree, motif = juge_livraison.reference_detouree(
+            str(run / "reference" / "face.png") if (run / "reference" / "face.png").is_file() else None,
+            sortie / "reference_detouree.png")
+    avant = rendre_vues(maillage, sortie / "apercus", prefixe="avant", vues=("face", "gauche", "dos", "droite"))
+    print("avant", json.dumps({k: avant.get(k) for k in ("ok", "planche")}, ensure_ascii=False), flush=True)
+    from aurora_3d_pipeline import _a_de_la_couleur
+    exigences, contexte = juge_livraison.exigences_de_la_demande(
+        sujet_unique=True, forme_attendue="volume", texture=_a_de_la_couleur(str(maillage)), reference=detouree,
+        fichier_anime=False)
+    r = porte(maillage, detouree, exigences, contexte, sortie) if not motif else {
+        "adopte": False, "maillage": str(maillage), "moteur": None, "motif": motif, "candidats": []}
+    apres = rendre_vues(r["maillage"], sortie / "apercus", prefixe="apres", vues=("face", "gauche", "dos", "droite"))
+    print("apres", json.dumps({k: apres.get(k) for k in ("ok", "planche")}, ensure_ascii=False), flush=True)
+    print(json.dumps({k: r.get(k) for k in ("adopte", "moteur", "maillage", "motif")}, ensure_ascii=False), flush=True)
+    return r
+
+
+if __name__ == "__main__":
+    import argparse
+
+    _a = argparse.ArgumentParser(description="Porte de raffinage de forme rejouée sur un run du banc")
+    _a.add_argument("run")
+    _a.add_argument("sortie")
+    _r = _a.parse_args()
+    porte_sur_un_run_du_banc(_r.run, _r.sortie)
