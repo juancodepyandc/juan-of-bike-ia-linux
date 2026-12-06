@@ -397,7 +397,9 @@ def _ligne_support(e: tuple, lignes: list[tuple[np.ndarray, float]], tol: float)
     best = None
     for n2, c in lignes:
         if lg > 1e-9 and abs(n2 @ dv) / lg < 0.05:
-            ec = max(abs(n2 @ a_ - c), abs(n2 @ b_ - c))
+            # milieu à tol, extrémités à 2 tol (un coin arrondi par le maillage tire les bouts, pas le milieu)
+            ec = max(abs(n2 @ a_ - c), abs(n2 @ b_ - c)) / 2
+            ec = max(ec, abs(n2 @ ((a_ + b_) / 2) - c))
             if ec <= tol and (best is None or ec < best[0]):
                 best = (ec, n2, c)
     return None if best is None else ("ligne", best[1], best[2])
@@ -455,6 +457,18 @@ def _affiner_par_points(aretes: list[tuple], lignes: list[tuple[np.ndarray, floa
                 sortie.append(("arc", poly[0], milieu, poly[-1], c, r))
                 k = j + 1
                 continue
+        # pas un arc : si les points la suivent en ligne droite (chanfrein, flanc oblique), cette droite mesurée
+        # devient un support (ajouté à `lignes`) ; _caler_sur_primitives y posera et fusionnera les segments
+        poly = np.array([np.asarray(e[1], float) for e in suite] + [np.asarray(suite[-1][2], float)])
+        q = _proches(poly)
+        lg = np.linalg.norm(poly[-1] - poly[0])
+        if len(q) >= 12 and lg > 2 * tol:
+            cq = q.mean(0)
+            _, _, vt = np.linalg.svd(q - cq, full_matrices=False)
+            n2 = vt[1]
+            res = (q - cq) @ n2
+            if float(np.sqrt(np.mean(res ** 2))) <= tol / 3 and abs(n2 @ (poly[-1] - poly[0])) / lg < 0.1:
+                lignes.append((n2, float(n2 @ cq)))
         sortie.extend(suite)
         k = j + 1
     # 2) arcs réajustés sur leurs points
@@ -506,6 +520,59 @@ def _caler_sur_primitives(aretes: list[tuple], lignes: list[tuple[np.ndarray, fl
             continue
         k += 1
 
+    # droites réajustées sur les points mesurés qui les longent (la détection 3D les donne à quelques centièmes près) :
+    # position = médiane des points à moins de tol de la droite et dans l'étendue de ses segments
+    if arbre is not None and len(q2):
+        for cle in {(tuple(np.round(sp[1], 9)), round(sp[2], 9)) for sp in supports if sp is not None and sp[0] == "ligne"}:
+            n2, c = np.array(cle[0]), cle[1]
+            t_ = np.array([-n2[1], n2[0]])
+            vals = []
+            for e, sp in zip(aretes, supports):
+                if sp is None or sp[0] != "ligne" or not (np.allclose(sp[1], n2) and abs(sp[2] - c) < 1e-9):
+                    continue
+                a_, b_ = np.asarray(e[1], float), np.asarray(e[2], float)
+                lo, hi = sorted((t_ @ a_, t_ @ b_))
+                marge = min(2 * tol, (hi - lo) / 4)
+                proches = q2[arbre.query_ball_point((a_ + b_) / 2, np.linalg.norm(b_ - a_) / 2 + tol)]
+                if len(proches):
+                    sel = (np.abs(proches @ n2 - c) <= tol) & (proches @ t_ >= lo + marge) & (proches @ t_ <= hi - marge)
+                    vals.append(proches[sel] @ n2)
+            vals = np.concatenate(vals) if vals else np.zeros(0)
+            if len(vals) >= 12:
+                c_new = float(np.median(vals))
+                supports = [("ligne", sp[1], c_new) if sp is not None and sp[0] == "ligne" and np.allclose(sp[1], n2)
+                            and abs(sp[2] - c) < 1e-9 else sp for sp in supports]
+    # coins vifs que le maillage a arrondis : une suite de segments libres entre deux arêtes portées disparaît si les
+    # points mesurés qui la longent sont tous sur l'un ou l'autre support (le scan dit coin vif, pas arrondi)
+    if arbre is not None and len(q2):
+        def _dist_support(q, sp):
+            if sp[0] == "ligne":
+                return np.abs(q @ sp[1] - sp[2])
+            return np.abs(np.linalg.norm(q - sp[1], axis=1) - sp[2])
+        k = 0
+        while len(aretes) > 3 and k < len(aretes):
+            nn = len(aretes)
+            if supports[k] is None and supports[k - 1] is not None:
+                j = k
+                while supports[j % nn] is None and j - k < nn - 2:
+                    j += 1
+                if supports[j % nn] is not None:
+                    idx = [i % nn for i in range(k, j)]
+                    poly = np.array([np.asarray(aretes[i][1], float) for i in idx] + [np.asarray(aretes[idx[-1]][2], float)])
+                    ech = np.vstack([poly[i] + (poly[i + 1] - poly[i]) * f_ for i in range(len(poly) - 1)
+                                     for f_ in np.linspace(0, 1, 8)])
+                    proches = set()
+                    for lst in arbre.query_ball_point(ech, tol):
+                        proches.update(lst)
+                    q = q2[sorted(proches)] if proches else np.zeros((0, 2))
+                    if len(q) >= 8:
+                        d = np.minimum(_dist_support(q, supports[k - 1]), _dist_support(q, supports[j % nn]))
+                        if np.percentile(d, 95) <= tol:
+                            for i in sorted(idx, reverse=True):
+                                del aretes[i], supports[i]
+                            k = 0
+                            continue
+            k += 1
     # raccords parasites : un petit segment libre (< 2 tol) entre deux arêtes portées disparaît, leurs supports se
     # rejoignent directement (le sommet sera leur intersection ou leur point de tangence)
     k = 0
@@ -672,13 +739,15 @@ def _fil_occ(aretes: list[tuple], repere: tuple[np.ndarray, np.ndarray, np.ndarr
         p0, p1 = pts[k], pts[(k + 1) % len(pts)]
         if nd[1] == "arc":
             milieu, c2, r2 = nd[2]
-            # arc porté par le cercle mesuré (centre et rayon exacts), parcouru du côté de son point milieu
-            cerc = gp_Circ(gp_Ax2(P(c2), gp_Dir(*map(float, np.cross(u, w)))), r2)      # sens direct du plan (u, w)
+            # arc porté par le cercle mesuré (centre et rayon exacts), parcouru du côté de son point milieu : construit
+            # par trois points tous posés sur ce cercle (extrémités et vrai milieu angulaire), donc sur lui exactement
             v0, v1, vm = (np.asarray(q, float) - c2 for q in (sommets[k], sommets[(k + 1) % len(propres)], milieu))
             ang = [math.atan2(v[1], v[0]) for v in (v0, v1, vm)]
-            sens = ((ang[2] - ang[0]) % (2 * math.pi)) < ((ang[1] - ang[0]) % (2 * math.pi))
-            mk = GC_MakeArcOfCircle(cerc, p0, p1, sens)
-            courbe = mk.Value() if mk.IsDone() else GC_MakeArcOfCircle(p0, P(milieu), p1).Value()
+            bal = (ang[1] - ang[0]) % (2 * math.pi)
+            direct = ((ang[2] - ang[0]) % (2 * math.pi)) < bal
+            am = ang[0] + (bal / 2 if direct else -(2 * math.pi - bal) / 2)
+            mk = GC_MakeArcOfCircle(p0, P(c2 + r2 * np.array([math.cos(am), math.sin(am)])), p1)
+            courbe = mk.Value() if mk.IsDone() else GC_MakeSegment(p0, p1).Value()
         else:
             courbe = GC_MakeSegment(p0, p1).Value()
         fil.Add(BRepBuilderAPI_MakeEdge(courbe).Edge())
@@ -751,7 +820,8 @@ def reconstruire_extrusion(m, prims: list[dict[str, Any]], axe: np.ndarray, tol:
 
     def _contour(coords):
         ar = _anneau_vers_aretes(coords, cercles, tol)
-        return _caler_sur_primitives(_affiner_par_points(ar, lignes, q2, arbre, tol), lignes, tol, q2, arbre)
+        lg_ = list(lignes)          # droites mesurées propres à ce contour
+        return _caler_sur_primitives(_affiner_par_points(ar, lg_, q2, arbre, tol), lg_, tol, q2, arbre)
     from shapely.geometry.polygon import orient
     morceaux = list(profil.geoms) if hasattr(profil, "geoms") else [profil]
     polys = []
@@ -806,6 +876,112 @@ def reconstruire_extrusion(m, prims: list[dict[str, Any]], axe: np.ndarray, tol:
             transverses += 1
     return forme, {"strategie": "extrusion", "axe": a.tolist(), "longueur_mm": t1 - t0, "contours": len(polys),
                    "arcs_exacts": n_arcs, "percages_transverses": transverses}
+
+
+def _axes_de_revolution(prims: list[dict[str, Any]], tol: float) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Axes portés par des cylindres (les plus grands d'abord), chacun une seule fois : (point, direction)."""
+    axes: list[tuple[np.ndarray, np.ndarray]] = []
+    for pr in sorted((x for x in prims if x["type"] == "cylindre"), key=lambda x: -x["points"]):
+        a = pr["axe"] / np.linalg.norm(pr["axe"])
+        c = pr["point"]
+        if not any(abs(a @ b) > 0.999 and np.linalg.norm(np.cross(c - q, b)) <= 2 * tol for q, b in axes):
+            axes.append((c, a))
+    return axes[:4]
+
+
+def _part_revolution(prims: list[dict[str, Any]], c: np.ndarray, a: np.ndarray, tol: float) -> float:
+    """Part des points dont la primitive est de révolution autour de (c, a) : plans ⟂ axe, cylindres coaxiaux."""
+    ok = tot = 0
+    for pr in prims:
+        tot += pr["points"]
+        if pr["type"] == "plan":
+            ok += pr["points"] if abs(pr["normale"] @ a) > 0.999 else 0
+        elif abs(pr["axe"] @ a) > 0.999 and np.linalg.norm(np.cross(pr["point"] - c, a)) <= 2 * tol:
+            ok += pr["points"]
+    return ok / max(tot, 1)
+
+
+def reconstruire_revolution(m, prims: list[dict[str, Any]], centre: np.ndarray, axe: np.ndarray, tol: float,
+                            retrait: float = 0.0, points: np.ndarray | None = None):
+    """Pièce de révolution : demi-profil (rayon, hauteur) pris dans des coupes par des plans contenant l'axe, réunies ;
+    arêtes refaites sur TOUS les points mesurés ramenés dans ce demi-plan (chaque point d'une surface de révolution y
+    tombe sur le profil), calées sur les faces planes ⟂ axe et les cylindres coaxiaux ; profil tourné de 360°.
+    Rend (forme OCC, description) ou lève ValueError."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+    a = axe / np.linalg.norm(axe)
+    t_m = (m.vertices - centre) @ a
+    o = centre + a * float(t_m.min())          # origine du profil sur l'axe
+    u0, _ = _base_orthonormee(a)
+    r_max = float(np.linalg.norm(np.cross(m.vertices - o, a), axis=1).max())
+    demi = box(0.0, -1e-6 - (t_m.max() - t_m.min()), 2 * r_max + 1, 2 * (t_m.max() - t_m.min()) + 1)
+    coupes = []
+    for k in range(6):
+        th = math.pi * k / 6
+        e = math.cos(th) * u0 + math.sin(th) * np.cross(a, u0)
+        v = np.cross(a, e)
+        sec = m.section(plane_origin=o, plane_normal=v)
+        if sec is None:
+            continue
+        for signe in (1.0, -1.0):
+            anneaux = [np.c_[signe * ((d - o) @ e), (d - o) @ a] for d in sec.discrete if len(d) >= 4]
+            polys = sorted((Polygon(r_).buffer(0) for r_ in anneaux), key=lambda q: -q.area)
+            geo = None
+            for q in polys:
+                geo = q if geo is None else (geo.difference(q) if geo.contains(q) else geo.symmetric_difference(q))
+            if geo is not None and not geo.is_empty:
+                g = geo.intersection(demi)
+                if not g.is_empty:
+                    coupes.append(g)
+    if not coupes:
+        raise ValueError("pas de coupe")
+    # intersection des coupes : un détail qui n'existe que sous certains angles (perçage, méplat) n'est pas de révolution
+    profil = coupes[0]
+    for g in coupes[1:]:
+        profil = profil.intersection(g)
+    profil = profil.buffer(0)
+    if retrait:
+        profil = profil.buffer(-retrait, join_style=2).buffer(0)
+    if profil.is_empty:
+        raise ValueError("profil vide")
+    morceaux = list(profil.geoms) if hasattr(profil, "geoms") else [profil]
+    morceaux = [g for g in morceaux if g.area > (4 * tol) ** 2]
+    if len(morceaux) != 1:
+        raise ValueError(f"{len(morceaux)} morceaux de profil")
+    g = morceaux[0]
+    if len(g.interiors):
+        raise ValueError("profil troué (tore creux) non traité")
+    lignes = [(np.array([1.0, 0.0]), 0.0)]          # l'axe lui-même
+    for pr in prims:
+        if pr["type"] == "plan" and abs(pr["normale"] @ a) > 0.999:
+            sg = float(np.sign(pr["normale"] @ a))
+            lignes.append((np.array([0.0, 1.0]), pr["d"] * sg - float(o @ a)))
+        elif pr["type"] == "cylindre" and abs(pr["axe"] @ a) > 0.999 and np.linalg.norm(np.cross(pr["point"] - o, a)) <= 2 * tol:
+            lignes.append((np.array([1.0, 0.0]), float(pr["rayon"])))
+    q2, arbre = np.zeros((0, 2)), None
+    if points is not None and len(points) >= 50:
+        from scipy.spatial import cKDTree
+        d = points - o
+        q2 = np.c_[np.linalg.norm(np.cross(d, a), axis=1), d @ a]
+        arbre = cKDTree(q2)
+    from shapely.geometry.polygon import orient
+    anneau = np.asarray(orient(Polygon(g.exterior.coords), 1.0).exterior.coords)
+    ar = _anneau_vers_aretes(anneau, [], tol)
+    ar = _caler_sur_primitives(_affiner_par_points(ar, lignes, q2, arbre, tol), lignes, tol, q2, arbre)
+    # le profil vit dans le demi-plan (e, a) : u = e (rayon), w = a (hauteur)
+    repere = (o, u0, a, np.cross(u0, a))
+    face = BRepBuilderAPI_MakeFace(_fil_occ(ar, repere), True)
+    if not face.IsDone():
+        raise ValueError("face du profil impossible")
+    from OCP.ShapeFix import ShapeFix_Face
+    fx = ShapeFix_Face(face.Face())
+    fx.Perform()
+    forme = BRepPrimAPI_MakeRevol(fx.Face(), gp_Ax1(gp_Pnt(*map(float, o)), gp_Dir(*map(float, a))), 2 * math.pi).Shape()
+    return forme, {"strategie": "revolution", "axe": a.tolist(), "centre": o.tolist(), "aretes_profil": len(ar),
+                   "arcs_exacts": sum(1 for e_ in ar if e_[0] != "segment")}
 
 
 def maillage_de_forme(forme, deflexion: float):
@@ -914,6 +1090,23 @@ def retro_concevoir(source, *, tol: float | None = None, sortie: Path | None = N
             e = ecart(m, mc) if nuage is None else ecart_nuage(p, mc, abs(m.volume))
         except Exception as exc:      # noqa: BLE001 — une stratégie qui échoue laisse la place à la suivante
             rapport["essais"].append({"strategie": "extrusion", "axe": a.tolist(), "refus": f"{type(exc).__name__}: {exc}"})
+            continue
+        desc["ecart"] = e
+        ok = e["max_mm"] <= seuil_max and e["volume_pct"] <= (1.0 if nuage is None else 3.0)
+        rapport["essais"].append({**desc, "retenue": ok})
+        if ok and (retenue is None or e["max_mm"] < retenue[1]["ecart"]["max_mm"]):
+            retenue = (forme, desc)
+    for c_ax, a in _axes_de_revolution(prims, tol):
+        part = _part_revolution(prims, c_ax, a, tol)
+        if part < 0.95:
+            rapport["essais"].append({"strategie": "revolution", "axe": a.tolist(), "refus": f"{100 * part:.0f} % de surfaces compatibles"})
+            continue
+        try:
+            forme, desc = reconstruire_revolution(m, prims, c_ax, a, tol if nuage is None else 2 * tol, retrait, p)
+            mc = maillage_de_forme(forme, tol / 4)
+            e = ecart(m, mc) if nuage is None else ecart_nuage(p, mc, abs(m.volume))
+        except Exception as exc:      # noqa: BLE001
+            rapport["essais"].append({"strategie": "revolution", "axe": a.tolist(), "refus": f"{type(exc).__name__}: {exc}"})
             continue
         desc["ecart"] = e
         ok = e["max_mm"] <= seuil_max and e["volume_pct"] <= (1.0 if nuage is None else 3.0)
