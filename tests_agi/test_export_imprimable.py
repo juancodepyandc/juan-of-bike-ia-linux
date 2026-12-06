@@ -50,8 +50,23 @@ def _faux_juge(fichier, exigences, contexte=None):
     solide = ".imprimable" in str(fichier)
     lignes = [{"cle": "fidelite.recouvrement", "mesure": 0.96 if solide else 0.95, "statut": "tenu"},
               {"cle": "fidelite.relief", "mesure": 6.5 if solide else 5.5, "statut": "tenu"}]
-    return {"verdict": "accepte", "exigences": {"fidelite_reference": {"controles": lignes}}, "manques": [],
-            "non_jugees": []}
+    blocs = {"fidelite_reference": {"statut": "tenue", "controles": lignes}}
+    if "imprimable" in exigences:
+        blocs["imprimable"] = {"statut": "tenue", "controles": [
+            {"cle": "impression.auto_intersections", "mesure": 0.0, "statut": "tenu"}]}
+    return {"verdict": "accepte", "exigences": blocs, "manques": [], "non_jugees": []}
+
+
+def _juge_qui_refuse_l_impression(fichier, exigences, contexte=None):
+    """Le cas du fauteuil (06/12/2026) : solide accepté par `solide_imprimable`, refusé par `juge_3d.verdict`."""
+    v = _faux_juge(fichier, exigences, contexte)
+    if "imprimable" in exigences:
+        manque = {"exigence": "imprimable", "cle": "impression.auto_intersections", "mesure": 0.01416204,
+                  "seuil": 0.0, "sens": "max", "statut": "manque"}
+        v["exigences"]["imprimable"] = {"statut": "manquee", "controles": [manque]}
+        v["manques"].append(manque)
+        v["verdict"] = "refuse"
+    return v
 
 
 def test_solid_is_written_beside_and_display_glb_is_byte_identical(tmp_path):
@@ -207,3 +222,21 @@ def test_follow_up_goes_through_the_heavy_lock_without_the_card(tmp_path, monkey
     c = vu["commande"]
     assert c[0].endswith("scripts/verrou_lourd.sh") and c[c.index("--carte") + 1] == "0"
     assert c[c.index("--") + 1:][-1] == export_imprimable.OPTION_SUITE
+
+
+
+def test_a_solid_accepted_by_the_tool_but_refused_by_the_judge_is_absent(tmp_path):
+    affichage = _glb_colore(tmp_path / "m.glb")
+    sha = _sha(affichage)
+    rapport = export_imprimable.exporter(affichage, fabriquer=PETIT, juger=_juge_qui_refuse_l_impression)
+    assert rapport["fabrication"]["imprimable"] is True  # l'outil l'acceptait
+    assert rapport["present"] is False and rapport["stl"] is None and rapport["glb"] is None
+    assert rapport["motif"] == ("juge_3d.impression refuse : impression.auto_intersections mesuré 0.01416204, "
+                                "seuil au plus 0.0")
+    stl, glb = export_imprimable.chemins(affichage)
+    assert not stl.exists() and not glb.exists()
+    assert sorted(Path(f).name for f in rapport["fichiers_refuses"]) == ["m.imprimable.refuse.glb",
+                                                                         "m.imprimable.refuse.stl"]
+    assert all(Path(f).is_file() for f in rapport["fichiers_refuses"])
+    assert _sha(affichage) == sha
+    assert export_imprimable.resume(rapport)["etat"] == "absent"

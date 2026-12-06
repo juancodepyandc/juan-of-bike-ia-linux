@@ -30,6 +30,8 @@ SUFFIXE = ".imprimable"
 # Exigences du verdict rendu pour le solide : celles d'une pièce à imprimer fidèle à sa référence.
 EXIGENCES_DU_SOLIDE = ("fidelite_reference", "imprimable", "sans_fragment")
 EXIGENCES_DE_FIDELITE = ("fidelite_reference",)
+# Sans référence détourée, le solide est jugé sur ce qui ne demande pas de référence.
+EXIGENCES_SANS_REFERENCE = ("imprimable", "sans_fragment")
 PREFIXE_FIDELITE = "fidelite."
 
 
@@ -110,14 +112,33 @@ def exporter(affichage: str | Path, *, reference: str | Path | None = None, jour
         else:
             rapport.update(present=True, stl=str(stl), glb=str(glb))
         if rapport["present"]:
-            if reference and Path(reference).is_file():
-                if juger is None:
-                    from juge_3d.verdict import juger
-                contexte = {"reference": str(reference)}
+            # Le solide n'est « présent » que si le juge mesuré tient `imprimable` sur le GLB livré (06/12/2026) :
+            # sur le fauteuil, `solide_imprimable` acceptait (16 paires signalées, 0 confirmée en rationnels) et
+            # `juge_3d.verdict` refusait le même fichier (auto-intersections 0,0142 pour un maximum de 0). Un fichier
+            # que le juge refuse n'est jamais annoncé présent ; il est gardé sous le nom `.refuse` pour inspection.
+            if juger is None:
+                from juge_3d.verdict import juger
+            a_reference = bool(reference and Path(reference).is_file())
+            contexte = {"reference": str(reference)} if a_reference else {}
+            v_sol = juger(str(glb), list(EXIGENCES_DU_SOLIDE if a_reference else EXIGENCES_SANS_REFERENCE),
+                          contexte=contexte)
+            rapport["verdict_du_solide"] = _resume_verdict(v_sol)
+            bloc = (v_sol.get("exigences") or {}).get("imprimable") or {}
+            if bloc.get("statut") != "tenue":
+                manques = [m for m in v_sol.get("manques") or [] if m.get("exigence") == "imprimable"]
+                mesure = "; ".join("%s mesuré %s, seuil %s %s" % (
+                    m.get("cle"), m.get("mesure"), "au plus" if m.get("sens") == "max" else "au moins", m.get("seuil"))
+                    for m in manques) or "exigence %s" % (bloc.get("statut") or "absente du verdict")
+                refuses = []
+                for f in (stl, glb):
+                    r = f.with_name(f.stem + ".refuse" + f.suffix)
+                    os.replace(f, r)
+                    refuses.append(str(r))
+                rapport.update(present=False, stl=None, glb=None, fichiers_refuses=refuses,
+                               motif="juge_3d.impression refuse : %s" % mesure)
+            if a_reference:
                 v_aff = juger(str(affichage), list(EXIGENCES_DE_FIDELITE), contexte=contexte)
-                v_sol = juger(str(glb), list(EXIGENCES_DU_SOLIDE), contexte=contexte)
                 f_aff, f_sol = mesures_de_fidelite(v_aff), mesures_de_fidelite(v_sol)
-                rapport["verdict_du_solide"] = _resume_verdict(v_sol)
                 rapport["fidelite"] = {"affichage": f_aff, "solide": f_sol, "ecarts": ecarts(f_aff, f_sol),
                                        "sens": "solide − affichage ; recouvrement et structure : plus haut est mieux ; "
                                                "non couverte, hors référence, couleur (ΔE), relief (°) : plus bas"}
