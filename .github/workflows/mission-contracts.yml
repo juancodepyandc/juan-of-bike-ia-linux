@@ -37,9 +37,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ['3.10', '3.13']
-        # La suite complète demande plus de 3 h de calcul (juges de rendu sur processeur) : six parts de durée voisine, chacune sur tous les
-        # cœurs de sa machine (scripts/ci/decoupe_tests.py), finissent bien sous le plafond.
+        # La suite complète demande plus de 3 h de calcul (juges de rendu sur processeur) : six parts de durée
+        # voisine, chacune sur tous les cœurs de sa machine (scripts/ci/decoupe_tests.py), finissent sous le plafond.
         part: [1, 2, 3, 4, 5, 6]
+        # Les deux Python bornes sur Linux ; Windows et macOS sur le plus récent : 36 jobs saturaient les machines
+        # gratuites (20 en parallèle, 5 sous macOS) pour un signal que Linux 3.10 donne déjà.
+        exclude:
+          - os: windows-latest
+            python: '3.10'
+          - os: macos-latest
+            python: '3.10'
     name: runtime (${{ matrix.os }}, ${{ matrix.python }}, part ${{ matrix.part }}/6)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
