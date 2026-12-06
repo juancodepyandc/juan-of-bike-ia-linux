@@ -427,7 +427,11 @@ def vivant(pid):
 
 
 REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session count", "n'est pas connecté",
-                    "quota GPU restant")
+                    "quota GPU restant",
+                    # réseau ou service injoignable avant que le job ne tourne (06/12/2026 : 499 de Kaggle à la
+                    # création du dataset d'entrées, coupure SSL d'un téléversement Colab)
+                    "499 Client Error", "Server Error", "ConnectionError", "ReadTimeout", "SSLError",
+                    "téléversement des entrées refusé")
 ESSAIS_MAX = int(os.environ.get("AURORA_REPARTITEUR_ESSAIS_MAX", "8"))
 REPOS_REFUS_MIN = float(os.environ.get("AURORA_REPARTITEUR_REPOS_REFUS_MIN", "15"))
 REPOS = BASE / "repos.json"
@@ -485,7 +489,8 @@ def clore():
         FAITS.mkdir(parents=True, exist_ok=True)
         d.rename(FAITS / d.name)
         journaliser(f"FIN {d.name} fil={meta.get('fil')} sur {machine.get('cible')} → "
-                    f"{'OK' if res.get('ok') else 'ECHEC'} {(res.get('erreur') or '')[:160]}".rstrip())
+                    f"{'OK' if res.get('ok') else ('REMPLACE (arrêt voulu)' if meta.get('remplace_par') else 'ECHEC')} "
+                    f"{(res.get('erreur') or '')[:160]}".rstrip())
 
 
 def ronde():
