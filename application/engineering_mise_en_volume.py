@@ -126,10 +126,38 @@ def volume_commun(a, b) -> float:
     return float(sum(getattr(x, "volume", 0.0) for x in r))
 
 
+def _boite(forme) -> np.ndarray:
+    """Boîte englobante [[xmin, ymin, zmin], [xmax, ymax, zmax]] ; mémorisée sur la forme (la boîte optimale
+    d'OpenCascade coûte cher sur une coque et `verifier` la redemande à chaque paire)."""
+    b = getattr(forme, "_boite_aurora", None)
+    if b is None:
+        bb = forme.bounding_box()
+        b = np.array([[bb.min.X, bb.min.Y, bb.min.Z], [bb.max.X, bb.max.Y, bb.max.Z]])
+        try:
+            forme._boite_aurora = b
+        except AttributeError:
+            pass
+    return b
+
+
+def _boites_disjointes(ba: np.ndarray, bb: np.ndarray, marge: float = 0.0) -> bool:
+    return bool(np.any(ba[1] + marge < bb[0]) or np.any(bb[1] + marge < ba[0]))
+
+
 def _boites_se_touchent(a, b, marge: float = 0.0) -> bool:
-    ba, bb = a.bounding_box(), b.bounding_box()
-    return not (ba.max.X + marge < bb.min.X or bb.max.X + marge < ba.min.X or ba.max.Y + marge < bb.min.Y
-                or bb.max.Y + marge < ba.min.Y or ba.max.Z + marge < bb.min.Z or bb.max.Z + marge < ba.min.Z)
+    return not _boites_disjointes(_boite(a), _boite(b), marge)
+
+
+def _boite_tournee(b: np.ndarray, point: np.ndarray, axe: np.ndarray, ang_deg: float) -> np.ndarray:
+    """Boîte alignée qui contient la boîte b tournée de ang_deg autour de (point, axe) : ses huit coins tournés
+    (enveloppe de la pièce tournée, sans tourner le B-rep)."""
+    k = np.asarray(axe, float) / np.linalg.norm(axe)
+    t = math.radians(ang_deg)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    R = np.eye(3) + math.sin(t) * K + (1 - math.cos(t)) * K @ K
+    coins = np.array([[b[i][0], b[j][1], b[l][2]] for i in (0, 1) for j in (0, 1) for l in (0, 1)])
+    c = (coins - point) @ R.T + point
+    return np.array([c.min(axis=0), c.max(axis=0)])
 
 
 # --------------------------------------------------------------------------- modèle : pièces, corps, liaisons
@@ -1220,12 +1248,18 @@ def verifier(mq: Maquette, pas_deg: float = 5.0) -> dict[str, Any]:
         pire = None
         lo, hi = li.plage_deg
         angles = sorted(set([*np.arange(0.0, hi + 1e-9, pas_deg), hi, *np.arange(0.0, lo - 1e-9, -pas_deg), lo]))
+        pt, axe = np.asarray(li.point, float), np.asarray(li.axe, float)
+        boites_fixes = [_boite(f.forme) for f in fixes]
         for ang in angles:
             if abs(ang) < 1e-9:
                 continue
             for m in mobiles:
+                bm = _boite_tournee(_boite(m.forme), pt, axe, float(ang))
+                proches = [f for f, bf in zip(fixes, boites_fixes) if not _boites_disjointes(bm, bf)]
+                if not proches:
+                    continue
                 fm = m.forme.rotate(ax, float(ang))
-                for f in fixes:
+                for f in proches:
                     if not _boites_se_touchent(fm, f.forme):
                         continue
                     v = volume_commun(fm, f.forme)
