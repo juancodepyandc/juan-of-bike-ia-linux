@@ -113,3 +113,20 @@ def test_une_attache_sur_plusieurs_branches_est_portee_par_le_tronc():
     # Une seule chaîne (cou et tête) : rien n'est retiré.
     os_ = np.array([2, 2, 3, 3])
     assert set(pn._support_sur_le_tronc(peau_de(os_), np.arange(4), aire)) == {0, 1, 2, 3}
+
+
+def test_chaque_partie_garde_l_hypothese_acceptee_au_plus_grand_gain(tmp_path):
+    """Toutes les hypothèses sont essayées ; la partie garde l'acceptée au plus grand gain, et l'essai final
+    (le mélange choisi) est rejugé et porte bien cette hypothèse."""
+    source = cape_sur_deux_bras(tmp_path / "cape.glb")
+    rapport = ps.animer(source, tmp_path / "cape_balayage.glb", voie="nappe")
+    assert rapport["modifie"] is True, rapport.get("motif")
+    lignes = rapport["balayage"]
+    assert len(lignes) >= len(pn.ITERATIONS_HYPOTHESES)          # au moins chaque nombre de projections
+    acceptees = [(l["par_partie"]["0"]["gain"], k, l["hypothese"]) for k, l in enumerate(lignes)
+                 if l.get("par_partie", {}).get("0", {}).get("acceptee")]
+    assert acceptees
+    attendue = max(acceptees, key=lambda t: (t[0], -t[1]))[2]
+    assert rapport["hypotheses_choisies"]["0"] == attendue
+    assert rapport["essais"][-1]["supports"]["0"] == attendue
+    assert not rapport["essais"][-1]["rejetees"]
