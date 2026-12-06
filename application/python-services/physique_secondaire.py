@@ -73,6 +73,8 @@ CHAINES_MAX = 16                  # chaînes par partie au plus (budget : 16 × 
 SOUS_PAS = 16                     # sous-pas par image (petits pas XPBD : une itération par sous-pas)
 PRE_ROULEMENT_S = 2.0             # secondes figées sur la première pose : la période d'un pendule d'un mètre
 DRAPE_S = 4.0                     # durée du drapé d'une livraison statique (deux périodes d'un pendule d'un mètre)
+COS_LATERAL_MAX = 0.9             # repère de nappe : voisin latéral à plus de ~26° du fil (sinon repère dégénéré)
+VOIE = "chaines"                  # voie par défaut : "chaines" ou "nappe" (physique_nappe.py)
 MASSE_MIN_RELATIVE = 1e-3         # une particule a au moins ce rapport de la masse moyenne (anneau vide)
 
 MATIERES: dict[str, dict[str, Any]] = {
@@ -180,7 +182,14 @@ def construire_chaines(peau: dict[str, Any], partie: dict[str, Any], rang: int) 
     pa = s[att]
     racines = [int(np.argmax(pa[:, 1]))]
     d = np.linalg.norm(pa - pa[racines[0]], axis=1)
-    pas_lateral = delta
+    # Pas latéral : la résolution suit la LARGEUR de la partie, pas la longueur de sa couture. Des chaînes posées au
+    # pas Δ sur la couture s'écartent en éventail jusqu'à l'ourlet ; entre deux chaînes, les sommets sont posés le
+    # long d'une corde droite qui traverse le corps (mesuré le 05/12/2026 sur la cape de l'escrimeuse : couture de
+    # 0,53 m, ourlet de 2,1 m, 4 chaînes, ~0,5 m entre deux chaînes à l'ourlet). Racines resserrées dans le rapport
+    # couture/largeur, pour qu'à l'ourlet l'écart reste près de Δ (au plus CHAINES_MAX chaînes).
+    couture = float(partie.get("diametre_attache") or 0.0)
+    largeur = float(partie.get("largeur") or 0.0)
+    pas_lateral = delta * (min(1.0, couture / largeur) if couture > 0.0 and largeur > 0.0 else 1.0)
     while len(racines) < CHAINES_MAX and d.max() > pas_lateral:
         racines.append(int(np.argmax(d)))
         d = np.minimum(d, np.linalg.norm(pa - pa[racines[-1]], axis=1))
@@ -246,8 +255,15 @@ def construire_chaines(peau: dict[str, Any], partie: dict[str, Any], rang: int) 
             k += 1
         if len(positions) < 2:
             continue
-        # Porteur : l'os du corps qui porte le plus de poids sur ce groupe d'attache.
-        jj, ww = peau["j"][att[pts_att]], peau["w"][att[pts_att]] * w_att[:, None]
+        # Porteur : l'os du corps qui portait le plus la PARTIE au pied de la chaîne (premier anneau, g ≤ Δ), à
+        # défaut le groupe d'attache. L'attache est la surface voisine touchée, pas forcément ce qui tient la
+        # partie : une mèche posée sur l'épaule touche l'épaule mais pend de la tête (mesuré le 05/12/2026 sur
+        # l'escrimeuse : attache sur l'épaule, 315 sommets sur 315 portés par la tête ; chaîne portée par l'épaule,
+        # étirement p99 0,07 → 2,2 quand la tête s'incline).
+        pied = v[membres[g1[membres] <= delta]]
+        source_porteur = pied if len(pied) else att[pts_att]
+        poids_source = np.maximum(aire[source_porteur], plancher)
+        jj, ww = peau["j"][source_porteur], peau["w"][source_porteur] * poids_source[:, None]
         total = np.bincount(jj.reshape(-1), weights=ww.reshape(-1), minlength=len(peau["articulations"]))
         chaines.append({"support": int(c), "positions": np.array(positions), "aires": np.array(aires),
                         "porteur": int(np.argmax(total)), "sommets": int(len(membres))})
@@ -297,15 +313,19 @@ def construire_chaines(peau: dict[str, Any], partie: dict[str, Any], rang: int) 
     nj = len(peau["articulations"])
     colonnes_os = [np.where(o[:, 0] >= 0, nj + debut[np.maximum(o[:, 0], 0)] + o[:, 1], 0) for o in candidats_os]
     j_att, w_att_v = peau["j"][attache_proche], peau["w"][attache_proche] * (1.0 - lam)[:, None]
-    if porteur_commun is not None:
-        # Le raccord va au porteur commun des racines, pas aux poids d'origine de l'attache : ceux-ci sont les
-        # membres éloignés qui tiraient la partie (le défaut corrigé). Mesuré le 05/12/2026 sur l'escrimeuse
-        # (salue puis se met en garde) : racines sur le buste, raccord sur les deux bras ; bras en avant, la bande
-        # du raccord s'ouvrait entre eux (étirement p99 de la cape 1,71 → 1,26 avec ce raccord).
-        j_att = np.zeros_like(j_att)
-        j_att[:, 0] = porteur_commun
-        w_att_v = np.zeros_like(w_att_v)
-        w_att_v[:, 0] = 1.0 - lam
+    # Le raccord (1 − λ) va à l'os qui porte la RACINE de la chaîne du sommet, pas aux poids d'origine de
+    # l'attache : la racine est fixée à son porteur, un raccord sur d'autres os s'ouvre dès qu'ils divergent.
+    # Mesuré le 05/12/2026 sur l'escrimeuse (salue puis se met en garde) : cape à racines sur le buste et raccord
+    # sur les deux bras, la bande s'ouvrait entre eux (étirement p99 1,71 → 1,26 avec ce raccord) ; mèches à
+    # raccord tête/cou/épaule et racine sur un seul os, même défaut. Sommet non atteint par une chaîne : poids
+    # d'origine de son attache.
+    idx_c1 = np.array([garde_c.get(int(c), -1) for c in range(len(supports))])[c1]
+    porte = atteint & (idx_c1 >= 0)
+    porteur_racine = np.array([ch["porteur"] for ch in chaines])[np.maximum(idx_c1, 0)]
+    j_att = np.where(porte[:, None], 0, j_att)
+    j_att[porte, 0] = porteur_racine[porte]
+    w_att_v = np.where(porte[:, None], 0.0, w_att_v)
+    w_att_v[porte, 0] = (1.0 - lam)[porte]
     tous_os = np.concatenate([np.stack(colonnes_os, axis=1), j_att], axis=1)
     tous_w = np.concatenate([np.stack(candidats_w, axis=1), w_att_v], axis=1)
     # Somme des doublons, puis quatre plus forts diminués du cinquième.
@@ -349,6 +369,7 @@ class Systeme:
         self.rho_surf: list[float] = []        # masse surfacique (traînée)
         self.c_flexion: list[float] = []       # longueur de flexion
         self.distances: list[tuple[int, int]] = []
+        self.laterales: list[tuple[int, int]] = []   # liens entre chaînes voisines d'un même pan (même anneau)
 
     def ajouter_chaine(self, positions: np.ndarray, aires: np.ndarray, porteur: int, matiere: dict[str, Any]
                        ) -> list[int]:
@@ -395,6 +416,25 @@ class Systeme:
         # Flexion : souplesse α = ℓ³/B, B = (m/ℓ)·g·c³ (rigidité de flexion de la bande que porte la particule).
         b = (self.masse / self.ell) * GRAVITE * self.c_flexion ** 3
         self.souplesse_flexion = np.where(self.racine, 0.0, self.ell ** 3 / np.maximum(b, 1e-30))
+        # Voisin latéral de chaque particule pour le repère de nappe (voir `mondes_des_os`) : parmi ses voisines
+        # du même anneau sur les chaînes voisines, celle dont la direction de repos est la plus perpendiculaire
+        # au segment qui part de la particule ; −1 sans voisine, bout de chaîne, ou direction presque parallèle.
+        n = len(self.repos)
+        self.suivant = np.full(n, -1, dtype=np.int64)
+        for i, p in enumerate(self.precedent):
+            if p >= 0:
+                self.suivant[p] = i
+        self.voisin_lateral = np.full(n, -1, dtype=np.int64)
+        meilleur = np.full(n, COS_LATERAL_MAX)
+        for a, b in getattr(self, "laterales", []):
+            for i, j in ((a, b), (b, a)):
+                if self.suivant[i] < 0:
+                    continue
+                t = self.repos[self.suivant[i]] - self.repos[i]
+                d = self.repos[j] - self.repos[i]
+                c = abs(float(t @ d)) / max(float(np.linalg.norm(t) * np.linalg.norm(d)), 1e-30)
+                if c < meilleur[i]:
+                    meilleur[i], self.voisin_lateral[i] = c, j
 
 
 def _colorier(paires: np.ndarray, n: int) -> list[np.ndarray]:
@@ -545,9 +585,41 @@ def mondes_des_os(systeme: Systeme, x: np.ndarray, rot_porteurs: np.ndarray) -> 
         a_suivant = suivant >= 0
         # L'os qui part de i a pour rotation celle du segment i → suivant(i).
         r[a_suivant] = r_arrivee[suivant[a_suivant]]
+        nappe = _reperes_de_nappe(systeme, x[t])
+        r[nappe[0]] = nappe[1]
         sortie[t, :, :3, :3] = r
         sortie[t, :, :3, 3] = x[t]
     return sortie
+
+
+def _repere(t: np.ndarray, d: np.ndarray) -> np.ndarray:
+    """Repères orthonormés (n, 3, 3) de colonnes (fil, normale, binormale) depuis le fil t et une direction d."""
+    t = t / np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-30)
+    nrm = np.cross(t, d)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-30)
+    return np.stack([t, nrm, np.cross(nrm, t)], axis=2)
+
+
+def _reperes_de_nappe(systeme: Systeme, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rotation de l'os qui part de chaque particule d'un pan, portée par la NAPPE et non par l'arc le plus court.
+
+    L'arc le plus court ne donne aucune torsion à un os : deux chaînes voisines qui se courbent différemment
+    tournent alors les décalages latéraux de leurs sommets dans des sens différents, et les arêtes entre elles
+    s'étirent. Mesuré le 06/12/2026 sur la cape de l'escrimeuse (salue puis se met en garde) : étirement réparti
+    sur tout le pan (p90 de 0,34 à 0,40 dans chaque anneau), pires arêtes toutes entre deux chaînes voisines
+    (×5 à ×8). Loi : le repère de l'os est (fil, normale du plan fil × voisin latéral, binormale), au repos comme à
+    chaque instant ; R = F_t · F_repos⁻¹ tourne les décalages comme la nappe tourne. Rend (indices, rotations)."""
+    i = np.flatnonzero(systeme.voisin_lateral >= 0)
+    if not len(i):
+        return i, np.empty((0, 3, 3))
+    s, j, rep = systeme.suivant[i], systeme.voisin_lateral[i], systeme.repos
+    f0 = _repere(rep[s] - rep[i], rep[j] - rep[i])
+    ft = _repere(x[s] - x[i], x[j] - x[i])
+    # Instant dégénéré (voisin passé dans l'axe du fil) : on garde l'arc le plus court.
+    tt = (x[s] - x[i]) / np.maximum(np.linalg.norm(x[s] - x[i], axis=1, keepdims=True), 1e-30)
+    dd = (x[j] - x[i]) / np.maximum(np.linalg.norm(x[j] - x[i], axis=1, keepdims=True), 1e-30)
+    ok = np.abs(np.einsum("ij,ij->i", tt, dd)) < COS_LATERAL_MAX
+    return i[ok], np.einsum("nij,nkj->nik", ft[ok], f0[ok])
 
 
 def _ajouter_accesseur(gltf: dict, binaire: bytearray, valeurs: np.ndarray, type_: str, code: int = 5126,
@@ -808,7 +880,8 @@ def _meilleur(avant: dict[str, Any], apres: dict[str, Any], statique: bool) -> t
 
 
 def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[int, str] | str | None = None,
-           controle_complet: bool = False, copie_du_candidat: str | Path | None = None) -> dict[str, Any]:
+           controle_complet: bool = False, copie_du_candidat: str | Path | None = None,
+           voie: str | None = None) -> dict[str, Any]:
     """Ajoute la physique secondaire à `source` ; écrit `sortie` (ou remplace `source`) seulement si la mesure
     d'après n'est pas pire. Ne lève jamais d'exception sur un fichier : le motif est rendu. `copie_du_candidat`
     (diagnostic) y garde le fichier candidat, qu'il ait été retenu ou non."""
@@ -846,7 +919,11 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
     # Une partie n'est gardée que si SA mesure ne régresse pas ; les autres reprennent leurs poids d'origine et
     # l'essai recommence sans elles (au plus une fois par partie : l'ensemble retenu décroît strictement).
     while retenus:
-        essai = _essayer(peau, parties, retenus, matieres, rapport, candidat)
+        if (voie or VOIE) == "nappe":
+            import physique_nappe
+            essai = physique_nappe.essayer_nappes(peau, parties, retenus, matieres, rapport, candidat)
+        else:
+            essai = _essayer(peau, parties, retenus, matieres, rapport, candidat)
         if "motif" in essai:
             rapport["motif"] = essai["motif"] + " : fichier laissé tel quel"
             candidat.unlink(missing_ok=True)
@@ -940,6 +1017,7 @@ def _essayer(peau: dict[str, Any], parties: list[dict[str, Any]], retenus: list[
         for a, b in plan["voisins"]:
             for k in range(1, min(len(par_chaine[a]), len(par_chaine[b]))):
                 systeme.distances.append((par_chaine[a][k], par_chaine[b][k]))
+                systeme.laterales.append((par_chaine[a][k], par_chaine[b][k]))
         # Os écrits : indice provisoire nj + (os de chaîne) → particule de départ de l'os.
         nj = len(peau["articulations"])
         departs = [i for ch in par_chaine for i in ch[:-1]]
@@ -1056,8 +1134,10 @@ def main(arguments: list[str] | None = None) -> int:
     analyse.add_argument("--controle-complet", action="store_true")
     analyse.add_argument("--rapport", help="chemin du rapport JSON")
     analyse.add_argument("--copie-du-candidat", help="garde le fichier candidat ici (diagnostic)")
+    analyse.add_argument("--voie", choices=["chaines", "nappe"], help="modèle de la physique (défaut : %s)" % VOIE)
     args = analyse.parse_args(arguments)
-    rapport = animer(args.entree, args.sortie, args.matiere, args.controle_complet, args.copie_du_candidat)
+    rapport = animer(args.entree, args.sortie, args.matiere, args.controle_complet, args.copie_du_candidat,
+                     args.voie)
     texte = json.dumps(rapport, ensure_ascii=False, indent=1, default=lambda o: o.tolist()
                        if isinstance(o, np.ndarray) else str(o))
     if args.rapport:

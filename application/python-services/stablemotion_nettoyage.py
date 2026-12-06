@@ -608,6 +608,59 @@ def ecrire_sur_squelette(b: dict[str, Any], rotations: np.ndarray, positions: np
     ms.ecrire_bvh(b, tm.locales_depuis_monde(w, parents), nouvelles[:, racine], sortie, pas_s=pas_s)
 
 
+def calculer_reparation(pos: np.ndarray, pas: float, parents: list[int], repos: np.ndarray, modele: Modele, *,
+                        voie: str = "ensemble", sans_diffusion: bool = False) -> dict[str, Any]:
+    """Partie lourde (le modèle) : positions réparées aux instants de la source. Rend {ok, nouvelles, rep, …}."""
+    out: dict[str, Any] = {"ok": False}
+    pos20 = pos
+    if abs(pas - 1.0 / CADENCE) > 1e-6:
+        pos20 = _reechantillonner(pos, pas, CADENCE)
+        out["reechantillonne"] = "%.3f → %.0f images/s pour le modèle ; correction rendue à la cadence source" % (
+            1.0 / pas, CADENCE)
+    rep = reparer_positions(pos20, parents, repos, modele, sans_diffusion=sans_diffusion, voie=voie)
+    if not rep.get("ok"):
+        out["motif"] = rep.get("motif")
+        return out
+    out["reparation"] = {k: v for k, v in rep.items() if k not in ("positions", "positions_smpl", "ok")}
+    if not sans_diffusion and rep["images_reparees"] == 0:
+        out["motif"] = "aucune image jugée défectueuse par le modèle : clip laissé tel quel"
+        return out
+    if pos20 is not pos:
+        # la correction (et non le clip) est rejouée sur les instants de la source : une image non repeinte reste
+        # exactement la sienne, et le juge compare deux clips à la même cadence
+        t20 = np.arange(len(pos20)) / CADENCE
+        ts = np.arange(len(pos)) * pas
+        delta = (rep["positions"] - pos20).reshape(len(pos20), -1)
+        nouvelles = pos + np.stack([np.interp(ts, t20, delta[:, k]) for k in range(delta.shape[1])],
+                                   1).reshape(pos.shape)
+    else:
+        nouvelles = rep["positions"]
+    out.update({"ok": True, "nouvelles": nouvelles, "rep": rep})
+    return out
+
+
+def enregistrer_reparation(r: dict[str, Any], chemin: Path) -> None:
+    """Réparation calculée ailleurs (machine distante) : npz des positions + json des informations."""
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    info = {k: v for k, v in r.items() if k not in ("nouvelles", "rep")}
+    if r.get("ok"):
+        np.savez_compressed(chemin.with_suffix(".npz"), nouvelles=r["nouvelles"],
+                            positions_smpl=r["rep"]["positions_smpl"])
+    chemin.with_suffix(".json").write_text(json.dumps(info, ensure_ascii=False, default=str), encoding="utf-8")
+
+
+def lire_reparation(chemin: Path) -> dict[str, Any] | None:
+    j = chemin.with_suffix(".json")
+    if not j.is_file():
+        return None
+    r = json.loads(j.read_text(encoding="utf-8"))
+    if r.get("ok"):
+        z = np.load(chemin.with_suffix(".npz"))
+        r["nouvelles"] = z["nouvelles"]
+        r["rep"] = {"positions_smpl": z["positions_smpl"], **r.get("reparation", {})}
+    return r
+
+
 def phrase_de_la_demande(chemin: str | Path) -> str | None:
     """Phrase anglaise de la demande qui a produit ce clip : actions.json écrit par mouvement_source à la racine de
     la demande (« texte_en »), cherché dans les dossiers parents."""
@@ -642,7 +695,8 @@ def _livre(bvh: Path, appuis: bool, cible: Path) -> tuple[Path, dict[str, Any], 
 
 def nettoyer_bvh(chemin: str | Path, sortie: str | Path, *, modele: Modele | None = None, appareil: str = "cpu",
                  sans_diffusion: bool = False, ecrire_bvh: Any = None, appuis: bool = True,
-                 voie: str = "ensemble", phrase: str | None = None) -> dict[str, Any]:
+                 voie: str = "ensemble", phrase: str | None = None,
+                 reparation: dict[str, Any] | None = None) -> dict[str, Any]:
     """BVH humanoïde → BVH réparé par StableMotion, adopté seulement s'il n'empire aucune mesure du juge.
 
     `appuis` (par défaut) : on compare ce que la chaîne livre — les appuis plantés de la source contre les appuis
@@ -672,31 +726,14 @@ def nettoyer_bvh(chemin: str | Path, sortie: str | Path, *, modele: Modele | Non
         rapport["motif"] = motif
         return rapport
     base, rapport["avant"], rapport["appuis_avant"] = _livre(Path(chemin), appuis, sortie.with_name(sortie.stem + "_source_appuis.bvh"))
-    pos20 = pos
-    if abs(pas - 1.0 / CADENCE) > 1e-6:
-        pos20 = _reechantillonner(pos, pas, CADENCE)
-        rapport["reechantillonne"] = "%.3f → %.0f images/s pour le modèle ; correction rendue à la cadence source" % (
-            1.0 / pas, CADENCE)
-    modele = modele or Modele(appareil)
-    rep = reparer_positions(pos20, parents, repos, modele, sans_diffusion=sans_diffusion, voie=voie)
+    if reparation is None:
+        reparation = calculer_reparation(pos, pas, parents, repos, modele or Modele(appareil), voie=voie,
+                                         sans_diffusion=sans_diffusion)
     rapport["voie"] = voie
-    if not rep.get("ok"):
-        rapport["motif"] = rep.get("motif")
+    rapport.update({k: v for k, v in reparation.items() if k in ("reechantillonne", "reparation", "motif")})
+    if not reparation.get("ok"):
         return rapport
-    rapport["reparation"] = {k: v for k, v in rep.items() if k not in ("positions", "positions_smpl", "ok")}
-    if not sans_diffusion and rep["images_reparees"] == 0:
-        rapport["motif"] = "aucune image jugée défectueuse par le modèle : clip laissé tel quel"
-        return rapport
-    if pos20 is not pos:
-        # la correction (et non le clip) est rejouée sur les instants de la source : une image non repeinte reste
-        # exactement la sienne, et le juge compare deux clips à la même cadence
-        t20 = np.arange(len(pos20)) / CADENCE
-        ts = np.arange(len(pos)) * pas
-        delta = (rep["positions"] - pos20).reshape(len(pos20), -1)
-        nouvelles = pos + np.stack([np.interp(ts, t20, delta[:, k]) for k in range(delta.shape[1])],
-                                   1).reshape(pos.shape)
-    else:
-        nouvelles = rep["positions"]
+    rep, nouvelles = reparation["rep"], reparation["nouvelles"]
     candidat = sortie.with_name(sortie.stem + "_candidat.bvh")
     if ecrire_bvh is not None:
         ecrit = ecrire_bvh(rep["positions_smpl"], candidat)
@@ -739,23 +776,46 @@ def nettoyer_bvh(chemin: str | Path, sortie: str | Path, *, modele: Modele | Non
 
 
 def banc(fichiers: list[str], dossier: str | Path, *, appareil: str = "cpu", sans_diffusion: bool = False,
-         voie: str = "ensemble") -> dict:
+         voie: str = "ensemble", reparer_seulement: bool = False, reparations: str | Path | None = None) -> dict:
+    """Banc. `reparer_seulement` : seule la partie lourde (positions réparées en npz), pour une machine distante ;
+    `reparations` : dossier de ces npz, relus ici à la place du modèle (écriture et juges sur le poste)."""
     dossier = Path(dossier)
     dossier.mkdir(parents=True, exist_ok=True)
-    modele = Modele(appareil)
+    modele = None if reparations else Modele(appareil)
     lignes = []
     racine = Path(os.path.commonpath([str(Path(f).parent) for f in fichiers])) if fichiers else Path(".")
     for f in fichiers:
         # nom aplati depuis la racine commune : deux demandes ont des clips de même nom
         nom = Path(f).relative_to(racine).with_suffix("").as_posix().replace("/", "__") + "_stablemotion.bvh"
+        if reparer_seulement:
+            tm = _tm()
+            try:
+                b = tm.lire_bvh(f)
+                cin = tm.cinematique_bvh(b)
+                ordre, motif = correspondance_smpl(list(b["parents"]), cin["positions_repos"])
+                r = (calculer_reparation(cin["positions"], float(b["pas_s"]), list(b["parents"]),
+                                         cin["positions_repos"], modele, voie=voie, sans_diffusion=sans_diffusion)
+                     if ordre is not None else {"ok": False, "motif": motif})
+            except Exception as exc:  # noqa: BLE001
+                r = {"ok": False, "motif": "%s: %s" % (type(exc).__name__, exc)}
+            enregistrer_reparation(r, dossier / Path(nom).with_suffix(""))
+            print(json.dumps({"source": Path(f).name, "ok": r.get("ok"), "motif": r.get("motif")},
+                             ensure_ascii=False), flush=True)
+            continue
         try:
-            r = nettoyer_bvh(f, dossier / nom, modele=modele, sans_diffusion=sans_diffusion, voie=voie)
+            pre = lire_reparation(Path(reparations) / Path(nom).with_suffix("")) if reparations else None
+            if reparations and pre is None:
+                raise FileNotFoundError("réparation absente du dossier %s" % reparations)
+            r = nettoyer_bvh(f, dossier / nom, modele=modele, sans_diffusion=sans_diffusion, voie=voie,
+                             reparation=pre)
         except Exception as exc:  # noqa: BLE001 - une source en échec est rapportée, le banc continue
             r = {"source": f, "fait": False, "adopte": False, "motif": "%s: %s" % (type(exc).__name__, exc)}
         lignes.append({k: r.get(k) for k in ("source", "fait", "adopte", "motif", "avant", "apres", "reparation",
                                              "empire", "ameliore", "appuis_avant", "appuis_apres", "phrase")})
         print(json.dumps({"source": Path(f).name, "adopte": r.get("adopte"), "motif": r.get("motif")},
                          ensure_ascii=False), flush=True)
+    if reparer_seulement:
+        return {"reparer_seulement": True, "fichiers": len(fichiers)}
     faits = [x for x in lignes if x["fait"]]
 
     def med(cle: str, cote: str) -> float | None:
@@ -779,6 +839,8 @@ def main(arguments: list[str] | None = None) -> int:
     ap.add_argument("--appareil", default="auto", help="auto : la carte graphique si elle est là")
     ap.add_argument("--sans-diffusion", action="store_true", help="aller-retour seul (contrôle de la conversion)")
     ap.add_argument("--voie", choices=("ensemble", "simple"), default="ensemble")
+    ap.add_argument("--reparer-seulement", action="store_true", help="partie lourde seule (machine distante)")
+    ap.add_argument("--reparations", default=None, help="dossier des réparations calculées ailleurs")
     a = ap.parse_args(arguments)
     fichiers = []
     for s in a.sources:
@@ -786,7 +848,8 @@ def main(arguments: list[str] | None = None) -> int:
         fichiers += sorted(str(x) for x in p.rglob("*.bvh")
                            # l'autre convention de matrice qu'écrit mouvement_source n'est pas un candidat (appuis)
                            if not x.name.endswith("_rotations_t.bvh")) if p.is_dir() else [str(p)]
-    bilan = banc(fichiers, a.sortie, appareil=a.appareil, sans_diffusion=a.sans_diffusion, voie=a.voie)
+    bilan = banc(fichiers, a.sortie, appareil=a.appareil, sans_diffusion=a.sans_diffusion, voie=a.voie,
+                 reparer_seulement=a.reparer_seulement, reparations=a.reparations)
     print(json.dumps({k: v for k, v in bilan.items() if k != "lignes"}, ensure_ascii=False, indent=1))
     return 0
 

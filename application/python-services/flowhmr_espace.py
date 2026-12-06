@@ -49,7 +49,7 @@ def _telecharger(client: Any, url: str, cible: Path) -> Path:
     import httpx
     base = client.src.rstrip("/")
     lien = url if url.startswith("http") else base + url
-    entetes = {"Authorization": "Bearer %s" % client.hf_token} if getattr(client, "hf_token", None) else {}
+    entetes = {"Authorization": "Bearer %s" % client.token} if getattr(client, "token", None) else {}
     with httpx.stream("GET", lien, headers=entetes, timeout=300.0, follow_redirects=True) as r:
         r.raise_for_status()
         with open(cible, "wb") as f:
@@ -77,7 +77,9 @@ def extraire_flowhmr(video: str | Path, dossier: str | Path, *, appareil: str = 
     dernier = None
     for essai in range(1, essais + 1):
         try:
-            client = Client(ESPACE, verbose=False)
+            # jeton du compte Hugging Face du poste : son quota ZeroGPU, et non le quota anonyme (épuisé en un appel)
+            from huggingface_hub import get_token
+            client = Client(ESPACE, verbose=False, token=get_token())
             # signature de l'Espace (view_api du 06/12/2026) : vidéo, images max, personne (aucune : la seule
             # détectée), caméra statique, intervalle VGGT, post-traitement
             resultat = client.predict(handle_file(str(video)), IMAGES_MAX, None, camera == "statique", 10, False,
