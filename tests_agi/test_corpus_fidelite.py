@@ -46,9 +46,11 @@ def test_corpus_varie_et_reference_complete():
     assert lectures == set(REFERENCE)
 
 
-def test_aucun_sujet_ne_baisse():
-    """Le cliquet : chaque lecture conforme dans la référence l'est encore."""
-    resultats = corpus_script.rejouer(CORPUS)
+@pytest.mark.parametrize("sujet", [s["id"] for s in CORPUS["sujets"]])
+def test_aucun_sujet_ne_baisse(sujet):
+    """Le cliquet, sujet par sujet (un test par sujet : chacun tient sous la limite d'un job de CI et se relance
+    seul) : chaque lecture conforme dans la référence l'est encore."""
+    resultats = corpus_script.rejouer(CORPUS, {sujet})
     b = corpus_script.bilan(resultats, REFERENCE, REFERENCE_PHYSIQUE)
     assert not b["regressions"], {k: resultats[k]["ecart"] for k in b["regressions"]}
     reelles = [k for k, r in resultats.items() if r["nature"] == "reelle"]

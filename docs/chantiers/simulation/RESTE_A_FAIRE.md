@@ -117,6 +117,11 @@ PYTHONPATH=application/python-services:application:. python -m pytest -q -p no:c
 - **Bras et bilan** : avec les bras simulés, les consommateurs du sous-système bras sortent du forfait « autres »
   (sinon compté deux fois). L'autonomie de l'humanoïde passe de 88 à 113 min : ce n'est pas une erreur.
 - **Système** : ne jamais réinstaller de bibliothèque système (apt, micromamba). Le garde-fou le refuse.
+- **Flèche et cas accidentels** : la flèche n'est jugée que sous les cas `service` ; l'atterrissage dur (4 g) ne
+  compte qu'en résistance. Ne pas remettre un cas accidentel dans l'enveloppe de flèche.
+- **Corpus** : un test par sujet (`test_aucun_sujet_ne_baisse[drone_quadrirotor]`…), le drone dure ≈ 20 min seul
+  (11 lectures, environ 2 min chacune). Une référence physique notée conforme par erreur se corrige à la main, avec la
+  mesure qui le prouve dans le message de commit (cas du drone p6e0_t1 : polycarbonate 3 mm, 1/59).
 
 ## Règles du PC de Juan (si le calcul y passe)
 
