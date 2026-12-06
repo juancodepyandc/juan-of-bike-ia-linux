@@ -201,6 +201,19 @@ def deposer(job, fil, cibles=None, priorite=50, repetition=False):
         if (meta.get("job") or {}).get("nom") == conf["nom"]:
             shutil.rmtree(d, ignore_errors=True)
             journaliser(f"REMPLACE {d.name} par une nouvelle version ({fil})")
+    # Une version EN COURS est arrêtée proprement (SIGINT : kaggle_lourd rend sa VM Colab dans son « finally ») ; un fil
+    # qui la tuait lui-même (SIGKILL, 06/12/2026 2 h 46) laissait un échec muet et pouvait laisser une VM allouée.
+    for d, meta in demandes(EN_COURS):
+        if (meta.get("job") or {}).get("nom") == conf["nom"]:
+            pid = (lire_json(d / "machine.json") or {}).get("pid")
+            meta["remplace_par"] = fil
+            ecrire_json(d / "demande.json", meta)
+            if pid and vivant(pid):
+                try:
+                    os.kill(pid, signal.SIGINT)
+                except OSError:
+                    pass
+            journaliser(f"REMPLACE {d.name} (en cours, arrêt propre) par une nouvelle version ({fil})")
     ident = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{conf['nom']}"[:60]
     FILE.mkdir(parents=True, exist_ok=True)
     temp = FILE / f".{ident}.depot{os.getpid()}"
@@ -450,7 +463,7 @@ def clore():
             texte = (d / "lanceur.log").read_text(errors="replace")[-1500:] if (d / "lanceur.log").is_file() else ""
             res = {"ok": False, "erreur": "lanceur fini sans resultat.json", "fin_du_journal": texte}
         texte_lanceur = (d / "lanceur.log").read_text(errors="replace")[-4000:] if (d / "lanceur.log").is_file() else ""
-        refus = next((m for m in REFUS_DE_MACHINE if m in texte_lanceur), None)
+        refus = None if meta.get("remplace_par") else next((m for m in REFUS_DE_MACHINE if m in texte_lanceur), None)
         if not res.get("ok") and refus and int(meta.get("essais", 0)) < ESSAIS_MAX:
             # La machine n'a pas été obtenue (capacité Colab, places GPU Kaggle) : le job n'a pas tourné. Il retourne
             # en file, et la machine se repose REPOS_REFUS_MIN avant qu'on lui redemande quoi que ce soit.
