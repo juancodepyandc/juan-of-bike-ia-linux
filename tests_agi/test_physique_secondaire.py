@@ -116,7 +116,7 @@ def test_l_arc_le_plus_court_porte_une_direction_sur_une_autre_sans_torsion():
 def test_un_pan_cousu_a_deux_bras_est_rendu_a_leur_ancetre_commun_et_prend_du_retard(tmp_path):
     source = cape_sur_deux_bras(tmp_path / "cape.glb")
     sortie = tmp_path / "cape_secondaire.glb"
-    rapport = ps.animer(source, sortie)
+    rapport = ps.animer(source, sortie, voie="chaines")
     assert rapport["modifie"] is True, rapport.get("motif")
     partie = rapport["parties"][0]
     # Les deux bras sont des membres éloignés : la partie est portée par leur ancêtre commun (la poitrine).
