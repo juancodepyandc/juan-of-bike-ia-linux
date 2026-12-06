@@ -91,6 +91,7 @@ def main() -> int:
     a.add_argument("--modele")
     a.add_argument("--seulement", nargs="*")
     a.add_argument("--avant", nargs="*", help="rapport.json de l'ancienne chaîne")
+    a.add_argument("--volume", action="store_true", help="mettre aussi en volume les robots à pattes (STEP, STL, glTF, rendus)")
     a.add_argument("--sortie", default=str(RACINE / "application" / "output" / "conception" / "banc"))
     args = a.parse_args()
     banc = json.loads(BANC.read_text(encoding="utf-8"))
@@ -125,9 +126,17 @@ def main() -> int:
         d.mkdir(parents=True, exist_ok=True)
         if dossier:
             ec.ecrire_dossier(dossier, d)
+        volume = None
+        if args.volume and dossier and dossier.get("faisable") and any(
+                s.get("geometrie") for s in dossier.get("sous_systemes") or []):
+            from application import engineering_mise_en_volume as mv
+            rv = mv.mettre_en_volume(dossier, d / "maquette_3d")
+            volume = {"ok": rv["verification"]["ok"], "controles_ok": sum(c["ok"] for c in rv["verification"]["controles"]),
+                      "controles": len(rv["verification"]["controles"]), "dossier": str(d / "maquette_3d")}
         (d / "journal.json").write_text(json.dumps({"cahier": cdc, "journal": journal}, ensure_ascii=False, indent=2, default=str),
                                         encoding="utf-8")
-        lignes.append({"id": cas["id"], "mode": args.mode, "criteres": r, "tours_cahier": tours, "lecture": lecture, "duree_s": round(time.time() - t0, 1),
+        lignes.append({"id": cas["id"], "mode": args.mode, "criteres": r, "tours_cahier": tours, "lecture": lecture, "volume": volume,
+                       "duree_s": round(time.time() - t0, 1),
                        "resume": (dossier or {}).get("resume"), "ecarts": (dossier or {}).get("ecarts")})
         print(json.dumps(lignes[-1], ensure_ascii=False, default=str), flush=True)
     synthese = {}

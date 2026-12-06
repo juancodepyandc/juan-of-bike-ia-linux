@@ -221,6 +221,37 @@ class RoutesDuPont(unittest.TestCase):
         self.assertEqual(job['imprimable'], IMPRIMABLE)
 
 
+class SuiteImprimable(unittest.TestCase):
+    def test_external_status_and_cli_read_the_follow_up_state_from_its_journal(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            journal = Path(dossier) / 'imprimable.json'
+            en_cours = {'etat': 'en_cours', 'present': False, 'journal': str(journal),
+                        'stl_attendu': '/run/modele/m.imprimable.stl', 'glb_attendu': '/run/modele/m.imprimable.glb'}
+            vivante = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', '--suite-imprimable'])
+            self.addCleanup(vivante.wait)
+            self.addCleanup(vivante.terminate)
+            journal.write_text(json.dumps({**en_cours, 'pid': vivante.pid, 'resume': en_cours}))
+            self.assertEqual(BRIDGE.imprimable_3d(en_cours)['etat'], 'en_cours')
+            texte = '\n'.join(pipeline_delivery.lignes_du_verdict({'imprimable': en_cours}))
+            self.assertIn('solide imprimable : en cours — /run/modele/m.imprimable.stl', texte)
+            fini = {**IMPRIMABLE, 'etat': 'present'}
+            journal.write_text(json.dumps({'etat': 'present', 'resume': fini}))
+            self.assertEqual(BRIDGE.imprimable_3d(en_cours), fini)
+            BRIDGE._EXT_3D_JOBS['suite'] = {'state': 'done', 'started': 0, 'finished': 1, 'step': '', 'attempts': 1,
+                                            'imprimable': en_cours, 'glb_url': None, 'audit': None}
+            try:
+                app = Flask(__name__)
+                with app.test_request_context('/api/ext/3d/status/suite'), \
+                        patch.object(BRIDGE, '_ext_auth', return_value=(True, {}, None)), \
+                        patch.object(BRIDGE, '_ext_origin_for', return_value=True), \
+                        patch.object(BRIDGE, '_ext_cors', side_effect=lambda r, rec=None: r):
+                    r = BRIDGE.ext_3d_status('suite')
+                    corps = (r[0] if isinstance(r, tuple) else r).json
+                self.assertEqual(corps['imprimable'], fini)
+            finally:
+                BRIDGE._EXT_3D_JOBS.pop('suite', None)
+
+
 class LigneDeCommande(unittest.TestCase):
     def args(self):
         return SimpleNamespace(prompt='un vase', purpose='visual_preview', engine='trellis', animation='off',

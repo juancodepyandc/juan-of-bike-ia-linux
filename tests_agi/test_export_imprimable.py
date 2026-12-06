@@ -9,7 +9,10 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -94,24 +97,113 @@ def test_a_display_file_changed_during_export_is_never_reported_present(tmp_path
     assert "a changé" in rapport["motif"]
 
 
-def test_pipeline_stage_writes_beside_the_delivered_model_and_records_the_audit(tmp_path):
+def _attendre_la_fin(valeur, delai_s=900):
+    import pipeline_delivery
+    fin = time.monotonic() + delai_s
+    etat = pipeline_delivery.imprimable_a_jour(valeur)
+    while etat["etat"] == "en_cours" and time.monotonic() < fin:
+        time.sleep(1.0)
+        etat = pipeline_delivery.imprimable_a_jour(valeur)
+    return etat
+
+
+def test_display_result_is_returned_before_the_follow_up_export_ends(tmp_path, monkeypatch):
+    """La vraie tâche de suite (`aurora_3d_pipeline.py --suite-imprimable`, processus détaché) : le résultat rend
+    « en_cours » et les chemins attendus avant que le solide existe, puis l'état passe à « present »."""
     import aurora_3d_pipeline as P
 
+    monkeypatch.setenv(export_imprimable.ENV_BUDGET, str(BUDGET / 1e9))
+    monkeypatch.setenv("AURORA_IMPRIMABLE_VERROU", "0")  # le banc ne fait pas la queue derrière les calculs lourds
     run = tmp_path / "run"
     (run / "modele").mkdir(parents=True)
     affichage = _glb_colore(run / "modele" / "modele_couleurs.glb")
     sha = _sha(affichage)
     result = {"ok": True, "final_mesh": str(affichage), "livraison": {"modele_couleurs": str(affichage)},
               "audit_trail": []}
-    with patch.object(si, "fabriquer", PETIT):
-        resume = P._exporter_l_imprimable(result, [])
-    assert _sha(affichage) == sha
-    assert resume["present"] is True, resume["motif"]
-    assert result["livraison"]["imprimable_stl"] == str(affichage.with_name("modele_couleurs.imprimable.stl"))
-    etape = result["audit_trail"][-1]
-    assert etape["stage"] == "imprimable" and etape["ok"] is True and etape["affichage_inchange"] is True
-    assert (run / "journal" / "imprimable.json").is_file()
-    # sans référence sur disque, la fidélité est dite non mesurée, jamais inventée
-    assert resume["ecarts_de_fidelite"] is None
+    debut = time.monotonic()
+    resume = P._exporter_l_imprimable(result, [])
+    rendu_en = time.monotonic() - debut
+    stl, glb = export_imprimable.chemins(affichage)
+    assert resume["etat"] == "en_cours" and resume["present"] is False
+    assert resume["stl_attendu"] == str(stl.resolve()) and resume["glb_attendu"] == str(glb.resolve())
+    assert not stl.exists(), "le solide existe déjà : l'export n'est pas une suite"
+    assert rendu_en < 10.0, rendu_en
+    assert result["audit_trail"][-1]["etat"] == "en_cours"
+    assert json.loads((run / "journal" / "imprimable.json").read_text())["etat"] == "en_cours"
+    fini = _attendre_la_fin(resume)
+    assert fini["etat"] == "present", fini
+    assert stl.is_file() and glb.is_file() and _sha(affichage) == sha and fini["affichage_inchange"] is True
+    audit = json.loads((run / "journal" / "audit.json").read_text())
+    assert audit[-1]["stage"] == "imprimable" and audit[-1]["etat"] == "present"
     refuse = {"ok": False, "final_mesh": str(affichage), "audit_trail": []}
     assert P._exporter_l_imprimable(refuse, [])["motif"] == "livraison refusée : rien à exporter"
+
+
+def _journal_en_cours(tmp_path, affichage, pid):
+    journal = tmp_path / "journal" / "imprimable.json"
+    rapport = {"etat": "en_cours", "present": False, "affichage": str(affichage), "pid": pid,
+               "empreinte_affichage": _sha(affichage), "journal": str(journal)}
+    rapport["resume"] = export_imprimable.resume(rapport)
+    export_imprimable._ecrire(journal, rapport)
+    return journal, rapport["resume"]
+
+
+def test_status_goes_from_running_to_absent_with_its_motive(tmp_path):
+    import pipeline_delivery
+
+    feuille = trimesh.Trimesh(np.array([[0, 0, 0], [0.1, 0, 0], [0, 0, 0.1], [0.1, 0, 0.1]], float),
+                              np.array([[0, 1, 2], [1, 3, 2]]), process=False)
+    affichage = tmp_path / "feuille.glb"
+    feuille.export(str(affichage))
+    vivante = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", export_imprimable.OPTION_SUITE])
+    try:
+        journal, en_cours = _journal_en_cours(tmp_path, affichage, vivante.pid)
+        assert pipeline_delivery.imprimable_a_jour(en_cours)["etat"] == "en_cours"
+        export_imprimable.suite(journal, fabriquer=PETIT, juger=_faux_juge)
+    finally:
+        vivante.terminate()
+        vivante.wait()
+    fini = pipeline_delivery.imprimable_a_jour(en_cours)
+    assert fini["etat"] == "absent" and fini["present"] is False and fini["motif"]
+    assert pipeline_delivery.imprimable({"imprimable": en_cours})["etat"] == "absent"
+
+
+def test_a_crash_of_the_follow_up_is_recorded_and_leaves_the_display_glb_intact(tmp_path):
+    import pipeline_delivery
+
+    affichage = _glb_colore(tmp_path / "a.glb")
+    sha = _sha(affichage)
+    journal, en_cours = _journal_en_cours(tmp_path, affichage, os.getpid())
+
+    def panne(*_a, **_k):
+        raise RuntimeError("grille impossible")
+    final = export_imprimable.suite(journal, fabriquer=panne, juger=_faux_juge)
+    assert final["etat"] == "absent" and "grille impossible" in final["motif"]
+    assert pipeline_delivery.imprimable_a_jour(en_cours)["motif"] == final["motif"]
+    assert json.loads((tmp_path / "journal" / "audit.json").read_text())[-1]["etat"] == "absent"
+    # tuée sans rapport : le lecteur le constate et l'écrit
+    mort = subprocess.Popen([sys.executable, "-c", "pass"])
+    mort.wait()
+    journal2, en_cours2 = _journal_en_cours(tmp_path / "b", affichage, mort.pid)
+    lu = pipeline_delivery.imprimable_a_jour(en_cours2)
+    assert lu["etat"] == "absent" and "interrompue" in lu["motif"]
+    assert json.loads(journal2.read_text())["etat"] == "absent"
+    assert _sha(affichage) == sha
+
+
+def test_follow_up_goes_through_the_heavy_lock_without_the_card(tmp_path, monkeypatch):
+    import aurora_3d_pipeline as P
+
+    monkeypatch.delenv("AURORA_IMPRIMABLE_VERROU", raising=False)
+    (tmp_path / "modele").mkdir()
+    affichage = _glb_colore(tmp_path / "modele" / "modele_couleurs.glb")
+    vu = {}
+
+    def faux_lancement(aff, journal, commande, **k):
+        vu["commande"] = commande
+        return {"etat": "en_cours", "present": False, "stl_attendu": "x", "glb_attendu": "y"}
+    monkeypatch.setattr(export_imprimable, "lancer_la_suite", faux_lancement)
+    P._exporter_l_imprimable({"ok": True, "livraison": {"modele_couleurs": str(affichage)}, "audit_trail": []}, [])
+    c = vu["commande"]
+    assert c[0].endswith("scripts/verrou_lourd.sh") and c[c.index("--carte") + 1] == "0"
+    assert c[c.index("--") + 1:][-1] == export_imprimable.OPTION_SUITE

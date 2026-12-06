@@ -62,4 +62,7 @@ test('the printable export says where the solid is, or why it is absent, never m
   assert.equal(summarizeThreeDVerdict({ imprimable: { present: false, motif: 'livraison refusée : rien à exporter' } }).printable,
     'Solide imprimable absent : livraison refusée : rien à exporter.')
   assert.equal(summarizeThreeDVerdict({ ok: true }).printable, null)
+  const running = { imprimable: { etat: 'en_cours', present: false, stl_attendu: '/run/modele/m.imprimable.stl', glb_attendu: '/run/modele/m.imprimable.glb' } }
+  assert.equal(summarizeThreeDVerdict(running).printable,
+    'Imprimable en cours : /run/modele/m.imprimable.stl et /run/modele/m.imprimable.glb à la fin de l’export.')
 })

@@ -1015,6 +1015,39 @@ ADHESIFS = {
 }
 
 
+def _plots_de_collage(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]):
+    """Faces à coller écartées (carte tenue à 10 mm du fond « sur entretoises ») : la pièce fabriquée dont le procédé
+    produit un élément saillant d'un seul tenant (dans_la_masse) porte des plots cylindriques jusqu'à l'autre, et l'on
+    colle sur leur sommet. Plots aux quatre coins de l'interface (un seul si elle est petite), jamais contre une autre
+    pièce. None si aucune des deux pièces ne peut les porter ou si l'écart dépasse 60 mm."""
+    if itf.ecart > 60.0:
+        return None
+    n = np.asarray(itf.normale, dtype=float)                 # de A vers B
+    for hote, vers_hote in ((b, 1.0), (a, -1.0)):
+        if hote.origine != "fabrique" or not dans_la_masse(hote):
+            continue
+        rp = max(3.0, 2.0 * float(proc(hote)["paroi_min"]), itf.ecart / 6.0)
+        region = itf.polygone.buffer(-(rp + 1.0))
+        if region.is_empty:
+            continue
+        nombre = 4 if region.area >= (6.0 * rp) ** 2 else 1
+        autres = [q for q in pieces.values() if q.id not in (a.id, b.id) and not q.est_quincaillerie and q.solide is not None]
+        exclusions = list(liaison.get("_exclusions") or [])
+        solides = []
+        for u, v in repartir(region, nombre):
+            P = itf.monde(u, v)                              # sur la face de A
+            if vers_hote > 0:
+                s = cyl_entre(P, P + n * (itf.ecart + 0.3), rp)
+            else:
+                s = cyl_entre(P - n * 0.3, P + n * itf.ecart, rp)
+            if any(volume(s ^ q.solide) > 0.01 for q in autres) or any(volume(s ^ x) > 0.01 for x in exclusions):
+                continue
+            solides.append(s)
+        if solides:
+            return hote, solides, rp
+    return None
+
+
 def liaison_colle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, pieces: dict[str, Piece]) -> Resultat:
     r = Resultat(liaison["id"], "colle", [a.id, b.id])
     fa, fb = famille(a), famille(b)
@@ -1022,9 +1055,20 @@ def liaison_colle(liaison: dict[str, Any], a: Piece, b: Piece, itf: Interface, p
     tau = min(tau, normes.resistance_effective(a.matiere, a.procede, "cisaillement"),
               normes.resistance_effective(b.matiere, b.procede, "cisaillement"))
     F, source_F = effort(liaison, a, b)
+    plots = None
     if itf.ecart > 0.5:
-        raise ErreurConception(f"{liaison['id']} : on ne colle pas deux faces écartées de {itf.ecart:.1f} mm")
-    aire = itf.aire
+        plots = _plots_de_collage(liaison, a, b, itf, pieces)
+        if plots is None:
+            raise ErreurConception(f"{liaison['id']} : on ne colle pas deux faces écartées de {itf.ecart:.1f} mm")
+        hote, solides, rp = plots
+        for s in solides:
+            r.ajouter(hote.id, s)
+        r.decisions.append({"sujet": liaison["id"], "decision": f"{len(solides)} plot(s) Ø{2 * rp:g} mm venus de "
+                            f"{hote.nom}, collés sous l'autre pièce", "hypothese": True,
+                            "raison": f"les faces à coller sont écartées de {itf.ecart:.1f} mm (pièce tenue à distance, "
+                                      f"sur entretoises) : {hote.nom} est {normes.PROCEDES[hote.procede]['nom']}, "
+                                      "les plots en sortent d'un seul tenant, comme les bossages d'une vis"})
+    aire = itf.aire if plots is None else len(plots[1]) * math.pi * plots[2] ** 2
     capacite = aire * tau / 3.0
     r.calculs.update({"adhesif": nom, "aire_collee_mm2": round(aire, 1), "cisaillement_retenu_MPa": tau,
                       "capacite_estimee_N": round(capacite, 1), "effort_N": round(F, 1), "source_effort": source_F,
@@ -2366,7 +2410,7 @@ def _generer_type(liaison: dict[str, Any], pieces: dict[str, Piece]) -> Resultat
     itf = interface_principale(a, b)
     if itf is None:
         raise ErreurConception(f"{liaison['id']} : {a.nom} et {b.nom} ne se touchent ni ne se font face")
-    if itf.ecart > 1e-3 and type_ not in ("vis", "aimant"):
+    if itf.ecart > 1e-3 and type_ not in ("vis", "aimant", "colle"):
         raise ErreurConception(f"{liaison['id']} : {a.nom} et {b.nom} sont écartées de {itf.ecart:.1f} mm")
     return _sans_usiner_les_achats(GENERATEURS[type_](liaison, a, b, itf, pieces), pieces)
 
