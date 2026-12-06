@@ -693,6 +693,8 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
     n_natifs = extensions.count("transceiver_can")
     n_spi = extensions.count("can_spi")
     nb = n_natifs + n_spi
+    if n_spi and mcu.get("spi"):
+        pris.update(mcu["spi"])           # SPI matériel (SCK, MOSI, MISO) réservé avant toute autre attribution
     if nb:
         libres_can = [list(pq) for pq in (mcu.get("bus_can") or [])]
         par_bus = math.ceil(n_noeuds / nb)
@@ -709,7 +711,10 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
                 continue
             table.append({"broches": paire, "usage": f"bus CAN n° {k + 1} ({genre}) : jusqu'à {par_bus} actionneurs, terminaison 120 Ω aux deux bouts"})
         if n_spi:
-            spi = [prendre("gpio") for _ in range(3)]
+            # broches du SPI matériel de la carte ; sans elles, un SPI logiciel sur 3 GPIO (plus lent, signalé)
+            spi = list(mcu["spi"]) if mcu.get("spi") else [prendre("gpio") for _ in range(3)]
+            if not mcu.get("spi"):
+                manques.append("SPI matériel inconnu pour cette carte : SPI logiciel sur GPIO")
             if None in spi:
                 manques.append("bus SPI des contrôleurs CAN")
             else:
@@ -717,8 +722,6 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
     uarts = list(mcu["uart"])
     for c in consommateurs:
         sig = c.get("signaux") or {}
-        for _ in range(c["quantite"] if sig.get("uart") or sig.get("uart_bus") else 0):
-            pass
         for k in range((sig.get("uart", 0) + (1 if sig.get("uart_bus") else 0)) * (1 if sig.get("uart_bus") else c["quantite"])):
             if any(t["usage"].startswith("bus série demi-duplex") for t in table) and sig.get("uart_bus"):
                 break
@@ -739,7 +742,7 @@ def attribuer_broches(mcu: dict[str, Any], consommateurs: list[dict[str, Any]], 
                 continue
             for q in range(c["quantite"]):
                 for k in range(n):
-                    b = prendre(cap) or (prendre("gpio") if cap == "pwm" and False else None)
+                    b = prendre(cap)
                     if b is None:
                         manques.append(f"{cap} pour {c['nom']}")
                     else:
@@ -1962,6 +1965,8 @@ def appliquer_conception(exigences: dict[str, Any], dossier: dict[str, Any]) -> 
                 b.setdefault("parametres", {})["nombre_pales"] = pales
         b.setdefault("parametres", {})["masse_g"] = c["masse_g"]        # masse de fiche : pas un bloc d'acier
         decisions.append(f"{n.get('id')} : {c['ref']} (cotes {avant} → {b['dimensions_mm']})")
+    if dossier.get("organes_usage"):
+        ex["organes_usage"] = dossier["organes_usage"]       # ports, trappe et arrêt à percer dans le carénage
     return ex, decisions
 
 
@@ -2150,6 +2155,7 @@ def depuis_demande(demande: str, *, sortie: Path | None = None, modele: str | No
             achetes = {p["id"] for p in rapport.get("pieces") or [] if p.get("origine") == "achete"}
             if masses:
                 d = reboucler_masse(cdc, d, masses, achetes)
+            d["acces"] = ((rapport.get("controles") or {}).get("acces") or {}).get("organes") or []
             res.update({"assemblage": {"verdict": rapport.get("verdict"), "decisions_composants": decisions,
                                        "fichiers": rapport.get("fichiers"),
                                        "controles": {k: v.get("ok") for k, v in (rapport.get("controles") or {}).items()}},

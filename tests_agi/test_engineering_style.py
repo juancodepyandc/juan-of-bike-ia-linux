@@ -368,3 +368,21 @@ def test_radiocommande_boitier_en_coquille():
     assert quinc and all(float(q.approche[2]) < -0.9 for q in quinc if "vis" in q.id)
     batt = next(p for p in calc["controles"]["acces"]["points"] if p["piece"] == "batterie")
     assert batt["ok"] and "coque_dessous" in batt["acces"]
+
+
+def test_organes_d_usage_perces_dans_la_coque():
+    """Ports de charge et de programmation, marche/arrêt sur la face la moins visible, en face de la batterie ;
+    arrêt d'urgence seul sur le dessus ; aucune ouverture ne touche une autre pièce et le verdict reste conforme."""
+    from application.engineering_assembly_pipeline import calculer
+    from application import engineering_conception as ec
+    banc = json.loads((Path(__file__).parent / "fixtures" / "banc_conception.json").read_text(encoding="utf-8"))
+    d = ec.concevoir_projet(next(c for c in banc["demandes"] if c["id"] == "rover_tout_terrain")["cahier"])
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    robot["organes_usage"] = d["organes_usage"]
+    calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    org = {o["fonction"]: o for o in calc["controles"]["acces"]["organes"]}
+    assert {"port de charge", "port de programmation", "commande marche/arrêt", "arrêt d'urgence"} <= set(org)
+    assert all(o["ok"] and o["centre_mm"] for o in org.values())
+    assert org["arrêt d'urgence"]["face"] == "dessus"
+    assert all(o["face"] not in ("dessus", "avant") for f, o in org.items() if f != "arrêt d'urgence")

@@ -157,3 +157,20 @@ def test_organes_d_usage_perces_discrets(humanoide):
     assert l >= max(bb.size.Y, bb.size.Z) and h >= min(bb.size.Y, bb.size.Z)
     noms = {p.nom for p in mq.pieces}
     assert {"trappe_batterie", "capot_service", "arret_urgence"} <= noms
+
+
+def test_pose_des_cartes_pour_le_chantier_cartes(humanoide):
+    import numpy as np
+    """Chaque carte a sa pose (centre, normale, axe x) et le bord tourné vers l'ouverture de programmation."""
+    d, mq = humanoide
+    ref = next(s["brochage"]["microcontroleur"] for s in d["sous_systemes"] if s.get("brochage"))
+    poses = mv.poses_cartes(mq, ref)
+    assert sum(p["commande"] for p in poses) == 1
+    for p in poses:
+        n, x = np.array(p["normale"]), np.array(p["axe_x"])
+        assert abs(n @ x) < 1e-9 and abs(np.linalg.norm(n) - 1) < 1e-9
+        v = p["vers_programmation"]
+        assert v is not None
+        dv = np.array(v["port_centre_mm"]) - np.array(p["centre_mm"])
+        # le bord choisi est le plus orienté vers le port parmi les quatre
+        assert np.array(v["direction"]) @ dv >= abs(x @ dv) - 1e-6

@@ -764,23 +764,7 @@ JEU_TRAPPE_MM = 5.0        # batterie ↔ bord de la trappe, par côté (doigts 
 
 
 def _face_organe(o: dict[str, Any]) -> tuple[list[float], str] | None:
-    """Ouverture (l, h) et forme (« rect » ou « rond ») d'un organe d'usage, tirées du catalogue."""
-    ref = o.get("ref") or ""
-    if o["organe"] == "trappe d'accès batterie":
-        return [float(x) for x in o["ouverture_mm"]], "rect"
-    if o["organe"] == "port de charge":
-        c = next((c for c in cat.CONNECTEURS if c["ref"] == ref), None)
-        return ([f + 3.0 for f in c["face_mm"]], "rect") if c and c.get("face_mm") else None
-    if o["organe"] == "prise d'équilibrage":
-        n = int(re.search(r"(\d+) broches", ref).group(1)) if re.search(r"(\d+) broches", ref) else 2
-        return [n * cat.PAS_JST_XH_MM + 2.4 + 3.0, 5.8 + 3.0], "rect"
-    if o["organe"] == "port de programmation":
-        return list(cat.FACE_USB_MM), "rect"
-    if o["organe"] == "commande marche/arrêt":
-        return [cat.TROU_INTERRUPTEUR_MM] * 2, "rond"
-    if o["organe"] == "arrêt d'urgence":
-        return [cat.TROU_ARRET_URGENCE_MM] * 2, "rond"
-    return None
+    return cat.face_organe(o)
 
 
 def _percer_acces(mq: "Maquette", d: dict[str, Any], coque, corps: str, centre: np.ndarray, dims: tuple[float, float, float],
@@ -1438,6 +1422,38 @@ def reboucler_sur_maquette(d: dict[str, Any], tours: int = 5, tolerance: float =
     return d, mq, historique
 
 
+def poses_cartes(mq: "Maquette", ref_commande: str | None = None) -> list[dict[str, Any]]:
+    """Pose de chaque carte électronique dans le repère de la maquette (mm), pour le chantier cartes : centre, normale
+    (plus petite cote de l'enveloppe), axe x (plus grande cote), et le bord de la carte tourné vers l'ouverture
+    « programmation » du même corps (là où doit sortir le connecteur USB). `commande` marque la carte du
+    microcontrôleur du brochage (`ref_commande`), celle que la carte de commande routée remplace."""
+    poses = []
+    for p in mq.pieces:
+        if p.categorie != "carte_electronique" or p.dims_catalogue is None or p.repere is None:
+            continue
+        dims = [float(x) for x in p.dims_catalogue]
+        c = np.asarray(p.repere[0], float)
+        ordre = sorted(range(3), key=lambda i: dims[i])
+        e = np.eye(3)
+        ax_n, ax_x = e[ordre[0]], e[ordre[2]]
+        ax_y = np.cross(ax_n, ax_x)
+        pose = {"piece": p.nom, "reference": p.reference, "corps": p.corps, "commande": bool(ref_commande) and p.reference == ref_commande,
+                "centre_mm": [round(float(q), 2) for q in c], "normale": [float(q) for q in ax_n],
+                "axe_x": [float(q) for q in ax_x], "taille_mm": [round(dims[ordre[2]], 1), round(dims[ordre[1]], 1)],
+                "epaisseur_enveloppe_mm": round(dims[ordre[0]], 1), "vers_programmation": None}
+        port = next((a for a in mq.acces if a.get("fonction") == "programmation" and a.get("corps") == p.corps
+                     and a.get("centre_mm")), None)
+        if port:
+            dv = np.asarray(port["centre_mm"], float) - c
+            # bord le plus proche de la direction du port, dans le plan de la carte
+            bords = {"+x": ax_x, "-x": -ax_x, "+y": ax_y, "-y": -ax_y}
+            nom_b, vb = max(bords.items(), key=lambda kv: float(kv[1] @ dv))
+            pose["vers_programmation"] = {"bord": nom_b, "direction": [round(float(q), 4) for q in vb],
+                                          "port_centre_mm": port["centre_mm"], "distance_mm": round(float(np.linalg.norm(dv)), 1)}
+        poses.append(pose)
+    return poses
+
+
 def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = True, nom: str | None = None,
                      reboucler: bool = True) -> dict[str, Any]:
     historique = []
@@ -1473,6 +1489,8 @@ def mettre_en_volume(d: dict[str, Any], dossier: Path, *, rendre_f3d: bool = Tru
         rapport["rendus"] = rendre(Path(exp["fichiers"]["glb_presentation"]), dossier)
     d["acces"] = mq.acces
     rapport["acces"] = mq.acces
+    d["pose_cartes"] = rapport["pose_cartes"] = poses_cartes(mq, next((ss["brochage"].get("microcontroleur")
+                                                                   for ss in d.get("sous_systemes") or [] if ss.get("brochage")), None))
     rapport["conception"] = d
     from application import engineering_conception as ec
     rapport["fichiers"]["dossier_reboucle"] = ec.ecrire_dossier(d, dossier / "dossier_reboucle")
