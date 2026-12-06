@@ -159,6 +159,9 @@ def puiser_reserve(places):
     if not RESERVE.is_dir():
         return None
     limite = (dt.datetime.now() - dt.timedelta(hours=RESERVE_ESPACEMENT_H)).isoformat()
+    # Un banc dont un job du même nom est déjà en file ou en cours n'est pas re-déposé : deposer() remplacerait ce
+    # job (06/12/2026 à 6 h 51 : atlas-juge-banc ré-inscrit a arrêté son propre dépôt après 10 min de calcul).
+    occupes = {str((m.get("job") or {}).get("nom")) for etage in (FILE, EN_COURS) for _, m in demandes(etage)}
     candidats = []
     for d in RESERVE.iterdir():
         meta = lire_json(d / "reserve.json")
@@ -167,6 +170,8 @@ def puiser_reserve(places):
         try:
             _, conf = kl.lire_job(d)
         except SystemExit:
+            continue
+        if conf.get("nom") in occupes:
             continue
         essai = {"job": {k: conf.get(k) for k in ("nom", "accelerateur", "duree_max_min", "gros", "carte_mo")},
                  "cibles": meta["cibles"]}
@@ -195,6 +200,13 @@ def deposer(job, fil, cibles=None, priorite=50, repetition=False):
         if meta.get("empreinte") == cle and res.get("ok"):
             return {"ok": False, "doublon": True, "id": d.name, "etat": "faits",
                     "message": f"même job déjà fait avec succès ({meta.get('fil')})", "resultat": str(d)}
+    # Une répétition de banc ne remplace jamais rien : un job du même nom déjà en file ou en cours a la priorité.
+    if repetition:
+        for etage in (FILE, EN_COURS):
+            for d, meta in demandes(etage):
+                if (meta.get("job") or {}).get("nom") == conf["nom"]:
+                    return {"ok": False, "doublon": True, "id": d.name, "etat": etage.name,
+                            "message": f"job du même nom déjà {etage.name.replace('_', ' ')} : répétition sautée"}
     # Une nouvelle version d'un job encore en file le remplace (06/12/2026 : un fil a re-déposé ultratex avec Kaggle en
     # cible pendant que l'ancienne version, G4 seule, attendait encore : les deux ont tourné).
     for d, meta in demandes(FILE):
