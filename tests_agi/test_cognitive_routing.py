@@ -222,8 +222,13 @@ class CognitiveRoutingAgentTests(unittest.IsolatedAsyncioTestCase):
                 return "Done"
 
             catalog_names = [m["name"] for m in REAL_OLLAMA_CATALOG]
+            # Le choix dépend de la RAM totale de l'hôte : on fixe celle du poste de référence (30,5 Go), sinon
+            # une machine de CI à 16 Go écarte le modèle de 17 Go et le test mesure la machine, pas le routage.
+            import psutil
+            poste = psutil.virtual_memory()._replace(total=int(30.5 * 1024**3))
             with patch.object(parent.gateway, "get_available_models", AsyncMock(return_value=catalog_names)), \
-                 patch.object(AutonomousMissionAgent, "run", fake_child_run):
+                 patch.object(AutonomousMissionAgent, "run", fake_child_run), \
+                 patch("psutil.virtual_memory", return_value=poste):
                 res1 = await parent._execute(
                     "spawn_agent",
                     {
