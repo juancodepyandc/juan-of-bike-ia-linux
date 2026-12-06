@@ -1823,6 +1823,14 @@ viennent :
   procédé le permet (impression, moulage, usinage), comme les bossages d'une vis. Il y en a quatre aux coins de
   l'interface, ou un seul si elle est petite, jamais contre une autre pièce, et pour un écart de 60 mm au plus. La
   décision est tracée comme hypothèse.
+- **Décalage sur un bras compté depuis le centre de rayonnement** (`_charge_au_rayon_ecrit`) : une charge posée
+  dessus ou dessous un bras rayonnant, avec un décalage plan qui, ajouté au centre du bras, la pousserait au-delà du
+  bout, est relue comme une distance au centre de la pièce dont le bras rayonne (la même mesure que son rayon
+  d'extrémité), à condition que ce point tombe sur le bras. La pièce et ce qu'elle porte s'y déplacent, et la décision
+  est tracée comme hypothèse. Les lois suivantes restent libres : le jeu des hélices peut encore repousser l'ensemble
+  vers l'extérieur en allongeant les bras. Drone réel p6e0_t2 : supports lus à 145 mm, repoussés à 189 mm par quatre
+  hélices de Ø254 mm, sur leurs bras. La lecture devient conforme. Corpus : 29 lectures réelles conformes en géométrie sur 53, 28 avec
+  les règles physiques (poussée/poids, qui refusent drone colab_0612), aucune régression.
 - **Passe réelle à 3 tirages** (main 6e0cdf0, Kaggle 2×T4, options de production, 06/12) : premier tour drone 2/3,
   boîte 2/3, table 2/3, étagère 3/3, voiture, support, pince et boîtier 0/3, soit 9/24. Avec les deux lois ci-dessus,
   les deux boîtiers refusés pour leurs vis de couvercle passent. Corpus : 28 lectures réelles conformes sur 53, aucune

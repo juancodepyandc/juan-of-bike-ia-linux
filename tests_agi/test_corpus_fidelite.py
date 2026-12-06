@@ -201,3 +201,30 @@ def test_carte_decalee_depuis_le_coin_sur_plots_colles(id_lecture):
     assert abs(float(carte.centre[0])) < 0.5 and abs(float(carte.centre[1])) < 0.5
     hyp = [d["decision"] for d in calcul["decisions"] if d.get("hypothese")]
     assert any("lu depuis le coin" in h for h in hyp) and any("plot(s)" in h for h in hyp)
+
+
+def test_decalage_sur_un_bras_compte_depuis_le_centre_de_rayonnement():
+    """Passe réelle 27B à 3 tirages (06/12), tirage 2 : supports moteur « dessus » chaque bras avec un décalage
+    [145, 0], bras au bout à 150 mm du centre du châssis. Ajouté au centre du bras, le décalage posait le support à
+    238 mm du centre, hors du bras ; c'est la distance au centre de rayonnement (même mesure que le rayon d'extrémité).
+    Supports lus à 145 mm du centre, puis repoussés ensemble par le jeu des hélices Ø254 (189 mm) avec leurs
+    bras allongés d'autant : chaque support reste sur son bras, jamais plus près que la cote écrite ; lecture
+    conforme."""
+    from application.engineering_assembly_pipeline import verifier_fidele
+    pieces, d = _placer("drone_quadrirotor", "p6e0_t2_tour1")
+    bras = [p for k, p in pieces.items() if (p.base_id or k).startswith("bras_")]
+    supports = [p for p in pieces.values() if p.base_id == "support_moteur"]
+    assert len(supports) == 4 and len(bras) == 4
+    for s in supports:
+        rs = math.hypot(float(s.centre[0]), float(s.centre[1]))
+        assert rs >= 145 - 0.5
+        porteur = [b for b in bras
+                   if abs(math.atan2(float(b.centre[1]), float(b.centre[0]))
+                          - math.atan2(float(s.centre[1]), float(s.centre[0]))) < 1e-3]
+        assert len(porteur) == 1
+        rb, lb = math.hypot(float(porteur[0].centre[0]), float(porteur[0].centre[1])), float(max(porteur[0].dims))
+        assert rb - lb / 2 <= rs <= rb + lb / 2
+    assert any("distance au centre" in x["decision"] and x.get("hypothese") for x in d)
+    sujet = _sujet("drone_quadrirotor")
+    lecture = copy.deepcopy(next(l["lecture"] for l in sujet["lectures"] if l["id"] == "p6e0_t2_tour1"))
+    assert verifier_fidele(sujet["demande"])(lecture) is None

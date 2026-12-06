@@ -1922,6 +1922,8 @@ def _charge_au_bout_libre(donnees, pieces: dict[str, Piece], decisions: list[dic
             continue
         q = portees[0]
         pos_q = (donnees.get(q.id) or {}).get("position") or {}
+        if _charge_au_rayon_ecrit(r, q, pos_r, pos_q, pieces, descendants, decisions):
+            continue
         if (pos_q.get("cote") not in ("dessus", "dessous") or pos_q.get("decalage_mm") or pos_q.get("alignement")
                 or pos_q.get("radial") or any((donnees.get(q.id) or {}).get(k) is not None
                                               for k in ("_motif_angle", "_motif_decalage", "_motif_rayon"))):
@@ -1940,6 +1942,42 @@ def _charge_au_bout_libre(donnees, pieces: dict[str, Piece], decisions: list[dic
                                                      f"l'extérieur, {marge:g} mm de matière au-delà)",
                           "raison": f"{rid} est en porte-à-faux et ne porte que {q.id} : au-delà de sa charge, sa "
                                     "longueur ne porterait rien"})
+
+
+def _charge_au_rayon_ecrit(r: Piece, q: Piece, pos_r: dict, pos_q: dict, pieces: dict[str, Piece], descendants,
+                           decisions: list[dict[str, Any]]) -> bool:
+    """Pièce posée dessus (ou dessous) une pièce rayonnante r, avec un décalage écrit le long de r qui la met
+    au-delà de son bout : ce décalage est la distance au centre de rayonnement, la même mesure que le rayon
+    d'extrémité de r. Run réel du 06/12 : support moteur « decalage [145, 0] » sur un bras dont le bout est à 150 mm du
+    centre ; ajouté au centre du bras, il l'envoyait à 238 mm. Elle est reposée à cette distance si son centre est
+    alors sur r ; sinon rien ne change, et l'écart revient au modèle. La décision est tracée comme hypothèse."""
+    dec = pos_q.get("decalage_mm")
+    if pos_q.get("cote") not in ("dessus", "dessous") or pos_q.get("alignement") or pos_q.get("radial") \
+            or not isinstance(dec, list) or len(dec) < 2 or not all(isinstance(x, (int, float)) for x in dec[:2]):
+        return False
+    ref_id = next((pos_r.get(k) for k in ("par_rapport_a", "centre_sur", "reference") if pos_r.get(k) in pieces), None)
+    if ref_id is None:
+        return False
+    direction = rotation_z(r.orientation_deg)[:3, :3] @ np.array([1.0, 0.0, 0.0])
+    centre_r = float(np.asarray(r.centre, dtype=float) @ direction)
+    debut, bout = centre_r - demi_etendue(r, direction), centre_r + demi_etendue(r, direction)
+    cq = float(np.asarray(q.centre, dtype=float) @ direction)
+    hq = demi_etendue(q, direction)
+    if cq - hq <= bout + 1e-6:
+        return False                                      # elle est déjà sur r
+    rayon = math.hypot(float(dec[0]), float(dec[1]))
+    cible = float(np.asarray(pieces[ref_id].centre, dtype=float) @ direction) + rayon
+    if cible < debut + 1e-6 or cible > bout - 1e-6:
+        return False                                      # son centre doit reposer sur r (la vis et l'appui sont contrôlés ensuite)
+    decal = cible - cq
+    for x in [q.id] + descendants(q.id):
+        pieces[x].centre = np.asarray(pieces[x].centre, dtype=float) + direction * decal
+        pieces[x].solide = solide_de_forme(pieces[x])
+    decisions.append({"sujet": q.base_id or q.id, "decision": f"décalage {[float(x) for x in dec[:2]]} lu comme la "
+                      f"distance au centre de {ref_id} : {rayon:.1f} mm, sur {r.base_id or r.id}", "hypothese": True,
+                      "raison": f"ajouté au centre de {r.id}, il posait {q.id} au-delà de son bout ({bout - cq:.0f} mm) ; "
+                                "le rayon d'une pièce rayonnante se compte depuis son centre de rayonnement"})
+    return True
 
 
 def _pieces_de_jonction(graphe, donnees, pieces: dict[str, Piece], obtenir, decisions: list[dict[str, Any]]) -> None:
