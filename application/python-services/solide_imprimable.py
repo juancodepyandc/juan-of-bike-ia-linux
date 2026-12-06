@@ -93,6 +93,13 @@ DIAMETRE_DE_TROU_MAX = 0.1
 # ouverte, feuillet). Mesuré le 22/11/2026 : solides fidèles 0,08 % (sculpture) et 0,44 % (personnage trié) ;
 # coques doubles percées non triées 29 %, 49 %, 52 %. Cinq pour cent : dix fois le pire cas fidèle.
 PART_PERDUE_MAX = 0.05
+# Part de la surface du solide à plus de blocage + demi-diagonale de la surface d'origine au-delà de laquelle le
+# solide invente l'objet au lieu de le représenter : la loi d'enroulement tend une face sur chaque ouverture (sous
+# l'ourlet d'une veste, c'est la matière cachée que le tri a retirée ; sur un bol d'un seul feuillet, c'est une
+# lentille dont la face plane n'existe nulle part). Définition par symétrie avec `PART_PERDUE_MAX` : le solide ne
+# doit pas plus ajouter de surface qu'il n'a le droit d'en perdre. Mesuré le 06/12/2026 : voir le rapport du
+# chantier (r1_tri, sphère fendue, bol, feuille).
+PART_INVENTEE_MAX = PART_PERDUE_MAX
 # Un morceau d'isosurface dont le volume est sous celui d'une boule d'un pas n'est pas résolu par la grille.
 VOLUME_RESOLU = 4.0 / 3.0 * math.pi
 # Épaisseur médiane du résultat, en pas, sous laquelle la paroi est un artefact de la grille : il faut au moins un
@@ -128,6 +135,29 @@ CANDIDATS = 4
 # refaire la grille a été mesuré et écarté : les quadriques de fast_simplification (5,04 → 2 millions) ont
 # rendu 8 466 arêtes multiples, 135 sommets non variétés et 42 coques — plus un solide.
 FACES_VERIFIABLES = 2_000_000
+# Loi d'enroulement (`enroulement`), appliquée en plus de la loi de l'extérieur quand la surface est orientée de
+# façon cohérente. Définition : le nombre d'enroulement généralisé vaut 1 dans la matière d'une surface fermée
+# orientée vers l'extérieur et 0 dehors ; à travers une ouverture il passe continûment de l'un à l'autre, et la
+# frontière naturelle est sa valeur moyenne, 1/2 (Jacobson et al. 2013).
+SEUIL_D_ENROULEMENT = 0.5
+# Définition : le nombre d'enroulement n'indique la matière que si chaque face est tournée du même côté que ses
+# voisines ; une face retournée y compte en négatif et fait, de l'autre côté d'elle, une bosse de w ≈ 1 hors de
+# l'objet. La loi ne s'applique que si toutes les arêtes à deux faces sont parcourues en sens opposés (la paroi
+# extérieure triée par `paroi_exterieure` l'est par construction ; mesuré le 06/12/2026 sur r1_tri : 913 309 sur
+# 913 309).
+COHERENCE_REQUISE = 1.0
+# Majorant de l'erreur du développement hiérarchique de w (`enroulement.BETA` = 3) : mesuré le 06/12/2026, 0,034 au
+# pire sur une sphère, 0,020 sur r1_tri ; arrondi à 0,05. Un nœud dont w approché est à moins de cette marge de 1/2
+# est recalculé exactement (somme sur tous les triangles) : derrière une feuille ouverte, w exact reste sous 1/2
+# (l'angle solide d'une surface ouverte vue d'un côté est sous 2π), et l'erreur d'approximation ne doit pas en
+# faire de la matière.
+ERREUR_D_APPROXIMATION = 0.05
+# La grille de la loi d'enroulement est un booléen par nœud (w ≥ 1/2), alloué après la libération des étiquettes
+# de composantes (int32) de `exterieur` : il ne dépasse pas le pic compté par `OCTETS_PAR_NOEUD`. w lui-même n'est
+# tenu que par lots.
+# Nœuds par lot pour l'évaluation de w (coordonnées float64 : 24 octets par nœud, ~200 Mo par lot).
+NOEUDS_PAR_LOT_D_ENROULEMENT = 8_000_000
+
 # Carte graphique : le tri de visibilité ne la prend que si elle est libre (consigne du 21/11/2026), les rendus
 # f3d sous 12 Go occupés.
 CARTE_LIBRE_TRI_MO = 10_000
@@ -379,9 +409,38 @@ def choisir_le_rayon(u: np.ndarray, plafond: float) -> tuple[float, np.ndarray, 
     return plafond, exterieur(~(u <= plafond)), essais
 
 
+def grille_d_enroulement(arbre: Any, dims: np.ndarray, origine: np.ndarray, pas: float
+                         ) -> tuple[np.ndarray, dict[str, Any]]:
+    """Nœuds de la grille où le nombre d'enroulement généralisé de la surface de `arbre` (repère source) atteint
+    `SEUIL_D_ENROULEMENT`, et la répartition de w (évalué par lots, jamais tenu en entier)."""
+    import enroulement
+
+    nx, ny, nz = (int(d) for d in dims)
+    dedans = np.empty((nx, ny, nz), dtype=bool)
+    ambigus, exacts, w_min, w_max = 0, 0, math.inf, -math.inf
+    jk = np.stack(np.meshgrid(np.arange(ny), np.arange(nz), indexing="ij"), axis=-1).reshape(-1, 2)
+    tranches = max(1, NOEUDS_PAR_LOT_D_ENROULEMENT // (ny * nz))
+    for i0 in range(0, nx, tranches):
+        i1 = min(nx, i0 + tranches)
+        ii = np.repeat(np.arange(i0, i1), len(jk))
+        points = np.column_stack([ii, np.tile(jk[:, 0], i1 - i0), np.tile(jk[:, 1], i1 - i0)]).astype(np.float64)
+        points = points * pas + origine
+        w = enroulement.enroulements(arbre, points)
+        douteux = np.flatnonzero(np.abs(w - SEUIL_D_ENROULEMENT) <= ERREUR_D_APPROXIMATION)
+        if len(douteux):
+            w[douteux] = enroulement.enroulements(arbre, points[douteux], beta=np.inf)
+            exacts += len(douteux)
+        dedans[i0:i1] = (w >= SEUIL_D_ENROULEMENT).reshape(i1 - i0, ny, nz)
+        ambigus += int(np.count_nonzero((w > 0.25) & (w < 0.75)))
+        w_min, w_max = min(w_min, float(w.min())), max(w_max, float(w.max()))
+    return dedans, {"noeuds_recalcules_exactement": exacts, "noeuds_ambigus_0_25_0_75": ambigus, "w_min": round(w_min, 4), "w_max": round(w_max, 4)}
+
+
 def champ_signe(u: np.ndarray, plus_proche: np.ndarray, ext: np.ndarray, sommets: np.ndarray, faces: np.ndarray,
-                rayon: float, bande: float, ecart_a_zero: float) -> dict[str, Any]:
-    """Signe la distance à la frontière, positive dehors et négative dans la matière."""
+                rayon: float, bande: float, ecart_a_zero: float, matiere_enroulee: np.ndarray | None = None
+                ) -> dict[str, Any]:
+    """Signe la distance à la frontière, positive dehors et négative dans la matière. `matiere_enroulee` (booléen
+    de la grille, w ≥ 1/2) : ces nœuds sont matière quoi que dise la projection (union des deux lois)."""
     forme = u.shape
     plat = u.reshape(-1)
     proche = plus_proche.reshape(-1)
@@ -411,9 +470,15 @@ def champ_signe(u: np.ndarray, plus_proche: np.ndarray, ext: np.ndarray, sommets
         dehors_ici = dehors[(z[:, 0] * ny + z[:, 1]) * nz + z[:, 2]] | sur
         exterieurs += int(dehors_ici.sum())
         plat[lot] = np.where(dehors_ici, d, -d)
+    forces = 0
+    if matiere_enroulee is not None:
+        m = matiere_enroulee.reshape(-1)
+        forces = int(np.count_nonzero(m & (plat > 0)))
+        np.negative(np.abs(plat, where=m, out=plat), where=m, out=plat)
     proche_zero = np.abs(plat) < ecart_a_zero
     plat[proche_zero] = np.where(plat[proche_zero] < 0, -ecart_a_zero, ecart_a_zero)
-    return {"noeuds_bloques": int(len(bloques)), "bloques_du_cote_exterieur": exterieurs}
+    return {"noeuds_bloques": int(len(bloques)), "bloques_du_cote_exterieur": exterieurs,
+            "noeuds_rendus_matiere_par_l_enroulement": forces}
 
 
 # ---------------------------------------------------------------------------------------------- le maillage
@@ -734,7 +799,7 @@ def _memoire_pic_go() -> float | None:
 def fabriquer(source: str | Path, sortie_stl: str | Path, *, plus_grande_dimension_mm: float | None = None,
               budget_memoire_octets: float | None = None, tri_visible: bool | str | None = None,
               liberer_la_carte: bool = False,
-              mesurer_avant: bool = True, ecart: bool = True) -> dict[str, Any]:
+              mesurer_avant: bool = True, ecart: bool = True, couleur: bool = False) -> dict[str, Any]:
     """Écrit `sortie_stl`, solide imprimable tiré de `source`, et rend le rapport : étapes, mesures avant et après
     (`juge_3d.impression`), écart au fichier d'origine, limites, durée, mémoire. `imprimable` n'est vrai que si
     l'instrument a vérifié le fichier écrit. Quand rien n'est écrit, `motif` dit pourquoi. Ne lève jamais
@@ -751,7 +816,7 @@ def fabriquer(source: str | Path, sortie_stl: str | Path, *, plus_grande_dimensi
                                "etapes": {}, "limites": []}
     try:
         _fabriquer(source, cible, rapport, plus_grande_dimension_mm, budget_memoire_octets, tri_visible, liberer_la_carte,
-                   mesurer_avant, ecart)
+                   mesurer_avant, ecart, couleur)
     except MemoryError:
         rapport["motif"] = "mémoire insuffisante pour la grille : réduire budget_memoire_octets"
     except Exception as erreur:  # noqa: BLE001 - un fichier qui fait échouer la loi est rapporté, jamais levé
@@ -762,7 +827,7 @@ def fabriquer(source: str | Path, sortie_stl: str | Path, *, plus_grande_dimensi
 
 
 def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, taille: float, mm_par_unite: float,
-                noeuds_max: float, pas_impose: float | None) -> dict[str, Any]:
+                noeuds_max: float, pas_impose: float | None, arbre: Any = None) -> dict[str, Any]:
     """Grille, extérieur, champ signé, isosurface. Rend les étapes, et soit `motif`, soit l'isosurface (repère
     source) avec ce qui sert à mesurer l'écart."""
     etapes: dict[str, Any] = {}
@@ -788,7 +853,8 @@ def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, ta
     ecart_a_zero = ECART_A_ZERO * float(np.linalg.norm(dims.astype(np.float64)))
     etapes["grille"] = {"pas_relatif": round(pas / taille, 7), "pas_mm": round(pas * mm_par_unite, 5),
                         "dimensions": [int(d) for d in dims], "noeuds": int(np.prod(dims.astype(np.int64))),
-                        "noeuds_max": int(noeuds_max), "octets_par_noeud": OCTETS_PAR_NOEUD,
+                        "noeuds_max": int(noeuds_max),
+                        "octets_par_noeud": OCTETS_PAR_NOEUD,
                         "origine_du_pas": "budget de mémoire" if pas_impose is None else
                         "élargi pour que l'isosurface tienne sous %d faces" % FACES_VERIFIABLES,
                         "arete_mediane_relative": round(arete_mediane / taille, 7), "bande_pas": round(bande, 4)}
@@ -807,6 +873,18 @@ def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, ta
                            "part_des_noeuds": round(float(ext.mean()), 6),
                            "matiere_hors_bande_relatif": round(interieur_libre * pas ** 3 / taille ** 3, 7),
                            "duree_s": round(time.monotonic() - t0, 1)}
+    matiere_enroulee = None
+    if arbre is not None:
+        # Union des deux lois : est matière ce que l'extérieur n'atteint pas, OU ce que la surface enroule (w ≥ 1/2).
+        # Une ouverture que l'extérieur traverse (bord libre trop grand pour être bouché, fente sans arête libre)
+        # ne vide plus l'objet : w y passe continûment de 1 à 0 et la frontière s'y tend d'elle-même.
+        t0 = time.monotonic()
+        matiere_enroulee, repartition = grille_d_enroulement(arbre, dims, origine, pas)
+        etapes["enroulement"] = {
+            "part_des_noeuds_enroules": round(float(matiere_enroulee.mean()), 6),
+            "noeuds_exterieurs_rendus_matiere": int(np.count_nonzero(ext & matiere_enroulee)),
+            **repartition, "duree_s": round(time.monotonic() - t0, 1)}
+        ext &= ~matiere_enroulee
     if ext.all():
         return {"etapes": etapes, "motif": "aucune matière : l'extérieur atteint tous les nœuds (surface vide)"}
     t0 = time.monotonic()
@@ -817,8 +895,8 @@ def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, ta
         u, plus_proche = distances_en_bande(dans_grille, faces_bord, dims, bande)
     else:
         faces_bord = tous_f
-    signe = champ_signe(u, plus_proche, ext, dans_grille, faces_bord, rayon, bande, ecart_a_zero)
-    del plus_proche
+    signe = champ_signe(u, plus_proche, ext, dans_grille, faces_bord, rayon, bande, ecart_a_zero, matiere_enroulee)
+    del plus_proche, matiere_enroulee
     signe["triangles_du_bord"] = int(len(bord))
     signe["part_des_triangles_au_bord"] = round(len(bord) / len(tous_f), 6)
     signe["duree_s"] = round(time.monotonic() - t0, 1)
@@ -854,7 +932,8 @@ def _solidifier(tous_s: np.ndarray, tous_f: np.ndarray, arete_mediane: float, ta
 
 
 def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | None, budget: float | None,
-               tri_visible: bool | str | None, liberer_la_carte: bool, mesurer_avant: bool, ecart: bool) -> None:
+               tri_visible: bool | str | None, liberer_la_carte: bool, mesurer_avant: bool, ecart: bool,
+               couleur: bool = False) -> None:
     from juge_3d import impression
     from juge_3d import maillage as lecture
 
@@ -937,6 +1016,21 @@ def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | N
         limites.append("%d bord(s) libre(s) de plus de %g × la taille laissé(s) ouvert(s) (le plus grand : %.3g) : "
                        "une ouverture de l'objet n'est pas un défaut à boucher" % (
                            len(grands), DIAMETRE_DE_TROU_MAX, grands[0]["diametre"]))
+    # ---- loi d'enroulement : seulement sur une surface orientée de façon cohérente (sans les éventails, dont
+    # l'orientation n'est pas définie ; w franchit les trous de lui-même).
+    import enroulement
+
+    coherence = enroulement.coherence_d_orientation(faces)
+    arbre = None
+    if coherence["aretes_a_deux_faces"] and coherence["part_coherente"] >= COHERENCE_REQUISE:
+        t0 = time.monotonic()
+        arbre = enroulement.construire(sommets, faces)
+        coherence["arbre_s"] = round(time.monotonic() - t0, 1)
+    etapes["loi_d_enroulement"] = {"appliquee": arbre is not None, "coherence_d_orientation": coherence,
+                                   "coherence_requise": COHERENCE_REQUISE, "beta": enroulement.BETA}
+    if arbre is None:
+        limites.append("orientation non cohérente (%.6f des arêtes à deux faces) : loi de l'extérieur seule, une "
+                       "ouverture non bouchée vide l'objet" % coherence["part_coherente"])
     tous_s = np.concatenate([sommets, ajout_s]) if len(ajout_s) else sommets
     tous_f = np.concatenate([faces, ajout_f]) if len(ajout_f) else faces
 
@@ -945,14 +1039,15 @@ def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | N
     budget = BUDGET_MEMOIRE_GRILLE if budget is None else float(budget)
     aretes, _ = _aretes(faces)
     arete_mediane = float(np.median(np.linalg.norm(sommets[aretes[:, 0]] - sommets[aretes[:, 1]], axis=1)))
-    res = _solidifier(tous_s, tous_f, arete_mediane, taille, mm_par_unite, budget / OCTETS_PAR_NOEUD, None)
+    octets = OCTETS_PAR_NOEUD
+    res = _solidifier(tous_s, tous_f, arete_mediane, taille, mm_par_unite, budget / octets, None, arbre)
     if res.get("faces", 0) > FACES_VERIFIABLES:
         premier = {"pas_relatif": res["etapes"]["grille"]["pas_relatif"], "faces": res["faces"],
                    "duree_s": round(sum(e.get("duree_s", 0) or 0 for e in res["etapes"].values()
                                         if isinstance(e, dict)), 1)}
         pas_lache = res["pas"] * math.sqrt(res["faces"] / FACES_VERIFIABLES) * 1.02
         del res
-        res = _solidifier(tous_s, tous_f, arete_mediane, taille, mm_par_unite, budget / OCTETS_PAR_NOEUD, pas_lache)
+        res = _solidifier(tous_s, tous_f, arete_mediane, taille, mm_par_unite, budget / octets, pas_lache, arbre)
         res["etapes"]["grille"]["premier_essai_trop_fin"] = premier
     etapes.update(res["etapes"])
     if "motif" in res:
@@ -970,6 +1065,10 @@ def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | N
     del ext
 
     # ---- pose et écriture
+    # ---- couleur : le même solide, repère et unité de la source, en GLB texturé depuis le fichier livré (jamais à
+    # sa place) ; il porte le nom du STL avec l'extension .glb.
+    if couleur and gltf:
+        rapport["couleur"] = _colorer(source, v_iso, f_iso, cible.with_suffix(".glb"))
     rotation = VERS_Z_HAUT if gltf else np.eye(3)
     pose = (v_iso @ rotation.T) * mm_par_unite
     centre = 0.5 * (pose.min(axis=0) + pose.max(axis=0))
@@ -1021,6 +1120,12 @@ def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | N
                                      100 * perdue, 100 * PART_PERDUE_MAX,
                                      "" if etapes["tri_visible"].get("fait") else " non triée"))
         return
+    inventee = (rapport.get("ecart") or {}).get("part_du_solide_inventee")
+    if inventee is not None and inventee > PART_INVENTEE_MAX:
+        _refuser(rapport, cible, "le solide invente l'objet : %.1f %% de sa surface est loin de toute surface d'origine "
+                                 "(plus de %g %%) — une ouverture d'un seul feuillet (bol, feuille) a été refermée par "
+                                 "une face qui n'existe pas" % (100 * inventee, 100 * PART_INVENTEE_MAX))
+        return
     if perdue:
         limites.append("%.2f %% de la surface extérieure d'origine est à plus de blocage + demi-diagonale du solide "
                        "(parois plus minces que la grille, ailettes sans épaisseur, fentes comblées)" % (100 * perdue))
@@ -1028,6 +1133,15 @@ def _fabriquer(source: Path, cible: Path, rapport: dict[str, Any], mm: float | N
                    "qu'environ 2 × (blocage + demi-diagonale) = %.3g mm comblés" % (
                        pas * mm_par_unite, 2 * (rayon + DEMI_DIAGONALE) * pas * mm_par_unite))
     rapport["imprimable"] = True
+
+
+def _colorer(source: Path, sommets: np.ndarray, faces: np.ndarray, cible: Path) -> dict[str, Any]:
+    try:
+        import report_de_couleur
+
+        return report_de_couleur.reporter(source, sommets, faces, cible)
+    except Exception as erreur:  # noqa: BLE001 - la couleur ratée est rapportée, le solide reste jugé
+        return {"sortie": None, "motif": "report de couleur interrompu : %s: %s" % (type(erreur).__name__, erreur)}
 
 
 def _refuser(rapport: dict[str, Any], cible: Path, motif: str) -> None:
@@ -1039,6 +1153,12 @@ def _refuser(rapport: dict[str, Any], cible: Path, motif: str) -> None:
         rapport["fichier_refuse"] = str(refuse)
     except OSError:
         rapport["fichier_refuse"] = str(cible)
+    colore = (rapport.get("couleur") or {}).get("sortie")
+    if colore and Path(colore).is_file():
+        refuse_glb = Path(colore).with_name(Path(colore).stem + ".refuse.glb")
+        os.replace(colore, refuse_glb)
+        rapport["couleur"]["sortie"] = None
+        rapport["couleur"]["fichier_refuse"] = str(refuse_glb)
     rapport["sortie"] = None
     rapport["motif"] = motif
 
@@ -1070,6 +1190,7 @@ def _ecart(sommets: np.ndarray, faces: np.ndarray, v_iso: np.ndarray, f_iso: np.
             "solide_vers_origine": _statistiques(vers_origine, taille, mm_par_unite),
             "part_de_l_origine_au_bord": round(float(au_bord.mean()), 6),
             "part_exterieure_perdue": round(float((vers_solide > diagonale).mean()), 6) if len(vers_solide) else None,
+            "part_du_solide_inventee": round(float((vers_origine > diagonale).mean()), 6),
             "seuil_de_perte_relatif": round(diagonale / taille, 7),
             "majorant_d_erreur_relatif": round(max(espacement_solide, espacement_origine) / taille, 7)}
 
@@ -1101,6 +1222,7 @@ def main(arguments: list[str] | None = None) -> int:
     a.add_argument("--sans-tri", action="store_true", help="ne pas retirer les faces invisibles")
     a.add_argument("--liberer-la-carte", action="store_true",
                    help="rendre la mémoire graphique tenue par d'autres programmes avant le tri (memoire_gpu)")
+    a.add_argument("--sans-couleur", action="store_true", help="ne pas écrire le GLB coloré à côté du STL")
     a.add_argument("--apercus", action="store_true", help="rendus f3d de la source et du STL dans apercus/")
     a.add_argument("--seulement-apercus", action="store_true",
                    help="ne rien fabriquer : rendre la source et le STL déjà écrit")
@@ -1116,7 +1238,8 @@ def main(arguments: list[str] | None = None) -> int:
         return 0
     rapport = fabriquer(args.source, sortie, plus_grande_dimension_mm=args.mm,
                         budget_memoire_octets=None if args.budget_go is None else args.budget_go * 1e9,
-                        tri_visible=False if args.sans_tri else None, liberer_la_carte=args.liberer_la_carte)
+                        tri_visible=False if args.sans_tri else None, liberer_la_carte=args.liberer_la_carte,
+                        couleur=not args.sans_couleur)
     if args.apercus:
         fichier = rapport.get("sortie") or rapport.get("fichier_refuse")
         rapport["apercus"] = {"source": apercus(args.source, sortie.parent / "apercus", z_haut=False,
