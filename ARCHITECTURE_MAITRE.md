@@ -1878,6 +1878,22 @@ viennent :
   croise les pieds), support mural (boulon à travers l'enceinte ; tablette de 150 × 4 pour une enceinte de 140 × 140),
   pince (sortie d'axe mal nommée ; ligament de 3,5 mm autour de l'axe), boîtier (entretoises chant contre chant ; carte
   à 36 mm de son entretoise). Chacun est refusé honnêtement, avec un écart chiffré renvoyé au modèle.
+- **Lot du 06/12, soir (processeur, corpus 28/53 inchangé, 109 tests verts).**
+  - *Motif polaire « dedans » un bac* (`poser`) : le rayon écrit est appliqué, et les exemplaires tournent autour du
+    centre de la cavité. Avant, le décalage plan était retiré sans que la rotation soit faite, et tous les exemplaires
+    se retrouvaient au centre.
+  - *Quatre exemplaires hors diagonale* (`_motif_aux_coins`, étendu aux cylindres debout et au fond d'un bac) : un
+    motif polaire de 4 dont le premier est écrit en (dx, dy), avec |dx| ≠ |dy|, sur un support rectangulaire non carré,
+    devient les images par les plans médians. Un quart de tour n'est pas une symétrie d'un rectangle. Exemple : les
+    entretoises du boîtier p6e0_t1, en (±30, ±20). La décision est tracée comme hypothèse.
+  - *Pose par gravité* (`APPUIS_SANS_FIXATION`, `poses_par_gravite`) : une liaison « appui », « posé » ou « gravité »
+    n'est pas une fixation, elle est retirée avec une hypothèse. L'objet porté nommé par la demande n'a besoin d'aucune
+    liaison : il n'est compté ni « sans liaison » ni « flottant », et la gamme de montage le pose sur ce qu'il touche.
+    Son appui réel reste mesuré sur la matière ; le support mural p6e0_t3, sur une lame de 4 mm, reste refusé (5 %
+    d'appui).
+  - Essayé puis retiré : les trous usuels d'une carte achetée (M3 à 3,5 mm des bords). Les entretoises Ø4 de la
+    lecture ne portent ni M2 ni M3, donc la loi ne débloquait rien.
+
 
 ### 1.54 Mouvement : appuis plantés, juge de phrase, vidéo → mouvement, rotations de HY-Motion et contact redéfini — 5 décembre 2026
 

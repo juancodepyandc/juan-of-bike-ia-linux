@@ -5,7 +5,7 @@ Le mettre à jour à chaque lot (un lot = une passe mesurée, une loi fusionnée
 La source documentaire reste [ARCHITECTURE_MAITRE.md](../../../ARCHITECTURE_MAITRE.md) (§ 1.41, puis § 1.51 à 1.58).
 Ce fichier dit seulement où on en est et quoi faire ensuite.
 
-Dernière mise à jour : 06/12/2026, 21 h 10 (main `6d43f54`, PR #48 fusionnée).
+Dernière mise à jour : 06/12/2026, 22 h (lot du soir : motifs dans un bac, pose par gravité).
 
 ## 1. Où on en est
 
@@ -103,6 +103,12 @@ Tests du chantier : `tests_agi/test_engineering_*.py`, `test_assemblage_*.py`, `
 
 ## 2. Reste à faire, par priorité
 
+Lot du 06/12 au soir, fait : motif polaire « dedans » un bac, quatre exemplaires hors diagonale aux coins, pose par
+gravité d'un objet porté (liaison « appui » retirée, ni « sans liaison » ni « flottant »). Corpus 28/53 inchangé, 109
+tests verts (ARCHITECTURE_MAITRE, § 1.53, « Lot du 06/12, soir »). Ces lois agissent sur les prochaines lectures, pas
+sur les anciennes : le boîtier p6e0_t1 bute ensuite sur des entretoises Ø4 trop fines pour une vis, et le support
+p6e0_t3 sur un bras en lame verticale.
+
 1. **Lire les passes en file** dès qu'elles sont faites (section 3.4). Comparer le premier tour par sujet **à
    machine égale** (Kaggle 2×T4) avec la passe `6e0cdf0`. Faire entrer chaque premier tour réel au corpus (sujet,
    commit, machine, tirage), puis rejouer le corpus. Monter la référence seulement sans régression.
@@ -114,15 +120,18 @@ Tests du chantier : `tests_agi/test_engineering_*.py`, `test_assemblage_*.py`, `
    - **voiture** (0/3) : tête bombée sous la batterie, dans un fond de 3 mm trop mince pour une tête fraisée ; carte
      posée sur le bac ; charnière de roue sur un bord hors de l'interface. Piste : choisir la fixation selon
      l'épaisseur réelle sous la tête, et poser une pièce qui porte sur sa face d'appui, pas sur la boîte englobante.
-   - **support mural** (0/3) : type de liaison « appui » inventé par le modèle (refusé comme inconnu : à lire
-     comme une pose sans fixation, ou à décrire dans la consigne) ; boulon qui traverse l'enceinte portée ; tablette de 150 × 4 pour une enceinte de
+   - **support mural** (0/3) : « appui » est maintenant accepté comme pose par gravité ; reste le bras écrit en lame
+     verticale (150 × 4 × 100) au lieu d'une tablette horizontale. Piste : dans la consigne, une pièce qui porte un
+     objet a sa plus petite cote selon z ; boulon qui traverse l'enceinte portée ; tablette de 150 × 4 pour une enceinte de
      140 × 140. Pistes : un passage de fixation ne traverse jamais un objet porté (`engineering_objets_portes.py`) ;
      dimensionner la tablette d'après l'enveloppe de l'objet porté, plus une marge, comme une hypothèse tracée.
    - **pince** (0/3) : sortie d'axe écrite « gauche » ou « droite » pour un axe y (le moteur exige « avant » ou
      « arrière ») ; ressort « dedans » une pièce pleine ; ressort lié à une mâchoire qu'il ne touche pas (3 mm) ; ligament de 3,5 mm autour de l'axe. Pistes : nommer la sortie d'une
      tige par son axe (déjà dans la consigne `63b2bfb`) ; un remède chiffré qui donne l'épaisseur de bossage exigée.
    - **boîtier** (0/3, mais 2 lectures `p6e0` passent maintenant au rejeu) : emmanchement carte/entretoise sans
-     réalisation possible ; exemplaires d'entretoise tous posés au même centre (motif oublié) ; entretoises chant contre chant ; carte à 36 mm de son entretoise. Pistes : collage sur plots
+     réalisation possible ; entretoises Ø4 trop fines pour une vis M2 ou M3 (les positions sont corrigées). Pistes :
+     remède chiffré « entretoise Ø ≥ 2 × (r_passage + ligament) » ; réparation déterministe si c'est le seul remède ;
+     trous usuels d'une carte (essayés, à reprendre avec des entretoises au droit des trous) ; entretoises chant contre chant ; carte à 36 mm de son entretoise. Pistes : collage sur plots
      (`_plots_de_collage`) ou vis sur bossage, et un remède de contact qui donne la position à écrire.
 4. **Réparation déterministe** (dans main depuis `6d43f54`). Neutre sur le corpus (28/53 avec et sans). L'étendre
    seulement à des remèdes uniques mesurés : compter, sur le corpus, les écarts qui n'ont qu'un seul remède, et ce

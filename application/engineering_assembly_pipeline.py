@@ -242,6 +242,10 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
     quinc = controle_quincaillerie(pieces)
     ligaments = controle_ligaments(pieces, resultats)
     flottantes = pieces_flottantes(pieces, resultats, racine)
+    # l'objet porté posé par gravité ne flotte pas s'il repose : son appui est mesuré par les objets portés
+    from application.engineering_objets_portes import poses_par_gravite
+    poses = poses_par_gravite(demande, pieces) if demande else set()
+    flottantes = [x for x in flottantes if x not in poses]
     try:
         cinematique = corps_rigides(pieces, resultats)
         cine_erreur = None
@@ -249,7 +253,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         cinematique = {"corps": {p: [p] for p in pieces}, "racine_de": {p: p for p in pieces}, "articulations": []}
         cine_erreur = str(exc)
     charnieres = balayage_charnieres(pieces, cinematique, reg)
-    gamme = gamme_de_montage(pieces, resultats, racine, reg)
+    gamme = gamme_de_montage(pieces, resultats, racine, reg, poses_gravite=poses)
     masse = masse_et_stabilite(pieces)
     controles = {
         "solides_fermes": {"ok": all(s["ferme"] for s in solides), "pieces": solides},
@@ -697,6 +701,11 @@ def verifier_constructible(exigences: dict[str, Any]) -> str | None:
     bases = {p.base_id for p in pieces.values() if p.base_id}
     sans = [p.id for p in pieces.values() if p.id not in lies and (p.base_id not in lies) and p.id != g["racine"]
             and p.base_id != g["racine"]]
+    # L'objet porté que la demande nomme (l'enceinte d'un support) peut reposer par gravité sans aucune fixation : il
+    # n'a pas besoin d'une liaison, son appui sur la matière est mesuré par le contrôle des objets portés.
+    from application.engineering_objets_portes import poses_par_gravite
+    poses = poses_par_gravite(str(exigences.get("_demande") or ""), pieces)
+    sans = [x for x in sans if x not in poses]
     ecarts = []
     if sans:
         ecarts.append(f"ces pièces n'ont aucune liaison : {', '.join(sorted({pieces[x].base_id or x for x in sans}))}")
