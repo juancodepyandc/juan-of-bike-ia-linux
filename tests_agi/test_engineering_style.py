@@ -185,3 +185,79 @@ def test_robot_coque_ouverte_devant_son_capteur():
     faisceau = m3.Manifold.cube([0.6 * float(b[1][0] - b[0][0]), 200.0, 0.6 * float(b[1][2] - b[0][2])], True) \
         .translate((float(c[0]), float(b[0][1]) - 100.5, float(c[2])))
     assert (coque.final ^ faisceau).is_empty()
+
+
+def test_bateau_carene_en_v_et_pont_au_plan():
+    """Un engin nautique : coque de dessous en carène (fond en V, étrave effilée), pont détouré à son plan."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_assembly import boite_englobante
+    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
+    calc = calculer(copy.deepcopy(bateau), "une vedette radiocommandée de 40 cm avec moteur et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert calc["style"]["nautique"]
+    pieces = calc["pieces"]
+    carene, pont = pieces["coque_dessous"], pieces["pont"]
+    assert carene.parametres["forme"] == "carene"
+    b = boite_englobante(carene.final)
+    # fond en V : au plus bas, la carène est étroite (quille), à la flottaison elle a sa largeur
+    bas = carene.final.slice(float(b[0][2]) + 0.05 * float(b[1][2] - b[0][2])).bounds()
+    haut = carene.final.slice(float(b[1][2]) - 2.0).bounds()
+    assert (bas[2] - bas[0]) < 0.5 * (haut[2] - haut[0])
+    # pont : pas plus large que la coque à l'avant (étrave effilée), rien ne déborde
+    bp = boite_englobante(pont.final)
+    assert bp[0][0] >= b[0][0] - 1.0 and bp[1][0] <= b[1][0] + 1.0
+    assert pont.final.slice(float((bp[0][2] + bp[1][2]) / 2)).area() < 0.95 * float((bp[1][0] - bp[0][0]) * (bp[1][1] - bp[0][1]))
+
+
+def test_avion_surfaces_portantes_profilees():
+    """Aile, stabilisateur et dérive d'un avion : section profilée (bord d'attaque arrondi vers l'avant, épaisseur
+    maximale vers 30 % de la corde, bord de fuite effilé), intrados plat pour une surface posée à plat, bouts libres
+    arrondis ; le fuselage (« porte les ailes ») reste une plaque ; verdict conforme."""
+    from application.engineering_assembly_pipeline import calculer
+    from application.engineering_assembly import boite_englobante
+    import trimesh
+    avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text())
+    calc = calculer(copy.deepcopy(avion), "un avion radiocommandé d'un mètre d'envergure avec moteur et batterie")
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert set(calc["galbe"]) == {"aile", "stabilisateur", "derive"}
+    assert calc["galbe"]["aile"]["profil"] == "intrados plat" and calc["galbe"]["derive"]["profil"] == "symétrique"
+    pieces = calc["pieces"]
+    aile = pieces["aile"]
+    b = boite_englobante(aile.final)
+    m = aile.final.to_mesh()
+    tm = trimesh.Trimesh(m.vert_properties[:, :3], m.tri_verts)
+    x = float(b[0][0]) + 0.25 * float(b[1][0] - b[0][0])          # demi-aile, loin de tout appui
+    y0, c = float(b[0][1]), float(b[1][1] - b[0][1])
+
+    def epaisseur(f):
+        o = [[x, y0 + f * c, float(b[1][2]) + 10.0]]
+        haut = tm.ray.intersects_location(o, [[0.0, 0.0, -1.0]])[0][:, 2]
+        o[0][2] = float(b[0][2]) - 10.0
+        bas = tm.ray.intersects_location(o, [[0.0, 0.0, 1.0]])[0][:, 2]
+        return float(haut.max() - bas.min()), float(bas.min())
+
+    t = float(b[1][2] - b[0][2])
+    e30, bas30 = epaisseur(0.30)
+    e95, bas95 = epaisseur(0.95)
+    e02, _ = epaisseur(0.02)
+    assert e30 > 0.95 * t                       # épaisseur maximale vers 30 % de la corde (l'avant est −Y)
+    assert e95 < 0.25 * t and e02 < 0.75 * t    # bord de fuite effilé, bord d'attaque arrondi
+    assert abs(bas30 - bas95) < 0.05            # intrados plat
+    # bouts libres arrondis en plan : le coin avant du saumon est entamé
+    coin = trimesh.Trimesh(m.vert_properties[:, :3], m.tri_verts).contains([[float(b[0][0]) + 1.0, y0 + 1.0, float(b[0][2]) + 0.5]])
+    assert not coin[0]
+    assert "galbe" not in (pieces["fuselage"].parametres or {})
+    # fuselage : coque de dessous en fuseau, plus étroite à la queue (arrière, +Y) qu'au capot (avant, −Y)
+    coque = pieces["coque_dessous"]
+    assert coque.parametres["forme"] == "fuseau"
+    bc = boite_englobante(coque.final)
+    L = float(bc[1][1] - bc[0][1])
+
+    def largeur(f):
+        o = np.array([[float(bc[0][0]) - 50.0, float(bc[0][1]) + f * L, float(bc[0][2]) + 0.6 * float(bc[1][2] - bc[0][2])]])
+        tm_c = trimesh.Trimesh(coque.final.to_mesh().vert_properties[:, :3], coque.final.to_mesh().tri_verts)
+        xs = tm_c.ray.intersects_location(o, [[1.0, 0.0, 0.0]])[0][:, 0]
+        return float(xs.max() - xs.min()) if len(xs) else 0.0
+
+    assert largeur(0.95) < 0.7 * largeur(0.4)
+    assert largeur(0.03) > 0.5 * largeur(0.4)

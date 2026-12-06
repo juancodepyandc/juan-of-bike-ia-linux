@@ -90,11 +90,25 @@ def masse_g(p: Piece, d: dict[str, Any] | None = None) -> tuple[float, str]:
     d = d or {}
     if d.get("masse_g"):
         return float(d["masse_g"]), "déclarée par la lecture"
+    if (p.parametres or {}).get("masse_g"):
+        return float(p.parametres["masse_g"]), "fiche du composant"
+    art = article_du_catalogue(p)
+    if art and art.get("masse_g"):
+        return float(art["masse_g"]), f"catalogue : {art['ref']}"
     solide = p.final if p.final is not None else p.solide
     v_cm3 = volume(solide) * 1e-3 if solide is not None else 0.0
     if p.origine == "achete" and p.categorie == "helice":
         D_cm = float(p.dims[0]) / 10.0
         return MASSE_SURFACIQUE_HELICE * D_cm ** 2, "hélice du commerce (0,028 g/cm² × D²)"
+    if p.origine == "achete":
+        try:
+            from application.engineering_catalogue import densite_enveloppe
+            dc = densite_enveloppe(p.categorie)
+        except Exception:  # noqa: BLE001
+            dc = None
+        if dc:
+            env = np.prod(p.taille_locale()) * 1e-3 if p.forme in ("bloc",) else v_cm3
+            return float(env) * dc, f"densité d'enveloppe mesurée sur le catalogue ({p.categorie}, {dc:.2f} g/cm³)"
     if p.origine == "achete" and p.categorie in DENSITE_APPARENTE:
         env = np.prod(p.taille_locale()) * 1e-3 if p.forme in ("bloc",) else v_cm3
         return float(env) * DENSITE_APPARENTE[p.categorie], f"densité apparente d'un {p.categorie} du commerce"
@@ -152,6 +166,57 @@ def _moteur_de(rotor: Piece, pieces: dict[str, Piece], resultats) -> Piece | Non
     return min(proches, key=lambda q: float(np.linalg.norm(np.asarray(q.centre)[:2] - np.asarray(rotor.centre)[:2])))
 
 
+def _cle_ref(texte: str) -> str:
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(texte or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9.]+", " ", t).strip()
+
+
+def article_du_catalogue(p: Piece | None) -> dict[str, Any] | None:
+    """Article du catalogue relu (engineering_catalogue) que désigne la référence d'un composant acheté : tous les mots
+    de la référence du catalogue (hors la marque) se retrouvent dans la sienne. None sinon (pas de devinette)."""
+    if p is None or p.origine != "achete" or not (p.reference or p.nom):
+        return None
+    try:
+        from application.engineering_catalogue import tous_les_articles
+    except Exception:  # noqa: BLE001
+        return None
+    cle = set(_cle_ref(f"{p.reference} {p.nom}").split())
+    meilleur, score = None, 0
+    for a in tous_les_articles():
+        mots = [m for m in _cle_ref(a.get("ref", "")).split() if any(c.isdigit() for c in m)]
+        if mots and all(m in cle for m in mots) and len(mots) > score:
+            meilleur, score = a, len(mots)
+    return meilleur
+
+
+def _essai_mesure(article: dict[str, Any] | None, rotor: Piece) -> tuple[float, dict[str, Any]] | None:
+    """Poussée maximale MESURÉE au banc (essai du fabricant) de ce moteur avec l'hélice la plus proche de celle-ci
+    (diamètre et pas à 10 % près) ; None sans essai comparable."""
+    if not article or not article.get("essais"):
+        return None
+    try:
+        from application.engineering_catalogue import HELICES
+    except Exception:  # noqa: BLE001
+        return None
+    D_po = float(rotor.dims[0]) / 25.4
+    best = None
+    for e in article["essais"]:
+        h = HELICES.get(e.get("helice"), {})
+        if not h:
+            continue
+        ecart = abs(h["diametre_pouces"] - D_po) / D_po
+        if ecart <= 0.10 and (best is None or ecart < best[0]):
+            best = (ecart, e)
+    if best is None:
+        return None
+    e = best[1]
+    t_g = max(pt[3] for pt in e["points"])
+    return t_g * G / 1000.0, {"source": f"essai au banc : {article['ref']} avec {e['helice']} à {e.get('tension_V')} V",
+                              "poussee_mesuree_g": round(t_g)}
+
+
 def poussee_max_n(rotor: Piece, moteur: Piece | None, m_moteur_g: float | None) -> tuple[float, dict[str, Any]]:
     """Poussée statique maximale d'un rotor (N) : min(limite du moteur, limite de l'hélice).
 
@@ -163,6 +228,9 @@ def poussee_max_n(rotor: Piece, moteur: Piece | None, m_moteur_g: float | None) 
     hyp: dict[str, Any] = {}
     if par.get("poussee_max_g"):
         return float(par["poussee_max_g"]) * G / 1000.0, {"source": "poussée déclarée"}
+    mesure = _essai_mesure(article_du_catalogue(moteur), rotor)
+    if mesure is not None:
+        return mesure
     D = float(rotor.dims[0]) / 1000.0
     A = math.pi * D ** 2 / 4.0
     pas_mm = par.get("pas_mm") or pas_de_designation(rotor.reference, float(rotor.dims[0])) \

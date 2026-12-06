@@ -854,13 +854,28 @@ def vecteurs_eclates(pieces: dict[str, Piece], gamme: dict[str, Any]) -> dict[st
 
 # --------------------------------------------------------------------------- masse et stabilité
 
+def masse_piece(p: Piece) -> float:
+    """Masse d'une pièce (g). Pièce fabriquée : volume × masse volumique de sa matière. Composant acheté : sa masse de
+    fiche quand la conception la donne (`parametres.masse_g`), sinon la masse volumique apparente de l'enveloppe de sa
+    catégorie mesurée sur le catalogue (un moteur ou une batterie ne sont pas des blocs d'acier plein)."""
+    par = p.parametres or {}
+    if p.origine == "achete":
+        if par.get("masse_g"):
+            return float(par["masse_g"])
+        from application.engineering_catalogue import densite_enveloppe
+        d = densite_enveloppe(p.categorie)
+        if d:
+            return volume(p.final) * d * 1e-3
+    return volume(p.final) * normes.MATIERES[p.matiere]["densite"] * 1e-3
+
+
 def masse_et_stabilite(pieces: dict[str, Piece], masses_g: dict[str, float] | None = None) -> dict[str, Any]:
-    """Masse, centre de gravité et marge de stabilité au repos. `masses_g` : masses réalistes (engineering_physique :
-    densité apparente des composants du commerce, masses déclarées) ; sinon volume × densité de la matière."""
+    """Masse, centre de gravité et marge de stabilité au repos. `masses_g` : masses retenues par la validation physique
+    (engineering_physique, qui ajoute les masses déclarées et les hélices) ; sinon `masse_piece`."""
     from shapely.geometry import MultiPoint, Point
     masses, centres = [], []
     for p in pieces.values():
-        m = masses_g[p.id] if masses_g and p.id in masses_g else volume(p.final) * normes.MATIERES[p.matiere]["densite"] * 1e-3
+        m = masses_g[p.id] if masses_g and p.id in masses_g else masse_piece(p)
         mesh = vers_trimesh(p.final)
         masses.append(m)
         centres.append(np.asarray(mesh.center_mass if mesh.is_volume else mesh.bounds.mean(axis=0)))

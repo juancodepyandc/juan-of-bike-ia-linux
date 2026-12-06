@@ -44,6 +44,12 @@ psutil>=5.9.0
 # 3D generation
 trimesh>=4.3.0
 manifold3d>=3.5.4,<4
+# Échange de formats CAO (engineering_formats) : B-rep STEP/IGES par OpenCascade, OpenUSD, 3MF
+build123d>=0.14.0
+usd-core>=25.5
+networkx>=3.0
+lxml>=5.0
+fast-simplification>=0.1
 
 # Bridge server
 flask>=3.0.0
