@@ -208,6 +208,12 @@ def test_faisceau_longueurs_mesurees_sur_la_maquette(humanoide):
     assert can["bus"] and not can["non_places"] and all(b["ok"] for b in can["bus"])
     assert sum(b["noeuds"] for b in can["bus"]) == sum(c["quantite"] for ss in d["sous_systemes"]
                                                          for c in ss.get("consommateurs") or [] if "can" in (c.get("signaux") or {}))
+    # le firmware numérote les nœuds dans l'ordre de la chaîne (identifiant à programmer dans chaque actionneur)
+    from application import engineering_firmware as fw
+    projet = fw.generer(d)[0]
+    h = projet["fichiers"]["include/broches.h"]
+    assert h.count("constexpr NoeudCan NOEUD_") == sum(b["noeuds"] for b in can["bus"])
+    assert "Programmer cet identifiant" in projet["fichiers"]["PROTOCOLE.md"]
     jambe = next(b for b in can["bus"] if any("genou" in n for n in b["ordre"]))
     assert jambe["ordre"].index(next(n for n in jambe["ordre"] if "genou" in n)) < \
         jambe["ordre"].index(next(n for n in jambe["ordre"] if "cheville_roulis" in n))
