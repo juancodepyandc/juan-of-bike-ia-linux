@@ -67,7 +67,9 @@ JOURNAL = BASE / "journal.log"
 VERROU_RONDE = BASE / "ronde.verrou"
 VERROU_JOURNAL = RACINE / "application" / "output" / "3d" / "juge" / "verrou_lourd" / "journal.log"
 FILE_VERROU = Path(str(kl.VERROU_DEFAUT) + ".file")
-KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "3"))
+# 5 sessions processeur simultanées mesurées le 06/12/2026 (les 4e et 5e passées « running ») ; au-delà, un refus
+# « session count » remet la machine au repos.
+KAGGLE_CPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_CPU_MAX", "5"))
 # Kaggle refuse un troisième noyau GPU : « Maximum batch GPU session count of 2 reached » (06/12/2026).
 KAGGLE_GPU_MAX = int(os.environ.get("AURORA_REPARTITEUR_KAGGLE_GPU_MAX", "2"))
 # Colab : une carte à la fois par compte. Le second compte (1 480 unités) refuse A100 et L4 tant qu'il tient une G4
@@ -464,7 +466,8 @@ def vivant(pid):
         return True
 
 
-REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session count", "n'est pas connecté",
+REFUS_DE_MACHINE = ("Colab refuse toutes les VM", "Maximum batch GPU session count", "Maximum batch CPU session count",
+                    "session count", "n'est pas connecté",
                     "quota GPU restant",
                     # Kaggle a monté une version précédente du dataset d'entrées : le noyau refuse de tourner
                     # dessus ; on relance après le repos, le temps que la nouvelle version se propage.
