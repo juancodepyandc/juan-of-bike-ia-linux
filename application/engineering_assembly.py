@@ -671,6 +671,10 @@ def normaliser(exigences: dict[str, Any]) -> dict[str, Any]:
                     isinstance(x, (int, float)) and x > 0 for x in trous["entraxe_mm"]))
                 or (isinstance(trous.get("diametre_cercle_mm"), (int, float)) and trous["diametre_cercle_mm"] > 0)):
             piece["trous_existants"] = dict(trous)
+        elif origine == "fabrique" and isinstance(trous, dict) and trous.get("vis"):
+            # trous d'une pièce fabriquée : aucune liaison de l'assemblage ne les sert (le moteur usine les siens), ils
+            # fixent l'objet à un support non modélisé (« fixé au mur par deux vis ») — lus par la validation physique
+            piece["fixation_exterieure"] = dict(trous)
         if origine == "achete" and piece.get("categorie") and "trous_existants" not in piece:
             from application.engineering_composants import motif_fixation_usuel
             usuel = motif_fixation_usuel(piece["categorie"], forme, piece["dims"])

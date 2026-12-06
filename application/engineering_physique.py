@@ -165,6 +165,14 @@ def est_actif(pieces) -> bool:
     return any(q.origine != "fabrique" and str(q.categorie or "").startswith(CATEGORIES_ACTIVES) for q in vals)
 
 
+def fixations_exterieures(pieces: dict[str, Piece], graphe: dict[str, Any]) -> list[Piece]:
+    """Pièces FABRIQUÉES qui déclarent des trous de fixation (« fixation_exterieure » de la lecture) : ces trous ne
+    servent aucune liaison de l'assemblage (le moteur usine les siens), ils fixent l'objet à un support qui n'est pas
+    modélisé (« fixé au mur par deux vis »). L'objet est alors tenu par eux, pas posé."""
+    return [p for p in pieces.values() if p.origine == "fabrique" and not p.est_quincaillerie
+            and isinstance(donnee_de_lecture(graphe, p).get("fixation_exterieure"), dict)]
+
+
 def contexte_de_service(pieces: dict[str, Piece], graphe: dict[str, Any]) -> dict[str, Any]:
     ctx = _contexte(pieces, graphe)
     ctx["actif"] = est_actif(pieces)
@@ -185,6 +193,10 @@ def _contexte(pieces: dict[str, Piece], graphe: dict[str, Any]) -> dict[str, Any
                 "raison": f"{len(rot)} pièce(s) tournante(s) portante(s) d'axe vertical : engin volant"}
     if env:
         return {"type": "fixe", "environnement": env, "raison": f"fixé à {', '.join(env)} (support existant)"}
+    fix = [p.id for p in fixations_exterieures(pieces, graphe)]
+    if fix:
+        return {"type": "fixe", "environnement": [], "fixations": fix,
+                "raison": f"fixé à un support extérieur (mur, plafond, bâti) par les trous de {', '.join(fix)}"}
     return {"type": "sol", "raison": "objet posé : appuis au point le plus bas"}
 
 
@@ -387,6 +399,74 @@ def _faces_libres_dessus(M, et: int) -> np.ndarray:
     return np.nonzero(M.mat == et)[0][dessus]
 
 
+def _face_de_fixation(M, et: int, cg: np.ndarray) -> dict[str, Any]:
+    """Face libre par laquelle une pièce à trous de fixation s'appuie sur son support extérieur : parmi ses six faces,
+    celle dont la normale s'éloigne du reste de l'objet (le mur est derrière la plaque, pas sous la tablette) et qui
+    offre le plus de surface libre. Rend ses nœuds, son centre, sa normale sortante."""
+    lab = M.lab
+    idx = np.nonzero(M.mat == et)[0]
+    e = M.elems[idx]
+    centre_piece = M.origine + (e.mean(axis=0) + 0.5) * M.h
+    meilleur = None
+    for a in range(3):
+        for sgn in (1, -1):
+            v = e.copy()
+            v[:, a] += sgn
+            dedans = (v[:, a] >= 0) & (v[:, a] < lab.shape[a])
+            libre = np.full(len(e), True)
+            libre[dedans] = lab[tuple(v[dedans].T)] < 0
+            if not libre.any():
+                continue
+            nrm = np.zeros(3)
+            nrm[a] = sgn
+            eloigne = float(np.dot(nrm, np.asarray(cg, dtype=float) - centre_piece)) < 0
+            score = (eloigne, int(libre.sum()))
+            if meilleur is None or score > meilleur[0]:
+                meilleur = (score, idx[libre], a, sgn, nrm)
+    _, els, a, sgn, nrm = meilleur
+    nds = np.unique(M.noeuds[els].ravel())
+    coord = M.xyz[nds, a]
+    nds = nds[np.isclose(coord, coord.max() if sgn > 0 else coord.min())]
+    pts = M.xyz[nds]
+    return {"noeuds": nds, "centre": pts.mean(axis=0), "normale": nrm, "points": pts}
+
+
+def controle_fixation_exterieure(p: Piece, trous: dict[str, Any], face: dict[str, Any],
+                                 mass: dict[str, Any]) -> dict[str, Any]:
+    """Efforts dans les vis qui fixent l'objet à son support extérieur, par la statique du corps rigide : le poids
+    majoré (FACTEUR_USAGE) au centre de gravité tire les vis (composante qui décolle la face) et fait basculer la
+    pièce autour du bord comprimé de la face d'appui — les vis, au centre de la face, retiennent ce moment avec le
+    bras de levier centre → bord. Le cisaillement est la composante du poids dans le plan de la face. La cheville du
+    support (béton, brique, plaque de plâtre) n'est pas connue : l'effort d'arrachement qu'elle doit tenir est rendu."""
+    n = max(int(trous.get("nombre") or 1), 1)
+    d = float(str(trous.get("vis", "M6")).upper().lstrip("M").split("X")[0] or 6)
+    W = FACTEUR_USAGE * mass["total_g"] * G / 1000.0
+    F = np.array([0.0, 0.0, -W])
+    nrm = face["normale"]
+    r = np.asarray(mass["cg"], dtype=float) - face["centre"]
+    Mo = np.cross(r, F)
+    Mp = Mo - np.dot(Mo, nrm) * nrm                    # moment qui fait pivoter la face hors de son plan
+    decolle = max(0.0, -float(np.dot(F, nrm)))        # composante qui éloigne la pièce du support
+    if np.linalg.norm(Mp) > 1e-9:
+        u = np.cross(nrm, Mp / np.linalg.norm(Mp))     # direction du bras de levier dans le plan de la face
+        bras = float(np.max(np.abs((face["points"] - face["centre"]) @ u)))
+    else:
+        bras = 1.0
+    traction = (decolle + float(np.linalg.norm(Mp)) / max(bras, 1e-6)) / n
+    cisaillement = float(np.linalg.norm(F - np.dot(F, nrm) * nrm)) / n
+    rm = normes.CLASSES.get("8.8", 800.0)
+    As = normes.SECTION_RESISTANTE.get(d, math.pi * (0.8 * d) ** 2 / 4)
+    capa_t, capa_c = As * 0.9 * rm, As * 0.6 * rm
+    securite = 1.0 / max(math.hypot(traction / capa_t, cisaillement / capa_c), 1e-12)
+    return {"liaison": f"fixation_{p.id}", "entre": [p.id, "support extérieur"], "vis": n, "d_mm": d,
+            "traction_par_vis_n": round(traction, 1), "cisaillement_par_vis_n": round(cisaillement, 1),
+            "capacite_traction_n": round(capa_t), "capacite_filet_n": None, "securite": round(securite, 2),
+            "ok": securite >= SECURITE_VIS, "bras_de_levier_mm": round(bras, 1),
+            "arrachement_requis_cheville_n": round(traction * SECURITE_VIS),
+            "methode": "statique du corps rigide : poids majoré au centre de gravité, basculement autour du bord "
+                       "comprimé de la face d'appui ; la cheville doit tenir l'arrachement requis"}
+
+
 def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, contexte: dict[str, Any],
                mass: dict[str, Any], vol: dict[str, Any], *, budget_mailles: int = 40_000) -> dict[str, Any]:
     """Éléments finis de la structure fabriquée. Les composants du commerce (moteurs, batteries, hélices, roues…) ne
@@ -582,6 +662,8 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                         break
         if contexte["type"] == "fixe":
             fx = np.unique(M.noeuds[np.isin(M.mat, [idx_tout[e] for e in env])].ravel())
+            for pid in contexte.get("fixations") or []:
+                fx = np.union1d(fx, _face_de_fixation(M, idx_tout[pid], mass["cg"])["noeuds"])
             nom = "poids propre et charges de service, fixé au support"
         else:
             fx = bas
@@ -703,6 +785,12 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                  ok=securite >= SECURITE_STATIQUE and fleche / max(L, 1e-9) <= FLECHE_RELATIVE_MAX)
         pieces_res.append(r)
     vis = controle_vis(pieces, resultats, efforts)
+    for pid in contexte.get("fixations") or []:
+        vis["liaisons"].append(controle_fixation_exterieure(
+            pieces[pid], donnee_de_lecture(graphe, pieces[pid])["fixation_exterieure"],
+            _face_de_fixation(M, idx_tout[pid], mass["cg"]), mass))
+    vis["liaisons"].sort(key=lambda x: x["securite"])
+    vis["ok"] = all(x["ok"] for x in vis["liaisons"])
     return {"ok": all(r["ok"] for r in pieces_res) and vis["ok"], "applicable": True, "contexte": contexte,
             "pas_voxel_mm": round(h, 3), "mailles": int(M.ne), "noeuds": int(nn), "cas": infos,
             "pieces": sorted(pieces_res, key=lambda r: (r["securite"] or 1e9)), "vis": vis,
