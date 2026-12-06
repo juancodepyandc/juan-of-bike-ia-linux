@@ -48,28 +48,30 @@ Pour la cape des pompes à 16 projections, la pénétration tombe à 0 et la ten
 
 **FlowHMR** : `application/python-services/flowhmr_espace.py`. Il est bloqué (voir §3.1).
 
-## 2. Lot en cours (lot 6, déposé le 06/12 à 20 h 53) — meilleure hypothèse, gain absolu
+## 2. Lot en cours (06/12, 22 h) — lot 6 en partie adopté, livraison en régénération, banc de vision distant
 
-- **Lot 5 lu (demandes 1, 2, 4)** : comparaison partie par partie au lot 4 dans
-  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/comparaison_lot5.json`
-  (outil `comparer.py` du même dossier). Demande 1 : identique. Demande 4 : identique. Demande 2 : **refusé** — la cape
-  a pris « tronc, 4 » (étirement 0,481 contre 0,401 au lot 4) parce que le gain RELATIF comptait une pénétration
-  0,01 → 0 pour 100 %. Mèche (partie 8) d2 meilleure : 0,471 → 0,457. Lot 5 non adopté.
-- **Correctif** (commit 76c0585) : `_gain` somme des baisses ABSOLUES (toutes les grandeurs jugées sont des
-  proportions sans unité), écarts sous la tolérance du juge ignorés. Rejoué sur les mesures du lot 5 : cape d2 →
-  « tronc, 16 » 0,391 (< 0,401), mèche d4 → « attache, 4 » 0,097 (contre 0,222 au lot 4). Test :
-  `test_une_grandeur_proche_de_zero_ne_l_emporte_pas_sur_l_etirement`.
-- **Lot 6** (code 76c0585) : `repartiteur/faits/20261206-205310-mvt-lot6-d{2,3,4,5}` ; dossiers des jobs
-  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot6_gain_absolu/demande_{2..5}/`. La demande 1
-  ne change pas de choix : son lot 4 reste. Les jobs lot 5 d3 et d5 (ancien score) peuvent finir : ne pas les adopter.
-- À l'arrivée : `python3 …/lot5_meilleure_hypothese/comparer.py "*mvt-lot6-d*"` → `comparaison_mvt_lot6_d.json`.
-  Adopter une demande si `adoptable` (aucune partie pire, aucune perdue) ET au moins une partie `meilleure` ; puis
-  régénérer la livraison (`livraisons/mouvement_final_20261205/outils/tout_v2.sh`, en remplaçant le dossier de sorties
-  physique de la demande par celui du lot 6), `bilan.json` et `LISEZMOI.md`.
-- **Toujours en attente au verrou local** (depuis 18 h 18, derrière des travaux GPU d'autres chantiers ; il ne demande
-  pas de carte) : retransfert natif macarena et tennis (`…/20261206/transfert_video/lancer_v2.sh` →
-  `{macarena,tennis}_personnage_banc_v2/`). À l'arrivée : planches f3d (la cape ne doit plus partir en pointe à 9,7 s),
-  puis demandes 6 et 7 de la livraison.
+- **Lot 6** (code 76c0585, meilleure hypothèse par partie au gain absolu) : comparaison
+  `python3 /home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/lot5_meilleure_hypothese/comparer.py "*mvt-lot6-d*"`
+  → `…/lot5_meilleure_hypothese/comparaison_mvt_lot6_d.json`.
+  - Demande 2 ADOPTÉE : cape 0,401 → 0,391 (« tronc, 16 »), mèche 8 0,471 → 0,457 (« attache, 4 »), rien de pire.
+  - Demande 4 ADOPTÉE : mèche 8 0,222 → 0,097 (« attache, 4 »), rien de pire.
+  - Demandes 3 et 5 : jobs `…/faits/20261206-205310-mvt-lot6-d{3,5}` pas encore finis à 22 h. À l'arrivée : même
+    comparaison, et si `adoptable` avec au moins une partie `meilleure`, remplacer leur dossier de sorties dans
+    `livraisons/mouvement_final_20261205/outils/tout_v3.sh`, relancer `bash tout_v3.sh`.
+  - Demande 1 : aucune hypothèse ne change (lot 5 identique au lot 4) : elle reste au lot 4.
+  - Lot 5 (ancien score relatif) : NON adopté, voir `comparaison_lot5.json` ; ses jobs d3 et d5 sont à ignorer.
+- **Livraison** : `livraisons/mouvement_final_20261205/outils/tout_v3.sh` (lancé à 21 h 45, journal `tout_v3.log`)
+  régénère les 5 demandes (planches f3d avec la correction des bornes, `bilan.json`). Reste ensuite : mettre à jour
+  le tableau physique de `LISEZMOI.md` (demandes 2 et 4) à partir de `bilan.json`.
+- **Banc du juge de vision** (Kaggle 2 × T4, `…/faits/20261206-213543-mvt-vision-planches`, job
+  `/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/vision_planches_job/`) : planche d'avant contre
+  planche nouvelle (commit e469f95 : cadrage sur le volume balayé, tête marquée), pour `qwen3-vl:8b-instruct` et
+  `qwen3-vl:30b-a3b-instruct`. Résultat : `sorties/bilan.json` (exactitude par variante et modèle). Critère 10/10 ;
+  si la nouvelle planche gagne sans l'atteindre, la garder et poursuivre (suite d'images, squelette seul de profil).
+- **En attente au verrou local** (depuis 18 h 18, derrière des travaux GPU d'autres chantiers ; il ne demande pas de
+  carte) : `…/20261206/transfert_video/lancer_v2.sh` → `{macarena,tennis,saltos}_personnage_banc_v2/`. À l'arrivée :
+  planches f3d, puis demandes 6, 7 et 8 de la livraison (assembler.py avec le dossier du transfert comme
+  `SANS_PHYSIQUE`/`DOSSIER_TRANSFERT` ; la physique y est déjà appliquée nativement par le transfert).
 
 ## 3. Reste à faire, par priorité
 
