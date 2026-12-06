@@ -268,8 +268,17 @@ def ajuster_a_la_demande(demande: str, cdc: dict[str, Any]) -> list[str]:
         for k in [k for k in p if k in CHOIX_DU_DIMENSIONNEMENT]:
             if not _trace_dans_demande(k, p[k], demande):
                 faites.append(f"{f.get('id')}.{k} = {p.pop(k)} retiré : laissé au dimensionnement")
-    vals = _valeurs_du_cahier(cdc)
     t = _sans_accents(demande)
+    # « porte 5 kg avec ses deux bras » : la charge est partagée, pas portée par chaque bras (sauf « chaque », « par »)
+    total = cdc.get("charge_utile_kg")
+    if total and not re.search(r"\bchaque\b|\bchacun|\bpar (bras|main|axe|pince)", t):
+        for f in cdc.get("fonctions") or []:
+            p = f.get("parametres") or {}
+            q = int(p.get("quantite") or 1)
+            if q > 1 and p.get("charge_kg") and abs(float(p["charge_kg"]) - float(total)) <= 1e-6 * max(float(total), 1.0):
+                p["charge_kg"] = float(total) / q
+                faites.append(f"{f.get('id')}.charge_kg : {total:g} kg partagés entre {q} → {p['charge_kg']:g} kg chacun")
+    vals = _valeurs_du_cahier(cdc)
     for g in grandeurs_de_demande(demande):
         if g["grandeur"] not in ("duree", "masse"):
             continue
@@ -1029,6 +1038,18 @@ def concevoir_projet(cdc: dict[str, Any], *, masse_structure_mesuree_g: float | 
         pilotes, verifs_pil, ecarts_pil = choisir_pilotes(cons_tous, v_bus)
         commande = choisir_commande(cdc, cons_tous[:len(cons)], vol if vol and vol["faisable"] else None)
         arch = architecture_electrique(cdc, cons_tous, source, commande, longueur_branche_m)
+        if (source.get("type") not in ("secteur",) and not (vol and vol["faisable"]) and source.get("courant_max_A")
+                and arch["courant_crete_A"] > source["courant_max_A"] and v_est is not None):
+            # la crête recalculée à la tension réelle du pack dépasse son débit : pack redimensionné sur cette crête
+            # jamais moins d'énergie que le pack qu'il remplace (son autonomie a été vérifiée sur le bilan complet)
+            e_utile = max(arch["puissance_moyenne_W"] / 0.95 * (autonomie or 60.0) / 60.0,
+                          float(source.get("energie_Wh") or 0.0) * dim.PROFONDEUR_DECHARGE)
+            plus, _ = choisir_batterie_projet(lo_b, hi, e_utile, arch["courant_crete_A"])
+            if plus is not None:
+                source = plus
+                v_bus = (source["tension_min_V"], source["tension_max_V"])
+                pilotes, verifs_pil, ecarts_pil = choisir_pilotes(cons_tous, v_bus)
+                arch = architecture_electrique(cdc, cons_tous, source, commande, longueur_branche_m)
         elec = dim.sous_systeme("energie_electricite", "energie_electricite")
         if not (vol and vol["faisable"]):
             elec["composants"].append(dim.composant("source d'énergie", source, 1, source.get("categorie")))
