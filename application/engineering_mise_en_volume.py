@@ -638,6 +638,13 @@ def _poser_main(mq: Maquette, pince: dict[str, Any], mains: dict[str, Any] | Non
     t_a, t_b = t_c - sigma * (larg_main / 2.0 - e_c), t_c + sigma * (larg_main / 2.0 - e_c)
     r_doigt = R_o + JEU_MM                                   # rayon de la racine des doigts
     L_doigt = max(2.0 * (r - r_doigt), 0.25 * LONGUEUR_MAIN * H, 20.0)   # pulpe au milieu du doigt
+    # la pulpe reste sur le doigt : si l'actionneur est trop gros pour serrer au rayon du calcul, le serrage se fait
+    # au milieu du doigt, plus loin, et le dit (le couple de serrage disponible baisse dans le même rapport)
+    r_calc = r
+    r = min(max(r, r_doigt + 0.3 * L_doigt), r_doigt + 0.7 * L_doigt)
+    if abs(r - r_calc) > 0.5:
+        mq.hypotheses.append(f"main {cote} : actionneur de {Dg:.0f} mm, serrage à {r:.0f} mm de l'articulation au lieu de "
+                             f"{r_calc:.0f} mm (force de serrage × {r_calc / r:.2f})")
     h_haut = max(R_o, LONGUEUR_MAIN * H - (r_doigt + L_doigt))
     C = P + lat * t_c
     ext = cylindre(2 * R_o, larg_main, C, lat).fuse(pave((h_haut, 2 * R_o, larg_main), C - u * h_haut / 2.0, x_dir=u, z_dir=lat))
