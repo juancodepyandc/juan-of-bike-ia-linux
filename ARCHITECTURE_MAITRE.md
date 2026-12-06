@@ -1571,6 +1571,14 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   porteur est trop mince pour tenir ces filets (platine de 3 mm en polymère), les coques posées sont retirées et une
   seule coque, sur la face la plus chargée, est vissée depuis la face libre. Le pare-brise / la fenêtre de nez n'est
   peint que sur un engin qui se déplace (rotors ou roues), pas sur un appareil tenu en main.
+- **Carène** (engin nautique : bateau, vedette, voilier…, `style["nautique"]`) : la coque de dessous est toujours
+  présente et prend la forme d'une carène (`carene`) : sections en V à bouchains (quille, bouchain à 80 % de la
+  demi-largeur, muraille verticale), étrave effilée dont la station d'entrée (0,15 fine à 0,75 pleine) est choisie
+  pour loger l'aménagement sans élargir la coque au-delà du pont, tableau arrière droit, creux ≥ 45 % de la largeur.
+  Le pont est détouré au plan du plat-bord ; œuvres vives peintes à la teinte sombre de la livrée.
+- **Rendu éclairé par studio réel** : `scripts/assets_rendu.py` télécharge des cartes HDR CC0 (Poly Haven) dans
+  `application/assets/rendu/` (hors git) ; présentes, elles éclairent la scène et se reflètent, la caméra garde le
+  dégradé neutre (`AURORA_HDRI` pour en imposer une).
 - **Détourage arrondi** (`detourer`, mêmes conditions, avant l'allègement) : les coins en plan des pièces fabriquées
   posées à plat (plaques, bras, supports) sont arrondis (rayon 18 % de la petite cote, 1 à 12 mm) par ouverture du seul
   contour extérieur ; un coin reste vif s'il entame un perçage, de la quincaillerie ou un composant (marge 10 %) ou si
