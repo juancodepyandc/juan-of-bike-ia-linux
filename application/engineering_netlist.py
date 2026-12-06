@@ -4,7 +4,8 @@ Le dossier (`engineering_conception.concevoir_projet`) décide déjà la source,
 leurs régulateurs (cascade comprise), les pilotes, le microcontrôleur et l'attribution de ses broches. Ce module en
 tire la liste des connexions, sans rien redécider :
 
-- arbre d'alimentation : batterie → fusible → coupure → bus ; chaque rail depuis son régulateur, son rail amont ou la
+- arbre d'alimentation : batterie → fusible → anti-inversion et coupure électroniques (EN par l'interrupteur et
+  l'arrêt d'urgence) → bus, écrêtage et découplage du bus ; chaque rail depuis son régulateur, son rail amont ou la
   carte de commande ; chaque charge sur son rail (ou sur le bus), toutes les masses sur GND ;
 - signaux : chaque ligne du brochage devient un réseau par broche du microcontrôleur, relié aux appareils que la ligne
   nomme (bus I2C et SPI partagés, bus CAN répartis entre les actionneurs CAN, au plus ce que la ligne annonce) ; un
@@ -70,18 +71,70 @@ def construire(d: dict[str, Any]) -> dict[str, Any]:
     bt = n.composant("BT", a.get("source") or "source", "source d'énergie", ["+", "-"])
     n.relier(GND, bt, "-")
     amont = (bt, "+")
-    fus = (a.get("protection") or {}).get("fusible_A")
+    p = a.get("protection") or {}
+    fus = p.get("fusible_A")
     if fus:
-        f = n.composant("F", f"fusible {fus:g} A", "protection", ["1", "2"])
+        f = n.composant("F", f"{p.get('famille') or 'fusible'} {fus:g} A", "protection", ["1", "2"])
         n.relier("VBAT", amont[0], amont[1])
         n.relier("VBAT", f, "1")
         amont = (f, "2")
-    if a.get("coupure"):
-        sw = n.composant("SW", a["coupure"], "coupure générale", ["1", "2"])
-        n.relier("VBAT_PROT" if fus else "VBAT", amont[0], amont[1])
-        n.relier("VBAT_PROT" if fus else "VBAT", sw, "1")
-        amont = (sw, "2")
-    n.relier(BUS, amont[0], amont[1])
+    prot = {x["fonction"]: x for x in a.get("protections") or []}
+    entree = "VBAT_PROT" if fus else "VBAT"
+    au = prot.get("arrêt d'urgence")
+    ctl = prot.get("anti-inversion et coupure")
+    if ctl:
+        # diode idéale : un MOSFET (source côté batterie) bloque l'inversion, l'autre (source côté bus) coupe sur EN ;
+        # drains communs ; l'interrupteur et l'arrêt d'urgence ne portent que le courant de EN
+        n.relier(entree, amont[0], amont[1])
+        u = n.composant("U", ctl["ref"], "anti-inversion et coupure", ["A", "C", "DGATE", "HGATE", "OUT", "EN", "GND"])
+        n.relier(entree, u, "A")
+        n.relier("Q_MID", u, "C")
+        n.relier(BUS, u, "OUT")
+        n.relier(GND, u, "GND")
+        for cote, grille, source in (("anti-inversion", "DGATE", entree), ("coupure", "HGATE", BUS)):
+            n.relier(grille, u, grille)
+            for _ in range(int(ctl.get("mosfets_par_branche") or 1)):
+                q = n.composant("Q", ctl["mosfet"], f"MOSFET de {cote}", ["G", "D", "S"])
+                q["empreinte"] = ctl.get("empreinte_mosfet")
+                n.relier(grille, q, "G")
+                n.relier("Q_MID", q, "D")
+                n.relier(source, q, "S")
+        sw = n.composant("SW", a.get("coupure") or "interrupteur de commande", "interrupteur de commande", ["1", "2"])
+        n.relier(entree, sw, "1")
+        if au:
+            es = n.composant("SW", au["ref"], "arrêt d'urgence", ["1", "2"])
+            n.relier("EN_ARM", sw, "2")
+            n.relier("EN_ARM", es, "1")
+            n.relier("EN", es, "2")
+        else:
+            n.relier("EN", sw, "2")
+        n.relier("EN", u, "EN")
+        r = n.composant("R", "100 kΩ", "rappel de EN à la masse (coupé si l'interrupteur s'ouvre)", ["1", "2"])
+        r["empreinte"] = "Resistor_SMD:R_0603_1608Metric"     # quelques µW sous la tension du bus
+        n.relier("EN", r, "1")
+        n.relier(GND, r, "2")
+    else:
+        # alimentation secteur : interrupteur puis arrêt d'urgence en série dans le courant
+        net = entree
+        for role, ref in (("coupure générale", a.get("coupure")), ("arrêt d'urgence", (au or {}).get("ref"))):
+            if ref:
+                sw = n.composant("SW", ref, role, ["1", "2"])
+                n.relier(net, amont[0], amont[1])
+                n.relier(net, sw, "1")
+                amont, net = (sw, "2"), "VBUS_ARM"
+        n.relier(BUS, amont[0], amont[1])
+    if prot.get("écrêtage du bus"):
+        d_ = n.composant("D", prot["écrêtage du bus"]["ref"], "écrêtage du bus", ["K", "A"])
+        d_["empreinte"] = prot["écrêtage du bus"].get("empreinte")
+        n.relier(BUS, d_, "K")
+        n.relier(GND, d_, "A")
+    dec = prot.get("découplage du bus")
+    condos = []
+    for _ in range(int((dec or {}).get("nombre") or 0)):
+        c_ = n.composant("C", dec["valeur"], "découplage du bus", ["+", "-"])
+        n.relier(BUS, c_, "+")
+        n.relier(GND, c_, "-")
+        condos.append(c_)
     # ---- appareils : une instance par unité ; le microcontrôleur d'abord (il peut fournir le 3,3 V)
     commande = next((ss for ss in d.get("sous_systemes") or [] if ss.get("microcontroleur")), None)
     mcu_ref = (commande or {}).get("microcontroleur", {}).get("ref") if commande else None
@@ -247,6 +300,13 @@ def construire(d: dict[str, Any]) -> dict[str, Any]:
                 n.relier(reseau, cible, f"{sig}{sum(1 for x in cible['broches'] if x.startswith(sig)) + 1}")
     if can_libres:
         ecarts.append(f"{len(can_libres)} actionneurs CAN sans bus : {', '.join(sorted({i['valeur'] for i in can_libres}))[:200]}")
+    # ---- découplage : chaque condensateur du bus sert les charges à découpage du bus (pilotes, actionneurs), réparties
+    servis = [c["ref"] for c in n.composants if c["ref"][0] in "MU" and c["role"].startswith(("pilote de", "actionneur", "axe"))
+              and any((c["ref"], b) in n.reseaux.get(BUS, []) for b in ("VCC", "VM"))]
+    servis += [c["ref"] for c in n.composants if c["role"].startswith("pilote de") and c["ref"] not in servis
+               and any(r == c["ref"] for r, _ in n.reseaux.get(BUS, []))]
+    for k, c_ in enumerate(condos):
+        c_["decouple"] = servis[k::len(condos)] if servis else []
     # ---- contrôles
     flottants = sorted(k for k, v in n.reseaux.items() if len(v) < 2)
     sans_alim = [c["ref"] for c in n.composants if "VCC" in c["broches"]
@@ -275,7 +335,7 @@ def kicad(net: dict[str, Any], titre: str = "") -> str:
     numeros = {c["ref"]: {b: str(i + 1) for i, b in enumerate(c["broches"])} for c in net["composants"]}
     lignes = ['(export (version "E")', f'  (design (source {_q(titre)}) (tool "AuroraIA engineering_netlist"))', "  (components"]
     for c in net["composants"]:
-        lignes.append(f'    (comp (ref {_q(c["ref"])}) (value {_q(c["valeur"][:120])}) (footprint "") '
+        lignes.append(f'    (comp (ref {_q(c["ref"])}) (value {_q(c["valeur"][:120])}) (footprint {_q(c.get("empreinte") or "")}) '
                       f'(property (name "role") (value {_q(c["role"][:120])})))')
     lignes += ["  )", "  (nets"]
     for code, (nom, noeuds) in enumerate(sorted(net["reseaux"].items()), 1):
@@ -293,12 +353,17 @@ _SORTIES = {"VOUT", "3V3_OUT", "BEC_5V", "+"}
 _ENTREES_ALIM = {"VCC", "VIN", "VM"}
 
 
+def _broche_moteur(nom: str) -> bool:
+    """Phase d'un moteur (M+, M-, MA…MD) ; pas MISO ni MOSI."""
+    return re.fullmatch(r"M(\+|-|[A-D])", nom) is not None
+
+
 def _type_broche(nom: str) -> str:
     if nom in _SORTIES:
         return "power_out"
     if nom in _ENTREES_ALIM or nom in ("GND", "-"):
         return "power_in"
-    if nom in ("1", "2") or nom.startswith(("OUT", "M+", "M-", "MA", "MB", "MC", "MD")):
+    if nom in ("1", "2", "K", "A", "G", "D", "S", "+") or nom.startswith(("OUT", "M+", "M-", "MA", "MB", "MC", "MD")):
         return "passive"
     return "bidir"
 
@@ -316,13 +381,13 @@ def neutre(net: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
     for c in net["composants"]:
         src = par_nom.get(c["valeur"])
         for b in c["broches"]:
-            if src and (b == "VCC" or b.startswith("M")):
+            if src and (b == "VCC" or _broche_moteur(b)):
                 courant_broche[(c["ref"], b)] = (float(src.get("courant_moyen_A") or 0.0), float(src.get("courant_crete_A") or 0.0))
     reseaux = []
     for nom, noeuds in sorted(net["reseaux"].items()):
         if nom == GND:
             classe, tension, ic = "masse", 0.0, i_bus
-        elif nom in (BUS, "VBAT", "VBAT_PROT"):
+        elif nom in (BUS, "VBAT", "VBAT_PROT", "Q_MID") or nom == "VBUS_ARM":
             classe, tension, ic = "puissance", float(v_bus[-1]), i_bus
         elif nom in rails:
             r = rails[nom]
@@ -331,6 +396,8 @@ def neutre(net: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
             moy = max(courant_broche.get(nd, (0, 0))[0] for nd in noeuds)
             cr = max(courant_broche.get(nd, (0, 0))[1] for nd in noeuds)
             classe, tension, ic = "puissance", float(v_bus[-1]), (moy, cr)
+        elif nom in ("EN", "EN_ARM", "DGATE", "HGATE"):
+            classe, tension, ic = "signal", float(v_bus[-1]) + (12.0 if nom.endswith("GATE") else 0.0), (0.001, 0.01)
         else:
             classe = "haute_vitesse" if nom.startswith("CAN") and nom.endswith(("_H", "_L")) else "signal"
             tension, ic = 3.3, (0.01, 0.02)
@@ -341,7 +408,8 @@ def neutre(net: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
         reseaux.append(r_net)
     composants = []
     for c in net["composants"]:
-        composants.append({"ref": c["ref"], "valeur": c["valeur"], "role": c["role"], "reference_catalogue": c["valeur"],
+        extra = {k: c[k] for k in ("empreinte", "decouple") if c.get(k)}
+        composants.append({**extra, "ref": c["ref"], "valeur": c["valeur"], "role": c["role"], "reference_catalogue": c["valeur"],
                            "broches": [{"num": str(i + 1), "nom": b, "type_elec": _type_broche(b),
                                         "courant_A": round(courant_broche.get((c["ref"], b), (0.0, 0.0))[1], 3)}
                                        for i, b in enumerate(c["broches"])]})

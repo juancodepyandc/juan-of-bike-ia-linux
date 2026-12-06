@@ -50,3 +50,52 @@ def test_dossier_ecrit_la_netlist(tmp_path):
     assert Path(f["netlist_kicad"]).read_text(encoding="utf-8").startswith("(export")
     assert json.loads(Path(f["netlist"]).read_text(encoding="utf-8"))["schema"] == "aurora.netlist.v1"
     assert any(v["sous_systeme"] == "netlist" for v in d["verifications"])
+
+
+def test_protections_dimensionnees_par_leur_loi():
+    """Fusible à la tension du bus, coupure électronique, écrêtage, découplage et arrêt d'urgence, dans la netlist."""
+    d = ec.concevoir_projet(next(c for c in BANC["demandes"] if c["id"] == "humanoide")["cahier"])
+    a = d["architecture_electrique"]
+    v_max = a["tension_bus_V"][2]
+    # 42 V : un fusible automobile (32 V) ne coupe pas l'arc ; le calibre couvre 0,7 × la crête
+    assert a["protection"]["tension_assignee_V"] >= v_max
+    assert a["protection"]["fusible_A"] >= 0.7 * a["courant_crete_A"]
+    p = {x["fonction"]: x for x in a["protections"]}
+    assert p["écrêtage du bus"]["vwm_V"] >= v_max
+    assert p["découplage du bus"]["capacite_uF"] >= p["découplage du bus"]["besoin_uF"] > 0
+    assert p["anti-inversion et coupure"]["echauffement_K"] <= 50
+    assert "arrêt d'urgence" in p
+    net = nl.construire(d)
+    roles = [c["role"] for c in net["composants"]]
+    assert "arrêt d'urgence" in roles and "écrêtage du bus" in roles and roles.count("MOSFET de coupure") >= 1
+    # l'arrêt d'urgence est en série avec EN : ouvert, EN ne voit plus la batterie
+    es = next(c for c in net["composants"] if c["role"] == "arrêt d'urgence")
+    assert (es["ref"], "2") in net["reseaux"]["EN"]
+
+
+def test_un_engin_volant_se_desarme_au_lieu_de_couper_en_vol():
+    d = ec.concevoir_projet(next(c for c in BANC["demandes"] if c["id"] == "drone_course")["cahier"])
+    p = {x["fonction"]: x for x in d["architecture_electrique"]["protections"]}
+    assert "arrêt d'urgence" not in p and "désarmement" in p["arrêt"]["ref"]
+    # le découplage d'un pilote de propulsion se compte en millifarads (≈ 1000 µF sur un 4S de course)
+    assert p["découplage du bus"]["capacite_uF"] >= 470
+
+
+def test_les_lignes_spi_restent_des_signaux():
+    d = ec.concevoir_projet(next(c for c in BANC["demandes"] if c["id"] == "humanoide")["cahier"])
+    j = nl.neutre(nl.construire(d), d)
+    spi = [n for n in j["nets"] if "MISO" in n["nom"] or "MOSI" in n["nom"]]
+    assert spi and all(n["classe"] == "signal" for n in spi)
+
+
+def test_empreintes_et_decouplage_dans_la_netlist_neutre():
+    d = ec.concevoir_projet(next(c for c in BANC["demandes"] if c["id"] == "humanoide")["cahier"])
+    j = nl.neutre(nl.construire(d), d)
+    par_role = {}
+    for c in j["composants"]:
+        par_role.setdefault(c["role"], []).append(c)
+    assert par_role["écrêtage du bus"][0]["empreinte"] == "Diode_SMD:D_SMB"
+    assert all(q.get("empreinte") for q in par_role["MOSFET de coupure"])
+    # les condensateurs du bus se partagent les actionneurs à découpler, sans en oublier
+    servis = [r for c in par_role["découplage du bus"] for r in c["decouple"]]
+    assert len(servis) == len(set(servis)) >= 24
