@@ -419,6 +419,32 @@ def libres(o):
 
 # -------------------------------------------------------------------------------------------------------- ronde
 
+FAMINE_H = float(os.environ.get("AURORA_REPARTITEUR_FAMINE_H", "4"))
+
+
+def ordre_de_service(file, instant=None):
+    """Ordre de la file : priorité, puis date de dépôt ; MAIS un job de priorité normale (>= 50) qui attend depuis plus
+    de FAMINE_H heures passe devant tout job qui attend depuis moins longtemps, et les affamés passent du plus ancien au
+    plus récent. Sans cela, un fil qui dépose à priorité haute toutes les deux heures affamait sans fin un fil à
+    priorité normale (06/12/2026 : neuf jobs d'assemblages en file depuis 15 h 15, doublés à chaque place Kaggle).
+    Les priorités volontairement basses (bancs de réserve, jobs mis en retrait) restent derrière."""
+    instant = instant or dt.datetime.now()
+
+    def attente_h(meta):
+        try:
+            return (instant - dt.datetime.fromisoformat(str(meta.get("depose")))).total_seconds() / 3600
+        except ValueError:
+            return 0.0
+
+    def cle(dm):
+        meta = dm[1]
+        priorite = int(meta.get("priorite", 50))
+        affame = priorite >= 50 and attente_h(meta) >= FAMINE_H
+        return (0 if affame else 1, "" if not affame else meta.get("depose", ""), -priorite, meta.get("depose", ""))
+
+    return sorted(file, key=cle)
+
+
 def placer(meta, places):
     job = meta["job"]
     cibles = meta.get("cibles") or ["kaggle", "colab", "colab-g4"]
@@ -576,7 +602,7 @@ def ronde():
         o = occupation()
         places = libres(o)
         lances = []
-        file_triee = sorted(demandes(FILE), key=lambda dm: (-int(dm[1].get("priorite", 50)), dm[1].get("depose", "")))
+        file_triee = ordre_de_service(demandes(FILE))
         for d, meta in file_triee:
             cible, gpu = placer(meta, places)
             if not cible:
