@@ -64,7 +64,8 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - Critères : netlist sans broche flottante, règles DRC de KiCad passées, chute de tension inférieure à 3 % par branche, firmware qui compile (`arduino-cli` ou `pio`).
 2. **Lois physiques partout.**
    - Le dimensionnement couvre les couples, le flambage des biellettes, la flexion des tubes, la batterie (crête réelle) et le vol.
-   - À ajouter : la thermique des actionneurs (courant RMS sur un cycle de marche contre le couple continu, échauffement), la fatigue des pièces imprimées et des plaques (S-N), la raideur des segments (flèche sous charge), les modes propres (FEM dans `engineering_fem.py`) et l'impact (chute).
+   - Fait : thermique des actionneurs du bipède (couple efficace de la marche simulée, `engineering_dynamique`) ; fatigue (Goodman, Marin) et raideur (flèche ≤ 1 % L) des tubes de patte (06/12, `tube_flexion`).
+   - À ajouter : fatigue des pièces imprimées (carters PETG, S-N du PETG) et des plaques, tubes des bras, modes propres (FEM dans `engineering_fem.py`, fil simulation) et l'impact (chute).
    - Chaque loi doit écrire une vérification dans le dossier.
 3. **Mise en volume, aspect.**
    - Pieds anatomiques : talon, orteils articulés ou non, semelle bombée.
