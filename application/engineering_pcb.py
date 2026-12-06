@@ -628,16 +628,16 @@ def executer_kicad(plan: dict[str, Any], sortie: Path, *, delai_s: int = 1800) -
     if py is None:
         raise RuntimeError("KiCad (module pcbnew) introuvable : installer KiCad ≥ 7 ou régler AURORA_KICAD_PYTHON")
     sortie.mkdir(parents=True, exist_ok=True)
-    (sortie / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1))
+    (sortie / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     script = Path(__file__).with_name("engineering_pcb_kicad.py")
     env = {**os.environ, "PYTHONPATH": ""}
     r = subprocess.run([py, "-I", str(script), str(sortie / "plan.json"), str(sortie)], capture_output=True, text=True,
                        timeout=delai_s, env=env)
-    (sortie / "kicad.log").write_text(r.stdout + "\n" + r.stderr)
+    (sortie / "kicad.log").write_text(r.stdout + "\n" + r.stderr, encoding="utf-8")
     mes = sortie / "mesures.json"
     if r.returncode != 0 or not mes.exists():
         raise RuntimeError(f"échec du sous-processus KiCad ({r.returncode}) : {r.stderr[-2000:]}")
-    return json.loads(mes.read_text())
+    return json.loads(mes.read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------- chute de tension : réseau résistif
@@ -907,7 +907,7 @@ def concevoir_carte(netlist: dict[str, Any], sortie: Path, *, exigences: dict[st
                "dossier_final": historique[-1]["dossier"], "empilement": plan["empilement"]["nom"],
                "regles": rg, "hypotheses": hyp, "ecarts": imp["ecarts"], "fichiers": mes.get("fichiers", {}),
                "carte_mm": mes.get("carte_mm")}
-    (sortie / "rapport_carte.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1))
+    (sortie / "rapport_carte.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1), encoding="utf-8")
     return rapport
 
 
@@ -922,9 +922,9 @@ def main() -> int:
     o = a.parse_args()
     pose = None
     if o.pose:
-        poses = json.loads(Path(o.pose).read_text()).get("pose_cartes") or []
+        poses = json.loads(Path(o.pose).read_text(encoding="utf-8")).get("pose_cartes") or []
         pose = next((p for p in poses if p.get("commande")), None)
-    r = concevoir_carte(json.loads(Path(o.netlist).read_text()), Path(o.sortie), graine=o.graine, essais_max=o.essais,
+    r = concevoir_carte(json.loads(Path(o.netlist).read_text(encoding="utf-8")), Path(o.sortie), graine=o.graine, essais_max=o.essais,
                         pose=pose)
     print(json.dumps({k: r[k] for k in ("titre", "conforme", "empilement", "carte_mm", "historique")}, ensure_ascii=False, indent=1))
     return 0 if r["conforme"] else 1

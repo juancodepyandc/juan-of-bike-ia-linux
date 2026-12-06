@@ -153,7 +153,7 @@ def boite(fp) -> tuple[float, float, float, float]:
 
 def lire_ses(chemin: Path) -> dict:
     """Lit les fils et vias d'une session Freerouting (.ses). Coordonnées Specctra : y inversé ; résolution lue."""
-    t = chemin.read_text()
+    t = chemin.read_text(encoding="utf-8")
     m = re.search(r"\(routes\s*\(resolution\s+(\w+)\s+(\d+)\)", t)
     unite, res = (m.group(1), int(m.group(2))) if m else ("um", 10)
     f = {"um": 1e-3, "mm": 1.0, "mil": 0.0254, "inch": 25.4}[unite] / res
@@ -226,7 +226,7 @@ def ecrire_projet(chemin: Path, plan: dict) -> None:
     pro = {"meta": {"filename": chemin.name, "version": 1},
            "net_settings": {"meta": {"version": 3}, "classes": [defaut] + list(classes.values()), "netclass_patterns": motifs},
            "board": {"design_settings": {"rules": {}}}}
-    chemin.write_text(json.dumps(pro, indent=1))
+    chemin.write_text(json.dumps(pro, indent=1), encoding="utf-8")
 
 
 def ecrire_regles_drc(chemin: Path, plan: dict) -> None:
@@ -245,7 +245,7 @@ def ecrire_regles_drc(chemin: Path, plan: dict) -> None:
         i_rayon = pcb.calc.courant_admissible(rayon * t, ex["echauffement_K"])
         n = max(1, math.ceil(cl["courant_A"] / i_rayon))
         lignes.append(f'(rule "rayons_{nom}" (condition "A.NetClass == \'{nom}\'") (constraint min_resolved_spokes (min {min(n, 4)})))')
-    chemin.write_text("\n".join(lignes) + "\n")
+    chemin.write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
 
 def reglages_conception(b, plan: dict) -> None:
@@ -292,7 +292,7 @@ def zone(b, net, couche, x0, y0, x1, y1, priorite=0, isolement=0.3):
 # --------------------------------------------------------------------------- mesures
 
 def lire_drc(chemin: Path) -> dict:
-    t = chemin.read_text() if chemin.exists() else ""
+    t = chemin.read_text(encoding="utf-8") if chemin.exists() else ""
     erreurs, exemples, non_co = 0, [], 0
     section = None
     for bloc in re.split(r"\n(?=\[)|\n(?=\*\* Found)", t):
@@ -409,7 +409,7 @@ def distances_decouplage(b, liens: list[dict]) -> list[dict]:
 # --------------------------------------------------------------------------- chaîne
 
 def principal(plan_path: Path, sortie: Path) -> None:
-    plan = json.loads(plan_path.read_text())
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
     lib = dossier_empreintes()
     nc = plan["empilement"]["couches"]
     ex = plan["exigences"]
@@ -488,7 +488,7 @@ def principal(plan_path: Path, sortie: Path) -> None:
     if meilleur["penalite"] > 1e-6:
         # aucune place légale (chevauchement ou débord) : inutile de router, la carte doit grandir
         (sortie / "mesures.json").write_text(json.dumps({"placement_illegal": True, "penalite": meilleur["penalite"],
-                                                          "carte_mm": [largeur, hauteur]}))
+                                                          "carte_mm": [largeur, hauteur]}), encoding="utf-8")
         return
     for e in plan["empreintes"]:
         x, y, ang = meilleur["positions"][e["ref"]]
@@ -522,7 +522,7 @@ def principal(plan_path: Path, sortie: Path) -> None:
     if nc == 2 and [n for n in plans_requis if n != gnd]:
         # un réseau de puissance trop large pour des pistes : il faut un plan interne, donc 4 couches
         (sortie / "mesures.json").write_text(json.dumps({"passer_4_couches": True, "plans_requis": plans_requis,
-                                                          "carte_mm": [largeur, hauteur]}))
+                                                          "carte_mm": [largeur, hauteur]}), encoding="utf-8")
         return
     if nc == 4:
         puis = next((n for n in plans_requis if n != gnd), None) or max(
@@ -562,15 +562,15 @@ def principal(plan_path: Path, sortie: Path) -> None:
     ecrire_regles_drc(base.with_suffix(".kicad_dru"), plan)
     etat = {"largeur": largeur, "hauteur": hauteur, "plans": plans, "gnd": gnd, "iso": iso, "bc": bc, "liens_decouplage": liens,
             "placement": {"cout": meilleur["cout"], "penalite": meilleur["penalite"]}}
-    (sortie / "etape1.json").write_text(json.dumps(etat))
+    (sortie / "etape1.json").write_text(json.dumps(etat), encoding="utf-8")
     r = subprocess.run([sys.executable, "-I", __file__, "--suite", str(plan_path), str(sortie)])
     if r.returncode:
         raise SystemExit(r.returncode)
 
 
 def suite(plan_path: Path, sortie: Path) -> None:
-    plan = json.loads(plan_path.read_text())
-    etat = json.loads((sortie / "etape1.json").read_text())
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    etat = json.loads((sortie / "etape1.json").read_text(encoding="utf-8"))
     largeur, hauteur, plans, gnd, iso, bc = (etat[k] for k in ("largeur", "hauteur", "plans", "gnd", "iso", "bc"))
     nc = plan["empilement"]["couches"]
     base = sortie / "carte"
@@ -581,7 +581,7 @@ def suite(plan_path: Path, sortie: Path) -> None:
     pcbnew.ExportSpecctraDSN(b, str(dsn))
     journal = ""
     if plan.get("freerouting"):
-        with open(sortie / "freerouting.log", "w") as jl:
+        with open(sortie / "freerouting.log", "w", encoding="utf-8") as jl:
             try:
                 subprocess.run(plan["freerouting"] + ["-de", str(dsn), "-do", str(ses), "-mp", "100", "--gui.enabled=false"],
                                stdout=jl, stderr=subprocess.STDOUT, timeout=int(plan.get("delai_routage_s", 1800)))
@@ -592,7 +592,7 @@ def suite(plan_path: Path, sortie: Path) -> None:
         fils = lire_ses(ses)
         # le routeur peut rétrécir une piste pour passer entre deux obstacles : on lui rend la largeur de sa classe
         # (IPC, calculée sur le courant). Si elle n'a plus la place, le DRC le dit et la boucle agrandit la carte.
-        larg = largeurs_classes_dsn(dsn.read_text())
+        larg = largeurs_classes_dsn(dsn.read_text(encoding="utf-8"))
         retablies = 0
         for w in fils["fils"]:
             cible = larg.get(w["net"], 0.0)
@@ -614,7 +614,7 @@ def suite(plan_path: Path, sortie: Path) -> None:
     mesures = {"drc": lire_drc(rpt), "reseaux": mesurer(b, idx), "hors_contour": hors_contour(b), "acces": acces_au_bord(b, plan), "decouplage": distances_decouplage(b, etat.get("liens_decouplage") or []), "pistes_retablies": etat.get("pistes_retablies", 0), "carte_mm": [largeur, hauteur],
                "plan_complete": {"plans": plans}, "placement": etat["placement"]}
     mesures["fichiers"] = exporter(b, base, sortie, plan)
-    (sortie / "mesures.json").write_text(json.dumps(mesures, ensure_ascii=False, indent=1))
+    (sortie / "mesures.json").write_text(json.dumps(mesures, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def exporter(b, base: Path, sortie: Path, plan: dict) -> dict:
@@ -644,7 +644,7 @@ def exporter(b, base: Path, sortie: Path, plan: dict) -> dict:
     groupes: dict[tuple[str, str], list[str]] = {}
     for fp in b.GetFootprints():
         groupes.setdefault((fp.GetValue(), str(fp.GetFPID().GetUniStringLibId())), []).append(fp.GetReference())
-    with open(fab / "nomenclature.csv", "w", newline="") as f:
+    with open(fab / "nomenclature.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["Références", "Quantité", "Valeur", "Empreinte"])
         for (val, emp), refs in sorted(groupes.items(), key=lambda kv: kv[1][0]):
