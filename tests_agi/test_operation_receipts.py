@@ -32,7 +32,7 @@ def test_interrupted_atomic_replace_preserves_previous_receipt(tmp_path):
     with patch('agi_core.operation_receipts.os.replace', side_effect=OSError('simulated crash')):
         with pytest.raises(OSError):
             write_receipt(tmp_path, 'operation', 'goal', 'engine', {'ok': False})
-    assert json.loads(receipt_path(tmp_path, 'operation').read_text()) == original
+    assert json.loads(receipt_path(tmp_path, 'operation').read_text(encoding="utf-8")) == original
     assert not list(receipt_path(tmp_path, 'operation').parent.glob('.receipt-*'))
 
 

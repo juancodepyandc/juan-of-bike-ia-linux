@@ -28,7 +28,7 @@ from application import engineering_standards as normes  # noqa: E402
 from application.engineering_fem import Modele, element, modes_rigides, resoudre, voxeliser  # noqa: E402
 from application.engineering_physique import _resume_effort, arrachement_filet  # noqa: E402
 
-CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text())
+CORPUS = json.loads((RACINE / "tests_agi" / "fixtures" / "corpus_fidelite.json").read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------- éléments finis
@@ -252,6 +252,11 @@ def test_liaison_vissee_semi_rigide_entre_encastrement_et_appui_simple():
     c = calculer(_etagere(6))
     res = c["physique"]["resistance"]
     f = next(p for p in res["pieces"] if p["piece"] == "tablette")["fleche_mm"]
+    if res["liaisons_vissees"].startswith("collées : pas de solveur direct"):
+        # sans PARDISO (macOS arm64), le modèle garde les liaisons collées et le dit : c'est alors la poutre
+        # bi-encastrée qui doit sortir
+        assert f == pytest.approx(13.2, rel=0.1), f
+        return
     assert 1.3 * 13.2 < f < 5 * 13.2
     assert all(i.get("contact_converge") for i in res["cas"])
     assert any(i.get("faces_ouvertes", 0) > 0 for i in res["cas"])

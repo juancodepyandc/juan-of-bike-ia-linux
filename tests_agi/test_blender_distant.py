@@ -5,7 +5,14 @@ import io
 import tarfile
 from pathlib import Path
 
+import sys
+
 import pytest
+
+# Le script installe le Blender Linux officiel sur une machine distante Linux (Kaggle, Colab) : ldd, apt-get et
+# l'exécutable de l'archive linux-x64 n'existent que là.
+pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                reason="blender_distant installe le Blender Linux sur une machine Linux")
 
 _S = Path(__file__).resolve().parents[1] / "scripts" / "blender_distant.py"
 _spec = importlib.util.spec_from_file_location("blender_distant", _S)

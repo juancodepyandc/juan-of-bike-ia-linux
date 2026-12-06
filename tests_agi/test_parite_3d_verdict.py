@@ -154,7 +154,7 @@ class RoutesDuPont(unittest.TestCase):
         self.client = self.app.test_client()
 
     def argv(self):
-        return json.loads((self.services / 'argv.json').read_text())
+        return json.loads((self.services / 'argv.json').read_text(encoding="utf-8"))
 
     def test_run_pipeline_refusal_passes_judge_and_shape_stage_through(self):
         r = self.client.post('/api/3d/run-pipeline', json={

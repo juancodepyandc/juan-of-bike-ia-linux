@@ -268,7 +268,8 @@ def test_composants_reels_imposes_a_la_lecture_mecanique():
     ex, decisions = ec.appliquer_conception(lecture, d)
     assert len(decisions) == 3
     calc = pipe.calculer(ex, cas["demande"])
-    assert all(c["ok"] for c in calc["controles"].values()), pipe.ecarts_de_conception(calc)
+    assert all(c["ok"] for c in calc["controles"].values()), (
+        pipe.ecarts_de_conception(calc), {k: c for k, c in calc["controles"].items() if not c["ok"]})
     masses = calc["masse"]["masses_g"]
     moteur = next(c for c in d["sous_systemes"][0]["composants"] if c["categorie"] == "moteur_brushless")
     assert [m for k, m in masses.items() if k.startswith("moteur_brushless")] == [pytest.approx(moteur["masse_g"])] * 4

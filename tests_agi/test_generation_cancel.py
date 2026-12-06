@@ -35,7 +35,7 @@ def runner_namespace(workspace):
     # Execute the actual worker and cancellation functions without starting the
     # production bridge, model loaders, GPU queues or public tunnel.
     path = Path(__file__).resolve().parents[1] / 'application/routes/python_bp_routes.py'
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     names = {'_run_python_job', '_terminate_job_process', '_cancel_video_job_response',
              '_persist_job_state', '_finalize_cancelled_job'}
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
@@ -98,7 +98,7 @@ def test_cleanup_removes_empty_conversation_parent_but_preserves_other_contents(
     run.mkdir(parents=True);evidence=parent/'retained.json';evidence.write_text('preserved')
     result=remove_cancelled_run(tmp_path,str(run))
     assert result['removed'] and not result['conversationRemoved']
-    assert evidence.read_text()=='preserved'
+    assert evidence.read_text(encoding="utf-8")=='preserved'
 
 
 def test_missing_conversation_is_not_inferred_from_unavailable_storage(tmp_path):

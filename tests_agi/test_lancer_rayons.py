@@ -8,11 +8,13 @@
 """
 from __future__ import annotations
 
-import resource
 import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
+
+resource = pytest.importorskip("resource", reason="mesure ru_maxrss POSIX (absente sous Windows)")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "application" / "python-services"))
 

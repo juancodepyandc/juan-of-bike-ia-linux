@@ -39,13 +39,19 @@ def _imprimee(p: Piece) -> bool:
     return p.origine == "fabrique" and bool(normes.PROCEDES.get(p.procede, {}).get("imprime"))
 
 
-def _epaisseurs(p: Piece, mesh, n: int = 600) -> np.ndarray:
-    """Épaisseur locale mesurée par rayons : depuis des points de la surface, vers l'intérieur, distance à la sortie."""
+def _epaisseurs(p: Piece, mesh, n: int = 4000) -> np.ndarray:
+    """Épaisseur locale mesurée par rayons : depuis des points de la surface, vers l'intérieur, distance à la sortie.
+
+    4000 points : la part de paroi mince est jugée contre 1 % ; avec 600 points son écart-type (≈ 0,4 point)
+    faisait basculer le verdict selon le tirage (base du serre-pièce : 0,5 à 1,2 % pour une vraie part ≈ 0,7 %).
+    Le lancer de rayons coûte ≈ 0,1 s par pièce à ce nombre."""
     solide = p.final
     if solide is None or len(mesh.faces) == 0:
         return np.array([])
-    pts, fid = mesh.sample(n, return_index=True, seed=7) if "seed" in mesh.sample.__code__.co_varnames else \
-        mesh.sample(n, return_index=True)
+    # Points tirés avec une graine fixe : Trimesh.sample n'en prend pas (le test sur ses paramètres retombait
+    # toujours sur un tirage au hasard, et le verdict de paroi mince changeait d'un calcul à l'autre).
+    import trimesh.sample as _echantillon
+    pts, fid = _echantillon.sample_surface(mesh, n, seed=7)[:2]
     normales = mesh.face_normals[fid]
     portee = float(np.max(mesh.extents)) * 1.5
     ep = []

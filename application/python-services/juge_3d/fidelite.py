@@ -1953,13 +1953,51 @@ def _ligne_aboutie(ligne: dict[str, Any]) -> bool:
     return not str(ligne.get("motif") or "").startswith("aucun rapport lisible")
 
 
+def _attendre_avec_pic_memoire(processus: Any) -> float | None:
+    """Attend la fin de `processus` (un `subprocess.Popen`), règle son `returncode` et rend le maximum de SA
+    mémoire résidente en Mo, celle de ce processus seul (pas l'héritage du parent) : `os.wait4` sous Unix
+    (`ru_maxrss` en kibioctets sous Linux, en octets sous macOS), `PeakWorkingSetSize` du processus fini sous
+    Windows. None si le système ne la donne pas."""
+    import os
+
+    if hasattr(os, "wait4"):
+        _, statut, usage = os.wait4(processus.pid, 0)
+        processus.returncode = os.waitstatus_to_exitcode(statut)
+        unite = 1.0 if sys.platform == "darwin" else 1024.0
+        return round(usage.ru_maxrss * unite / (1024.0 * 1024.0), 1)
+    processus.wait()
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _Compteurs(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                            ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+                            ("PeakPagefileUsage", ctypes.c_size_t)]
+
+            compteurs = _Compteurs()
+            compteurs.cb = ctypes.sizeof(compteurs)
+            psapi = ctypes.WinDLL("psapi")
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Compteurs), wintypes.DWORD]
+            # Le handle de Popen reste ouvert après la fin du processus : ses compteurs restent lisibles.
+            if psapi.GetProcessMemoryInfo(int(processus._handle), ctypes.byref(compteurs), compteurs.cb):
+                return round(compteurs.PeakWorkingSetSize / (1024.0 * 1024.0), 1)
+        except (OSError, AttributeError, TypeError, ValueError):
+            pass
+    return None
+
+
 def etalonner(livraisons: list[dict[str, Any]], sortie: str | Path, orthographique: bool = False,
               reprendre: bool = False, python: str | None = None, sans_fond: bool = False) -> dict[str, Any]:
     """Mesure chaque livraison dans un processus à part et écrit, sous `sortie`, son rapport complet
     (`NOM.MODE.json`), sa planche (`NOM.MODE.png`) et le tableau `etalonnage.json`, réécrit après chaque fichier :
     un lot interrompu garde ce qui est fait.
 
-    Un processus par fichier : sa durée murale et le maximum de sa mémoire résidente (`os.wait4`, celle de ce
+    Un processus par fichier : sa durée murale et le maximum de sa mémoire résidente (`_attendre_avec_pic_memoire`, celle de ce
     processus seul) sont ceux d'une mesure, chargement du modèle compris, sans ce qu'une mesure précédente a laissé
     en mémoire. Un processus tué (manque de mémoire) ou en panne est une ligne non mesurable avec son motif.
     `orthographique` : mesurer aussi chaque fichier sous la caméra orthographique droite d'avant
@@ -2010,17 +2048,17 @@ def etalonner(livraisons: list[dict[str, Any]], sortie: str | Path, orthographiq
                 elif mode == "sans_fond":
                     commande.append("--retirer-fond")
                 debut = time.monotonic()
+                # Rapport lu en UTF-8 : le sous-processus doit l'écrire ainsi (sous Windows, sa sortie vers un
+                # fichier serait sinon en cp1252, et un caractère hors de cette page le ferait planter).
                 with open(rapport_chemin, "w", encoding="utf-8") as flux, \
                         open(sortie / ("%s.%s.erreurs.txt" % (nom, mode)), "w", encoding="utf-8") as erreurs:
                     processus = subprocess.Popen(commande, stdout=flux, stderr=erreurs, cwd=str(racine_services),
-                                                 env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                                                 env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join(
                                                      filter(None, [str(racine_services),
                                                                    os.environ.get("PYTHONPATH")]))})
-                    _, statut, usage = os.wait4(processus.pid, 0)
-                    processus.returncode = os.waitstatus_to_exitcode(statut)
+                    memoire_max_mo = _attendre_avec_pic_memoire(processus)
                 duree = time.monotonic() - debut
-                # ru_maxrss est en kibioctets sous Linux.
-                ligne.update({"duree_s": round(duree, 2), "memoire_residente_max_mo": round(usage.ru_maxrss / 1024.0, 1),
+                ligne.update({"duree_s": round(duree, 2), "memoire_residente_max_mo": memoire_max_mo,
                               "code_retour": processus.returncode, "termine": True})
                 try:
                     rapport = json.loads(rapport_chemin.read_text(encoding="utf-8"))
@@ -2028,6 +2066,13 @@ def etalonner(livraisons: list[dict[str, Any]], sortie: str | Path, orthographiq
                     rapport = None
                 ligne["rapport_lu"] = rapport is not None
                 if rapport is None:
+                    try:
+                        fin = (sortie / ("%s.%s.erreurs.txt" % (nom, mode))).read_text(
+                            encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+                    except OSError:
+                        fin = []
+                    if fin:
+                        ligne["derniere_erreur"] = fin[0][:300]
                     ligne.update({"mesurable": False,
                                   "motif": "aucun rapport lisible (code de retour %d%s)"
                                            % (processus.returncode, " : processus tué par un signal, manque de "

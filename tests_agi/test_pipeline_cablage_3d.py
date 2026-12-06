@@ -150,7 +150,7 @@ def test_la_pose_de_l_action_est_demandee_jugee_et_le_vrai_verdict_ecrit(identit
     # le VRAI nombre d'essais (3, lu au journal) et le statut, pas « 1 » ni « accepte » d'office
     ri = next(e for e in audit if e.get("stage") == "reference_identite")
     assert ri["essais"] == 3 and ri["statut"] == "accepte"
-    verdicts = json.loads((identite["run_dir"] / "journal" / "identite_verdicts.json").read_text())
+    verdicts = json.loads((identite["run_dir"] / "journal" / "identite_verdicts.json").read_text(encoding="utf-8"))
     assert verdicts[0]["essai"] == 3 and len(verdicts[0]["journal_essais"][0]["essais"]) == 3
     assert (identite["run_dir"] / "journal" / "anatomie_vues_3d_essais.json").is_file()
 
@@ -469,7 +469,7 @@ def test_la_fidelite_est_mesuree_et_rangee(tmp_path, monkeypatch):
     entree = pipeline._mesurer_transfert_mouvement(str(bvh), str(glb), tmp_path, audit)
     assert vu == [(str(bvh), str(glb))]
     assert entree["mesurable"] is True and entree["global"]["rotation_deg"]["mediane"] == 2.0
-    assert json.loads((tmp_path / "journal" / "transfert_mouvement.json").read_text())["conclusion"] == "écart médian 2°"
+    assert json.loads((tmp_path / "journal" / "transfert_mouvement.json").read_text(encoding="utf-8"))["conclusion"] == "écart médian 2°"
 
 
 def test_le_bvh_source_est_rendu_par_l_etape_du_mouvement():
@@ -707,7 +707,8 @@ def test_un_fichier_au_dessus_du_budget_le_tient_en_gardant_sommets_coutures_mat
     avant = _lignes_par_primitive(source)
     budget = len(faces) // 4
     rapport = budget_d_usage.tenir(source, budget, tmp_path / "jeu.glb")
-    assert (tmp_path / "jeu.glb").stat().st_mode & 0o777 == 0o644      # droits du fichier remplacé gardés
+    # droits du fichier remplacé gardés (comparés à la source : Windows ne connaît que lecture seule ou non)
+    assert (tmp_path / "jeu.glb").stat().st_mode & 0o777 == source.stat().st_mode & 0o777
     mesure = instrument_fichier.mesurer(tmp_path / "jeu.glb")["contenu"]["triangles_dessines"]
     apres = _lignes_par_primitive(tmp_path / "jeu.glb")
     gltf, binaire = glb_lecture.lire(tmp_path / "jeu.glb")
@@ -908,7 +909,7 @@ def test_une_piece_detachee_de_peu_est_rattachee_d_un_bloc_sans_rien_retirer(tmp
     image = _image_octets(source)
     source.chmod(0o644)
     rapport = fragments_flottants.rattacher(source, tmp_path / "rattache.glb")
-    assert (tmp_path / "rattache.glb").stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / "rattache.glb").stat().st_mode & 0o777 == source.stat().st_mode & 0o777
     apres = solidite.mesurer(tmp_path / "rattache.glb")["morceaux"]
     p_ap = _positions(tmp_path / "rattache.glb")
     delta = p_ap - p_av

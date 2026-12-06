@@ -26,6 +26,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Un nouveau commit sur une PR remplace l'exécution précédente : 18 jobs par exécution saturent sinon les machines.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   runtime:
     strategy:
@@ -33,8 +37,21 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ['3.10', '3.13']
+        # La suite complète demande plus de 3 h de calcul (juges de rendu sur processeur) : six parts de durée
+        # voisine, chacune sur tous les cœurs de sa machine (scripts/ci/decoupe_tests.py), finissent sous le plafond.
+        part: [1, 2, 3, 4, 5, 6]
+        # Les deux Python bornes sur Linux ; Windows et macOS sur le plus récent : 36 jobs saturaient les machines
+        # gratuites (20 en parallèle, 5 sous macOS) pour un signal que Linux 3.10 donne déjà.
+        exclude:
+          - os: windows-latest
+            python: '3.10'
+          - os: macos-latest
+            python: '3.10'
+    name: runtime (${{ matrix.os }}, ${{ matrix.python }}, part ${{ matrix.part }}/6)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Windows runners are ~1.5x slower than Linux on the render judges: a part balanced for ~50 min on
+    # Linux can pass 60 min there. 120 leaves room without hiding a real hang (2700 s per test: the fidelity corpus alone takes ~25 min).
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -52,7 +69,27 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - run: python -m pip install -e "aurora-remote-cli[test]" aiohttp flask requests manifold3d pillow playwright scikit-image mujoco
+      - run: python -m pip install -e "aurora-remote-cli[test]" aiohttp flask flask-cors requests "trimesh>=4.3,<5" manifold3d pillow playwright scikit-image scikit-learn matplotlib opencv-python-headless pygltflib shapely rtree pytest-xdist pytest-timeout mujoco
+      # Bibliothèques 3D compilées : installées quand une roue existe pour cette machine, sinon les tests qui en
+      # dépendent sont ignorés avec la raison (tests_agi/conftest.py) au lieu d'échouer.
+      - name: Optional 3D wheels
+        shell: bash
+        run: |
+          # pymeshlab charge ses filtres de maillage via libOpenGL, absente des images Ubuntu.
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get install -y -q libopengl0 >/dev/null || true; fi
+          for paquet in xatlas pymeshlab fast-simplification numba pyamg pypardiso; do
+            python -m pip install --only-binary=:all: "$paquet" || echo "::notice::$paquet indisponible sur ${{ matrix.os }} / ${{ matrix.python }}"
+          done
       - run: python -m playwright install --with-deps chromium
-      - run: python -m pytest tests_agi tests_auto_rl -q --durations=20 -o faulthandler_timeout=120
+      - name: Tests (part ${{ matrix.part }}/6)
+        shell: bash
         working-directory: AuroraIA
+        run: |
+          python scripts/ci/decoupe_tests.py ${{ matrix.part }} 6 -- -q -n auto -rfE --durations=25 --timeout=2700 -o faulthandler_timeout=1200 --junitxml=junit.xml
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}-${{ matrix.python }}-part${{ matrix.part }}
+          path: AuroraIA/junit.xml
+          if-no-files-found: ignore

@@ -113,7 +113,7 @@ def test_terminal_receipt_survives_truncated_stdout_and_cannot_be_bypassed(tmp_p
         report={'ok':True,'run_id':run_id,'final_mesh':str(path),'juge':juge}
         write_receipt(target,run_id,a.request_text,sha256_file(script),report,[path])
         if corrupt_receipt:
-            receipt=receipt_path(target,run_id);data=json.loads(receipt.read_text());data['producer_sha256']='wrong producer';receipt.write_text(json.dumps(data))
+            receipt=receipt_path(target,run_id);data=json.loads(receipt.read_text(encoding="utf-8"));data['producer_sha256']='wrong producer';receipt.write_text(json.dumps(data))
         return {'output':json.dumps(report) if corrupt_receipt else 'Only truncated progress survived'}
     a._run_process=run
     if corrupt_receipt:

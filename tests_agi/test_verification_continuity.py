@@ -51,7 +51,7 @@ class VerificationContinuity(unittest.IsolatedAsyncioTestCase):
     async def test_readonly_subprocess_retains_proofs_after_real_revalidation(self):
         result,_ = await self.play([
             self.plan('A content','B file'),call('verify',checks=[self.a,self.b]),
-            call('run_command',argv=[sys.executable,'-c','from pathlib import Path; print(Path("a.txt").read_text())']),
+            call('run_command',argv=[sys.executable,'-c','from pathlib import Path; print(Path("a.txt").read_text(encoding="utf-8"))']),
             call('finish',message='Current proofs retained')])
         self.assertEqual(result,'Current proofs retained')
         self.assertEqual(set(self.agent.state['verified']),{'A content','B file'})
@@ -78,7 +78,7 @@ class VerificationContinuity(unittest.IsolatedAsyncioTestCase):
             self.plan('A content'),call('verify',checks=[self.a]),
             call('write_file',path='notes.txt',content='Actual note'),call('finish',message='Result and note saved')])
         self.assertEqual(result,'Result and note saved')
-        self.assertEqual((self.root/'notes.txt').read_text(),'Actual note')
+        self.assertEqual((self.root/'notes.txt').read_text(encoding="utf-8"),'Actual note')
         self.assertEqual(self.agent.state['output_checks'],[self.a])
 
     async def test_a_changed_csv_source_invalidates_a_matching_saved_aggregate(self):
@@ -96,11 +96,11 @@ class VerificationContinuity(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_mixed_command_proof_is_not_replayed_or_partially_preserved(self):
         command = {'kind':'command','criterion':'A content','argv':[sys.executable,'-c',
-            'from pathlib import Path; p=Path("counter.txt"); p.write_text(str(int(p.read_text())+1) if p.exists() else "1")']}
+            'from pathlib import Path; p=Path("counter.txt"); p.write_text(str(int(p.read_text(encoding="utf-8"))+1) if p.exists() else "1")']}
         await self.play([
             self.plan('A content'),call('verify',checks=[self.a,command]),
             call('run_command',argv=[sys.executable,'-c','print("inspection")'])])
-        self.assertEqual((self.root/'counter.txt').read_text(),'1')
+        self.assertEqual((self.root/'counter.txt').read_text(encoding="utf-8"),'1')
         self.assertFalse(self.agent.state['verified'])
         self.assertFalse(self.agent.state['check_proofs'])
 
@@ -113,7 +113,7 @@ class VerificationContinuity(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result['checks'][0]['passed'])
         self.assertEqual(result['checks'][0]['observed'],'changed')
         self.assertTrue(result['checks'][0]['refreshed_after_commands'])
-        self.assertEqual((self.root/'counter.txt').read_text(),'1')
+        self.assertEqual((self.root/'counter.txt').read_text(encoding="utf-8"),'1')
 
     async def test_command_verification_invalidates_an_earlier_other_criterion(self):
         command = {'kind':'command','criterion':'B file','argv':[sys.executable,'-c',
@@ -254,7 +254,7 @@ class VerificationContinuity(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any('Do not cycle through unchanged actions' in m['content'] for m in received[-1]))
         error = next(c.args[1] for c in self.agent._emit.call_args_list if c.args[0]=='error')
         self.assertIn('without new observations or verification progress',error['message'])
-        self.assertEqual((self.root/'a.txt').read_text(),'A')
+        self.assertEqual((self.root/'a.txt').read_text(encoding="utf-8"),'A')
         self.assertFalse(self.agent.state['verified'])
 
     async def test_reading_changed_content_is_new_evidence_and_does_not_stall(self):

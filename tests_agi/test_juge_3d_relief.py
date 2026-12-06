@@ -91,7 +91,12 @@ def _verdict(relief, recouvrement=0.93):
 
 
 def test_le_relief_est_un_controle_de_fidelite_qui_informe_sans_refuser():
-    from juge_3d import controles  # noqa: F401 — inscrit les exigences
+    import importlib
+
+    # import_module passe par sys.modules : un test qui a importé juge_3d sous patch.dict(sys.modules) laisse
+    # l'attribut juge_3d.controles en place mais retire les modules ; « from juge_3d import controles » rendrait
+    # alors l'ancien module (ses exigences inscrites dans un registre qui n'est plus celui de juge_3d.exigences).
+    importlib.import_module("juge_3d.controles")  # inscrit les exigences
     from juge_3d.exigences import EXIGENCES
 
     c = next(c for c in EXIGENCES["fidelite_reference"] if c.cle == "fidelite.relief")

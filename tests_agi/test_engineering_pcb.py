@@ -99,7 +99,7 @@ def test_empreinte_wson12_generee_depuis_le_dessin_ti(tmp_path, monkeypatch):
     # dessin DRR0012E : entraxe des rangées 2,78 mm, pas 0,5 mm, broche 1 en haut à gauche, 7 en bas à droite
     assert p["1"]["x"] == -1.39 and p["1"]["y"] == -1.25 and p["7"]["x"] == 1.39 and p["7"]["y"] == 1.25
     assert p["12"]["y"] == -1.25 and (p["13"]["w"], p["13"]["h"]) == (1.3, 2.5)
-    texte = (tmp_path / "Aurora_Generees.pretty" / f"{r['empreinte']}.kicad_mod").read_text()
+    texte = (tmp_path / "Aurora_Generees.pretty" / f"{r['empreinte']}.kicad_mod").read_text(encoding="utf-8")
     assert texte.count('(pad "') == 13 + 4 and "F.CrtYd" in texte
 
 

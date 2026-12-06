@@ -317,7 +317,9 @@ def _donnees_uri(uri: str, dossier: Path, emplacement: str, erreurs: "_Erreurs",
             return None
         decoupage["base64"] = decoupage.get("base64", 0) + len(charge)
         return octets
-    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", uri):
+    # « C:\\… » ou « C:/… » : un chemin absolu Windows (lettre de lecteur), pas un schéma d'URI ; il est traité
+    # comme un chemin, donc refusé plus bas parce qu'hors du dossier de livraison.
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", uri) and not re.match(r"^[a-zA-Z]:[\\/]", uri):
         erreurs.ajouter("reference_inexistante", emplacement, "URI distante non lue (%s) : aucun accès réseau"
                         % uri.split(":", 1)[0])
         return None

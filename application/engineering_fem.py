@@ -353,7 +353,9 @@ def resoudre(K, f: np.ndarray, fixes: np.ndarray, xyz: np.ndarray, *, ressort: f
         if cache is not None:
             cache.update(cle=cle, ml=ml, x=U[libres].copy())
         info["hierarchie_reutilisee"] = bool(reutilise)
-        info.update(methode="gc + multigrille algébrique", iterations=its, residu_relatif=rel,
+        # un seul second membre (f à une dimension) : des nombres, comme la voie directe ; sinon un par colonne
+        info.update(methode="gc + multigrille algébrique",
+                    iterations=its[0] if f.ndim == 1 else its, residu_relatif=rel[0] if f.ndim == 1 else rel,
                     converge=all(x is not None and x <= 10 * tol for x in rel))
     import os, sys, time as _t
     if os.environ.get("AURORA_FEM_TRACE"):

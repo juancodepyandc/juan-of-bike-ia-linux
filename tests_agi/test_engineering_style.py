@@ -24,7 +24,7 @@ from application import engineering_style as st  # noqa: E402
 from application import engineering_textures as tx  # noqa: E402
 from application.engineering_assembly_pipeline import concevoir  # noqa: E402
 
-VOITURE = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+VOITURE = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text(encoding="utf-8"))
 DEMANDE_VOITURE = "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur"
 
 
@@ -76,7 +76,7 @@ def voiture(tmp_path_factory):
 
 def test_voiture_carenee_conforme_sans_coque_dessous(voiture):
     rapport, _ = voiture
-    assert rapport["verdict"] == "conforme", {k: c["ok"] for k, c in rapport["controles"].items()}
+    assert rapport["verdict"] == "conforme", {k: c for k, c in rapport["controles"].items() if not c["ok"]}
     ids = {p["id"] for p in rapport["pieces"]}
     assert "coque_dessus" in ids
     assert "coque_dessous" not in ids                     # véhicule à roues : dessous libre (garde au sol)
@@ -128,7 +128,7 @@ def test_une_voiture_avec_un_chassis_carbone_reste_carenee():
     assert st.choisir_style("une voiture RC avec un châssis en carbone", {})["habiller"]
 
 
-TELECOMMANDE = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text())
+TELECOMMANDE = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text(encoding="utf-8"))
 
 
 def test_radiocommande_coque_ouverte_sur_ses_commandes():
@@ -137,7 +137,7 @@ def test_radiocommande_coque_ouverte_sur_ses_commandes():
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante, manifold
     calc = calculer(copy.deepcopy(TELECOMMANDE), "une radiocommande à deux manches avec écran et deux interrupteurs")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     pieces = calc["pieces"]
     coque = pieces["coque_dessus"]
     # platine trop mince pour deux coques vissées chacune dans elle : la coque du dessous ferme le boîtier en coquille
@@ -174,9 +174,9 @@ def test_robot_coque_ouverte_devant_son_capteur():
     """Un capteur qui regarde devant lui (ultrasons, caméra) : la coque s'ouvre dans sa direction de visée."""
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante, manifold
-    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     pieces = calc["pieces"]
     coque, sonar = pieces["coque_dessus"], pieces["sonar"]
     assert coque.parametres["visiere"] is True                       # engin à roues : un nez
@@ -192,9 +192,9 @@ def test_bateau_carene_en_v_et_pont_au_plan():
     """Un engin nautique : coque de dessous en carène (fond en V, étrave effilée), pont détouré à son plan."""
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante
-    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
+    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(bateau), "une vedette radiocommandée de 40 cm avec moteur et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     # 40 cm : plus long que le plateau d'une imprimante courante, le pont et la carène s'impriment en tronçons
     assert {"pont", "coque_dessous"} <= set(calc["troncons"])
     assert all(r.get("troncon_de") for r in calc["controles"]["imprimabilite"]["pieces"] if r["piece"].startswith("pont"))
@@ -224,7 +224,7 @@ def test_bateau_propulsion_reelle_et_flottaison():
     calculée par Archimède. Sans hélice, ou avec une hélice qui sort de l'eau, la conception est refusée avec un remède."""
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante
-    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text())
+    bateau = json.loads((Path(__file__).parent / "fixtures" / "lecture_bateau_rc.json").read_text(encoding="utf-8"))
     demande = "une vedette radiocommandée de 40 cm avec moteur et batterie"
     calc = calculer(copy.deepcopy(bateau), demande)
     prop = calc["controles"]["propulsion"]
@@ -268,9 +268,9 @@ def test_avion_surfaces_portantes_profilees():
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_assembly import boite_englobante
     import trimesh
-    avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text())
+    avion = json.loads((Path(__file__).parent / "fixtures" / "lecture_avion_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(avion), "un avion radiocommandé d'un mètre d'envergure avec moteur et batterie")
-    assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
+    assert all(c["ok"] for c in calc["controles"].values()), {k: c for k, c in calc["controles"].items() if not c["ok"]}
     assert set(calc["galbe"]) == {"aile", "stabilisateur", "derive"}
     assert calc["galbe"]["aile"]["profil"] == "intrados plat" and calc["galbe"]["derive"]["profil"] == "symétrique"
     pieces = calc["pieces"]
@@ -325,7 +325,7 @@ def test_voiture_aerations_discretes_et_acces_batterie():
     variateur (sources de chaleur), jamais sur l'avant ; la batterie reste atteignable (coque vissée, batterie
     sanglée) ; le contrôle « accès » le vérifie point par point."""
     from application.engineering_assembly_pipeline import calculer
-    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(voiture), "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur")
     acces = calc["controles"]["acces"]
     assert acces["ok"], acces
@@ -340,7 +340,7 @@ def test_voiture_aerations_discretes_et_acces_batterie():
 def test_acces_refuse_une_batterie_collee_sous_coque():
     """Une batterie collée à demeure sous la coque ne peut être ni remplacée ni débranchée : refus avec remède."""
     from application.engineering_assembly_pipeline import calculer
-    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text(encoding="utf-8"))
     for l in voiture["liaisons"]:
         if "batterie" in l["entre"]:
             l.update(type="colle", demontable=False)
@@ -354,7 +354,7 @@ def test_radiocommande_boitier_en_coquille():
     et carte couvertes, plus rien à nu), ses vis entrent par des puits (têtes cachées dessous), traversent la platine
     percée au passage et se vissent dans des colonnes à inserts de la coque du dessus ; verdict conforme."""
     from application.engineering_assembly_pipeline import calculer
-    rc = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text())
+    rc = json.loads((Path(__file__).parent / "fixtures" / "lecture_telecommande_rc.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(rc), "une radiocommande à deux manches avec écran de télémétrie, deux interrupteurs et batterie LiPo")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     dessous = calc["pieces"]["coque_dessous"]
@@ -393,7 +393,7 @@ def test_organes_d_usage_perces_dans_la_coque():
     from application import engineering_conception as ec
     banc = json.loads((Path(__file__).parent / "fixtures" / "banc_conception.json").read_text(encoding="utf-8"))
     d = ec.concevoir_projet(next(c for c in banc["demandes"] if c["id"] == "rover_tout_terrain")["cahier"])
-    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text(encoding="utf-8"))
     robot["organes_usage"] = d["organes_usage"]
     calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
@@ -410,7 +410,7 @@ def test_pilotage_robot_differentiel_et_engins_qui_ne_tournent_pas():
     sans roue directrice ni différentiel ne tourne pas : le contrôle le constate et donne le remède."""
     from application.engineering_assembly_pipeline import calculer
     from application.engineering_style import controle_pilotage
-    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text())
+    robot = json.loads((Path(__file__).parent / "fixtures" / "lecture_robot_roues.json").read_text(encoding="utf-8"))
     calc = calculer(copy.deepcopy(robot), "un robot mobile à quatre roues avec capteur à ultrasons et batterie")
     assert all(c["ok"] for c in calc["controles"].values()), {k: c["ok"] for k, c in calc["controles"].items()}
     pil = calc["controles"]["pilotage"]

@@ -770,6 +770,26 @@ def verifier_conservation(gltf_a: dict, bin_a: bytes, gltf_b: dict, bin_b: bytes
 # Sous-processus du moteur
 # --------------------------------------------------------------------------------------------------------------
 
+def _tuer_l_arbre(proc: subprocess.Popen) -> None:
+    """Tue le moteur et tout ce qu'il a lancé (chargeurs, workers torch). Unix : son groupe de processus
+    (start_new_session). Windows, sans killpg : taskkill /T sur l'arbre, puis proc.kill() si besoin."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return
+    try:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 def _memoire_du_processus(pid: int) -> int | None:
     try:
         r = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
@@ -818,10 +838,7 @@ def lancer_moteur(entree: Path, sortie: Path, python_moteur: Path, racine: Path,
             code = proc.wait(timeout=delai_s)
         except subprocess.TimeoutExpired:
             delai_depasse = True
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _tuer_l_arbre(proc)
             code = proc.wait()
         fini.set()
         veille.join(timeout=5)

@@ -129,7 +129,7 @@ def _charger(nom):
     chemin = PREUVES / nom
     if not chemin.exists():
         pytest.skip("preuve absente (dossier ignoré par git) : %s" % chemin)
-    return json.loads(chemin.read_text())
+    return json.loads(chemin.read_text(encoding="utf-8"))
 
 
 def _a_plat(d, prefixe=""):
@@ -138,6 +138,11 @@ def _a_plat(d, prefixe=""):
             yield from _a_plat(v, prefixe + k + ".")
         elif not isinstance(v, list):
             yield prefixe + k, v
+
+
+# Le pic mémoire du processus mesuré se lit dans /proc/self/status (VmHWM) : `ru_maxrss` hérite du pic du parent.
+PIC_MEMOIRE_LISIBLE = pytest.mark.skipif(not Path("/proc/self/status").is_file(),
+                                         reason="pic mémoire (VmHWM) lisible seulement via /proc, absent de ce système")
 
 
 # =============================================================== 1. les chiffres cités sont dans les preuves
@@ -191,12 +196,12 @@ def test_le_diagnostic_du_fichier_livre_est_dans_la_preuve_et_aucune_paire_ne_to
 
 
 def test_juge_solidite_ne_mesure_pas_l_orientabilite_et_le_rapport_dit_vrai():
-    source = (SERVICES / "juge_3d" / "solidite.py").read_text()
+    source = (SERVICES / "juge_3d" / "solidite.py").read_text(encoding="utf-8")
     assert not re.search(r"orientab|incoh[ée]rent|non_orientable", source, re.I)
     d = dict(_a_plat(_charger("rejeu/regle0_sans_remaillage.solidite.json")))
     assert not any("orient" in k for k in d)
     # et impression la mesure bien, de la même manière que la loi (même soudure, mêmes nappes)
-    impression = (SERVICES / "juge_3d" / "impression.py").read_text()
+    impression = (SERVICES / "juge_3d" / "impression.py").read_text(encoding="utf-8")
     assert "part_aire_non_orientable" in impression
 
 
@@ -219,7 +224,7 @@ def test_les_mouchetures_citees_sont_dans_le_fichier_et_le_rapport_ne_cite_que_t
         pytest.skip("preuve absente")
     sombres = {}
     en_sombres = False
-    for ligne in lignes.read_text().splitlines():
+    for ligne in lignes.read_text(encoding="utf-8").splitlines():
         if ligne.startswith("--- aplats sombres"):
             en_sombres = True
             continue
@@ -240,7 +245,7 @@ def test_les_faces_arriere_cachees_contre_montrees_ne_changent_qu_un_pixel_au_pl
     texte = (PREUVES / "rendus_rejeu" / "ecarts_faces_arriere.txt")
     if not texte.exists():
         pytest.skip("preuve absente")
-    ecarts = [eval(re.search(r"\{.*\}", l).group(0)) for l in texte.read_text().splitlines() if "rc=0" in l]
+    ecarts = [eval(re.search(r"\{.*\}", l).group(0)) for l in texte.read_text(encoding="utf-8").splitlines() if "rc=0" in l]
     assert len(ecarts) == 4 and all(v <= 1 for e in ecarts for v in e.values())
 
 
@@ -295,11 +300,11 @@ def test_le_tri_est_demande_par_defaut_pour_un_sujet_opaque_et_coupable(monkeypa
 
 
 def test_les_defauts_dans_le_texte_des_sources_n_ont_pas_change():
-    pipeline = (SERVICES / "aurora_3d_pipeline.py").read_text()
+    pipeline = (SERVICES / "aurora_3d_pipeline.py").read_text(encoding="utf-8")
     assert re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"1"\)', pipeline)
     assert not re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"0"\)', pipeline)
     assert '_tr_env["AURORA_PAROI_EXTERIEURE"] = "1" if _tri_vis["demande"] else "0"' in pipeline
-    wrapper = (SERVICES / "aurora_hunyuan" / "aurora_trellis_wrapper.py").read_text()
+    wrapper = (SERVICES / "aurora_hunyuan" / "aurora_trellis_wrapper.py").read_text(encoding="utf-8")
     assert re.search(r'os\.environ\.get\("AURORA_PAROI_EXTERIEURE",\s*"0"\)\s*==\s*"1"', wrapper)
     # la loi n'est branchée que dans cette garde : aucun autre site n'appelle l'encadrement de l'orientation
     sites = [m.start() for m in re.finditer(r"orientation_par_la_vue\(", wrapper)]
@@ -705,6 +710,7 @@ def test_sur_le_rejeu_remaille_reel_les_faces_dites_d_aire_nulle_ouvrent_une_sur
     assert libres == 0, "%d faces dégénérées retirées par la règle 0 : %d arêtes libres" % (int(retirees.sum()), libres)
 
 
+@PIC_MEMOIRE_LISIBLE
 def test_la_soudure_n_a_pas_une_memoire_quadratique_sur_des_sommets_groupes():
     """Loi violée : la mémoire d'une étape de la loi est linéaire en la taille de l'entrée (la leçon de
     `trimesh.split` : des étapes dont la mémoire explose tuent des générations entières). `query_pairs` rend TOUTES
@@ -907,6 +913,7 @@ def test_une_sphere_et_sa_cavite_confondue_ne_gardent_qu_une_coque_sortante():
     assert _volume_signe(np.concatenate([s, s]), r["faces"]) > 0
 
 
+@PIC_MEMOIRE_LISIBLE
 def test_la_loi_entiere_tient_deux_cent_mille_faces_en_temps_et_en_memoire_bornes():
     """Mesuré le 28/11/2026 sur 612 000 faces (3 % retournées, 2 % copiées, 200 000 sommets inutilisés, dessin tramé
     à 8 directions et 512 pixels) : 21 s, pic 663 Mo, contre 21 s et 642 Mo pour la loi commitée. Ici 200 000 faces."""

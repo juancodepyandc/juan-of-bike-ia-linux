@@ -24,7 +24,7 @@ from application.engineering_assembly import (boite_englobante, decomposer_conte
                                               normaliser, placer)
 from application.engineering_assembly_pipeline import concevoir, verifier_fidele  # noqa: E402
 
-DONNEES = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_boite_variantes.json").read_text())
+DONNEES = json.loads((Path(__file__).parent / "fixtures" / "lecture_libre_boite_variantes.json").read_text(encoding="utf-8"))
 DEMANDE, LECTURES = DONNEES["demande"], DONNEES["lectures"]
 
 

@@ -30,7 +30,7 @@ def test_real_approval_secret_cookie_hash_persistence_and_revoke(app,tmp_path):
     assert phone.post('/probe',headers=PUBLIC,base_url='https://aurora.test').get_json()['connected']
     assert not phone.post('/probe',headers={**PUBLIC,'Origin':'https://attacker.test'},base_url='https://aurora.test').get_json()['connected']
     assert phone.post('/api/devices/claim',json={'claim':pending['claim']},headers=PUBLIC,base_url='https://aurora.test').status_code==410
-    stored=json.loads((tmp_path/'.aurora'/'devices.json').read_text())
+    stored=json.loads((tmp_path/'.aurora'/'devices.json').read_text(encoding="utf-8"))
     assert pending['claim'] not in json.dumps(stored)
     raw=phone.get_cookie(COOKIE,domain='aurora.test').value
     assert raw not in json.dumps(stored) and stored['devices'][0]['hash']==hashlib.sha256(raw.encode()).hexdigest()
@@ -63,7 +63,7 @@ def test_cli_bearer_is_revocable_and_never_returned_for_browser(app,tmp_path):
     fresh=app.test_client()
     assert fresh.post('/probe',headers=headers,base_url='https://aurora.test').json['connected']
     device=pc.get('/api/devices/manage').json['devices'][0]
-    assert result['credential'] not in (tmp_path/'.aurora/devices.json').read_text()
+    assert result['credential'] not in (tmp_path/'.aurora/devices.json').read_text(encoding="utf-8")
     pc.post('/api/devices/manage',json={'action':'revoke','id':device['id']},headers=LOCAL)
     assert not fresh.get('/probe',headers=headers,base_url='https://aurora.test').json['connected']
     _,_,_,browser=pair(app)

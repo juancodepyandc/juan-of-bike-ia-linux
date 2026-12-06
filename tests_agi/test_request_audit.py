@@ -76,7 +76,7 @@ class RequestAudit(unittest.IsolatedAsyncioTestCase):
             proposed=await self.agent._propose_completion_audit()
         result=await self.agent.tools.execute(proposed['tool'],proposed['args'])
         self.assertTrue(result['passed'],result)
-        self.assertEqual(strict_json(target.read_text()),{'title':'Observed title'})
+        self.assertEqual(strict_json(target.read_text(encoding="utf-8")),{'title':'Observed title'})
 
     def test_audit_observation_budget_reports_omissions_without_replacing_original_sources(self):
         self.agent.policy=replace(self.agent.policy,output_chars=2048)
@@ -155,7 +155,7 @@ class RequestAudit(unittest.IsolatedAsyncioTestCase):
         failed=next(e for e in self.agent.state['evidence'] if e['tool']=='verify' and not e['ok'])
         self.assertEqual(failed['result']['checks'][0]['expected'],self.correct)
         self.assertEqual((self.root/'input.csv').read_bytes(),self.raw)
-        self.assertEqual(json.loads((self.root/'summary.json').read_text()),self.correct)
+        self.assertEqual(json.loads((self.root/'summary.json').read_text(encoding="utf-8")),self.correct)
         self.agent._review_completion.assert_awaited_once()
 
     async def test_failed_independent_check_cannot_be_bypassed_by_finishing_again(self):
@@ -191,15 +191,15 @@ class RequestAudit(unittest.IsolatedAsyncioTestCase):
         command={'kind':'command','criterion':self.criterion,'argv':[sys.executable,'-c',
             'import csv,json; from pathlib import Path; values=list(csv.DictReader(open("input.csv",newline=""))); '
             'actual=json.load(open("summary.json")); assert actual=={"rows":len(values),"sum":sum(int(v["value"]) for v in values)}; '
-            'p=Path("counter.txt");p.write_text(str(int(p.read_text())+1) if p.exists() else "1")']}
+            'p=Path("counter.txt");p.write_text(str(int(p.read_text(encoding="utf-8"))+1) if p.exists() else "1")']}
         generate=AsyncMock(return_value=json.dumps(call('verify',checks=[command])))
         await self.play(self.initial(self.correct,self.check),generate,steps=6)
-        self.assertEqual((self.root/'counter.txt').read_text(),'1')
+        self.assertEqual((self.root/'counter.txt').read_text(encoding="utf-8"),'1')
         self.assertTrue(await self.agent._completion_audit_current())
         self.assertTrue(await self.agent._completion_audit_current())
         self.agent.state['action_count']+=1
         self.assertFalse(await self.agent._completion_audit_current())
-        self.assertEqual((self.root/'counter.txt').read_text(),'1')
+        self.assertEqual((self.root/'counter.txt').read_text(encoding="utf-8"),'1')
 
     async def test_safe_auditor_schema_excludes_commands_and_runtime_rejects_forged_command(self):
         self.agent.permissions='SAFE';self.agent._plan(self.plan['args'])
@@ -258,7 +258,7 @@ class RequestAudit(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.state['action_count'],4)
         self.assertNotIn('request_audit',self.agent.state)
         self.assertEqual((self.root/'input.csv').read_bytes(),self.raw)
-        self.assertEqual(json.loads((self.root/'summary.json').read_text()),self.correct)
+        self.assertEqual(json.loads((self.root/'summary.json').read_text(encoding="utf-8")),self.correct)
         self.agent._review_completion.assert_not_awaited()
 
     async def test_native_schema_and_preflight_reject_invented_aggregate_output_names(self):
@@ -278,7 +278,7 @@ class RequestAudit(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(by_row),{'rows','sum'})
         self.assertEqual(by_row['rows']['properties']['sum_fields']['required'],['sum'])
         self.assertFalse(by_row['rows']['properties']['sum_fields']['additionalProperties'])
-        self.assertEqual(json.loads((self.root/'summary.json').read_text()),self.correct)
+        self.assertEqual(json.loads((self.root/'summary.json').read_text(encoding="utf-8")),self.correct)
 
     async def test_unknown_interrupted_command_remains_fenced_in_the_independent_check(self):
         argv=[sys.executable,'-c','from pathlib import Path;Path("forbidden.txt").write_text("1")']

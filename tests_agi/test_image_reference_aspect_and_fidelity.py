@@ -372,6 +372,10 @@ class TestRoutingAlignmentAndCutout(unittest.TestCase):
         self.assertIn("runCpuCutoutOnBuffer", cli_src)
 
     def test_api_image_cutout_live_flask(self) -> None:
+        # Le détourage réel passe par rembg (onnxruntime et un modèle téléchargé) : dépendance lourde du poste.
+        import importlib.util
+        if importlib.util.find_spec("rembg") is None:
+            self.skipTest("dépendance lourde absente sur cette machine : rembg")
         import bridge_server
         from routes.asset_bp_routes import asset_bp
 

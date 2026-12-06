@@ -295,7 +295,7 @@ class ModelTransportTests(unittest.IsolatedAsyncioTestCase):
             result = await agent._review_completion('Saved the requested output')
             value = json.loads(self.received[0]['messages'][1]['content'])
             actual = next(e for e in value['observations'] if e['tool']=='read_file')
-            self.assertEqual(actual['result']['content'],path.read_text())
+            self.assertEqual(actual['result']['content'],path.read_text(encoding="utf-8"))
             self.assertNotEqual(actual['result']['sha256'],'old')
             self.assertFalse(result['approved'])
 

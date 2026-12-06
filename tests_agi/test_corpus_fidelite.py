@@ -28,9 +28,9 @@ import corpus_fidelite_assemblage as corpus_script  # noqa: E402
 from application.engineering_assembly_pipeline import calculer, quantites_lues  # noqa: E402
 from application.engineering_composants import jeu_rotor  # noqa: E402
 
-CORPUS = json.loads(corpus_script.CORPUS.read_text())
-REFERENCE = json.loads(corpus_script.REFERENCE.read_text())
-REFERENCE_PHYSIQUE = (json.loads(corpus_script.REFERENCE_PHYSIQUE.read_text())
+CORPUS = json.loads(corpus_script.CORPUS.read_text(encoding="utf-8"))
+REFERENCE = json.loads(corpus_script.REFERENCE.read_text(encoding="utf-8"))
+REFERENCE_PHYSIQUE = (json.loads(corpus_script.REFERENCE_PHYSIQUE.read_text(encoding="utf-8"))
                       if corpus_script.REFERENCE_PHYSIQUE.exists() else {})
 
 

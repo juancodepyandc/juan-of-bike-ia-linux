@@ -150,6 +150,12 @@ class EngineProbeTests(unittest.TestCase):
 class PipelinePreflightTests(unittest.TestCase):
     def setUp(self):
         self.pipeline = pipeline_module()
+        # Le moteur importe ses modules voisins à la demande (faithful_scene_prompt pour lire le mouvement…) : en
+        # production son dossier est dans sys.path, mais load_source l'en retire après le chargement. Sans ceci,
+        # ces tests ne passaient que si un test précédent avait déjà importé le module voisin.
+        self.chemin = patch.object(sys, "path", [str(SERVICES), *sys.path])
+        self.chemin.start()
+        self.addCleanup(self.chemin.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.output_dir = Path(self.tmp.name)
@@ -216,6 +222,10 @@ class PipelinePreflightTests(unittest.TestCase):
 
     def test_legacy_scene_result_is_normalized_for_glb_delivery(self):
         scene_glb = self.output_dir / "regression" / "scene_couleurs.glb"
+        # La livraison vérifie désormais que la scène existe et n'est pas vide : un vrai fichier, pas un nom.
+        import trimesh
+        scene_glb.parent.mkdir(parents=True, exist_ok=True)
+        trimesh.creation.box().export(scene_glb)
         old_result = {"ok": True, "is_scene": True, "scene_glb": str(scene_glb),
                       "plan": {}, "composants": {}, "error": None}
         orchestrator = module("scene_orchestrator", orchestrate_scene=Mock(return_value=old_result))
@@ -224,7 +234,7 @@ class PipelinePreflightTests(unittest.TestCase):
                 patch.object(self.pipeline, "_free_gpu_before_shape"):
             result = self.pipeline.run_pipeline("a person on a chair", "regression",
                                                 output_dir=self.output_dir, allow_scene=True)
-        self.assertTrue(result["ok"])
+        self.assertTrue(result["ok"], {k: result.get(k) for k in ("error", "stage", "erreur")})
         self.assertEqual(result["schema"], "aurora.pipeline.v1")
         self.assertEqual(result["run_id"], "regression")
         self.assertEqual(result["final_mesh"], str(scene_glb))
