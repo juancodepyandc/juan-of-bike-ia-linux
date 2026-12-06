@@ -69,7 +69,10 @@ CAPSULE_SOUS_L_ATTACHE = False    # rayon de capsule plafonné à sa distance au
 #   les contacts dans la boucle étirent moins (0,67 → 0,60) mais laissent passer le corps (pénétration 1,1 → 2,4 %),
 #   et la capsule bornée par l'attache rétrécit les épaules qui portent la cape (0,72 ; pénétration 2,6 %).
 #   Désactivées tant qu'aucune livraison n'y gagne ; l'anneau rigide est neutre sur la cape (mesures identiques).
-EPINGLES_SUR_LE_TRONC = True      # attache sur plusieurs branches : support réduit au tronc commun
+SUPPORTS = ("attache", "tronc")   # hypothèses d'attache essayées dans l'ordre, partie par partie (le juge choisit)
+#   « attache » : tout le pied qui supporte ; « tronc » : réduit au tronc commun quand l'attache couvre plusieurs
+#   branches. Banc distant du 06/12/2026 : le tronc fait adopter la cape du personnage du banc (suivi rigide d'un
+#   bras 0,05 → 0) mais fait refuser la seconde pièce de l'escrimeuse (0,94 → 1,04 ; adoptée à 0,79 avec l'attache).
 ANNEAU_RIGIDE = True              # épingles portées par le mouvement rigide le plus proche de leurs peaux
 
 
@@ -130,8 +133,8 @@ def _support_sur_le_tronc(peau: dict[str, Any], support: np.ndarray, aire: np.nd
     return support[br == max(poids, key=poids.get)]
 
 
-def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, matiere: dict[str, Any]
-                     ) -> dict[str, Any]:
+def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, matiere: dict[str, Any],
+                     support_mode: str = "attache") -> dict[str, Any]:
     """Particules, épingles, treillis et poids de la peau d'une partie."""
     from scipy.spatial import cKDTree
 
@@ -152,8 +155,12 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
     support = pied[s[pied, 1] >= centre_y]
     if not len(support):
         support = pied[[int(np.argmax(s[pied, 1]))]]
-    if EPINGLES_SUR_LE_TRONC and partie.get("part_membres_eloignes", 0.0) <= MELANGE_SUSPECT:
-        support = _support_sur_le_tronc(peau, support, aire)
+    tronc_distinct = False
+    if partie.get("part_membres_eloignes", 0.0) <= MELANGE_SUSPECT:
+        sur_tronc = _support_sur_le_tronc(peau, support, aire)
+        tronc_distinct = len(sur_tronc) != len(support)
+        if support_mode == "tronc":
+            support = sur_tronc
     # Épingles : attache qui supporte, au pas Δp ; puis la partie, au même pas, loin des épingles.
     i_ep = _tirage_le_plus_eloigne(s[support], pas, NAPPE_MAX, premier=int(np.argmax(s[support, 1])))
     epingles = support[i_ep]
@@ -236,6 +243,7 @@ def construire_nappe(peau: dict[str, Any], partie: dict[str, Any], rang: int, ma
     return {"rang": rang, "sommets": v, "graines": graines, "epingle": epingle, "repos": repos, "masse": masse,
             "liens": liens, "l0": l0, "flexion": flexion, "lf": lf, "souplesse_flexion": souplesse,
             "voisins": voisins, "pas": pas, "delta": delta, "parent": parent_noeud, "porteur_commun": porteur_commun,
+            "support": support_mode, "tronc_distinct": tronc_distinct,
             "os_locaux": idx, "poids": w, "matiere": matiere}
 
 
@@ -543,8 +551,10 @@ def _mondes(rot: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 
 def essayer_nappes(peau: dict[str, Any], parties: list[dict[str, Any]], retenus: list[int],
-                   matieres: dict[int, str] | str | None, rapport: dict[str, Any], candidat: Path) -> dict[str, Any]:
-    """Même contrat que `physique_secondaire._essayer`, par la voie nappe."""
+                   matieres: dict[int, str] | str | None, rapport: dict[str, Any], candidat: Path,
+                   supports: dict[int, str] | None = None) -> dict[str, Any]:
+    """Même contrat que `physique_secondaire._essayer`, par la voie nappe ; `supports` : hypothèse d'attache par
+    partie (`SUPPORTS`, la première par défaut)."""
     from juge_3d import secondaire
     from physique_secondaire import (DRAPE_S, FORME_VERS_MATIERE, MATIERES, PRE_ROULEMENT_S, SOUS_PAS, _r,
                                      _capsules_effectives, orthonormer, parametres_matiere)
@@ -559,12 +569,13 @@ def essayer_nappes(peau: dict[str, Any], parties: list[dict[str, Any]], retenus:
         rapport["parties"][rang]["matiere"] = {kk: (_r(vv) if isinstance(vv, float) else vv)
                                                for kk, vv in matiere.items()}
         rapport["parties"][rang]["matiere"]["lue"] = lue
-        nappe = construire_nappe(peau, p, rang, matiere)
+        nappe = construire_nappe(peau, p, rang, matiere, (supports or {}).get(rang, SUPPORTS[0]))
         nappes.append(nappe)
         rapport["parties"][rang]["nappe"] = {
             "particules": int(len(nappe["repos"])), "epingles": int(nappe["epingle"].sum()),
             "liens": int(len(nappe["liens"])), "flexion": int(len(nappe["flexion"])), "pas": _r(nappe["pas"]),
-            "porteur": peau["noms"][nappe["parent"]],
+            "porteur": peau["noms"][nappe["parent"]], "support": nappe["support"],
+            "tronc_distinct": nappe["tronc_distinct"],
             "porteur_commun": peau["noms"][nappe["porteur_commun"]] if nappe["porteur_commun"] is not None else None}
     if not nappes:
         return {"motif": "aucune nappe construite"}

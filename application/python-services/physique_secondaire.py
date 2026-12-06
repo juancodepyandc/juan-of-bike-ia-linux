@@ -920,10 +920,11 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
     candidat = cible.with_name(cible.stem + ".secondaire.glb")
     # Une partie n'est gardée que si SA mesure ne régresse pas ; les autres reprennent leurs poids d'origine et
     # l'essai recommence sans elles (au plus une fois par partie : l'ensemble retenu décroît strictement).
+    supports: dict[int, str] = {}
     while retenus:
         if (voie or VOIE) == "nappe":
             import physique_nappe
-            essai = physique_nappe.essayer_nappes(peau, parties, retenus, matieres, rapport, candidat)
+            essai = physique_nappe.essayer_nappes(peau, parties, retenus, matieres, rapport, candidat, supports)
         else:
             essai = _essayer(peau, parties, retenus, matieres, rapport, candidat)
         if "motif" in essai:
@@ -954,7 +955,21 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
             rapport["apres"] = _bilan(apres, {correspondance[i] for i in retenus})
             rapport["apres_par_partie"] = {i: _bilan(apres, {correspondance[i]}) for i in retenus}
             break
-        retenus = [i for i in retenus if i not in rejetees]
+        # Voie nappe : une partie refusée retente l'hypothèse d'attache suivante (si elle change le support) avant
+        # d'être écartée ; l'ensemble (partie, hypothèse) décroît strictement, la boucle termine.
+        reprises = set()
+        if (voie or VOIE) == "nappe":
+            import physique_nappe
+            for i in rejetees:
+                courant = supports.get(i, physique_nappe.SUPPORTS[0])
+                rang_h = physique_nappe.SUPPORTS.index(courant)
+                if rang_h + 1 < len(physique_nappe.SUPPORTS) and \
+                        (rapport["parties"][i].get("nappe") or {}).get("tronc_distinct"):
+                    supports[i] = physique_nappe.SUPPORTS[rang_h + 1]
+                    reprises.add(i)
+        if reprises:
+            rapport["essais"][-1]["reprises"] = {str(i): supports[i] for i in sorted(reprises)}
+        retenus = [i for i in retenus if i not in rejetees or i in reprises]
     else:
         rapport["motif"] = "aucune partie ne s'améliore à la mesure (" + " ; ".join(
             "partie %s : %s" % (k, ", ".join(v)) for k, v in rapport["essais"][-1]["rejetees"].items()) \
