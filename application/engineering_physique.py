@@ -34,6 +34,9 @@ RHO_AIR = 1.225                       # kg/m³, air standard au niveau de la mer
 SECURITE_STATIQUE = 2.0               # coefficient de sécurité visé sur la limite de la matière (charges de service)
 SECURITE_VIS = 2.0
 LIAISONS_SEMI_RIGIDES = True          # vis : collé dans le cône de pression, contact unilatéral ailleurs (sinon tout collé)
+# frottement sec au contact de deux faces serrées (la plus faible des deux familles) : acier non traité 0,2 (coefficient
+# de glissement de la classe D, EN 1090-2 tableau 18), bois sur bois 0,4, polymères et composites 0,3
+FROTTEMENT_SEC = {"metal": 0.2, "bois": 0.4, "polymere": 0.3, "composite": 0.3}
 RAIDEUR_INTERFACE = 10.0              # ressort d'interface par nœud = 10 × E h (pénalité : interpénétration < 1 % de h)
 FLECHE_RELATIVE_MAX = 1.0 / 100.0     # flèche / longueur de la pièce sous charges de service (au-delà : trop souple)
 POUSSEE_POIDS_MIN = 2.0               # règle des multirotors : en dessous, plus de réserve pour manœuvrer ni contrer le vent
@@ -467,6 +470,33 @@ def controle_fixation_exterieure(p: Piece, trous: dict[str, Any], face: dict[str
                        "comprimé de la face d'appui ; la cheville doit tenir l'arrachement requis"}
 
 
+def _assise(M, bas: np.ndarray, cg: np.ndarray, h: float) -> np.ndarray:
+    """Appuis d'un objet posé : ses points les plus bas, s'ils l'assoient. Une carène, une quille ou un fond courbe ne
+    touchent le sol que sur une ligne ou un point qui ne tient pas le centre de gravité : l'objet s'incline jusqu'à
+    reposer sur une assise qui l'entoure. On élargit donc la bande d'appui (par pas d'une maille, jusqu'au quart de la
+    hauteur) jusqu'à ce que l'enveloppe des appuis contienne le centre de gravité en plan, sans quoi le calcul
+    tournerait autour d'une charnière (mécanisme)."""
+    from shapely.geometry import MultiPoint, Point
+
+    def assoit(nds) -> bool:
+        if len(nds) < 3:
+            return False
+        poly = MultiPoint([tuple(p) for p in M.xyz[nds, :2]]).convex_hull
+        return poly.area > 0 and poly.buffer(-0.5 * h).contains(Point(float(cg[0]), float(cg[1])))
+    if assoit(bas):
+        return bas
+    z = M.xyz[:, 2]
+    zmin = float(z[bas].min()) if len(bas) else float(z.min())
+    hauteur = float(z.max() - zmin)
+    tol = h
+    while tol <= 0.25 * hauteur:
+        nds = np.nonzero(z <= zmin + tol + 1e-6)[0]
+        if assoit(nds):
+            return nds
+        tol *= 1.5
+    return bas
+
+
 def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, contexte: dict[str, Any],
                mass: dict[str, Any], vol: dict[str, Any], *, budget_mailles: int = 40_000) -> dict[str, Any]:
     """Éléments finis de la structure fabriquée. Les composants du commerce (moteurs, batteries, hélices, roues…) ne
@@ -613,6 +643,7 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
             nds = np.unique(elements_noeuds(np.nonzero(M.mat == et)[0]))
             bas.extend(nds[M.xyz[nds, 2] <= M.xyz[nds, 2].min() + 1e-6].tolist())
     bas = np.unique(np.asarray(bas, dtype=int)) if bas else np.nonzero(M.xyz[:, 2] <= zmin + 1e-6)[0]
+    bas = _assise(M, bas, np.asarray(mass["cg"], dtype=float), h)
     gz = np.array([0.0, 0.0, -G])
     if contexte["type"] == "vol":
         t_tot = vol["poussee_totale_g"] * G / 1000.0
@@ -1032,7 +1063,11 @@ def _efforts_aux_liaisons(M, u, liste, idx, resultats, f_ext, contact, trouver, 
 
 
 def _vis_de(r) -> list:
-    return [q for q in r.quincaillerie if (q.article or {}).get("d") and q.nom and "vis" in _slug(q.nom + " " + q.id)]
+    """Les vis d'une liaison (pas ses écrous, inserts ni rondelles, dont l'identifiant porte aussi « vis_ »)."""
+    autres = ("insert", "ecrou", "rondelle", "goupille")
+    return [q for q in r.quincaillerie if (q.article or {}).get("d") and q.nom
+            and "vis" in _slug(q.nom + " " + q.id)
+            and not any(w in _slug(q.nom) or q.id.rsplit("_", 2)[-2:-1] == [w] for w in autres)]
 
 
 def _dedoubler_liaisons_vissees(M, liste, idx, resultats, porte, h: float) -> list[dict[str, Any]]:
@@ -1047,16 +1082,27 @@ def _dedoubler_liaisons_vissees(M, liste, idx, resultats, porte, h: float) -> li
     from application.engineering_assembly import boite_englobante
     sortie = []
     noeuds_de: dict[int, np.ndarray] = {}
+    # toutes les vis d'une même paire de pièces ensemble (une lecture peut poser une liaison par vis : sans ce
+    # regroupement, la première liaison dédoublerait toute l'interface et ne tiendrait que par sa propre vis)
+    paires: dict[tuple[int, int], tuple[Any, list]] = {}
     for r in resultats:
         vis = _vis_de(r)
         if not vis or len(r.entre) < 2 or r.entre[0] not in idx or r.entre[1] not in idx:
             continue
         a, b = idx[r.entre[0]], idx[r.entre[1]]
-        if porte[a] or porte[b]:
+        if porte[a] or porte[b] or a == b:
             continue
+        cle = (a, b) if (b, a) not in paires else (b, a)
+        r0, vs = paires.get(cle, (r, []))
+        paires[cle] = (r0, vs + list(vis))
+    for (a, b), (r, vis) in paires.items():
         for x in (a, b):
             noeuds_de[x] = np.unique(M.noeuds[M.mat == x].ravel())
         communs = np.intersect1d(noeuds_de[a], noeuds_de[b])
+        # un nœud commun qui porte aussi une troisième pièce (couple moteur collé aux deux) reste collé : le dédoubler
+        # couperait cette troisième pièce de l'une des deux
+        tiers = np.unique(M.noeuds[(M.mat != a) & (M.mat != b)].ravel())
+        communs = np.setdiff1d(communs, tiers)
         if len(communs) < 4:
             continue
         X = M.xyz[communs]
@@ -1103,25 +1149,29 @@ def _dedoubler_liaisons_vissees(M, liste, idx, resultats, porte, h: float) -> li
         t1 /= np.linalg.norm(t1)
         sortie.append({"liaison": r.id, "a": a, "b": b, "orig": communs, "copie": copie, "n": n, "t": (t1, np.cross(n, t1)),
                        "colle": colle, "k": k, "k_ax": k_ax_n, "k_lat": k_lat_n,
+                       "mu": min(FROTTEMENT_SEC.get(normes.MATIERES.get(liste[x].matiere, {}).get("famille"), 0.2) for x in (a, b)),
                        "raideur_vis_n_mm": {"axiale": round(k_ax), "laterale": round(k_lat)},
                        "rayon_cone_mm": round(rayon, 2), "noeuds_colles": int(colle.sum()), "noeuds_contact": int((~colle).sum())})
     return sortie
 
 
-def _ressorts_par_noeud(L, ferme):
-    """Raideurs (normale, tangentielle) par nœud d'interface : face fermée = contact (pénalité) en normale ; face
-    ouverte = la vis seule (raideur axiale de la vis dans son cône, rien ailleurs) ; en tangentiel, la vis seule."""
+def _ressorts_par_noeud(L, etat):
+    """Raideurs (normale, tangentielle) par nœud d'interface. Normale : face fermée = contact (pénalité), face ouverte
+    = la vis seule (raideur axiale dans son cône, rien ailleurs). Tangentielle : la vis, plus le frottement d'une face
+    fermée : pénalité tant qu'elle adhère, raideur sécante μ |Fn| / glissement quand elle glisse (toujours positive :
+    le système reste défini positif)."""
+    ferme = etat["ferme"]
     kn = np.where(ferme, L["k"], L["k_ax"])
-    kt = L["k_lat"]
+    kt = L["k_lat"] + np.where(ferme, etat["kt_frottement"], 0.0)
     return kn, kt
 
 
 def _raideur_ressorts(nn: int, souples, actifs):
     import scipy.sparse as sp
     li, co, va = [], [], []
-    for L, ferme in zip(souples, actifs):
+    for L, etat in zip(souples, actifs):
         i, j = L["orig"], L["copie"]
-        kn, kt = _ressorts_par_noeud(L, ferme)
+        kn, kt = _ressorts_par_noeud(L, etat)
         for kk, e in ((kn, L["n"]), (kt, L["t"][0]), (kt, L["t"][1])):
             garde = kk > 0
             if not garde.any():
@@ -1153,40 +1203,81 @@ def _raideur_vis(d: float, L_k: float, pieces_reliees) -> tuple[float, float]:
     return 210000.0 * As / max(L_k, d), RAIDEUR_INTERFACE * 210000.0 * d
 
 
-def _resoudre_avec_contacts(K, c, M, souples, iterations: int = 12):
-    """Ensemble actif du contact unilatéral : un contact s'ouvre si les faces se séparent (écart normal > 0), se
-    referme si elles s'interpénètrent ; on répète jusqu'à ce que plus rien ne change."""
+def _resoudre_avec_contacts(K, c, M, souples, iterations: int = 40):
+    """Contact unilatéral avec frottement de Coulomb : une face s'ouvre si les pièces se séparent (écart normal > 0),
+    se referme si elles s'interpénètrent ; une face fermée adhère tant que son effort tangentiel reste sous μ |Fn|,
+    sinon elle glisse et ne transmet que μ |Fn| (raideur sécante μ |Fn| / glissement, amortie par moyenne géométrique
+    pour les nœuds qui oscillent). Convergence jugée sur ce que la liaison TRANSMET : ensemble des faces ouvertes stable
+    (à 0,5 % des nœuds près) et efforts normal et tangentiel de chaque liaison stables à 1 % — la raideur sécante d'un
+    nœud qui ne glisse presque pas n'a pas de sens physique et ne doit pas retenir le calcul."""
     from application.engineering_fem import resoudre
-    actifs = [np.ones(len(L["orig"]), dtype=bool) for L in souples]
+    actifs = [{"ferme": np.ones(len(L["orig"]), dtype=bool), "kt_frottement": np.full(len(L["orig"]), L["k"]),
+               "adhere": np.ones(len(L["orig"]), dtype=bool)} for L in souples]
     histo = []
+    precedent = None
+    n_noeuds = max(sum(len(L["orig"]) for L in souples), 1)
+    converge = False
+    sens = [np.zeros(len(L["orig"])) for L in souples]
+    bascules = [np.zeros(len(L["orig"]), dtype=int) for L in souples]
     for it in range(iterations):
         U, inf = resoudre(K + _raideur_ressorts(M.nn, souples, actifs), c["f"], c["fixes"], M.xyz,
                           ressort=c["ressort"], appuis=c.get("appuis_libres"))
         uu = U.reshape(-1, 3)
-        nouveaux = [((uu[L["copie"]] - uu[L["orig"]]) @ L["n"]) <= 0.0 for L in souples]
-        change = sum(int(np.sum(x != y)) for x, y in zip(nouveaux, actifs))
+        change = 0
+        nouveaux, bilan = [], []
+        for idx, (L, e) in enumerate(zip(souples, actifs)):
+            du = uu[L["copie"]] - uu[L["orig"]]
+            dn = du @ L["n"]
+            glis = np.linalg.norm(du - np.outer(dn, L["n"]), axis=1)
+            ferme = dn <= 0.0
+            # une face qui bascule sans cesse entre ouverte et fermée est à la frontière du contact (écart nul à la
+            # précision du calcul) : au-delà de deux bascules elle reste fermée, sans quoi l'ensemble actif oscille
+            bascules[idx] += ferme != e["ferme"]
+            ferme = np.where(bascules[idx] > 2, True, ferme)
+            fn = np.where(ferme, np.maximum(-L["k"] * dn, 0.0), 0.0)
+            kn, kt_eff = _ressorts_par_noeud(L, e)
+            bilan.append((float(np.sum(np.abs(kn * dn))), float(np.sum(kt_eff * glis))))
+            cible = np.where(ferme, np.minimum(L["k"], L["mu"] * fn / np.maximum(glis, 1e-12)), 0.0)
+            plancher = 1e-6 * L["k"]
+            # mise à jour directe (sécante) ; moyenne géométrique seulement là où le sens de la correction s'inverse
+            d_log = np.log(np.maximum(cible, plancher) / np.maximum(e["kt_frottement"], plancher))
+            oscille = np.sign(d_log) * sens[idx] < 0
+            kt = np.where(oscille, np.sqrt(np.maximum(e["kt_frottement"], plancher) * np.maximum(cible, plancher)),
+                          np.maximum(cible, plancher))
+            sens[idx] = np.sign(d_log)
+            kt = np.where(ferme, kt, L["k"])                  # une face qui se referme repart adhérente
+            change += int(np.sum(ferme != e["ferme"]))
+            nouveaux.append({"ferme": ferme, "kt_frottement": kt, "adhere": cible >= L["k"] * (1 - 1e-9)})
         histo.append(change)
-        actifs = nouveaux
-        if change == 0:
+        stable = precedent is not None and all(
+            abs(a - b) <= 0.01 * max(abs(b), 1e-9) + 1e-6 and abs(x - y) <= 0.01 * max(abs(y), abs(b) * 1e-3, 1e-9) + 1e-6
+            for (a, x), (b, y) in zip(bilan, precedent))
+        precedent = bilan
+        if change <= 0.005 * n_noeuds and stable:
+            converge = True
             break
-    inf = {**inf, "contact_iterations": len(histo), "contact_converge": histo[-1] == 0,
-           "faces_ouvertes": int(sum(int(np.sum(~a)) for a in actifs))}
+        actifs = nouveaux
+    inf = {**inf, "contact_iterations": len(histo), "contact_converge": converge,
+           "faces_ouvertes": int(sum(int(np.sum(~a["ferme"])) for a in actifs)),
+           "faces_glissantes": int(sum(int(np.sum(a["ferme"] & ~a["adhere"])) for a in actifs))}
     return U, inf, actifs
 
 
-def _effort_liaison_souple(M, u, L, ferme, vers) -> dict[str, Any]:
-    """Efforts transmis par les ressorts d'interface, appliqués SUR la pièce a ; `traction_vis_n` : ce que tirent les
-    vis là où les faces se sont ouvertes (seules les vis tiennent en traction), effet de levier compris."""
+def _effort_liaison_souple(M, u, L, etat, vers) -> dict[str, Any]:
+    """Efforts transmis par les ressorts d'interface et le frottement, appliqués SUR la pièce a ; `traction_vis_n` :
+    ce que tirent les vis là où les faces se sont ouvertes (seules les vis tiennent en traction), levier compris."""
     uu = u.reshape(-1, 3)
     du = uu[L["copie"]] - uu[L["orig"]]
     n, (t1, t2) = L["n"], L["t"]
-    kn, kt = _ressorts_par_noeud(L, ferme)
+    kn, kt = _ressorts_par_noeud(L, etat)
     dn = du @ n
     F = np.outer(kn * dn, n) + np.outer(kt * (du @ t1), t1) + np.outer(kt * (du @ t2), t2)
     r = _resume_effort(M.xyz[L["orig"]], F, vers)
-    r["traction_vis_n"] = float(np.sum(np.where(~ferme, L["k_ax"] * np.clip(dn, 0.0, None), 0.0)))
+    r["traction_vis_n"] = float(np.sum(np.where(~etat["ferme"], L["k_ax"] * np.clip(dn, 0.0, None), 0.0)))
     r["semi_rigide"] = {"rayon_cone_mm": L["rayon_cone_mm"], "noeuds_sous_vis": L["noeuds_colles"],
-                        "raideur_vis_n_mm": L["raideur_vis_n_mm"], "faces_ouvertes": int(np.sum(~ferme))}
+                        "raideur_vis_n_mm": L["raideur_vis_n_mm"], "frottement": L["mu"],
+                        "faces_ouvertes": int(np.sum(~etat["ferme"])),
+                        "faces_glissantes": int(np.sum(etat["ferme"] & ~etat.get("adhere", etat["ferme"])))}
     return r
 
 
@@ -1213,7 +1304,7 @@ def controle_vis(pieces: dict[str, Piece], resultats, efforts: dict[str, dict[st
     res = []
     for r in resultats:
         F = efforts.get(r.id)
-        vis = [q for q in r.quincaillerie if (q.article or {}).get("d") and q.nom and "vis" in _slug(q.nom + " " + q.id)]
+        vis = _vis_de(r)
         if not F or not vis:
             continue
         n = len(vis)
