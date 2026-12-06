@@ -94,18 +94,16 @@ L'Espace public `fafsaf1/FlowHMR` (gradio 6.31) demande toujours 180 s de ZeroGP
 - Comparer sur les 3 vidéos avec le même juge (`juge_3d/source_mouvement.py` et la distance texte↔mouvement).
 - **Critère** : FlowHMR remplace GVHMR seulement s'il ne régresse sur aucune des trois mesures (francs, glissement, distance à la phrase).
 
-### 3.2 Saltos refusés par le palier de vitesse angulaire
+### 3.2 Saltos — RÉSOLU au juge (commit d260246), transfert en file
 
-Le saut du bassin vaut 60,8° par image à 20 images/s, soit 1216°/s. C'est la **vraie** vitesse d'un salto : GVHMR culmine lui-même à environ 1380°/s à 30 images/s.
-
-Le palier `PALIER_VITESSE_ANGULAIRE = 1200` (`juge_3d/source_mouvement.py`, ligne 77) a été étalonné le 28/11 sur 49 BVH non acrobatiques. **Ne jamais le relâcher sans preuve.**
-
-Piste :
-1. Étalonner une seconde population acrobatique sur des fichiers réels, par exemple des saltos captés de qualité connue (AMASS/CMU, si un jeu est disponible sous licence).
-2. Faire dépendre le palier de la population détectée par la phrase demandée. Un `if "salto"` est interdit : c'est la mesure qui doit décider, par exemple la rotation cumulée du bassin supérieure à 270° sur le clip.
-3. Sinon, monter la cadence (30 images/s au lieu de 20) pour que le saut par image tombe sous la barrière de Tukey.
-
-**Critère** : les saltos passent, et aucun des 49 BVH d'étalonnage ne change de verdict.
+Loi `juge_3d/source_mouvement._rotation_soutenue` : un pas rapide (au-dessus de la barrière de Tukey et du palier
+1200 °/s, inchangé) n'est pas un saut si ses deux voisins valent au moins la moitié de lui (`SOUTIEN_VOISINS = 0,5`)
+et si la composée des trois pas garde l'axe (`COHERENCE_ROTATION = 0,95`). Étalonnage sur les 1 264 BVH du disque
+(`/home/juan/AuroraIA/application/output/3d/juge/mouvement/20261206/saltos_palier/mesurer_sauts.py` → `sauts.json`) :
+seuls `two_backflips_4s_rotations*.bvh` changent de verdict, sur toute la plage 0,9–0,98 × 0,4–0,5. Les saltos de la
+voie « ik » restent refusés (genoux à 2 500 °/s en une image : vrais sauts). Le rapport liste les pas excusés
+(`mesures.sauts.rotations_soutenues`). Reste : le transfert des saltos sur le personnage du banc, ajouté à
+`transfert_video/lancer_v2.sh` → `saltos_personnage_banc_v2/` (en file au verrou), puis demande 8 de la livraison.
 
 ### 3.3 Juge de vision non fiable
 
@@ -129,19 +127,29 @@ est rejugé. Coût mesuré : 27 à 35 min par demande à distance (lot 4 : 22 à
 
 ### 3.4 Mèches de l'escrimeuse (parties 2 à 5) toujours refusées
 
-Cause mesurée : la capsule d'épaule (10 cm) avale la racine épinglée sur la tête. Les deux lois `CONTACTS_DANS_LA_BOUCLE` et `CAPSULE_SOUS_L_ATTACHE` (`physique_nappe.py`) corrigent la mèche mais dégradent la cape.
+Cause mesurée : la capsule d'épaule (10 cm) avale la racine épinglée sur la tête. Les deux lois `CONTACTS_DANS_LA_BOUCLE`
+et `CAPSULE_SOUS_L_ATTACHE` (`physique_nappe.py`) redressent la mèche (p99 0,33 à 0,97) mais pas assez : la peau
+d'origine s'étire de 0,07 à 0,24 seulement, donc `_meilleur` les refuserait encore. En faire un troisième axe
+d'hypothèses doublerait le coût (8 essais) sans faire adopter une mèche : NON fait (06/12). La vraie piste est
+ailleurs : une mèche courte et fine se simule mal en nappe (trop peu de particules dans la largeur) ; essayer la voie
+« chaines » par partie (une hypothèse de voie, pas un réglage global), ou une contrainte d'étirement plus raide pour
+les formes « mèche ». Critère inchangé : `_meilleur`.
 
-Piste : en faire des **hypothèses par partie**, comme les projections. Ajouter un troisième axe à `HYPOTHESES` et passer la valeur dans `construire_nappe` / `simuler_nappe` au lieu de la constante globale. **Critère** : la règle `_meilleur` de `physique_secondaire.py`.
+### 3.5 Vignette t = 0 en pose de repos — RÉSOLU (commit 3f0f04e)
 
-### 3.5 Vignette t = 0 en pose de repos
+Ce n'était pas le transfert : la clé 0 du GLB est bien le mouvement (écart moyen à la pose de repos 46 à 54°). f3d
+2.5.0 rend la pose de repos à t = 0 (animation non appliquée) et à t = durée (instant « hors plage » par arrondi).
+`milieu_scene.rendre_f3d` décale ces instants d'un millième de la durée (au plus 1 ms) vers l'intérieur
+(`plage_animation`, `instant_dans_la_plage`) ; le rapport donne `instant_rendu_s`. Vérifié sur le tennis : vignette
+t = 0 identique à t = 0,001 s. Toutes les planches (tous chantiers) en profitent ; les planches déjà livrées seront
+refaites à la prochaine régénération de la livraison.
 
-Sur les planches f3d du transfert vidéo, la vignette à t = 0 montre la pose de repos, et c'est aussi le cas pour la dernière vignette du tennis. Il faut vérifier si la première image du clip transféré est la pose de repos : MIA insère peut-être une clé de repos.
-- Fichiers : `rigify_autorig._retarget_bvh_on_mia` et `transfert_mouvement.py` (fidélité par le temps).
-- **Critère** : la vignette t = 0 est identique à la première image du BVH, et la fidélité p95 de direction reste à 0° sur les os à un enfant.
+### 3.6 Fidélité globale de direction à 19° au p95 — CLOS (ce n'est pas une erreur de mouvement)
 
-### 3.6 Fidélité globale de direction à 19° au p95 sur le transfert vidéo
-
-Les os à un enfant sont à 0°. L'écart vient des os à plusieurs enfants (bassin, colonne). C'est la limite connue de Kabsch sur trois directions de repos différentes. À examiner si un écart visible apparaît.
+Les 19° viennent uniquement du bassin vers ses deux cuisses et sont CONSTANTS (p50 = p95 = max = 19,8° et 19,1° sur la
+macarena) : c'est la différence de largeur de hanches au repos entre le squelette source et le personnage, pas un
+écart de mouvement. La mesure `direction_os_a_plusieurs_enfants_hors_residu_deg` vaut 0° ; les os à un enfant 0°.
+Piste éventuelle (cosmétique) : faire porter à la conclusion le p95 hors résidu plutôt que le global.
 
 ## 4. Chemins
 
