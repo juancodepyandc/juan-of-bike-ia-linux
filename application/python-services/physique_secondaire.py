@@ -888,6 +888,15 @@ def _meilleur(avant: dict[str, Any], apres: dict[str, Any], statique: bool) -> t
     return not motifs, motifs
 
 
+def _hypothese_lisible(valeur: Any, voie: str | None) -> Any:
+    """Hypothèse d'une partie pour le rapport : « attache » ou « tronc », suivie du nombre de projections."""
+    if (voie or VOIE) != "nappe":
+        return valeur or "attache"
+    import physique_nappe
+    attache, projections = physique_nappe.hypothese(valeur if valeur is not None else physique_nappe.HYPOTHESES[0])
+    return "%s, %d projections" % (attache, projections)
+
+
 def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[int, str] | str | None = None,
            controle_complet: bool = False, copie_du_candidat: str | Path | None = None,
            voie: str | None = None) -> dict[str, Any]:
@@ -927,7 +936,7 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
     candidat = cible.with_name(cible.stem + ".secondaire.glb")
     # Une partie n'est gardée que si SA mesure ne régresse pas ; les autres reprennent leurs poids d'origine et
     # l'essai recommence sans elles (au plus une fois par partie : l'ensemble retenu décroît strictement).
-    supports: dict[int, str] = {}
+    supports: dict[int, Any] = {}
     while retenus:
         if (voie or VOIE) == "nappe":
             import physique_nappe
@@ -962,7 +971,7 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
         rapport["essais"].append({"parties": list(retenus), "rejetees": {str(k): v for k, v in rejetees.items()},
                                   "apres_par_partie": {str(i): _bilan(apres, {correspondance[i]}) for i in retenus
                                                        if i in correspondance},
-                                  "supports": {str(i): supports.get(i, "attache") for i in retenus},
+                                  "supports": {str(i): _hypothese_lisible(supports.get(i), voie) for i in retenus},
                                   "simulation": essai["simulation"], "ecriture": essai["ecriture"]})
         if not rejetees:
             rapport["simulation"], rapport["ecriture"] = essai["simulation"], essai["ecriture"]
@@ -970,20 +979,22 @@ def animer(source: str | Path, sortie: str | Path | None = None, matieres: dict[
             rapport["apres"] = _bilan(apres, {correspondance[i] for i in retenus})
             rapport["apres_par_partie"] = {i: _bilan(apres, {correspondance[i]}) for i in retenus}
             break
-        # Voie nappe : une partie refusée retente l'hypothèse d'attache suivante (si elle change le support) avant
-        # d'être écartée ; l'ensemble (partie, hypothèse) décroît strictement, la boucle termine.
+        # Voie nappe : une partie refusée retente l'hypothèse suivante (attache, puis nombre de projections) avant
+        # d'être écartée ; une hypothèse « tronc » qui ne change pas le support est sautée. L'ensemble (partie,
+        # hypothèse) décroît strictement, la boucle termine.
         reprises = set()
         if (voie or VOIE) == "nappe":
             import physique_nappe
+            hyps = physique_nappe.HYPOTHESES
             for i in rejetees:
-                courant = supports.get(i, physique_nappe.SUPPORTS[0])
-                rang_h = physique_nappe.SUPPORTS.index(courant)
-                if rang_h + 1 < len(physique_nappe.SUPPORTS) and \
-                        (rapport["parties"][i].get("nappe") or {}).get("tronc_distinct"):
-                    supports[i] = physique_nappe.SUPPORTS[rang_h + 1]
+                rang_h = hyps.index(physique_nappe.hypothese(supports.get(i, hyps[0])))
+                distinct = (rapport["parties"][i].get("nappe") or {}).get("tronc_distinct")
+                suivantes = [h for h in hyps[rang_h + 1:] if h[0] == physique_nappe.SUPPORTS[0] or distinct]
+                if suivantes:
+                    supports[i] = suivantes[0]
                     reprises.add(i)
         if reprises:
-            rapport["essais"][-1]["reprises"] = {str(i): supports[i] for i in sorted(reprises)}
+            rapport["essais"][-1]["reprises"] = {str(i): _hypothese_lisible(supports[i], voie) for i in sorted(reprises)}
         retenus = [i for i in retenus if i not in rejetees or i in reprises]
     else:
         rapport["motif"] = "aucune partie ne s'améliore à la mesure (" + " ; ".join(
