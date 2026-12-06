@@ -218,3 +218,17 @@ def test_voie_rotations_garde_chaque_direction_et_la_continuite_du_salto(tmp_pat
 def test_rotations_extracteur_absentes_pour_un_extracteur_de_positions(tmp_path):
     np.savez(tmp_path / "x.npz", articulations=np.zeros((3, 22, 3)), cadence=30.0)
     assert vm.rotations_extracteur({"npz": str(tmp_path / "x.npz")}) is None
+
+
+def test_flowhmr_plusieurs_personnes_retient_la_plus_grande_vignette(tmp_path):
+    from PIL import Image
+    import flowhmr_espace as fe
+    galerie = []
+    for k, taille in enumerate([(40, 90), (160, 380), (60, 120)]):
+        chemin = tmp_path / ("%d.jpg" % k)
+        Image.new("RGB", taille).save(chemin)
+        galerie.append({"image": str(chemin), "caption": "Person %d" % k})
+    menu = {"__type__": "update", "choices": [["Person %d" % k, "Person %d" % k] for k in range(3)]}
+    choix = fe.sujet_principal([galerie, menu, None, None, None, "Plusieurs personnes"])
+    assert choix["indice"] == 1 and choix["valeur"] == "Person 1" and choix["personnes"] == 3
+    assert fe.sujet_principal([None, None, "échec"]) is None
