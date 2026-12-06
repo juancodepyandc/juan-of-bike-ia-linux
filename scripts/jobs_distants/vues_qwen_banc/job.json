@@ -1,2 +1,2 @@
-{"nom": "vues-qwen-banc", "entree": "main.py", "arguments": ["90,180,270"], "pip": [], "hf": [],
+{"nom": "vues-qwen-banc", "entree": "main.py", "arguments": ["180,90,270"], "pip": [], "hf": [],
  "accelerateur": "t4x2", "gros": false, "internet": true, "duree_max_min": 480}

@@ -177,6 +177,86 @@ def controle_orientation(vue: Any, partenaire: Any, detoureur: Any = None) -> di
     return r
 
 
+# --- Contrôle d'identité ----------------------------------------------------------------------------------
+# Bien orientée, une vue peut encore avoir changé de sujet : le 06/12/2026, la 270° partie du dos (qui cache le
+# visage) a rendu un visage d'enfant, sans la bordure de capuche, la fermeture ni les griffes. Mesure, sur les seuls
+# pixels : couleurs du sujet par bande de hauteur normalisée (la hauteur se conserve d'une vue à l'autre autour de
+# l'axe vertical), histogramme Lab par bande ; distance = part de la masse de couleur de la vue qui n'apparaît dans
+# AUCUNE des vues connues à la même hauteur (minimum avec le maximum des histogrammes connus), moyennée par la masse
+# des bandes. Une vue de côté voit une moitié de la face et une moitié du dos : la mesure n'est faite que si des vues
+# connues l'encadrent des deux côtés à 90° au plus (sinon une couleur légitime de l'autre moitié passerait pour une
+# invention : 90° contre la face seule 0,35, contre face et dos 0,185).
+BANDES_IDENTITE = 8
+CASES_LAB = (6, 16, 16)          # L 0–100 par 16,7 ; a et b −80…80 par 10, valeurs au-delà ramenées au bord (un rouge
+#                                  saturé a a* > 40 : borné à ±40, il sortait de l'histogramme, vu le 06/12/2026)
+BORNE_AB = 80.0
+# Étalonnage du 06/12/2026 (personnage du banc 20261128_nuit, vues de calcul_distant/texture-hd/vues_qwen, face et
+# dos pour références) : vues fidèles 0,161 (270° tournée du même côté, identité intacte) et 0,185 (90°) ; vue qui a
+# changé de sujet 0,341 (270° partie du dos). Seuil au milieu de l'écart, 0,26. PROVISOIRE : un seul sujet ; à
+# réétalonner sur le banc `vues-qwen-banc` (8 sujets).
+SEUIL_IDENTITE = 0.26
+
+
+def _lab(rgb: Any) -> Any:
+    import numpy as np
+
+    c = rgb.astype(float) / 255.0
+    c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    xyz = c @ np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]]).T
+    xyz = xyz / np.array([0.95047, 1.0, 1.08883])
+    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16.0 / 116.0)
+    return np.stack([116.0 * f[..., 1] - 16.0, 500.0 * (f[..., 0] - f[..., 1]), 200.0 * (f[..., 1] - f[..., 2])], -1)
+
+
+def signature_couleurs(image: Any, detoureur: Any = None) -> list[tuple[Any, float]]:
+    """Histogramme Lab normalisé et masse (pixels) de chaque bande de hauteur du sujet."""
+    import numpy as np
+
+    masque, _ = masque_sujet(image, detoureur)
+    lab = _lab(np.asarray(image.convert("RGB")))
+    lignes = np.nonzero(masque.any(axis=1))[0]
+    if not len(lignes):
+        return [(np.zeros(int(np.prod(CASES_LAB))), 0.0)] * BANDES_IDENTITE
+    y0, y1 = int(lignes.min()), int(lignes.max()) + 1
+    sortie = []
+    for b in range(BANDES_IDENTITE):
+        r0, r1 = y0 + (y1 - y0) * b // BANDES_IDENTITE, y0 + (y1 - y0) * (b + 1) // BANDES_IDENTITE
+        pixels = lab[r0:r1][masque[r0:r1]]
+        pixels = np.clip(pixels, [0.0, -BORNE_AB + 1e-6, -BORNE_AB + 1e-6], [100.0 - 1e-6, BORNE_AB - 1e-6, BORNE_AB - 1e-6])
+        h, _ = np.histogramdd(pixels, bins=CASES_LAB, range=((0, 100), (-BORNE_AB, BORNE_AB), (-BORNE_AB, BORNE_AB)))
+        h = h.ravel()
+        sortie.append((h / max(h.sum(), 1.0), float(len(pixels))))
+    return sortie
+
+
+def distance_identite(vue: list[tuple[Any, float]], connues: list[list[tuple[Any, float]]]) -> float:
+    import numpy as np
+
+    total = poids = 0.0
+    for b, (h, masse) in enumerate(vue):
+        union = np.maximum.reduce([c[b][0] for c in connues])
+        total += masse * (1.0 - float(np.minimum(h, union).sum()))
+        poids += masse
+    return total / max(poids, 1.0)
+
+
+def controle_identite(vue: Any, azimut: int, connues: dict[int, Any], detoureur: Any = None) -> dict[str, Any]:
+    """Distance d'identité de la vue aux vues connues {azimut: image}, si elles l'encadrent à 90° au plus."""
+    def cote(a: int) -> int:
+        d = (a - azimut) % 360
+        return 1 if 0 < d < 180 else (-1 if d > 180 else 0)
+
+    encadrantes = [a for a in connues if a != azimut and _ecart_azimut(a, azimut) <= 90]
+    des_deux_cotes = {1, -1} <= {cote(a) for a in encadrantes}
+    if not des_deux_cotes:
+        return {"mesurable": False, "motif": "aucune vue connue des deux côtés à 90° au plus",
+                "connues": sorted(connues)}
+    d = distance_identite(signature_couleurs(vue, detoureur),
+                          [signature_couleurs(connues[a], detoureur) for a in encadrantes])
+    return {"mesurable": True, "distance": round(d, 4), "seuil": SEUIL_IDENTITE, "references": sorted(encadrantes),
+            "verdict": "fidele" if d <= SEUIL_IDENTITE else "autre_sujet"}
+
+
 def detoureur_par_defaut() -> Any:
     """Détourage processeur léger (rembg, `photo_rectifier`) pour le contrôle ; None s'il est absent."""
     try:
@@ -234,69 +314,95 @@ def generer(face: str | Path, dossier: str | Path, azimuts: list[int], *, elevat
             image.save(chemin)
         return brute, image, brute_chemin, chemin
 
+    connues: dict[int, Any] = dict(deja)
+    if 0 not in connues and Path(face).is_file():
+        connues[0] = Image.open(face)
+    rapport["ecartees"] = []
+
+    def evaluer(az: int, image: Any, inversion_vue: bool) -> dict[str, Any]:
+        e: dict[str, Any] = {}
+        partenaire = partenaire_miroir(az)
+        if controle and partenaire is not None and partenaire in deja:
+            e["orientation"] = controle_orientation(image, deja[partenaire], detoureur)
+        if controle:
+            e["identite"] = controle_identite(image, az, connues, detoureur)
+        o = (e.get("orientation") or {}).get("verdict")
+        # Après une inversion, seule une vue franchement orientée passe : un « indéterminé » était encore un
+        # trois-quarts tourné du côté de la vue partenaire (06/12/2026).
+        e["orientation_ok"] = o is None or o == "oriente" or (o == "indetermine" and not inversion_vue)
+        e["identite_ok"] = not e.get("identite", {}).get("mesurable") or e["identite"]["verdict"] == "fidele"
+        e["acceptee"] = e["orientation_ok"] and e["identite_ok"]
+        g = (e.get("orientation") or {}).get("g")
+        dist = (e.get("identite") or {}).get("distance")
+        e["_rang"] = (e["orientation_ok"], e["identite_ok"], -2.0 if g is None else g, -(dist or 0.0))
+        return e
+
     for az in azimuts:
         texte = invite(az, elevation, distance)
         t = time.time()
         essais: list[dict[str, Any]] = []
+        partenaire = partenaire_miroir(az)
         try:
-            brute, image, brute_chemin, chemin = rendre(az, nom_comfy, graine + az)
-            partenaire = partenaire_miroir(az)
-            if controle and partenaire is not None and partenaire in deja:
-                verdict = controle_orientation(image, deja[partenaire], detoureur)
-                essais.append(dict(verdict, graine=graine + az, depart="face"))
-                # Nouvelles graines ; puis départ d'une vue déjà faite à 90° au plus (la LoRA lit la pose de l'image
-                # d'entrée : le 06/12/2026, quatre graines depuis la face ont toutes rendu 270° du côté de 90°) ;
-                # puis d'une vue voisine générée (azimut ± 45°).
-                plans: list[Any] = [(nom_comfy, graine + az + 1000 * k, "face", "_essai%d" % k)
-                                    for k in range(1, essais_orientation + 1)]
-                connues = sorted((a for a in deja if a not in (az, partenaire) and _ecart_azimut(a, az) <= 90),
-                                 key=lambda a: _ecart_azimut(a, az))
-                plans += [("connue", a) for a in connues]
-                plans += [("voisine", v % 360) for v in (az + 45, az - 45)
-                          if v % 360 not in (0, 180, partenaire) and v % 360 not in connues]
-                if verdict["verdict"] != "inverse":
-                    plans = []
-                meilleur = (verdict.get("g") if verdict.get("g") is not None else -1.0, brute, image, brute_chemin,
-                            chemin)
-                for plan in plans:
-                    if verdict["verdict"] == "oriente":
-                        break
-                    if plan[0] in ("connue", "voisine"):
-                        depart_az = plan[1]
-                        if plan[0] == "voisine":
-                            _, _, _, chemin_d = rendre(depart_az, nom_comfy, graine + depart_az, "_voisine")
-                        else:
-                            chemin_d = dossier / ("depart_%03d.png" % depart_az)
-                            deja[depart_az].convert("RGB").save(chemin_d)
-                        nom_d = comfy_client.upload_reference_image(chemin_d)
-                        if not nom_d:
-                            continue
-                        plan = (nom_d, graine + az, "vue %d" % depart_az, "_depuis%03d" % depart_az)
-                    entree, g_vue, depart, suffixe = plan
-                    b2, i2, bc2, c2 = rendre(az, entree, g_vue, suffixe)
-                    verdict = controle_orientation(i2, deja[partenaire], detoureur)
-                    essais.append(dict(verdict, graine=g_vue, depart=depart))
-                    g2 = verdict.get("g") if verdict.get("g") is not None else -1.0
-                    if verdict["verdict"] == "oriente" or g2 > meilleur[0]:
-                        meilleur = (g2, b2, i2, bc2, c2)
-                _, brute, image, brute_chemin, chemin = meilleur
-                # Une vue déjà vue tournée du mauvais côté n'est acceptée que franchement orientée : un « indéterminé »
-                # après une inversion était un trois-quarts encore tourné du côté de la vue partenaire (06/12/2026).
-                if len(essais) > 1 and verdict["verdict"] != "oriente":
-                    rapport["pannes"].append("azimut %d : jamais franchement orientée à l'opposé de la vue %d en %d "
-                                             "essais (meilleur g = %.2f)" % (az, partenaire, len(essais), meilleur[0]))
+            # Départ de la face, puis nouvelles graines, puis d'une vue déjà faite à 90° au plus (la LoRA lit la
+            # pose de l'image d'entrée : le 06/12/2026, quatre graines depuis la face ont toutes rendu 270° du côté
+            # de 90°), puis d'une vue voisine générée (azimut ± 45°).
+            plans: list[Any] = [(nom_comfy, graine + az, "face", "")]
+            plans += [(nom_comfy, graine + az + 1000 * k, "face", "_essai%d" % k)
+                      for k in range(1, essais_orientation + 1)]
+            proches = sorted((a for a in deja if a not in (az, partenaire) and _ecart_azimut(a, az) <= 90),
+                             key=lambda a: _ecart_azimut(a, az))
+            plans += [("connue", a) for a in proches]
+            plans += [("voisine", v % 360) for v in (az + 45, az - 45)
+                      if v % 360 not in (0, 180, partenaire) and v % 360 not in proches]
+            meilleur = None
+            inversion_vue = False
+            for plan in plans:
+                if plan[0] in ("connue", "voisine"):
+                    depart_az = plan[1]
+                    if plan[0] == "voisine":
+                        _, _, _, chemin_d = rendre(depart_az, nom_comfy, graine + depart_az, "_voisine")
+                    else:
+                        chemin_d = dossier / ("depart_%03d.png" % depart_az)
+                        deja[depart_az].convert("RGB").save(chemin_d)
+                    nom_d = comfy_client.upload_reference_image(chemin_d)
+                    if not nom_d:
+                        continue
+                    plan = (nom_d, graine + az, "vue %d" % depart_az, "_depuis%03d" % depart_az)
+                entree, g_vue, depart, suffixe = plan
+                b2, i2, bc2, c2 = rendre(az, entree, g_vue, suffixe)
+                e = evaluer(az, i2, inversion_vue)
+                inversion_vue = inversion_vue or (e.get("orientation") or {}).get("verdict") == "inverse"
+                essais.append({k: v for k, v in e.items() if k != "_rang"} | {"graine": g_vue, "depart": depart})
+                if meilleur is None or e["_rang"] > meilleur[0]:
+                    meilleur = (e["_rang"], b2, i2, bc2, c2, e)
+                if e["acceptee"] or not controle:
+                    break
         except (RuntimeError, OSError) as erreur:
             # OSError couvre TimeoutError : le 05/12/2026, ComfyUI a accepté le graphe mais répondu après les 30 s
             # de `submit_workflow` ; l'exception non rattrapée arrêtait le script et laissait le travail tourner seul.
             rapport["pannes"].append("azimut %d : %s: %s" % (az, type(erreur).__name__, str(erreur)[:400]))
             continue
-        deja[az] = image
-        rapport["vues"].append({"azimut_deg": az, "invite": texte, "chemin": str(chemin),
-                                "brute": str(brute_chemin), "detouree": detourage, "taille": list(brute.size),
-                                "duree_s": round(time.time() - t, 1),
-                                "orientation": {"partenaire": partenaire_miroir(az), "essais": essais,
-                                                "verdict": (max(essais, key=lambda e: -2 if e.get("g") is None else e["g"])["verdict"]
-                                                            if essais else "sans partenaire")}})
+        if meilleur is None:
+            continue
+        _, brute, image, brute_chemin, chemin, e = meilleur
+        entree_rapport = {"azimut_deg": az, "invite": texte, "chemin": str(chemin), "brute": str(brute_chemin),
+                          "detouree": detourage, "taille": list(brute.size), "duree_s": round(time.time() - t, 1),
+                          "orientation": {"partenaire": partenaire,
+                                          "verdict": (e.get("orientation") or {}).get("verdict", "sans partenaire")},
+                          "identite": e.get("identite"), "essais": essais}
+        if not e["acceptee"]:
+            # Écartée en le disant : ni livrée, ni prise comme vue connue pour les suivantes.
+            raisons = []
+            if not e["orientation_ok"]:
+                raisons.append("jamais franchement orientée à l'opposé de la vue %d" % partenaire)
+            if not e["identite_ok"]:
+                raisons.append("autre sujet que les vues connues (distance %.3f > %.2f)"
+                               % (e["identite"]["distance"], SEUIL_IDENTITE))
+            rapport["pannes"].append("azimut %d écarté après %d essais : %s" % (az, len(essais), " ; ".join(raisons)))
+            rapport["ecartees"].append(entree_rapport)
+            continue
+        deja[az] = connues[az] = image
+        rapport["vues"].append(entree_rapport)
     (dossier / "vues.json").write_text(json.dumps(rapport, ensure_ascii=False, indent=1))
     return rapport
 

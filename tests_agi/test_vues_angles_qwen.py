@@ -172,8 +172,9 @@ def test_vue_inversee_refaite_avec_une_autre_graine(tmp_path, monkeypatch):
     r = vaq.generer(face, tmp_path / "vues", [270], detourage=False, partenaires={90: partenaire},
                     detoureur=detoureur)
     assert not r["pannes"], r["pannes"]
-    o = r["vues"][0]["orientation"]
-    assert [e["verdict"] for e in o["essais"]] == ["inverse", "oriente"] and o["verdict"] == "oriente"
+    v = r["vues"][0]
+    assert [e["orientation"]["verdict"] for e in v["essais"]] == ["inverse", "oriente"]
+    assert v["orientation"]["verdict"] == "oriente"
     assert soumis == [42 + 270, 42 + 270 + 1000]
     assert r["vues"][0]["brute"].endswith("vue_270_essai1_brute.png")
 
@@ -193,9 +194,9 @@ def test_vue_toujours_inversee_signalee(tmp_path, monkeypatch):
     _profil().save(partenaire)
     r = vaq.generer(partenaire, tmp_path / "v", [270], detourage=False, partenaires={90: partenaire},
                     essais_orientation=1, detoureur=None)
-    # 1 essai de base + 1 nouvelle graine + 2 départs voisins (315° et 225°).
-    assert len(r["vues"][0]["orientation"]["essais"]) == 4
-    assert any("jamais franchement orientée" in p for p in r["pannes"])
+    # 1 essai de base + 1 nouvelle graine + 2 départs voisins (315° et 225°), puis écartée en le disant.
+    assert not r["vues"] and len(r["ecartees"][0]["essais"]) == 4
+    assert any("écarté" in p and "jamais franchement orientée" in p for p in r["pannes"])
 
 
 VUES_0612 = Path("/home/juan/AuroraIA/application/output/calcul_distant/texture-hd/vues_qwen/"
@@ -246,3 +247,65 @@ def test_depart_depuis_une_vue_connue_proche(tmp_path, monkeypatch):
     assert entrees == ["face.png", "face.png", "depart_180.png"]
     assert r["vues"][0]["orientation"]["verdict"] == "oriente"
     assert r["vues"][0]["brute"].endswith("vue_270_depuis180_brute.png")
+    # Face (0°) et dos (180°) encadrent 270° : l'identité est mesurée (même motif, fidèle).
+    assert r["vues"][0]["identite"]["mesurable"] and r["vues"][0]["identite"]["verdict"] == "fidele"
+
+
+
+def _bicolore(haut, bas, miroir=False) -> Image.Image:
+    """Profil dont le haut et le bas ont deux couleurs données (identité par bandes de hauteur)."""
+    a = np.asarray(_profil(miroir)).copy()
+    sujet = a[..., 3] > 0
+    lignes = np.nonzero(sujet.any(axis=1))[0]
+    milieu = (lignes.min() + lignes.max()) // 2
+    a[:milieu][sujet[:milieu]] = (*haut, 255)
+    a[milieu:][sujet[milieu:]] = (*bas, 255)
+    return Image.fromarray(a, "RGBA")
+
+
+def test_identite_mesuree_seulement_si_encadree():
+    face, dos = _bicolore((200, 40, 40), (40, 40, 200)), _bicolore((180, 50, 50), (40, 40, 200))
+    assert not vaq.controle_identite(face, 90, {0: face})["mesurable"]
+    fidele = vaq.controle_identite(_bicolore((200, 40, 40), (40, 40, 200), True), 90, {0: face, 180: dos})
+    assert fidele["mesurable"] and fidele["verdict"] == "fidele" and fidele["distance"] < 0.05
+    autre = vaq.controle_identite(_bicolore((40, 200, 40), (40, 40, 200), True), 90, {0: face, 180: dos})
+    assert autre["verdict"] == "autre_sujet" and autre["distance"] > vaq.SEUIL_IDENTITE
+    # Les couleurs comptent à leur hauteur : les deux couleurs inversées ne sont pas le même sujet.
+    renverse = vaq.controle_identite(_bicolore((40, 40, 200), (200, 40, 40), True), 90, {0: face, 180: dos})
+    assert renverse["verdict"] == "autre_sujet"
+
+
+def test_vue_d_un_autre_sujet_refaite(tmp_path, monkeypatch):
+    def octets(img):
+        tampon = io.BytesIO()
+        fond = Image.new("RGBA", img.size, (255, 255, 255, 255))
+        fond.alpha_composite(img)
+        fond.convert("RGB").save(tampon, format="PNG")
+        return tampon.getvalue()
+
+    graines = []
+    faux = types.ModuleType("comfy_client")
+    faux.check_comfy_health = lambda: {"online": True}
+    faux.upload_reference_image = lambda chemin: Path(chemin).name
+
+    def soumettre(g):
+        graines.append(g["14"]["inputs"]["seed"])
+        return str(len(graines))
+
+    faux.submit_workflow = soumettre
+    # Première réponse : bien orientée mais d'un autre sujet (haut vert) ; seconde : le bon sujet.
+    faux.poll_job_completion = lambda pid, timeout_s: octets(
+        _bicolore((40, 200, 40) if pid == "1" else (200, 40, 40), (40, 40, 200), miroir=True))
+    monkeypatch.setitem(sys.modules, "comfy_client", faux)
+    face, p90, p180 = tmp_path / "face.png", tmp_path / "p90.png", tmp_path / "p180.png"
+    _bicolore((200, 40, 40), (40, 40, 200)).save(face)
+    _bicolore((200, 40, 40), (40, 40, 200)).save(p90)
+    _bicolore((190, 45, 45), (40, 40, 200)).save(p180)
+    detoureur = lambda im: Image.fromarray(  # noqa: E731
+        np.dstack([np.asarray(im), np.where(np.asarray(im).min(axis=2) < 250, 255, 0).astype(np.uint8)]), "RGBA")
+    r = vaq.generer(face, tmp_path / "v", [270], detourage=False, partenaires={90: p90, 180: p180},
+                    detoureur=detoureur)
+    assert not r["pannes"], r["pannes"]
+    v = r["vues"][0]
+    assert [e["identite"]["verdict"] for e in v["essais"]] == ["autre_sujet", "fidele"]
+    assert graines == [42 + 270, 42 + 270 + 1000]
