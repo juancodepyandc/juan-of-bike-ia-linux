@@ -609,8 +609,10 @@ def colab_bin():
 # Deuxième compte Google (05/12/2026) : celui de Juan qui a droit à la G4 est rangé sous un profil à part
 # (scripts/colab_profil.py), pour garder les deux comptes connectés en même temps.
 PROFIL_G4 = os.environ.get("AURORA_COLAB_G4_PROFIL", "g4")
-# Cartes de ce compte, de la plus grosse à la plus petite (H100 refusée au compte le 06/12/2026).
-CARTES_G4 = [c for c in os.environ.get("AURORA_COLAB_G4_CARTES", "G4,A100,L4").split(",") if c]
+# Cartes de ce compte (H100 refusée le 06/12/2026). L'A100 d'abord : une demande de G4 expire souvent au bout de
+# 15 min et, tant qu'elle pèse côté serveur, l'A100 et la L4 sont refusées aussi (06/12/2026, 2 h 14 à 3 h 14 : trois
+# rondes perdues ; A100 accordée aussitôt, demandée seule). La G4 reste tentée en dernier.
+CARTES_G4 = [c for c in os.environ.get("AURORA_COLAB_G4_CARTES", "A100,L4,G4").split(",") if c]
 
 
 def colab(*args, timeout=600, flux=False, profil="defaut"):
