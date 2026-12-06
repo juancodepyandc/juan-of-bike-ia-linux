@@ -270,6 +270,28 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
 CONTROLES_PHYSIQUES = ("resistance", "vol", "imprimabilite", "roulage")
 
 
+def pieces_mobiles(calcul: dict[str, Any]) -> set[str]:
+    """Pièces qui bougent par rapport à la racine : au-delà d'une liaison de mouvement (pivot, glissière, hélicoïdale,
+    charnière) en partant de la racine par les liaisons fixes."""
+    from application.engineering_assembly import TYPES_MOUVEMENT
+    racine = calcul.get("racine")
+    liaisons = [l for l in calcul["graphe"].get("liaisons", []) if isinstance(l, dict) and len(l.get("entre") or []) == 2]
+    if racine is None:
+        return set()
+    fixes = {racine}
+    pile = [racine]
+    while pile:
+        x = pile.pop()
+        for l in liaisons:
+            if x in l["entre"] and l.get("type") not in (*TYPES_MOUVEMENT, "charniere"):
+                y = l["entre"][1] if l["entre"][0] == x else l["entre"][0]
+                if y not in fixes:
+                    fixes.add(y)
+                    pile.append(y)
+    relies = {x for l in liaisons for x in l["entre"]}
+    return {k for k in calcul["pieces"] if k in relies and k not in fixes}
+
+
 def valider_physique(calcul: dict[str, Any]) -> None:
     """Validation physique (engineering_physique, engineering_fabrication) : résistance par éléments finis, vol,
     imprimabilité, roulage, stabilité au repos d'un objet posé. Lancée seulement sur une conception géométriquement
@@ -292,7 +314,7 @@ def valider_physique(calcul: dict[str, Any]) -> None:
                        "provenance_masses": phys["provenance_masses"]}
     # un objet PASSIF posé (meuble, rangement, support) doit tenir debout seul : la stabilité devient exigée. Un engin
     # volant ou un objet fixé ne pose pas ; un appareil actif (télécommande, robot) relève de son équilibre dynamique
-    reelle = masse_et_stabilite(calcul["pieces"], phys["masses_g"])
+    reelle = masse_et_stabilite(calcul["pieces"], phys["masses_g"], pieces_mobiles(calcul))
     controles["stabilite"].update({k: v for k, v in reelle.items() if k != "masses_g"})
     if phys["contexte"]["type"] == "sol" and not phys["contexte"].get("actif"):
         stab = controles["stabilite"]

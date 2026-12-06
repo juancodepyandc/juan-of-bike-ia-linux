@@ -1974,6 +1974,12 @@ de composants lues dans les tables.
   par pièce (nombre entier de mailles dans l'épaisseur, efforts d'interface transférés avec résultante et moment),
   flèche propre mesurée par rapport aux appuis, vis (somme des forces nodales qui ouvrent l'interface : la compression
   passe par le contact ; arrachement Eurocode 5 dans le bois), stabilité au repos exigée des objets passifs posés, bilan de vol (poussée/poids ≥ 2, centre de gravité ≤ 10 % du rayon rotor, autonomie).
+  Objet fixé à un support non modélisé : une pièce FABRIQUÉE qui déclare des trous (`trous_existants` de la lecture,
+  gardés en `fixation_exterieure` par `normaliser`) fixe l'objet au mur ou au plafond ; contexte « fixe », la face
+  libre qui s'éloigne du reste de l'objet devient l'appui des éléments finis, pas de stabilité au repos exigée, et les
+  vis de fixation sont contrôlées par la statique du corps rigide (poids × 2 au centre de gravité, basculement autour
+  du bord comprimé, arrachement requis de la cheville rendu). Les pièces mobiles (au-delà d'un pivot, d'une glissière,
+  d'une charnière depuis la racine, `pieces_mobiles`) comptent dans la masse mais ne sont pas des appuis au repos.
 - `engineering_fabrication.py` : six orientations d'impression, surplombs > 45° (ponts ≤ 10 mm tolérés), volume de
   support (avertissement, pas un refus), plateau (`AURORA_PLATEAU_MM`, défaut Prusa MK4 250×210×220), parois sous 95 % du minimum du procédé, slicer PrusaSlicer en option ;
   roulage (toutes les roues au sol, garde au sol, centre de gravité dans le polygone des roues).
