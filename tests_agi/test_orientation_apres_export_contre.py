@@ -129,7 +129,7 @@ def _charger(nom):
     chemin = PREUVES / nom
     if not chemin.exists():
         pytest.skip("preuve absente (dossier ignoré par git) : %s" % chemin)
-    return json.loads(chemin.read_text())
+    return json.loads(chemin.read_text(encoding="utf-8"))
 
 
 def _a_plat(d, prefixe=""):
@@ -196,12 +196,12 @@ def test_le_diagnostic_du_fichier_livre_est_dans_la_preuve_et_aucune_paire_ne_to
 
 
 def test_juge_solidite_ne_mesure_pas_l_orientabilite_et_le_rapport_dit_vrai():
-    source = (SERVICES / "juge_3d" / "solidite.py").read_text()
+    source = (SERVICES / "juge_3d" / "solidite.py").read_text(encoding="utf-8")
     assert not re.search(r"orientab|incoh[ée]rent|non_orientable", source, re.I)
     d = dict(_a_plat(_charger("rejeu/regle0_sans_remaillage.solidite.json")))
     assert not any("orient" in k for k in d)
     # et impression la mesure bien, de la même manière que la loi (même soudure, mêmes nappes)
-    impression = (SERVICES / "juge_3d" / "impression.py").read_text()
+    impression = (SERVICES / "juge_3d" / "impression.py").read_text(encoding="utf-8")
     assert "part_aire_non_orientable" in impression
 
 
@@ -224,7 +224,7 @@ def test_les_mouchetures_citees_sont_dans_le_fichier_et_le_rapport_ne_cite_que_t
         pytest.skip("preuve absente")
     sombres = {}
     en_sombres = False
-    for ligne in lignes.read_text().splitlines():
+    for ligne in lignes.read_text(encoding="utf-8").splitlines():
         if ligne.startswith("--- aplats sombres"):
             en_sombres = True
             continue
@@ -245,7 +245,7 @@ def test_les_faces_arriere_cachees_contre_montrees_ne_changent_qu_un_pixel_au_pl
     texte = (PREUVES / "rendus_rejeu" / "ecarts_faces_arriere.txt")
     if not texte.exists():
         pytest.skip("preuve absente")
-    ecarts = [eval(re.search(r"\{.*\}", l).group(0)) for l in texte.read_text().splitlines() if "rc=0" in l]
+    ecarts = [eval(re.search(r"\{.*\}", l).group(0)) for l in texte.read_text(encoding="utf-8").splitlines() if "rc=0" in l]
     assert len(ecarts) == 4 and all(v <= 1 for e in ecarts for v in e.values())
 
 
@@ -296,11 +296,11 @@ def test_les_interrupteurs_par_defaut_sont_a_zero_dans_la_decision_du_pipeline(m
 
 
 def test_les_defauts_dans_le_texte_des_sources_n_ont_pas_change():
-    pipeline = (SERVICES / "aurora_3d_pipeline.py").read_text()
+    pipeline = (SERVICES / "aurora_3d_pipeline.py").read_text(encoding="utf-8")
     assert re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"0"\)', pipeline)
     assert not re.search(r'os\.environ\.get\("AURORA_TRI_VISIBILITE",\s*"1"\)', pipeline)
     assert '_tr_env["AURORA_PAROI_EXTERIEURE"] = "1" if _tri_vis["demande"] else "0"' in pipeline
-    wrapper = (SERVICES / "aurora_hunyuan" / "aurora_trellis_wrapper.py").read_text()
+    wrapper = (SERVICES / "aurora_hunyuan" / "aurora_trellis_wrapper.py").read_text(encoding="utf-8")
     assert re.search(r'os\.environ\.get\("AURORA_PAROI_EXTERIEURE",\s*"0"\)\s*==\s*"1"', wrapper)
     # la loi n'est branchée que dans cette garde : aucun autre site n'appelle l'encadrement de l'orientation
     sites = [m.start() for m in re.finditer(r"orientation_par_la_vue\(", wrapper)]

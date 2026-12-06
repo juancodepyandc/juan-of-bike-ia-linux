@@ -200,6 +200,8 @@ def test_effet_de_bord_global_de_pil(tmp_path):
 
 def test_fichier_externe_illisible_ne_leve_pas(tmp_path):
     import os
+    if os.name == "nt":
+        pytest.skip("Windows ignore chmod(0) : le fichier reste lisible")
     if os.geteuid() == 0:
         pytest.skip("root lit tout")
     g, _ = _modele()
