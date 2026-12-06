@@ -313,3 +313,32 @@ def test_avion_surfaces_portantes_profilees():
     assert calc["troncons"]["aile"]["troncons"] >= 4
     assert all("pions" in j for j in calc["troncons"]["aile"]["joints"])
     assert len(pieces["aile"].parametres["troncons"]) == calc["troncons"]["aile"]["troncons"]
+
+
+def test_voiture_aerations_discretes_et_acces_batterie():
+    """Loi générale des détails fonctionnels : la coque d'une voiture porte des fentes d'aération face au moteur et au
+    variateur (sources de chaleur), jamais sur l'avant ; la batterie reste atteignable (coque vissée, batterie
+    sanglée) ; le contrôle « accès » le vérifie point par point."""
+    from application.engineering_assembly_pipeline import calculer
+    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+    calc = calculer(copy.deepcopy(voiture), "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur")
+    acces = calc["controles"]["acces"]
+    assert acces["ok"], acces
+    services = {(p["piece"], p["service"]) for p in acces["points"] if p["ok"]}
+    assert {("moteur", "évacuer sa chaleur"), ("variateur", "évacuer sa chaleur"), ("batterie", "remplacer et charger")} <= services
+    coque = calc["pieces"]["coque_dessus"]
+    aer = coque.parametres["aerations"]
+    assert {a["piece"] for a in aer} == {"moteur", "variateur"}
+    assert all(a["fentes"] >= 2 and a["largeur_mm"] <= 2.0 and a["face"] != "avant" for a in aer)
+
+
+def test_acces_refuse_une_batterie_collee_sous_coque():
+    """Une batterie collée à demeure sous la coque ne peut être ni remplacée ni débranchée : refus avec remède."""
+    from application.engineering_assembly_pipeline import calculer
+    voiture = json.loads((Path(__file__).parent / "fixtures" / "lecture_voiture_rc.json").read_text())
+    for l in voiture["liaisons"]:
+        if "batterie" in l["entre"]:
+            l.update(type="colle", demontable=False)
+    calc = calculer(voiture, "une voiture radiocommandée au 1/10 avec roues, moteur brushless, batterie LiPo et variateur")
+    acces = calc["controles"]["acces"]
+    assert not acces["ok"] and any("batterie" in r for r in acces["remedes"])

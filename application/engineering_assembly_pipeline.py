@@ -263,6 +263,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         "stabilite": {"ok": True, **{k: v for k, v in masse.items() if k != "masses_g"}},
         "volumes_balayes": controle_volumes_balayes(pieces, resultats),
         "propulsion": habillage.controle_propulsion(pieces, demande, exigences, masse.get("masse_totale_g")),
+        "acces": habillage.controle_acces(pieces, resultats),
     }
     calcul = {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
               "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "galbe": galbe,
@@ -849,6 +850,8 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
             ajouter(f"la taille « {fixee} » de {d['id']} annonce un diamètre de "
                     f"{' ou '.join(f'{x:.0f}' for x in annonces)} mm mais dimensions_mm en donne {p.dims[0]:g} : accorde "
                     "le diamètre à la taille (ou la taille au diamètre), puis place les supports en conséquence")
+    for remede in (controles.get("acces") or {}).get("remedes") or []:
+        ajouter(remede)
     propulsion = controles.get("propulsion") or {}
     if not propulsion.get("ok", True):
         ajouter(propulsion["remede"])

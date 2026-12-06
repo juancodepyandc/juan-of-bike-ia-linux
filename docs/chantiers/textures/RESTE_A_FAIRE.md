@@ -1,6 +1,6 @@
 # Chantier textures 8K : état et reste à faire
 
-Mis à jour le 06/12/2026 vers 18 h 20 UTC. Ce fichier doit permettre à n'importe quelle IA (Claude, un modèle local de Juan) de reprendre le chantier sans contexte. Le mettre à jour à chaque lot de travail et le fusionner dans main.
+Mis à jour le 06/12/2026 vers 19 h 30 UTC. Ce fichier doit permettre à n'importe quelle IA (Claude, un modèle local de Juan) de reprendre le chantier sans contexte. Le mettre à jour à chaque lot de travail et le fusionner dans main.
 
 ## But (exigence de Juan)
 
@@ -22,14 +22,14 @@ Mis à jour le 06/12/2026 vers 18 h 20 UTC. Ce fichier doit permettre à n'impor
 | `juge_3d/texture.py`, `juge_3d/rendu.py` | Juge texture : structure, ΔE, rapport d'énergie HF. Mémoire bornée (49 → 6 Go). |
 | `application/python-services/aurora_3d_pipeline.py` | Étape `texture_haute_definition` (`AURORA_TEXTURE_HD=1`, `AURORA_TEXTURE_SR=1` par défaut, voir la priorité 1). |
 | `scripts/jobs_distants/` | Jobs pour Kaggle et Colab : ultratex, seedvr2, vues_qwen, vues_qwen_banc, atlas_juge_banc, detourage, sonde_carte. |
-| `scripts/evaluation/banc_super_resolution_vues.py` | **Branche `claude/project-thread-t5vkgw` (18209df), pas encore dans main.** Projette SANS puis AVEC SeedVR2 sur 4 vues ; le juge compare chaque vue à son image d'ORIGINE. |
+| `scripts/evaluation/banc_super_resolution_vues.py` | Dans main. Projette SANS puis AVEC SeedVR2 sur 4 vues ; le juge compare chaque vue à son image d'ORIGINE. |
 
 ## Mesures acquises (personnage du banc)
 
 - Atlas 8K : 626 k faces dépliées en 254 s. Densité ×2,02 (1 235 → 2 491 texels/unité), couverture 52 %. Une marge de 8 ne donne que ×1,39.
 - Multivue avec témoins (PR 37) : structure de face 0,636 → 0,648, HF 0,708 → 0,835, ΔE +0,14.
 - SeedVR2 sur la vue de face seule : structure 0,620 → 0,635. Adopté à l'essai, mais la vérification multivue n'est pas faite.
-- Relief en carte de normales (Marigold + juge MoGe-2, commit 04754e5 non fusionné) : **refusé**. Le détail passe de 0,096 à 0,125, mais l'angle médian passe de 20,846° à 20,860°.
+- Relief en carte de normales (Marigold + juge MoGe-2, commit 04754e5 sur la branche `claude/project-thread-t5vkgw`, volontairement non fusionné) : **refusé**. Le détail passe de 0,096 à 0,125, mais l'angle médian passe de 20,846° à 20,860°.
 
 ## Reste à faire, par priorité
 
@@ -37,7 +37,7 @@ Mis à jour le 06/12/2026 vers 18 h 20 UTC. Ce fichier doit permettre à n'impor
    - Règle d'adoption : aucune vue ne recule en ΔE ni en structure au-delà du bruit, et le score global monte.
    - Si le résultat est partagé, limiter SeedVR2 aux vues gagnantes, choisies par le juge.
    - Sinon, mettre `AURORA_TEXTURE_SR` à `0` par défaut.
-   - Ensuite, fusionner le banc dans main.
+   - Relancer : `python scripts/evaluation/banc_super_resolution_vues.py` sous `verrou_lourd.sh` (le lanceur utilisé sur le PC est `/home/juan/AuroraIA/application/output/3d/juge/seedvr2_multivue_20261206/lancer.sh`).
 2. **UltraTex** : job répartiteur `20261206-082730`, sur une carte Colab G4 ou A100 uniquement (une T4 dégrade sans bf16).
    - Poids : miroir public HF `Comfy-Org/UltraTex` (LoRA + klein-base, mêmes SHA). `decoder.pt` est seulement sur modelscope.ai.
    - Comparer au juge avec la projection multivue actuelle, et garder seulement si le gain est net.
