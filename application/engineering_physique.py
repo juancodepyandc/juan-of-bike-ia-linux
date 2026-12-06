@@ -314,7 +314,7 @@ def _module(p: Piece) -> float:
 
 
 SUR_ECHANTILLONNAGE = 4               # 4³ points par maille : fraction pleine (cellules finies), épaisseurs non arrondies
-MAILLES_DANS_L_EPAISSEUR = 2.5        # poutre console, tests_agi/test_engineering_fem.py : contrainte +0 à +15 % (côté sûr)
+MAILLES_DANS_L_EPAISSEUR = 2.5        # cible ; le sous-modèle arrondit à un nombre entier de mailles (tests_agi/test_engineering_physique.py)
 
 
 def _pas_de_grille(pieces: list[Piece], budget: int) -> float:
@@ -547,6 +547,7 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                     "champ": (FACTEUR_USAGE * -gz, np.zeros(3), np.zeros(3))})
     # résolution de chaque cas, enveloppe des contraintes par pièce
     noeuds_piece: dict[int, np.ndarray] = {}
+    appuis_piece: dict[int, np.ndarray] = {}
     sig_env = np.zeros((nn, len(liste)))
     depl_env = np.zeros(nn)
     infos = []
@@ -573,8 +574,11 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
         for p in structure:                        # flèche PROPRE de chaque pièce : son mouvement de corps rigide retiré
             et = idx_tout[p.id]
             nds = noeuds_piece.setdefault(et, np.unique(M.noeuds[M.mat == et].ravel()))
+            if et not in appuis_piece:             # nœuds partagés avec une autre pièce de la structure
+                autres = np.unique(M.noeuds[M.mat != et].ravel())
+                appuis_piece[et] = np.isin(nds, autres)
             if len(nds) >= 4:
-                depl_env[nds] = np.maximum(depl_env[nds], _deformation_propre(M.xyz[nds], uu[nds]))
+                depl_env[nds] = np.maximum(depl_env[nds], _deformation_propre(M.xyz[nds], uu[nds], appuis_piece[et]))
         infos.append({"cas": c["nom"], **info, **({"charges": c["charges"]} if c.get("charges") else {}),
                       **({"equilibre": {k: round(v, 4) for k, v in c["equilibre"].items()}} if c.get("equilibre") else {})})
         for lid, F in _efforts_aux_liaisons(M, u, liste, idx_tout, resultats, c["f"], contact, trouver, parent,
@@ -620,7 +624,7 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
             for i, c in enumerate(cas):
                 u = solutions[i]
                 f_int = np.zeros(3 * nn)
-                fe = (u[ddl_el[els]] @ K0) * (M.E[et] * M.phi[els] * h)[:, None]
+                fe = (u[ddl_el[els]] @ K0) * M.raideurs()[els][:, None]
                 np.add.at(f_int, ddl_el[els].ravel(), fe.ravel())
                 a0, alpha, cg = c["champ"]
                 fb = -m_el[els, None] * (a0[None] + np.cross(alpha[None], centres_el[els] - cg)) / 8.0
@@ -628,7 +632,8 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
                     np.add.at(f_int, 3 * M.noeuds[els, kk][:, None] + np.arange(3)[None], -fb)
                 tractions.append(f_int.reshape(-1, 3)[nds])
             fin = sous_modele(p, M.xyz[nds], tractions, [c["champ"] for c in cas], rho[et], h,
-                              exclus_ensemble=M.xyz[nds[exclus[nds]]])
+                              exclus_ensemble=M.xyz[nds[exclus[nds]]],
+                              appuis_ensemble=M.xyz[nds[appuis_piece[et]]] if et in appuis_piece else None)
             if fin is not None:
                 smax, fleche = fin["contrainte_max_mpa"], fin["fleche_mm"]
                 r.update(contrainte_max_mpa=round(smax, 2), fleche_mm=round(fleche, 3),
@@ -650,9 +655,13 @@ def resistance(pieces: dict[str, Piece], graphe: dict[str, Any], resultats, cont
             "duree_s": round(time.time() - t0, 1)}
 
 
-def _deformation_propre(x: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """|u − (a + ω × (x − c))| : déplacement moins le mouvement rigide (translation + petite rotation) ajusté au sens
-    des moindres carrés sur les nœuds de la pièce."""
+def _deformation_propre(x: np.ndarray, u: np.ndarray, appui: np.ndarray | None = None) -> np.ndarray:
+    """|u − (a + ω × (x − c))| : déplacement moins un mouvement rigide (translation + petite rotation).
+
+    Le mouvement rigide est ajusté au sens des moindres carrés sur les nœuds d'APPUI de la pièce (ceux qu'elle partage
+    avec ses voisines) : la flèche se mesure par rapport à ce qui la tient, comme au comparateur. Ajusté sur toute la
+    pièce, il absorberait une part de la flèche (une poutre bi-encastrée perd ≈ 40 % de sa flèche). Sans appui
+    exploitable (moins de trois nœuds non alignés), l'ajustement se fait sur toute la pièce."""
     c = x.mean(axis=0)
     r = x - c
     n = len(x)
@@ -662,7 +671,12 @@ def _deformation_propre(x: np.ndarray, u: np.ndarray) -> np.ndarray:
     A[0::3, 4], A[0::3, 5] = r[:, 2], -r[:, 1]
     A[1::3, 3], A[1::3, 5] = -r[:, 2], r[:, 0]
     A[2::3, 3], A[2::3, 4] = r[:, 1], -r[:, 0]
-    sol, *_ = np.linalg.lstsq(A, u.ravel(), rcond=None)
+    lignes = slice(None)
+    if appui is not None and int(np.count_nonzero(appui)) >= 3:
+        sel = np.repeat(np.asarray(appui, dtype=bool), 3)
+        if np.linalg.matrix_rank(A[sel], tol=1e-6 * max(float(np.abs(r).max()), 1.0)) == 6:
+            lignes = sel
+    sol, *_ = np.linalg.lstsq(A[lignes], u.ravel()[lignes], rcond=None)
     return np.linalg.norm((u.ravel() - A @ sol).reshape(-1, 3), axis=1)
 
 
@@ -682,7 +696,8 @@ def _epaisseur_piece(p: Piece) -> float:
 
 
 def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs: list[tuple], rho_g_cm3: float,
-                h_ens: float, exclus_ensemble: np.ndarray | None = None) -> dict[str, Any] | None:
+                h_ens: float, exclus_ensemble: np.ndarray | None = None,
+                appuis_ensemble: np.ndarray | None = None) -> dict[str, Any] | None:
     """Calcul fin d'une pièce seule (2,5 mailles dans son épaisseur), chargée dans chaque cas par :
     - ses forces de volume (poids, inertie : même champ d'accélération que le calcul d'ensemble) ;
     - les efforts que lui transmettent ses voisines, pris aux nœuds du calcul d'ensemble (forces internes de la pièce
@@ -698,6 +713,8 @@ def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs
     e = _epaisseur_piece(p)
     v = volume(solide)
     hf = float(max(0.25, e / MAILLES_DANS_L_EPAISSEUR, (v / BUDGET_SOUS_MODELE) ** (1.0 / 3.0)))
+    if e > 0:                       # un nombre entier de mailles dans l'épaisseur : pas de couche partielle en peau
+        hf = e / math.ceil(e / hf - 1e-6)
     lab, o, frac = voxeliser([solide], hf, sur=SUR_ECHANTILLONNAGE)
     Mf = Modele(lab, o, hf, np.array([_module(p)]), np.array([rho_g_cm3]),
                 frac=np.where(frac > 0, np.maximum(frac, PHI_MIN_FIN), 0.0)).preparer()
@@ -720,7 +737,14 @@ def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs
         for k in range(8):
             np.add.at(f, 3 * Mf.noeuds[:, k][:, None] + np.arange(3)[None], fb / 8.0)
         tn = np.linalg.norm(t, axis=1)
-        actifs = np.nonzero(tn > 1e-3 * max(float(tn.max()), 1e-12))[0]       # au-dessus du bruit de résolution
+        fort = tn > 1e-3 * max(float(tn.max()), 1e-12)
+        actifs = np.nonzero(fort)[0]                       # efforts concentrés : regroupés en zones d'interface
+        # efforts faibles mais RÉPARTIS (appui au sol sur toute une face, poids d'une batterie posée…) : un par un sur
+        # le nœud de surface fin le plus proche — sans eux la somme des efforts transmis ne vaudrait plus la résultante
+        faibles = np.nonzero(~fort & (tn > 0))[0]
+        if len(faibles):
+            _, j = arbre.query(x_ens[faibles])
+            np.add.at(f, 3 * surface[j][:, None] + np.arange(3)[None], t[faibles])
         if len(actifs):
             # zones connexes de nœuds chargés (voisins à moins d'une maille et demie d'ensemble)
             arbre_e = cKDTree(x_ens[actifs])
@@ -755,9 +779,13 @@ def sous_modele(p: Piece, x_ens: np.ndarray, tractions: list[np.ndarray], champs
     U = U.reshape(3 * Mf.nn, -1)
     sig = np.zeros(Mf.nn)
     depl = np.zeros(Mf.nn)
+    appui_fin = None
+    if appuis_ensemble is not None and len(appuis_ensemble):
+        d, _ = cKDTree(appuis_ensemble).query(Mf.xyz)
+        appui_fin = d <= 0.75 * h_ens + hf
     for i in range(U.shape[1]):
         sig = np.maximum(sig, np.nan_to_num(Mf.contraintes(U[:, i])[:, 0], nan=0.0))
-        depl = np.maximum(depl, _deformation_propre(Mf.xyz, U[:, i].reshape(-1, 3)))
+        depl = np.maximum(depl, _deformation_propre(Mf.xyz, U[:, i].reshape(-1, 3), appui_fin))
     # singularités : points d'appui isostatiques et nœuds fins proches des appuis du calcul d'ensemble
     exclus = np.zeros(Mf.nn, dtype=bool)
     exclus[np.unique(appuis // 3)] = True
@@ -839,7 +867,7 @@ def _efforts_aux_liaisons(M, u, liste, idx, resultats, f_ext, contact, trouver, 
         if len(communs) == 0:
             continue
         ea = np.nonzero(M.mat == a)[0]
-        fe = (u[ddl[ea]] @ K0) * (M.E[a] * M.h)
+        fe = (u[ddl[ea]] @ K0) * M.raideurs()[ea][:, None]
         f = np.zeros(3 * M.nn)
         np.add.at(f, ddl[ea].ravel(), fe.ravel())
         sortie[r.id] = _resume_effort(M.xyz[communs], f.reshape(-1, 3)[communs], centre_de(b) if centre_de else None)

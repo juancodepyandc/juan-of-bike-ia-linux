@@ -158,6 +158,13 @@ def voxeliser(solides: list[Any], h: float, marge: float = 0.0, sur: int = 1) ->
 
 # --------------------------------------------------------------------------- modèle
 
+# Raideur d'une maille partiellement pleine : E·φ^1,5. Au prorata simple (E·φ), une couche à moitié pleine en peau
+# d'une plaque fléchie est étalée sur toute la hauteur de sa maille, donc plus loin de la fibre neutre que la matière
+# réelle : la console de la théorie des poutres sort 20 à 26 % trop raide (2,2 à 2,5 mailles dans l'épaisseur).
+# Étalonnage sur la console F L³ / 3EI, épaisseurs de 2,2 à 3,5 mailles : φ^1,5 reste à ±7 % (φ : −26 %, φ² : +11 %).
+EXPOSANT_RAIDEUR_PARTIELLE = 1.5
+
+
 @dataclass
 class Modele:
     """Assemblage voxelisé. `E` et `rho` par étiquette (MPa, g/cm³), `h` en mm."""
@@ -203,11 +210,15 @@ class Modele:
     def masses_g(self) -> np.ndarray:
         return self.rho[self.mat] * self.phi * (self.h ** 3) * 1e-3
 
+    def raideurs(self) -> np.ndarray:
+        """Coefficient de raideur de chaque maille (E·φ^1,5·h), le même pour K et pour les forces internes."""
+        return self.E[self.mat] * self.phi ** EXPOSANT_RAIDEUR_PARTIELLE * self.h
+
     def rigidite(self):
         import scipy.sparse as sp
         K0, _ = element(self.nu)
         ddl = (3 * self.noeuds[:, :, None] + np.arange(3)[None, None]).reshape(self.ne, 24)
-        coef = self.E[self.mat] * self.phi * self.h      # maille partiellement pleine : raideur au prorata
+        coef = self.raideurs()
         lignes = np.repeat(ddl, 24, axis=1).ravel()
         cols = np.tile(ddl, (1, 24)).ravel()
         vals = (coef[:, None] * K0.ravel()[None]).ravel()

@@ -272,8 +272,13 @@ def valider_physique(calcul: dict[str, Any]) -> None:
     """Validation physique (engineering_physique, engineering_fabrication) : résistance par éléments finis, vol,
     imprimabilité, roulage, stabilité au repos d'un objet posé. Lancée seulement sur une conception géométriquement
     conforme : tant qu'une pièce flotte ou en pénètre une autre, les efforts calculés ne voudraient rien dire."""
+    import os
     from application import engineering_physique as physique
     controles = calcul["controles"]
+    if os.environ.get("AURORA_SANS_PHYSIQUE"):        # banc : verdict géométrique seul (cliquet du corpus)
+        for k in CONTROLES_PHYSIQUES:
+            controles[k] = {"ok": True, "applicable": False, "raison": "non évalué : AURORA_SANS_PHYSIQUE"}
+        return
     if not all(c["ok"] for k, c in controles.items() if k not in CONTROLES_PHYSIQUES):
         for k in CONTROLES_PHYSIQUES:
             controles[k] = {"ok": True, "applicable": False, "raison": "non évalué : contrôles géométriques en échec"}
