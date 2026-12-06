@@ -8992,6 +8992,28 @@ def _run_pipeline_core(prompt: str, run_id: str, *,
             "audit_trail": audit,
         }
 
+    # TEXTURE HAUTE DEFINITION DEPUIS LA REFERENCE (texture_reference_hd) : la vue de face est projetee sur la
+    # couleur de base en boucle fermee, et le resultat n'est adopte que si le juge de fidelite monte sans qu'aucune
+    # vue ne baisse (06/12/2026, personnage du banc : structure 0,636 -> 0,648). AURORA_TEXTURE_HD=0 pour debrayer.
+    if (os.environ.get("AURORA_TEXTURE_HD", "1") == "1" and front_ref.is_file()
+            and str(final_delivery_mesh).lower().endswith(".glb") and Path(str(final_delivery_mesh)).is_file()):
+        try:
+            import texture_reference_hd as _thd
+            print("PROGRESS:texture:haute_definition - projection de la reference, juge avant/apres", flush=True)
+            _thd_sortie = Path(str(final_delivery_mesh)).with_name(Path(str(final_delivery_mesh)).stem + "_texture_hd.glb")
+            _thd_r = _thd.affiner_depuis_reference(final_delivery_mesh, front_ref, _thd_sortie)
+            audit.append({"stage": "texture_haute_definition", "ok": True, "adopte": _thd_r.get("adopte"),
+                          "motif": _thd_r.get("motif"),
+                          "accord_avant": (_thd_r.get("controle") or {}).get("accord_avant"),
+                          "tours": (_thd_r.get("controle") or {}).get("tours")})
+            if _thd_r.get("adopte"):
+                final_delivery_mesh = _thd_r["glb"]
+            print("PROGRESS:texture:haute_definition - %s" % ("adoptee" if _thd_r.get("adopte") else
+                                                            "refusee par le juge, texture d'origine conservee"),
+                  flush=True)
+        except Exception as _thd_exc:  # noqa: BLE001 - l'etape est rapportee ; la livraison garde l'original
+            audit.append({"stage": "texture_haute_definition", "ok": False, "error": repr(_thd_exc)})
+
     # LIVRAISON ORGANISEE. Sans elle, tout finissait melange dans models/
     # (GLB + photos + prompt en double) et references/ ne contenait que des
     # vues abandonnees. Chaque chose a UN dossier lisible; versions couleurs

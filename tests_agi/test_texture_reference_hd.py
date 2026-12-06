@@ -242,3 +242,50 @@ def test_un_temoin_mieux_place_garde_sa_surface(tmp_path):
     for im in r.get("images", []):
         for pv in im["par_vue"]:
             assert pv["texels_repeints"] == 0
+
+
+def test_une_vue_agrandie_est_jugee_contre_son_image_d_origine(tmp_path):
+    """La boucle juge une vue super-résolue contre l'image vue à l'origine, pas contre le détail que l'agrandissement
+    a pu inventer : une vue qui s'accorde avec elle-même mais baisse contre son origine est retirée."""
+    vrai = _motif()
+    entree = _scene(tmp_path / "e.glb", _flou(vrai, 3.0), _motif(7))
+    agrandie, origine = _rgba(vrai), _rgba(vrai.copy())
+    origine[0, 0, 0] ^= 1  # image distincte pour l'instrument simulé
+    vues_jugees = []
+
+    def mesurer(glb, image):
+        vues_jugees.append("origine" if np.array_equal(image, origine) else "agrandie")
+        if Path(glb) == entree:
+            return {"structure": {"correlation_gradients": 0.5}}
+        # Contre elle-même la vue agrandie monte, contre son origine elle baisse.
+        return {"structure": {"correlation_gradients": 0.4 if np.array_equal(image, origine) else 0.6}}
+
+    vue = hd.Vue(agrandie, dict(CAMERA_FACE), "face", juge=origine)
+    c = hd.projeter_controle(entree, [vue], tmp_path / "s.glb", mesurer=mesurer)["controle"]
+    assert set(vues_jugees) == {"origine"}
+    assert c["tours"][0]["baisses"] == ["face"] and c["vues_gardees"] == []
+
+
+@pytest.mark.parametrize("apres,adopte", [(0.6, True), (0.4, False), (0.5, False)])
+def test_l_etape_du_pipeline_n_adopte_que_sur_un_gain(tmp_path, apres, adopte):
+    """Garde du juge : la texture projetée n'est livrée que si l'accord monte sans qu'aucune vue ne baisse ; sinon
+    le fichier d'origine reste celui à livrer et la sortie est effacée."""
+    from PIL import Image
+
+    vrai = _motif()
+    entree = _scene(tmp_path / "e.glb", _flou(vrai, 3.0), _motif(7))
+    Image.fromarray(_rgba(vrai)).save(tmp_path / "ref.png")
+    hd_camera = dict(CAMERA_FACE)
+
+    def mesurer(glb, image):
+        return {"structure": {"correlation_gradients": 0.5 if Path(glb) == entree else apres}}
+
+    original = hd._camera_du_juge
+    hd._camera_du_juge = lambda modele, image: (dict(hd_camera), {})
+    try:
+        r = hd.affiner_depuis_reference(entree, tmp_path / "ref.png", tmp_path / "s.glb", mesurer=mesurer)
+    finally:
+        hd._camera_du_juge = original
+    assert r["adopte"] is adopte, r
+    assert Path(r["glb"]) == ((tmp_path / "s.glb") if adopte else entree)
+    assert (tmp_path / "s.glb").exists() is adopte
