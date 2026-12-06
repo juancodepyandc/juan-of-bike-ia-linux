@@ -2092,6 +2092,12 @@ qu'une seule vis), un nœud commun qui porte une troisième pièce reste collé,
 écrous ni rondelles comme des vis. Objet posé sur une carène ou un fond courbe : si ses points les plus bas ne
 contiennent pas le centre de gravité (ligne de quille → charnière), la bande d'appui s'élargit par pas jusqu'à
 l'assise qui le porte (`_assise`) ; l'avion RC redevient conforme (fuselage 63 MPa fictifs → conforme).
+États limites (6 décembre, nuit) : chaque cas porte `service`. La flèche (≤ 1/100) n'est jugée que sous les cas de
+service (poussée maximale, poids propre × usage et charges déclarées) ; l'atterrissage dur à 4 g est une situation
+accidentelle, vérifiée en résistance seulement (EN 1990 §6.4.3.3). Corpus : la lecture réelle du drone p6e0_t1
+(châssis polycarbonate 120 × 120 × 3 mm) plie de 2,0 mm sous la poussée maximale seule (1/59) : vrai défaut, la
+référence physique l'avait notée conforme à tort et passe à `false`. Le cliquet du corpus est un test par sujet
+(`test_aucun_sujet_ne_baisse[sujet]`), chacun sous la limite d'un job de CI.
 La dynamique d'un robot bipède, la thermique de ses actionneurs et son bilan d'énergie sont au §1.58.
 
 ### 1.58 Conception d'ingénieur : marche simulée d'un robot bipède (MuJoCo), thermique des actionneurs, énergie — 6 décembre 2026

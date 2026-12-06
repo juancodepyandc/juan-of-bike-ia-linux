@@ -16,7 +16,7 @@
  "boitier_electronique/ref_0612_tour1": false,
  "drone_quadrirotor/colab_0612_tour1": false,
  "drone_quadrirotor/consigne_0612_tour1": true,
- "drone_quadrirotor/p6e0_t1_tour1": true,
+ "drone_quadrirotor/p6e0_t1_tour1": false,
  "drone_quadrirotor/p6e0_t2_tour1": true,
  "drone_quadrirotor/p6e0_t3_tour1": true,
  "drone_quadrirotor/ref_0612_tour1": true,
