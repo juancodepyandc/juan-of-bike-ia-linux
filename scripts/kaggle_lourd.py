@@ -167,7 +167,7 @@ def sha256(chemin):
 # ----------------------------------------------------------------------------------------------------- noyau distant
 
 AMORCE = r'''# Aurora — exécuteur de calcul lourd, généré, PRIVÉ. Aucun identifiant n'est stocké ici.
-import base64, hashlib, io, json, os, platform, shutil, subprocess, sys, tarfile, time
+import base64, hashlib, io, json, os, platform, shutil, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 JOB = __JOB__
@@ -313,11 +313,32 @@ try:
     with open(SORTIES / "_aurora_journal.txt", "w") as journal:
         processus = subprocess.Popen([sys.executable, "-u", JOB["entree"], *JOB.get("arguments", [])], cwd=str(CODE),
                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        # Le job est arrêté ICI, avant la limite de la plateforme : Kaggle tue tout le noyau à son délai, et le poste
+        # tuait seulement sa connexion à Colab pendant que le job continuait (06/12/2026 : rendus 4K, sept objets
+        # rendus, archive des sorties tronquée et rien de rapatrié). Arrêté ici, le job laisse ses sorties partielles
+        # au reçu et à l'archive, comme une fin normale.
+        def arreter_au_delai():
+            recu["arret_duree_max"] = True
+            print(f"AURORA_DELAI durée maximale atteinte ({JOB['duree_max_s']} s) : arrêt du job, sorties conservées",
+                  flush=True)
+            processus.terminate()
+            try:
+                processus.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                processus.kill()
+        garde = None
+        if JOB.get("duree_max_s"):
+            marge = min(900, max(60, JOB["duree_max_s"] // 10))
+            garde = threading.Timer(max(60, JOB["duree_max_s"] - marge - (time.time() - debut)), arreter_au_delai)
+            garde.daemon = True
+            garde.start()
         for ligne in processus.stdout:
             sys.stdout.write(ligne)
             journal.write(ligne)
         code = processus.wait()
-    etape("termine", code=code)
+        if garde:
+            garde.cancel()
+    etape("termine", code=code, arret_duree_max=bool(recu.get("arret_duree_max")))
 except BaseException as exc:
     import traceback
     traceback.print_exc()
@@ -326,8 +347,10 @@ except BaseException as exc:
 finally:
     ecrire_recu(code)
     if PLATEFORME == "colab":                       # une seule archive à rapatrier par le poste
-        with tarfile.open(BASE / "sorties.tar", "w") as archive:
+        # Écrite à côté puis renommée : le poste ne peut jamais télécharger une archive à moitié écrite.
+        with tarfile.open(BASE / "sorties.tar.part", "w") as archive:
             archive.add(SORTIES, arcname="sorties")
+        os.replace(BASE / "sorties.tar.part", BASE / "sorties.tar")
 if code:
     sys.exit(code)
 '''
@@ -338,7 +361,7 @@ def construire_noyau(dossier_noyau, proprietaire, job, code, empreinte, dataset,
     # Kaggle dérive l'identifiant du noyau de son TITRE entier : un slug tronqué ne désigne pas le noyau créé
     # (mesuré le 06/12/2026 : « …-flexion-f4f » suivi pendant que Kaggle exécutait « …-flexion-f4f6f8 »).
     slug_noyau = slug(titre, longueur=10_000)
-    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf")}
+    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf", "duree_max_s")}
     entete["dataset"] = dataset
     entete["entrees_sha"] = entrees_sha
     source = (AMORCE.replace("__JOB__", repr(entete)).replace("__PLATEFORME__", repr("kaggle")).replace("__SHA__", repr(empreinte))
@@ -705,7 +728,7 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
     code, empreinte = paquet_code(dossier)
     execution = dossier_execution(job, sorties)
     session = f"aurora-{job['nom']}-{execution.name}"[:60]
-    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf")}
+    entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf", "duree_max_s")}
     entrees = dossier / "entrees"
     archive_locale = None
     if entrees.is_dir() and any(p.is_file() for p in entrees.rglob("*")):
@@ -776,14 +799,17 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
                     raise SystemExit(f"kaggle_lourd: téléversement des entrées refusé : {(r.stdout + r.stderr).strip()[-400:]}")
                 if local != archive_locale:
                     local.unlink()
+        t_exec = time.time()       # l'allocation et le téléversement ne mangent pas la durée du job
         processus = colab("exec", "-s", session, "-f", str(amorce), "--timeout", "0", flux=True, profil=profil)
         with open(execution / "journal_distant.txt", "w") as journal_local:
             for ligne in processus.stdout:
                 sys.stdout.write(ligne)
                 journal_local.write(ligne)
-                if time.time() - t0 > job["duree_max_s"]:
+                # L'amorce arrête le job avant duree_max_s et archive ses sorties ; le poste ne coupe qu'en dernier
+                # recours, une fois cette marge passée (VM muette).
+                if time.time() - t_exec > job["duree_max_s"] + 1200:
                     processus.kill()
-                    verbeux("kaggle_lourd: durée maximale dépassée sur Colab, arrêt")
+                    verbeux("kaggle_lourd: VM Colab muette au-delà de la durée maximale, arrêt")
                     break
         code_exec = processus.wait()
         statut = "complete" if code_exec == 0 else "error"
@@ -795,8 +821,16 @@ def lancer_colab(dossier_job, *, sorties=None, verbeux=print, profil="defaut", g
                         + (r.stdout + r.stderr).strip()[-300:], "journal": str(execution / "journal_distant.txt")}
             (execution / "resultat.json").write_text(json.dumps(resultat, indent=1, ensure_ascii=False), encoding="utf-8")
             return execution, resultat
-        with tarfile.open(brut / "sorties.tar") as archive:
-            archive.extractall(brut, filter="data")
+        try:
+            with tarfile.open(brut / "sorties.tar") as archive:
+                archive.extractall(brut, filter="data")
+        except (tarfile.ReadError, EOFError) as exc:
+            # Archive tronquée : ce qui est lisible reste sur le disque, et le résultat le dit au lieu de disparaître
+            # sans resultat.json.
+            resultat = {"ok": False, "ou": "colab", "statut": statut, "erreur": f"archive des sorties tronquée ({exc}) ; "
+                        f"extrait partiel sous {brut / 'sorties'}", "journal": str(execution / "journal_distant.txt")}
+            (execution / "resultat.json").write_text(json.dumps(resultat, indent=1, ensure_ascii=False), encoding="utf-8")
+            return execution, resultat
         (brut / "sorties.tar").unlink()
         resultat = verifier_sorties(execution, brut / "sorties", statut=statut, verbeux=verbeux)
         resultat["ou"] = "colab" if profil == "defaut" else f"colab-{profil}"
