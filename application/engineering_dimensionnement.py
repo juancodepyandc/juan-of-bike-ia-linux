@@ -758,6 +758,7 @@ def dimensionner_eclairage(p: dict[str, Any]) -> dict[str, Any]:
     i_max = n * ruban["courant_A_par_led"]
     ss["calculs"].append(calcul("courant maximal (blanc plein)", i_max, "A", "n × 60 mA"))
     ss["consommateurs"].append(consommateur("ruban LED", 1, (4.5, 5.3), i_max * 0.3, i_max, {"gpio": 1}, rail="5V"))
+    ss["consommateurs"][-1].update(signaux_noms=ruban.get("signaux_noms") or {}, ref=ruban["ref"], nombre_led=n)
     return ss
 
 
