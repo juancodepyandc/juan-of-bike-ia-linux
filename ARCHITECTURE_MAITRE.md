@@ -2099,6 +2099,36 @@ Limites : pieds plats sans déroulé talon-pointe (genou fléchi jusqu'à 68° e
 virage ni de perturbation extérieure, partie haute rigide (bras immobiles), pertes Joule majorées faute de résistance
 de phase dans les fiches.
 
+### 1.59 Cartes électroniques routées prêtes à fabriquer (KiCad, Freerouting, juge mesuré) — 6 décembre 2026
+
+Implémenté et mesuré (cloud : KiCad 7.0.11, Freerouting 2.5.0 sous Java 25). Contrat d'entrée : la netlist neutre
+`aurora.netlist.v1` écrite par `engineering_netlist.neutre` (fil conception) dans chaque dossier (`netlist.json`).
+
+- `application/engineering_pcb_calculs.py` : lois et normes, sans cote fixée à la main. Largeur de piste IPC-2221B
+  (courbe externe, prise pour toutes les couches comme le recommande IPC-2152), échauffement d'une piste posée, résistance
+  à chaud, fusion (Onderdonk), isolement IPC-2221B tab. 6-1 (B1/B2/B4), impédance microruban Hammerstad-Jensen avec
+  épaisseur, triplaque et paires IPC-2141A, largeur pour une impédance (dichotomie), inductance de ligne Z0 √εeff / c,
+  distance max d'un découplage (liaison ≤ ESL du condensateur), vias (courant du fût, inductance). Données sourcées :
+  capacités JLCPCB et empilements 2 et 4 couches (`verifie: False` tant que la fiche n'est pas relue).
+- `application/engineering_pcb.py` : implantation (module du catalogue soudé sur barrettes, appareil déporté relié
+  par connecteur choisi sur le courant de ses contacts, puissance et signal séparés si besoin, porte-fusible selon
+  calibre), règles par réseau (classes KiCad), placement par recuit simulé (longueur pondérée par la largeur, connecteurs
+  au bord tournés vers l'extérieur, trous M3 aux coins), juge, boucle de reprise (élargit un réseau trop résistif du
+  rapport chute mesurée / admise ; agrandit la carte puis passe à 4 couches si le routage ou le DRC échoue), rendus
+  (pistes dessus/dessous en PNG, vues 3D f3d du STEP).
+- `application/engineering_pcb_kicad.py` (Python de KiCad, sous-processus) : empreintes, `.kicad_pro` (classes),
+  `.kicad_dru` (rayons thermiques en nombre suffisant pour le courant), Specctra → Freerouting → lecture de la session
+  `.ses` (l'import pcbnew ne marche pas hors éditeur), coulées de masse, DRC, Gerber + perçage + archive, positions,
+  nomenclature, STEP, SVG. Pièges : `BOX2I.Merge` sur la boîte d'un objet corrompt la mémoire ; `BOARD.Save` réécrit
+  un `.kicad_pro` vide (le projet s'écrit après, et se relit dans un processus neuf).
+- Juge (`juger`) : erreurs DRC, connexions manquantes, échauffement de la piste la plus sollicitée sur sa largeur
+  posée, chute de tension (borne haute), pistes étranglées sous leur largeur de classe, impédances non tenues.
+  Avertit des modules dont le brochage physique est déduit (à relire).
+
+Mesure : serre automatique du banc (10 composants) → carte 2 couches 91 × 70 mm, routée à 100 %, 0 erreur DRC,
+conforme au 2e passage (chute du +5V 1,8 % → 0,5 % après élargissement), ≈ 40 s. Reste à faire et commandes :
+`docs/chantiers/cartes-electroniques/RESTE_A_FAIRE.md`.
+
 ## 2. Vue d’ensemble
 
 Aurora est un ensemble de clients et de pipelines locaux. Le frontend React orchestre une partie des traitements ; le bridge Flask expose le système et les moteurs ; le daemon `agi_core` exécute les missions du CLI. Les chemins partagent du matériel et certains moteurs mais **ils ne sont pas encore un pipeline unique**.

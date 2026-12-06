@@ -1,0 +1,476 @@
+"""Exécution KiCad d'un plan de carte (`engineering_pcb`) : s'exécute sous le Python de KiCad (module pcbnew).
+
+    python3 engineering_pcb_kicad.py plan.json dossier_sortie
+
+Étapes : empreintes (bibliothèque KiCad ou module généré), dimensions mesurées, placement (recuit de
+`engineering_pcb.placer`), contour, trous de fixation, plans et coulées, classes de réseaux (.kicad_pro), export
+Specctra, routage Freerouting, relecture de la session, remplissage des zones, DRC, puis exports de fabrication
+(kicad-cli : Gerber, perçage, positions, STEP, SVG) et mesures (mesures.json) pour le juge.
+Compatible KiCad 7, 8 et 9 (API pcbnew SWIG).
+"""
+from __future__ import annotations
+
+import csv
+import fnmatch
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pcbnew
+
+RACINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RACINE))
+from application import engineering_pcb as pcb  # noqa: E402  (pur Python, sans dépendance)
+
+MM = pcbnew.FromMM
+
+
+def V(x: float, y: float):
+    return pcbnew.VECTOR2I(MM(x), MM(y))
+
+
+def dossier_empreintes() -> Path:
+    for k in ("KICAD9_FOOTPRINT_DIR", "KICAD8_FOOTPRINT_DIR", "KICAD7_FOOTPRINT_DIR", "KICAD_FOOTPRINT_DIR"):
+        if os.environ.get(k) and Path(os.environ[k]).exists():
+            return Path(os.environ[k])
+    for p in ("/usr/share/kicad/footprints", "/usr/local/share/kicad/footprints", "/app/share/kicad/footprints"):
+        if Path(p).exists():
+            return Path(p)
+    raise RuntimeError("bibliothèque d'empreintes KiCad introuvable")
+
+
+# --------------------------------------------------------------------------- empreintes
+
+def empreinte_module(b, e: dict) -> "pcbnew.FOOTPRINT":
+    """Module du commerce sur deux barrettes au pas de 2,54 mm le long de son grand côté, contour = enveloppe."""
+    fp = pcbnew.FOOTPRINT(b)
+    fp.SetFPID(pcbnew.LIB_ID("Aurora_Modules", re.sub(r"[^A-Za-z0-9_.-]+", "_", e["valeur"])[:60]))
+    L, H = max(e["enveloppe_mm"]), min(e["enveloppe_mm"])
+    nums = list(e["broches"].keys())
+    par_rangee = math.ceil(len(nums) / 2)
+    pas = 2.54
+    long_rangee = (par_rangee - 1) * pas
+    L = max(L, long_rangee + 2 * pas)
+    H = max(H, 2 * pas + 2.54)
+    y_r = H / 2 - 1.27
+    for k, num in enumerate(nums):
+        rangee, i = divmod(k, par_rangee)
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber(str(num))
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+        pad.SetShape(pcbnew.PAD_SHAPE_RECT if k == 0 else pcbnew.PAD_SHAPE_CIRCLE)
+        pad.SetSize(pcbnew.VECTOR2I(MM(1.7), MM(1.7)))
+        pad.SetDrillSize(pcbnew.VECTOR2I(MM(1.0), MM(1.0)))
+        pad.SetLayerSet(pad.PTHMask())
+        local = V(-long_rangee / 2 + i * pas, -y_r if rangee == 0 else y_r)
+        pad.SetPosition(local)
+        if hasattr(pad, "SetPos0"):
+            pad.SetPos0(local)              # KiCad 7 : position locale explicite
+        fp.Add(pad)
+    for couche, marge in ((pcbnew.F_CrtYd, 0.25), (pcbnew.F_Fab, 0.0), (pcbnew.F_SilkS, 0.12)):
+        r = pcbnew.FP_SHAPE(fp) if hasattr(pcbnew, "FP_SHAPE") else pcbnew.PCB_SHAPE(fp)   # KiCad 7 : FP_SHAPE
+        r.SetShape(pcbnew.SHAPE_T_RECT)
+        r.SetLayer(couche)
+        r.SetStart(V(-L / 2 - marge, -H / 2 - marge))
+        r.SetEnd(V(L / 2 + marge, H / 2 + marge))
+        r.SetWidth(MM(0.05 if couche == pcbnew.F_CrtYd else 0.12))
+        if hasattr(r, "SetLocalCoord"):
+            r.SetLocalCoord()
+        fp.Add(r)
+    return fp
+
+
+def charger(b, e: dict, lib: Path):
+    if e["type"] == "module":
+        fp = empreinte_module(b, e)
+    else:
+        fp = pcbnew.FootprintLoad(str(lib / f"{e['lib']}.pretty"), e["empreinte"])
+        if fp is None:
+            raise RuntimeError(f"empreinte {e['lib']}:{e['empreinte']} absente")
+        fp.SetFPID(pcbnew.LIB_ID(e["lib"], e["empreinte"]))
+    fp.SetReference(e["ref"])
+    fp.SetValue(e["valeur"][:60])
+    fp.Value().SetLayer(pcbnew.F_Fab)       # la valeur va sur le plan d'assemblage, pas sur la sérigraphie (IPC-7351)
+    return fp
+
+
+def boite(fp) -> tuple[float, float, float, float]:
+    """Encombrement (largeur, hauteur) et décalage du centre de la boîte par rapport à l'origine, à angle nul : la
+    cour (courtyard) si elle existe, sinon les pastilles et le contour."""
+    xs, ys = [], []
+    for it in fp.GraphicalItems():
+        if it.GetLayer() in (pcbnew.F_CrtYd, pcbnew.B_CrtYd):
+            r = it.GetBoundingBox()          # référence interne : on lit, on ne modifie jamais (Merge corrompt la mémoire)
+            xs += [r.GetLeft(), r.GetRight()]
+            ys += [r.GetTop(), r.GetBottom()]
+    if not xs:
+        r = fp.GetBoundingBox(False, False)
+        xs, ys = [r.GetLeft(), r.GetRight()], [r.GetTop(), r.GetBottom()]
+    pos = fp.GetPosition()
+    w, h = max(xs) - min(xs), max(ys) - min(ys)
+    cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+    return pcbnew.ToMM(int(w)), pcbnew.ToMM(int(h)), pcbnew.ToMM(int(cx - pos.x)), pcbnew.ToMM(int(cy - pos.y))
+
+
+# --------------------------------------------------------------------------- session Specctra
+
+def lire_ses(chemin: Path) -> dict:
+    """Lit les fils et vias d'une session Freerouting (.ses). Coordonnées Specctra : y inversé ; résolution lue."""
+    t = chemin.read_text()
+    m = re.search(r"\(routes\s*\(resolution\s+(\w+)\s+(\d+)\)", t)
+    unite, res = (m.group(1), int(m.group(2))) if m else ("um", 10)
+    f = {"um": 1e-3, "mm": 1.0, "mil": 0.0254, "inch": 25.4}[unite] / res
+    out = {"fils": [], "vias": []}
+    i = t.find("(network_out")
+    for mnet in re.finditer(r'\(net\s+("(?:[^"\\]|\\.)*"|\S+)(.*?)(?=\n\s*\(net\s|\Z)', t[i:], re.S):
+        nom = mnet.group(1).strip('"')
+        corps = mnet.group(2)
+        for w in re.finditer(r"\(path\s+(\S+)\s+([\d.]+)\s+([-\d.\s]+)\)", corps):
+            nums = [float(x) for x in w.group(3).split()]
+            pts = [(nums[k] * f, -nums[k + 1] * f) for k in range(0, len(nums) - 1, 2)]
+            out["fils"].append({"net": nom, "couche": w.group(1), "largeur": float(w.group(2)) * f, "points": pts})
+        for v in re.finditer(r'\(via\s+("(?:[^"\\]|\\.)*"|\S+)\s+([-\d.]+)\s+([-\d.]+)', corps):
+            out["vias"].append({"net": nom, "padstack": v.group(1).strip('"'),
+                                "x": float(v.group(2)) * f, "y": -float(v.group(3)) * f})
+    return out
+
+
+def poser_routes(b, ses: dict, couches: dict[str, int]) -> None:
+    nets = b.GetNetsByName()
+    for w in ses["fils"]:
+        net = nets[w["net"]] if nets.has_key(w["net"]) else None
+        for a, c in zip(w["points"], w["points"][1:]):
+            t = pcbnew.PCB_TRACK(b)
+            t.SetStart(V(*a))
+            t.SetEnd(V(*c))
+            t.SetWidth(MM(w["largeur"]))
+            t.SetLayer(couches[w["couche"]])
+            if net:
+                t.SetNet(net)
+            b.Add(t)
+    for v in ses["vias"]:
+        m = re.search(r"_(\d+):(\d+)_um", v["padstack"])
+        d, trou = (int(m.group(1)) / 1000, int(m.group(2)) / 1000) if m else (0.6, 0.3)
+        via = pcbnew.PCB_VIA(b)
+        via.SetPosition(V(v["x"], v["y"]))
+        via.SetWidth(MM(d))
+        via.SetDrill(MM(trou))
+        via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+        if nets.has_key(v["net"]):
+            via.SetNet(nets[v["net"]])
+        b.Add(via)
+
+
+# --------------------------------------------------------------------------- projet (.kicad_pro) : classes
+
+def ecrire_projet(chemin: Path, plan: dict) -> None:
+    classes = {}
+    motifs = []
+    for net, nom in plan["classes_kicad"].items():
+        cl = plan["regles"]["classes"][net]
+        classes[nom] = {"name": nom, "track_width": round(cl["largeur_mm"], 4), "clearance": round(cl["isolement_mm"], 4),
+                        "via_diameter": round(cl["via_diametre_mm"], 4), "via_drill": round(cl["via_trou_mm"], 4),
+                        "diff_pair_width": round(cl["largeur_mm"], 4), "diff_pair_gap": round(cl.get("paire_ecart_mm") or cl["isolement_mm"], 4),
+                        "diff_pair_via_gap": 0.25, "microvia_diameter": 0.3, "microvia_drill": 0.1, "wire_width": 6, "bus_width": 12,
+                        "line_style": 0, "pcb_color": "rgba(0, 0, 0, 0.000)", "schematic_color": "rgba(0, 0, 0, 0.000)"}
+        motifs.append({"netclass": nom, "pattern": net.replace("[", "?").replace("]", "?").replace("*", "?")})
+    rg = plan["regles"]
+    defaut = {**next(iter(classes.values())), "name": "Default", "track_width": rg["piste_min_mm"]} if classes else {}
+    pro = {"meta": {"filename": chemin.name, "version": 1},
+           "net_settings": {"meta": {"version": 3}, "classes": [defaut] + list(classes.values()), "netclass_patterns": motifs},
+           "board": {"design_settings": {"rules": {}}}}
+    chemin.write_text(json.dumps(pro, indent=1))
+
+
+def ecrire_regles_drc(chemin: Path, plan: dict) -> None:
+    """Règles DRC propres à la carte (.kicad_dru) : nombre minimal de rayons d'un raccord thermique, calculé pour que
+    les rayons portent le courant de la classe (IPC-2221B sur la section d'un rayon), au lieu de la valeur par défaut."""
+    ex = plan["exigences"]
+    t = pcb.calc.epaisseur_cuivre_mm(plan["empilement"]["cuivre_oz"][0])
+    lignes = ["(version 1)"]
+    vus = set()
+    for net, nom in plan["classes_kicad"].items():
+        if nom in vus:
+            continue
+        vus.add(nom)
+        cl = plan["regles"]["classes"][net]
+        rayon = max(0.5, cl["isolement_mm"])
+        i_rayon = pcb.calc.courant_admissible(rayon * t, ex["echauffement_K"])
+        n = max(1, math.ceil(cl["courant_A"] / i_rayon))
+        lignes.append(f'(rule "rayons_{nom}" (condition "A.NetClass == \'{nom}\'") (constraint min_resolved_spokes (min {min(n, 4)})))')
+    chemin.write_text("\n".join(lignes) + "\n")
+
+
+def reglages_conception(b, plan: dict) -> None:
+    fab = pcb.calc.FABRICANTS[plan["exigences"]["fabricant"]]
+    ds = b.GetDesignSettings()
+    rg = plan["regles"]
+    ds.m_TrackMinWidth = MM(rg["piste_min_mm"])
+    ds.m_MinClearance = MM(rg["espace_min_mm"])
+    ds.m_ViasMinSize = MM(fab["via_trou_min_mm"] + 2 * fab["via_couronne_min_mm"])
+    ds.m_MinThroughDrill = MM(fab["trou_min_mm"])
+    ds.m_ViasMinAnnularWidth = MM(fab["via_couronne_min_mm"])
+    ds.m_HoleToHoleMin = MM(fab["trou_trou_min_mm"])
+    ds.m_CopperEdgeClearance = MM(fab["bord_cuivre_min_mm"])
+    ds.m_SolderMaskMinWidth = MM(fab["masque_pont_min_mm"])
+    ds.SetCopperLayerCount(plan["empilement"]["couches"])
+    b.SetCopperLayerCount(plan["empilement"]["couches"])
+    ds.SetBoardThickness(MM(plan["empilement"]["epaisseur_mm"]))
+
+
+# --------------------------------------------------------------------------- zones
+
+def zone(b, net, couche, x0, y0, x1, y1, priorite=0, isolement=0.3):
+    z = pcbnew.ZONE(b)
+    z.SetLayer(couche)
+    z.SetNet(net)
+    z.SetAssignedPriority(priorite) if hasattr(z, "SetAssignedPriority") else z.SetPriority(priorite)
+    z.SetLocalClearance(MM(isolement))
+    z.SetMinThickness(MM(0.25))
+    z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
+    z.SetThermalReliefGap(MM(0.5))
+    z.SetThermalReliefSpokeWidth(MM(max(0.5, isolement)))   # même rayon que dans ecrire_regles_drc
+    ol = z.Outline()
+    ol.NewOutline()
+    for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+        ol.Append(MM(x), MM(y))
+    b.Add(z)
+    return z
+
+
+# --------------------------------------------------------------------------- mesures
+
+def lire_drc(chemin: Path) -> dict:
+    t = chemin.read_text() if chemin.exists() else ""
+    erreurs, exemples, non_co = 0, [], 0
+    section = None
+    for bloc in re.split(r"\n(?=\[)|\n(?=\*\* Found)", t):
+        if bloc.startswith("** Found") and "unconnected" in bloc:
+            section = "uc"
+        elif bloc.startswith("** Found") and "DRC violations" in bloc:
+            section = "drc"
+        elif bloc.startswith("** Found"):
+            section = "autre"
+        if not bloc.startswith("["):
+            continue
+        if "Severity: error" in bloc:
+            if section == "uc":
+                non_co += 1
+            elif section in ("drc", "autre"):
+                erreurs += 1
+                if len(exemples) < 12:
+                    exemples.append(" ".join(bloc.split("\n")[0:1] + [l.strip() for l in bloc.split("\n")[2:4]]))
+    return {"erreurs": erreurs, "non_connectes": non_co, "exemples": exemples}
+
+
+def mesurer(b, couches_idx: dict[int, int]) -> dict:
+    reseaux: dict[str, dict] = {}
+    for t in b.GetTracks():
+        n = t.GetNetname()
+        r = reseaux.setdefault(n, {"pistes": [], "vias": 0})
+        if t.GetClass() == "PCB_VIA":
+            r["vias"] += 1
+        else:
+            r["pistes"].append({"largeur_mm": pcbnew.ToMM(t.GetWidth()), "longueur_mm": pcbnew.ToMM(t.GetLength()),
+                                "couche": couches_idx.get(t.GetLayer(), 0)})
+    return reseaux
+
+
+# --------------------------------------------------------------------------- chaîne
+
+def principal(plan_path: Path, sortie: Path) -> None:
+    plan = json.loads(plan_path.read_text())
+    lib = dossier_empreintes()
+    nc = plan["empilement"]["couches"]
+    ex = plan["exigences"]
+    fab = pcb.calc.FABRICANTS[ex["fabricant"]]
+    b = pcbnew.BOARD()
+    reglages_conception(b, plan)
+    # réseaux
+    nets = {}
+    for n in plan["netlist"]["nets"]:
+        ni = pcbnew.NETINFO_ITEM(b, n["nom"])
+        b.Add(ni)
+        nets[n["nom"]] = ni
+    noeud_net = {(r, str(num)): n["nom"] for n in plan["netlist"]["nets"] for r, num in n["noeuds"]}
+    # empreintes
+    fps = {}
+    for e in plan["empreintes"]:
+        fp = charger(b, e, lib)
+        b.Add(fp)
+        fps[e["ref"]] = fp
+        rn = e.get("ref_netlist", e["ref"])
+        for pad in fp.Pads():
+            num_nl = e["broches"].get(pad.GetNumber()) if e["type"] != "module" else pad.GetNumber()
+            if num_nl is not None and (rn, str(num_nl)) in noeud_net:
+                pad.SetNet(nets[noeud_net[(rn, str(num_nl))]])
+        w, h, dx, dy = boite(fp)
+        e["boite_mm"] = [w, h]
+        e["decalage_mm"] = [dx, dy]
+    # trous de fixation M3 (ISO 273 moyen : 3,2 mm) aux quatre coins, hors zone de placement
+    trou = pcbnew.FootprintLoad(str(lib / "MountingHole.pretty"), "MountingHole_3.2mm_M3")
+    tw = boite(trou)[0] if trou else 6.4
+    # surface de la carte : somme des encombrements (avec isolement) / densité, agrandie à chaque reprise
+    iso = plan["regles"]["isolement"]["retenu_mm"]
+    marge = max(iso, fab["bord_cuivre_min_mm"]) + 0.5
+    s = sum((e["boite_mm"][0] + marge) * (e["boite_mm"][1] + marge) for e in plan["empreintes"])
+    densite = 0.45
+    aire = s / densite * plan.get("echelle_surface", 1.0)
+    cote_min = max(max(e["boite_mm"]) for e in plan["empreintes"]) + 2 * tw
+    largeur = max(cote_min, math.sqrt(aire * 1.3))
+    hauteur = max(cote_min, aire / largeur)
+    largeur, hauteur = math.ceil(largeur), math.ceil(hauteur)
+    coins = [(tw / 2 + 0.5, tw / 2 + 0.5), (largeur - tw / 2 - 0.5, tw / 2 + 0.5),
+             (tw / 2 + 0.5, hauteur - tw / 2 - 0.5), (largeur - tw / 2 - 0.5, hauteur - tw / 2 - 0.5)]
+    empreintes_place = [dict(e) for e in plan["empreintes"]]
+    for k, (x, y) in enumerate(coins):
+        empreintes_place.append({"ref": f"H{k + 1}", "type": "trou", "bord": False, "fixe": (x, y), "boite_mm": [tw, tw], "broches": {}})
+    poids = {n: 1.0 + 4.0 * c["largeur_mm"] for n, c in plan["regles"]["classes"].items()}
+    meilleur = None
+    for g in range(3):
+        p = pcb.placer(empreintes_place, plan["netlist"], largeur, hauteur, marge=marge, poids_reseau=poids,
+                       graine=plan.get("graine", 1) * 10 + g, iterations=max(8000, 600 * len(empreintes_place)))
+        if meilleur is None or (p["penalite"], p["cout"]) < (meilleur["penalite"], meilleur["cout"]):
+            meilleur = p
+    for e in plan["empreintes"]:
+        x, y, ang = meilleur["positions"][e["ref"]]
+        fp = fps[e["ref"]]
+        fp.SetOrientationDegrees(ang)
+        # la boîte est centrée sur (x, y) : on retire le décalage tourné
+        dx, dy = e["decalage_mm"]
+        c, s_ = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        fp.SetPosition(V(x - (dx * c + dy * s_), y - (-dx * s_ + dy * c)))
+    for k, (x, y) in enumerate(coins):
+        if trou:
+            h = pcbnew.FootprintLoad(str(lib / "MountingHole.pretty"), "MountingHole_3.2mm_M3")
+            h.SetFPID(pcbnew.LIB_ID("MountingHole", "MountingHole_3.2mm_M3"))
+            h.SetReference(f"H{k + 1}")
+            h.SetPosition(V(x, y))
+            b.Add(h)
+    # contour
+    for (x0, y0), (x1, y1) in (((0, 0), (largeur, 0)), ((largeur, 0), (largeur, hauteur)), ((largeur, hauteur), (0, hauteur)), ((0, hauteur), (0, 0))):
+        sh = pcbnew.PCB_SHAPE(b)
+        sh.SetShape(pcbnew.SHAPE_T_SEGMENT)
+        sh.SetLayer(pcbnew.Edge_Cuts)
+        sh.SetStart(V(x0, y0))
+        sh.SetEnd(V(x1, y1))
+        sh.SetWidth(MM(0.1))
+        b.Add(sh)
+    # plans : masse partout ; en 4 couches In1 = masse pleine, In2 = réseau de puissance le plus chargé
+    couches = [pcbnew.F_Cu] + ([pcbnew.In1_Cu, pcbnew.In2_Cu] if nc == 4 else []) + [pcbnew.B_Cu]
+    bc = fab["bord_cuivre_min_mm"]
+    gnd = next((n for n in nets if n.upper() in ("GND", "MASSE", "0V")), None)
+    plans = {}
+    if nc == 4:
+        puis = max((n for n in plan["regles"]["classes"] if n != gnd), key=lambda n: plan["regles"]["classes"][n]["courant_A"], default=None)
+        if gnd:
+            zone(b, nets[gnd], pcbnew.In1_Cu, bc, bc, largeur - bc, hauteur - bc, 0, iso)
+            plans[gnd] = "In1.Cu"
+        if puis:
+            zone(b, nets[puis], pcbnew.In2_Cu, bc, bc, largeur - bc, hauteur - bc, 0, iso)
+            plans[puis] = "In2.Cu"
+    base = sortie / "carte"
+    # le projet (classes de réseaux) s'écrit APRÈS l'enregistrement, qui réécrit un .kicad_pro vide, et se relit dans
+    # un processus neuf (KiCad garde en mémoire le projet ouvert pour ce chemin)
+    b.Save(str(base.with_suffix(".kicad_pcb")))
+    ecrire_projet(base.with_suffix(".kicad_pro"), plan)
+    ecrire_regles_drc(base.with_suffix(".kicad_dru"), plan)
+    etat = {"largeur": largeur, "hauteur": hauteur, "plans": plans, "gnd": gnd, "iso": iso, "bc": bc,
+            "placement": {"cout": meilleur["cout"], "penalite": meilleur["penalite"]}}
+    (sortie / "etape1.json").write_text(json.dumps(etat))
+    r = subprocess.run([sys.executable, "-I", __file__, "--suite", str(plan_path), str(sortie)])
+    if r.returncode:
+        raise SystemExit(r.returncode)
+
+
+def suite(plan_path: Path, sortie: Path) -> None:
+    plan = json.loads(plan_path.read_text())
+    etat = json.loads((sortie / "etape1.json").read_text())
+    largeur, hauteur, plans, gnd, iso, bc = (etat[k] for k in ("largeur", "hauteur", "plans", "gnd", "iso", "bc"))
+    nc = plan["empilement"]["couches"]
+    base = sortie / "carte"
+    b = pcbnew.LoadBoard(str(base.with_suffix(".kicad_pcb")))
+    couches = [pcbnew.F_Cu] + ([pcbnew.In1_Cu, pcbnew.In2_Cu] if nc == 4 else []) + [pcbnew.B_Cu]
+    # routage
+    dsn, ses = base.with_suffix(".dsn"), base.with_suffix(".ses")
+    pcbnew.ExportSpecctraDSN(b, str(dsn))
+    journal = ""
+    if plan.get("freerouting"):
+        r = subprocess.run(plan["freerouting"] + ["-de", str(dsn), "-do", str(ses), "-mp", "100", "--gui.enabled=false",
+                                                  "-dct", "0"], capture_output=True, text=True, timeout=1500)
+        journal = r.stdout[-4000:] + r.stderr[-2000:]
+    (sortie / "freerouting.log").write_text(journal)
+    noms_couches = {b.GetLayerName(l): l for l in couches}
+    if ses.exists():
+        poser_routes(b, lire_ses(ses), noms_couches)
+    # coulées de masse sur les couches externes, après routage
+    if gnd:
+        for l in (pcbnew.F_Cu, pcbnew.B_Cu):
+            zone(b, b.GetNetsByName()[gnd], l, bc, bc, largeur - bc, hauteur - bc, 0, iso)
+        # la masse conduit par ses coulées (deux faces pleines) : ses pistes ne sont que des raccourcis en parallèle
+        plans.setdefault(gnd, "coulées F.Cu + B.Cu")
+    pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+    b.Save(str(base.with_suffix(".kicad_pcb")))
+    rpt = sortie / "drc.rpt"
+    pcbnew.WriteDRCReport(b, str(rpt), pcbnew.EDA_UNITS_MILLIMETRES, True)
+    idx = {l: i for i, l in enumerate(couches)}
+    mesures = {"drc": lire_drc(rpt), "reseaux": mesurer(b, idx), "carte_mm": [largeur, hauteur],
+               "plan_complete": {"plans": plans}, "placement": etat["placement"]}
+    mesures["fichiers"] = exporter(b, base, sortie, plan)
+    (sortie / "mesures.json").write_text(json.dumps(mesures, ensure_ascii=False, indent=1))
+
+
+def exporter(b, base: Path, sortie: Path, plan: dict) -> dict:
+    """Fichiers de fabrication : Gerber + perçage Excellon, positions (pick-and-place), nomenclature, STEP, SVG."""
+    pcbf = str(base.with_suffix(".kicad_pcb"))
+    fab = sortie / "fabrication"
+    fab.mkdir(exist_ok=True)
+    out = {"kicad_pcb": pcbf}
+    cli = "kicad-cli"
+    internes = [b.GetLayerName(l) for l in (pcbnew.In1_Cu, pcbnew.In2_Cu)] if plan["empilement"]["couches"] == 4 else []
+    couches_fab = ",".join(["F.Cu"] + internes + ["B.Cu", "F.Mask", "B.Mask", "F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "Edge.Cuts"])
+    cmds = {
+        "gerber": [cli, "pcb", "export", "gerbers", "--output", str(fab) + "/", "--layers", couches_fab, pcbf],
+        "percage": [cli, "pcb", "export", "drill", "--output", str(fab) + "/", "--format", "excellon", "--generate-map",
+                    "--map-format", "pdf", pcbf],
+        "positions": [cli, "pcb", "export", "pos", "--output", str(fab / "positions.csv"), "--format", "csv", "--units", "mm", pcbf],
+        "step": [cli, "pcb", "export", "step", "--output", str(sortie / "carte.step"), "--subst-models", pcbf],
+        "svg_dessus": [cli, "pcb", "export", "svg", "--output", str(sortie / "pistes_dessus.svg"), "--layers",
+                       "F.Cu,F.SilkS,F.Mask,Edge.Cuts", "--exclude-drawing-sheet", "--page-size-mode", "2", pcbf],
+        "svg_dessous": [cli, "pcb", "export", "svg", "--output", str(sortie / "pistes_dessous.svg"), "--layers",
+                        "B.Cu,B.SilkS,B.Mask,Edge.Cuts", "--mirror", "--exclude-drawing-sheet", "--page-size-mode", "2", pcbf],
+    }
+    for k, c in cmds.items():
+        r = subprocess.run(c, capture_output=True, text=True, timeout=600)
+        out[k] = {"ok": r.returncode == 0, "journal": (r.stdout + r.stderr)[-600:]}
+    # nomenclature (BOM) regroupée par valeur et empreinte
+    groupes: dict[tuple[str, str], list[str]] = {}
+    for fp in b.GetFootprints():
+        groupes.setdefault((fp.GetValue(), str(fp.GetFPID().GetUniStringLibId())), []).append(fp.GetReference())
+    with open(fab / "nomenclature.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["Références", "Quantité", "Valeur", "Empreinte"])
+        for (val, emp), refs in sorted(groupes.items(), key=lambda kv: kv[1][0]):
+            w.writerow([" ".join(sorted(refs)), len(refs), val, emp])
+    out["nomenclature"] = str(fab / "nomenclature.csv")
+    # archive à envoyer au fabricant : Gerber + perçage
+    import zipfile
+    with zipfile.ZipFile(sortie / "fabrication_gerber.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(fab.iterdir()):
+            if f.suffix.lower() in (".gtl", ".gbl", ".g1", ".g2", ".gts", ".gbs", ".gtp", ".gbp", ".gto", ".gbo", ".gm1", ".drl", ".gbrjob") \
+                    or re.search(r"In\d_Cu", f.name):
+                z.write(f, f.name)
+    out["archive_fabricant"] = str(sortie / "fabrication_gerber.zip")
+    out["dossier_fabrication"] = str(fab)
+    return out
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--suite":
+        suite(Path(sys.argv[2]), Path(sys.argv[3]))
+    else:
+        principal(Path(sys.argv[1]), Path(sys.argv[2]))
