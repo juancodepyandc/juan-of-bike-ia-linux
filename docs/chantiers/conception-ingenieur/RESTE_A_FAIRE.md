@@ -69,8 +69,8 @@ Briques des autres chantiers encore à brancher dans cette chaîne (chacune avec
    - À ajouter : fatigue des pièces imprimées (carters PETG, S-N du PETG) et des plaques, tubes des bras, modes propres (FEM dans `engineering_fem.py`, fil simulation) et l'impact (chute).
    - Chaque loi doit écrire une vérification dans le dossier.
 3. **Mise en volume, aspect.**
-   - Pieds anatomiques : talon, orteils articulés ou non, semelle bombée.
-   - Épaulières : la coiffe actuelle reste plate à l'œil. Il faut une coque coaxiale à l'axe 1, comme la paume.
+   - Fait (06/12, v10) : épaulière en demi-ellipsoïde (dôme sur l'axe 1, sans socle) ; patin et semelle oblongs (talon et pointe arrondis), polygone d'appui = contour échantillonné.
+   - Pieds anatomiques : orteils articulés ou non, semelle bombée.
    - Paume aux arêtes arrondies.
    - Coques de roulis de hanche raccordées au dos (elles dépassent d'environ 6 cm vers l'arrière).
    - Jour entre bras et tronc.
