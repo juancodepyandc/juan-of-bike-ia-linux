@@ -331,7 +331,7 @@ MICROCONTROLEURS: list[dict[str, Any]] = [
      "masse_g": 9, "enveloppe_mm": [55, 28, 13], "calcul": 3, "can": 1,
      "broches": _broches([f"GPIO{i}" for i in [4, 13, 14, 16, 17, 18, 19, 23, 25, 26, 27, 32, 33]], "gpio", "pwm")
      + _broches([f"GPIO{i}" for i in [32, 33]], "adc") + _broches([f"GPIO{i}" for i in [34, 35, 36, 39]], "adc"),
-     "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO17", "GPIO16"], ["GPIO26", "GPIO27"]], "uart_objets": ["Serial2", "Serial1"], "uart_usb": ["GPIO1", "GPIO3"], "spi": ["GPIO18", "GPIO23", "GPIO19"], "i2s_libre": True,
+     "i2c": ["GPIO21", "GPIO22"], "uart": [["GPIO17", "GPIO16"], ["GPIO26", "GPIO27"]], "uart_objets": ["Serial2", "Serial1"], "uart_usb": ["GPIO1", "GPIO3"], "adc_bits": 12, "spi": ["GPIO18", "GPIO23", "GPIO19"], "i2s_libre": True,
      "pio": {"platform": "espressif32", "board": "esp32dev"}, "source": "docs.espressif.com ESP32-DevKitC", "verifie": False},
     {"ref": "Arduino Mega 2560 Rev3", "logique_V": 5.0, "alim_V": [5.0, 12.0], "courant_A": 0.08, "sans_fil": [],
      "masse_g": 37, "enveloppe_mm": [101.5, 53.3, 15], "calcul": 1,

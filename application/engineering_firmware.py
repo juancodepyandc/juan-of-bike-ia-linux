@@ -101,7 +101,8 @@ def _modele(d: dict[str, Any], ss: dict[str, Any]) -> dict[str, Any]:
 
     m: dict[str, Any] = {"mcu": mcu, "constantes": [], "sorties": [], "entrees": [], "analogiques": [], "can": [],
                          "uarts": [], "moteurs": [], "pas": [], "i2c": None, "spi": None, "i2s": None, "pca9685": None,
-                         "ecarts": [], "plafonds": {}}
+                         "ecarts": [], "plafonds": {}, "vbat": None}
+    pont = next((o for o in d.get("organes_usage") or [] if o["organe"] == "mesure de la tension batterie"), None)
     groupes: dict[tuple[str, int], dict[str, str]] = {}
     for ligne in b["table"]:
         t = ligne.get("type")
@@ -156,6 +157,11 @@ def _modele(d: dict[str, Any], ss: dict[str, Any]) -> dict[str, Any]:
         groupes.setdefault((comp, int(ligne.get("indice") or 1)), {})[role] = nom
         if t == "adc":
             m["analogiques"].append({"nom": nom, "libelle": ligne["usage"]})
+            if role == "VBAT" and pont:
+                # tension batterie = lecture × Vréf / pleine échelle × (R1 + R2) / R2 ; désarmement sous la tension minimale
+                m["vbat"] = {"nom": nom, "gain": (pont["r1_kohm"] + pont["r2_kohm"]) / pont["r2_kohm"],
+                             "vref_mV": round(1000 * float(mcu["logique_V"])), "pleine_echelle": (1 << int(mcu.get("adc_bits") or 10)) - 1,
+                             "min_mV": round(1000 * float(pont["tension_min_V"])), "max_mV": round(1000 * float(pont["tension_max_V"]))}
         elif t == "pwm":
             if ligne.get("nature") == "servo":
                 m["sorties"].append({"nom": nom, "type": "servo", "repos": SERVO_REPOS_US, "libelle": ligne["usage"]})
@@ -441,6 +447,17 @@ def _main_cpp(m: dict[str, Any], titre: str, n_cartes: int) -> str:
     if teensy:
         a("WDT_T4<WDT1> chien;")
     a("")
+    vb = m["vbat"]
+    if vb:
+        a(f"// mesure de la batterie : pont diviseur ×{vb['gain']:.3f}, Vréf {vb['vref_mV']} mV, pleine échelle {vb['pleine_echelle']}")
+        a(f"constexpr uint32_t VBAT_MIN_MV = {vb['min_mV']};   // tension minimale du bus (coupure de décharge)")
+        a("constexpr uint32_t VBAT_DUREE_BASSE_MS = 1000;      // sous le minimum plus longtemps : désarmement")
+        a("uint32_t vbat_mV = 0; uint32_t vbat_basse_depuis_ms = 0;")
+        a("void mesurer_batterie() {")
+        a(f"  uint32_t brut = (uint32_t)analogRead({vb['nom']}) * {vb['vref_mV']}UL / {vb['pleine_echelle']}UL;")
+        a(f"  uint32_t v = (uint32_t)(brut * {vb['gain']:.4f}f);")
+        a("  vbat_mV = vbat_mV ? (vbat_mV * 7 + v) / 8 : v;     // filtre du premier ordre (8 échantillons)")
+        a("}")
     a("bool arme = false;")
     a("uint32_t derniere_commande_ms = 0;")
     a("uint32_t derniere_telemetrie_ms = 0;")
@@ -605,6 +622,8 @@ def _main_cpp(m: dict[str, Any], titre: str, n_cartes: int) -> str:
     a("  Serial.print(F(\"T \")); Serial.print(millis()); Serial.print(F(\" arme=\")); Serial.print(arme ? 1 : 0);")
     a("  for (uint8_t i = 0; i < N_ANALOGIQUES; i++) { Serial.print(F(\" a\")); Serial.print(i); Serial.print('='); Serial.print(analogRead(ANALOGIQUES[i])); }")
     a("  for (uint8_t i = 0; i < N_ENTREES; i++) { Serial.print(F(\" e\")); Serial.print(i); Serial.print('='); Serial.print(digitalRead(ENTREES[i])); }")
+    if vb:
+        a("  Serial.print(F(\" vbat_mV=\")); Serial.print(vbat_mV);")
     a("  Serial.println();")
     a("}")
     a("")
@@ -714,6 +733,11 @@ def _main_cpp(m: dict[str, Any], titre: str, n_cartes: int) -> str:
     a("  if (arme && t - derniere_commande_ms > DELAI_SECURITE_MS) { arret_sur(); Serial.println(F(\"! délai de sécurité : désarmé\")); }")
     if teensy and m["i2s"] and m["i2s"].get("objet"):
         a("  if (fin_bip_ms && (int32_t)(t - fin_bip_ms) >= 0) { bip.amplitude(0); fin_bip_ms = 0; }")
+    if vb:
+        a("  mesurer_batterie();")
+        a("  if (vbat_mV < VBAT_MIN_MV) { if (!vbat_basse_depuis_ms) vbat_basse_depuis_ms = t | 1;")
+        a("    else if (arme && t - vbat_basse_depuis_ms > VBAT_DUREE_BASSE_MS) { arret_sur(); Serial.println(F(\"! batterie basse : désarmé\")); } }")
+        a("  else vbat_basse_depuis_ms = 0;")
     a("  if (t - derniere_telemetrie_ms >= TELEMETRIE_MS) { derniere_telemetrie_ms = t; telemetrie(); }")
     a("}")
     return "\n".join(L) + "\n"
@@ -744,7 +768,8 @@ def _protocole_md(m: dict[str, Any], titre: str) -> str:
     if m["i2s"] and m["mcu"]["pio"]["platform"] == "teensy":
         L.append("| `B <Hz> <ms>` | bip sur le haut-parleur |")
     L += ["", "## Messages de la carte", "", "- `I <projet> carte=<n> firmware=v<n>` au démarrage, puis `I2C <adresses> attendus=<n> trouves=<n>`.",
-          f"- `T <ms> arme=<0|1> a<i>=<0…1023> e<i>=<0|1>` toutes les {TELEMETRIE_MS} ms.",
+          f"- `T <ms> arme=<0|1> a<i>=<lecture brute> e<i>=<0|1>" + (" vbat_mV=<mV>" if m["vbat"] else "") + f"` toutes les {TELEMETRIE_MS} ms."
+         + (f" Sous {m['vbat']['min_mV']} mV pendant 1 s, la carte se désarme (« ! batterie basse »)." if m["vbat"] else ""),
           "- `c <bus> <id> <octets>` : trame CAN reçue ; `u <k> <octets>` : octets reçus sur l'UART k ; `! …` : refus ou alerte.", ""]
     def table(titre_t, lignes):
         if lignes:
