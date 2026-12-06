@@ -119,6 +119,25 @@ def test_les_normales_en_espace_objet_sont_conservees(tmp_path):
     assert np.degrees(np.arccos(np.clip(objet @ attendu, -1, 1))).max() < 3.0
 
 
+def _avec_primitive_vide(chemin: Path, aussi_un_plan: bool) -> Path:
+    pos, uv, faces = _fab._plan(1.0, 1.0, u=(0.0, 0.4), v=(0.0, 0.4), n=8)
+    vide = _fab._primitive(pos[:3], uv[:3], np.zeros((0, 3), np.int64))
+    prims = [vide] + ([_fab._primitive(pos, uv, faces, soupe=True)] if aussi_un_plan else [])
+    mat = {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0}}
+    return _fab._glb(chemin, prims, materiaux=[mat], images=[_degrade()])
+
+
+def test_une_primitive_sans_face_est_laissee_sans_erreur(tmp_path):
+    """Le sol vide d'une scène (0 indice, 06/12/2026) : xatlas refusait l'atlas (« No meshes »), le banc perdait le
+    sujet. Il est laissé avec son motif ; seule, il n'y a rien à refaire et aucun fichier n'est écrit."""
+    seule = atlas_8k.refaire(_avec_primitive_vide(tmp_path / "vide.glb", False), tmp_path / "s1.glb", resolution=256)
+    assert seule["motif"] == "aucune primitive texturée à refaire"
+    assert [l["motif"] for l in seule["laisses"]] == ["aucune face"] and not (tmp_path / "s1.glb").exists()
+    avec = atlas_8k.refaire(_avec_primitive_vide(tmp_path / "mixte.glb", True), tmp_path / "s2.glb", resolution=256)
+    assert [l["motif"] for l in avec["laisses"]] == ["aucune face"]
+    assert (tmp_path / "s2.glb").exists() and len(avec["groupes"]) == 1
+
+
 def test_densite_uniforme_entre_materiaux(tmp_path):
     """Un petit objet ne reçoit pas un atlas aussi grand que le grand : même densité de texels, côté plus petit,
     jamais sous la taille de son ancienne image."""

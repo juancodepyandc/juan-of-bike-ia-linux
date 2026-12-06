@@ -280,6 +280,10 @@ def refaire(entree: str | Path, sortie: str | Path, resolution: int = RESOLUTION
                 motif = "cartes sur un autre jeu d'UV que TEXCOORD_0"
             elif "TEXCOORD_0" not in prim["attributes"]:
                 motif = "sans UV"
+            if motif is None and int(gltf["accessors"][prim["indices"] if "indices" in prim
+                                         else prim["attributes"]["POSITION"]]["count"]) < 3:
+                # Primitive sans face (le sol vide d'une scène, 06/12/2026) : xatlas refuse un atlas sans maillage.
+                motif = "aucune face"
             if motif:
                 rapport["laisses"].append({"maillage": im, "primitive": ip, "motif": motif})
                 continue
