@@ -207,7 +207,7 @@ def rendre(requete: dict) -> list[str]:
         scene.camera = cam
         # moteur
         scene.render.engine = "CYCLES"
-        scene.cycles.device = "GPU" if requete.get("gpu") else "CPU"
+        scene.cycles.device = "GPU" if requete.get("gpu") and _activer_gpu() else "CPU"
         scene.cycles.samples = int(requete.get("echantillons", 160))
         scene.cycles.use_denoising = True
         scene.cycles.max_bounces = 8
@@ -223,6 +223,28 @@ def rendre(requete: dict) -> list[str]:
         bpy.ops.render.render(write_still=True)
         sorties.append(str(vue["sortie"]))
     return sorties
+
+
+def _activer_gpu() -> bool:
+    """Active les cartes pour Cycles (OptiX, sinon CUDA, HIP, oneAPI, Metal). Sans cela, `device = "GPU"` retombe
+    silencieusement sur le processeur avec les préférences d'usine. Faux si aucune carte n'est utilisable."""
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+    except (KeyError, AttributeError):
+        return False
+    for genre in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+        try:
+            prefs.compute_device_type = genre
+        except TypeError:
+            continue
+        prefs.get_devices()
+        cartes = [d for d in prefs.devices if d.type == genre]
+        if cartes:
+            for d in prefs.devices:
+                d.use = d.type == genre
+            print(json.dumps({"cycles_cartes": genre, "noms": [d.name for d in cartes]}), flush=True)
+            return True
+    return False
 
 
 def main() -> None:
