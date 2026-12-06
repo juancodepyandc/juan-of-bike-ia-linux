@@ -244,7 +244,7 @@ _dev/
 # Documentation canonique ; les projections locales restent ignorees.
 !/ARCHITECTURE_MAITRE.md
 !/AGENTS.md
-# Fiches de reprise des chantiers, lisibles par une autre IA.
+# Fiches de reprise des chantiers (une autre IA ou un modèle local continue le travail)
 !/docs/chantiers/*/RESTE_A_FAIRE.md
 venv/
 
