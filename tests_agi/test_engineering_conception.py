@@ -89,9 +89,70 @@ def test_cahier_hors_contrat():
     with pytest.raises(ec.ErreurCahier, match="inconnu"):
         ec.normaliser_cahier({"projet": True, "titre": "x", "besoin": "x", "hypotheses": [],
                               "fonctions": [{"id": "a", "type": "teleporter", "description": "", "parametres": {}}]})
-    with pytest.raises(ec.ErreurCahier, match="course_mm"):
-        ec.normaliser_cahier({"projet": True, "titre": "x", "besoin": "x", "hypotheses": [],
-                              "fonctions": [{"id": "a", "type": "roulage", "description": "", "parametres": {"course_mm": 3}}]})
+
+
+
+def test_parametre_egare_replace_sans_boucle_de_refus():
+    """Lu au banc avec le modèle local (06/12) : les paramètres d'autres fonctions, souvent à 0, faisaient refuser le
+    cahier quatre fois de suite. Ils sont maintenant retirés (vides), portés au premier niveau ou déplacés vers
+    l'unique fonction qui les porte."""
+    brut = {"projet": True, "titre": "x", "besoin": "x", "hypotheses": [], "autonomie_min": None, "commande": None,
+            "fonctions": [
+                {"id": "rouler", "type": "roulage", "description": "", "parametres": {
+                    "vitesse_max_m_s": 1.0, "charge_kg": 3, "quantite": 0, "nombre_axes": 0, "portee_mm": 0, "debit_l_min": 0}},
+                {"id": "bras", "type": "articulation", "description": "", "parametres": {
+                    "nombre_axes": 4, "vitesse_marche_m_s": 1.0, "hauteur_marche_mm": 180}},
+                {"id": "jambes", "type": "locomotion_pattes", "description": "", "parametres": {"nombre_pattes": 2}}]}
+    cdc, _ = ec.normaliser_cahier(brut)
+    assert "autonomie_min" not in cdc and "commande" not in cdc          # null : laissé aux valeurs par défaut
+    rouler, bras, jambes = cdc["fonctions"]
+    assert rouler["parametres"] == {"vitesse_max_m_s": 1.0} and cdc["charge_utile_kg"] == 3
+    assert bras["parametres"] == {"nombre_axes": 4}
+    assert jambes["parametres"]["vitesse_marche_m_s"] == 1.0 and jambes["parametres"]["hauteur_marche_mm"] == 180
+
+
+def test_schema_impose_une_fonction_ne_porte_que_ses_parametres():
+    jsonschema = pytest.importorskip("jsonschema")
+    bon = {"projet": True, "titre": "x", "besoin": "x", "hypotheses": [], **{k: None for k in ec.CHAMPS_PREMIER_NIVEAU},
+           "fonctions": [{"id": "r", "type": "roulage", "description": "", "parametres": {"vitesse_max_m_s": 1.0}}]}
+    jsonschema.validate(bon, ec.SCHEMA_JSON)
+    egare = json.loads(json.dumps(bon))
+    egare["fonctions"][0]["parametres"]["charge_kg"] = 3
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(egare, ec.SCHEMA_JSON)
+    sans_premier_niveau = {k: v for k, v in bon.items() if k != "autonomie_min"}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(sans_premier_niveau, ec.SCHEMA_JSON)
+
+
+def test_limites_inventees_retirees_et_grandeurs_portees_depuis_la_demande():
+    """drone_photo au banc : le modèle avait inventé un diamètre d'hélice maximal et une poussée/poids, la conception
+    devenait infaisable. quadrupede : 8 kg et 90 minutes n'étaient écrits dans aucun champ en quatre tours."""
+    demande = "Drone de photographie aérienne qui emporte un appareil de 300 g pendant 20 minutes, télécommandé."
+    cdc = {"projet": True, "titre": "x", "besoin": "x", "hypotheses": [], "charge_utile_kg": 0.3, "autonomie_min": 20,
+           "fonctions": [{"id": "vol", "type": "vol_multirotor", "description": "",
+                          "parametres": {"diametre_helice_max_pouces": 6, "poussee_poids_min": 1.5}}]}
+    ec.ajuster_a_la_demande(demande, cdc)
+    assert cdc["fonctions"][0]["parametres"] == {}
+    course = "Drone de course 5 pouces, rapport poussée/poids d'au moins 8, 4 minutes de vol."
+    cdc = {"projet": True, "titre": "x", "besoin": "x", "hypotheses": [], "autonomie_min": 4,
+           "fonctions": [{"id": "vol", "type": "vol_multirotor", "description": "",
+                          "parametres": {"diametre_helice_max_pouces": 5, "poussee_poids_min": 8, "nombre_rotors": 4}}]}
+    ec.ajuster_a_la_demande(course, cdc)
+    assert cdc["fonctions"][0]["parametres"] == {"diametre_helice_max_pouces": 5, "poussee_poids_min": 8}
+    quad = ("Robot quadrupède d'inspection en extérieur, dos à 50 cm du sol, qui trotte à 1,2 m/s en portant 8 kg de "
+            "capteurs, cartographie son environnement et tient 90 minutes.")
+    cdc = {"projet": True, "titre": "x", "besoin": "x", "hypotheses": [], "fonctions": [
+        {"id": "pattes", "type": "locomotion_pattes", "description": "",
+         "parametres": {"nombre_pattes": 4, "hauteur_mm": 500, "vitesse_marche_m_s": 1.2}}]}
+    ec.ajuster_a_la_demande(quad, cdc)
+    assert cdc["charge_utile_kg"] == 8 and cdc["autonomie_min"] == 90
+    assert not ec.verifier_cahier_fidele(quad, cdc)
+    petit = "Drone de 250 g maximum qui vole 2 heures."
+    cdc = {"projet": True, "titre": "x", "besoin": "x", "hypotheses": [], "autonomie_min": 120,
+           "fonctions": [{"id": "vol", "type": "vol_multirotor", "description": "", "parametres": {}}]}
+    ec.ajuster_a_la_demande(petit, cdc)
+    assert cdc["masse_max_kg"] == 0.25 and "charge_utile_kg" not in cdc
 
 
 # --------------------------------------------------------------------------- banc complet
@@ -162,7 +223,8 @@ def test_dossier_ecrit(tmp_path):
 def test_le_modele_corrige_son_cahier_sur_l_ecart_chiffre():
     cas = next(c for c in BANC["demandes"] if c["id"] == "robot_livreur")
     oublie = json.loads(json.dumps(cas["cahier"]))
-    del oublie["autonomie_min"]
+    rouler = next(x for x in oublie["fonctions"] if x["type"] == "roulage")
+    del rouler["parametres"]["vitesse_max_m_s"]
     reponses = [json.dumps(oublie), json.dumps(cas["cahier"])]
     vus = []
 
@@ -172,7 +234,7 @@ def test_le_modele_corrige_son_cahier_sur_l_ecart_chiffre():
     journal = []
     r = ec.lire_cahier_des_charges(cas["demande"], interroger=interroger, journal=journal)
     assert r["ok"] and r["tours"] == 2 and r["conception"]["conforme"]
-    assert "2 heures" in vus[1] and "autonomie_min = 120" in vus[1]
+    assert "1 m/s" in vus[1] and "vitesse_max_m_s = 1" in vus[1]
 
 
 def test_demande_impossible_signalee_une_fois_puis_rendue():
@@ -316,3 +378,13 @@ def test_cartes_temps_reel_reparties_quand_les_bus_can_debordent():
     assert d["conforme"], d["ecarts"]
     par_carte = math.ceil(cmd["bus_can"] / cmd["microcontroleurs_temps_reel"])
     assert cmd["microcontroleurs_temps_reel"] >= 2 and par_carte <= cmd["microcontroleur"].get("can", 0) + ec.CAN_SPI_MAX
+
+
+@pytest.mark.parametrize("cas", BANC["demandes"], ids=[c["id"] for c in BANC["demandes"]])
+def test_choix_laisses_au_dimensionnement_gardent_le_bon_verdict(cas):
+    """Les choix que la demande ne dit pas (roues motrices, rotors, articulations par patte) retirés du cahier de
+    référence : le dimensionnement les fait lui-même et rend le même verdict."""
+    cdc, _ = ec.normaliser_cahier(json.loads(json.dumps(cas["cahier"])))
+    ec.ajuster_a_la_demande(cas["demande"], cdc)
+    assert not ec.verifier_cahier_fidele(cas["demande"], cdc)
+    assert ec.concevoir_projet(cdc)["conforme"] == (cas["attendu"] == "conforme")
