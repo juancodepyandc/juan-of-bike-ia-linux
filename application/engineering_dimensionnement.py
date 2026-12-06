@@ -196,7 +196,11 @@ def dimensionner_vol(p: dict[str, Any], masse_autres_g: float, puissance_autres_
     boucle la masse, calcule le courant en vol stationnaire (courbe d'essai, corrigée à la tension nominale), l'autonomie,
     la poussée maximale et le rapport poussée/poids ; garde la solution la plus légère qui tient tout."""
     n = int(p.get("nombre_rotors") or 4)
-    tw_min = float(p.get("poussee_poids_min") or 2.0)
+    if p.get("poussee_poids_min"):
+        tw_min, usage = float(p["poussee_poids_min"]), None
+    else:                       # selon la mission dite par le cahier (course, freestyle, vent, gros porteur…)
+        from application.engineering_physique import poussee_poids_min
+        tw_min, usage = poussee_poids_min(str(p.get("mission") or ""))
     autonomie = float(p.get("autonomie_min") or 0.0)
     charge = float(p.get("charge_utile_kg") or 0.0) * 1000.0
     d_max = p.get("diametre_helice_max_pouces")
@@ -204,7 +208,7 @@ def dimensionner_vol(p: dict[str, Any], masse_autres_g: float, puissance_autres_
     masse_max = float(p.get("masse_max_g") or 0.0) or None
     ss = sous_systeme(p.get("id", "vol"), "vol_multirotor")
     if not p.get("poussee_poids_min"):
-        ss["hypotheses"].append("rapport poussée/poids minimal 2 (vol stable avec réserve de manœuvre et de vent)")
+        ss["hypotheses"].append(f"rapport poussée/poids minimal {tw_min:g} ({usage} ; réserve de manœuvre et de vent)")
     meilleurs = []
     for mot in cat.MOTEURS_BRUSHLESS:
         for essai in mot["essais"]:

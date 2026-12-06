@@ -40,6 +40,18 @@ FROTTEMENT_SEC = {"metal": 0.2, "bois": 0.4, "polymere": 0.3, "composite": 0.3}
 RAIDEUR_INTERFACE = 10.0              # ressort d'interface par nœud = 10 × E h (pénalité : interpénétration < 1 % de h)
 FLECHE_RELATIVE_MAX = 1.0 / 100.0     # flèche / longueur de la pièce sous charges de service (au-delà : trop souple)
 POUSSEE_POIDS_MIN = 2.0               # règle des multirotors : en dessous, plus de réserve pour manœuvrer ni contrer le vent
+# poussée/poids minimale selon la mission lue dans la demande (Webiano, « Thrust-to-weight ratio », tableaux « typical
+# ratios by drone category » et « decision guide » : course 10:1 à 15:1, freestyle 6:1 à 10:1, FPV cinéma 3:1 à 5:1,
+# vent côtier ou de montagne 3:1 ou plus, gros porteurs et agricoles 1,6:1 à 2:1 ; guide de conception heavy-lift :
+# 1,8 à 2,2 × la masse au décollage). Valeur basse de chaque fourchette ; sans mission reconnue : 2:1.
+POUSSEE_POIDS_PAR_USAGE = (           # motifs (mots entiers, préfixes notés \w*) → minimum, libellé
+    (r"course|racing|racer", 10.0, "course"),
+    (r"freestyle|voltige|acrobat\w*", 6.0, "freestyle / voltige"),
+    (r"cinewhoop|fpv", 3.0, "FPV cinéma"),
+    (r"vents?|rafales?|venteux|c[oô]tier|montagnes?|littoral", 3.0, "vol par vent fort"),
+    (r"agricole|[ée]pandage|pulv[ée]ris\w*|heavy[- ]lift|gros porteur|charges? lourdes?|transport de charges?",
+     1.8, "gros porteur"),
+)
 GAZ_STATIONNAIRE_MAX = 0.5
 ECART_CG_RELATIF_MAX = 0.10           # écart CG / centre de poussée ≤ 10 % du rayon des rotors (différentiel de gaz)
 FACTEUR_ATTERRISSAGE = 4.0            # atterrissage dur d'un petit drone : 4 g (règle de conception des petits UAV)
@@ -312,7 +324,24 @@ def poussee_max_n(rotor: Piece, moteur: Piece | None, m_moteur_g: float | None) 
     return min(t_moteur, t_helice), hyp
 
 
-def bilan_de_vol(pieces: dict[str, Piece], resultats, mass: dict[str, Any]) -> dict[str, Any]:
+def poussee_poids_min(demande: str) -> tuple[float, str]:
+    """Rapport poussée/poids minimal pour la mission que dit la demande, et son libellé. Une mission agile ou un vol par
+    vent fort l'emporte (le plus exigeant) ; un rapport chiffré par la demande prime sur tout ; un gros porteur seul abaisse le minimum ; sinon la règle générale 2:1."""
+    import re
+    t = (demande or "").lower()
+    dit = re.search(r"(?:pouss[ée]e\s*/\s*poids|thrust[- ]to[- ]weight|t\s*/\s*w)\D{0,25}?(\d+(?:[.,]\d+)?)(?:\s*:\s*1)?", t)
+    if dit and 1.0 < float(dit.group(1).replace(",", ".")) <= 30.0:   # un rapport chiffré par la demande prime
+        return float(dit.group(1).replace(",", ".")), "exigence de la demande"
+    trouves = [(v, nom) for motif, v, nom in POUSSEE_POIDS_PAR_USAGE if re.search(rf"\b(?:{motif})\b", t)]
+    agiles = [x for x in trouves if x[0] >= POUSSEE_POIDS_MIN]
+    if agiles:
+        return max(agiles)
+    if trouves:
+        return min(trouves)
+    return POUSSEE_POIDS_MIN, "règle générale des multirotors"
+
+
+def bilan_de_vol(pieces: dict[str, Piece], resultats, mass: dict[str, Any], demande: str = "") -> dict[str, Any]:
     rot = rotors_portants(pieces)
     if not rot:
         return {"ok": True, "applicable": False}
@@ -342,7 +371,8 @@ def bilan_de_vol(pieces: dict[str, Piece], resultats, mass: dict[str, Any]) -> d
         p_stat += t ** 1.5 / math.sqrt(2 * RHO_AIR * A) / FIGURE_MERITE / RENDEMENT_ELEC
     autonomie_min = 60.0 * DECHARGE_UTILE * e_wh / p_stat if p_stat > 0 and e_wh > 0 else None
     defauts = []
-    if rapport < POUSSEE_POIDS_MIN:
+    seuil, usage = poussee_poids_min(demande)
+    if rapport < seuil:
         defauts.append("poussee_poids")
     if ecart_rel > ECART_CG_RELATIF_MAX:
         defauts.append("equilibre")
@@ -357,7 +387,7 @@ def bilan_de_vol(pieces: dict[str, Piece], resultats, mass: dict[str, Any]) -> d
             "energie_batterie_wh": round(e_wh, 1), "autonomie_min": None if autonomie_min is None else round(autonomie_min, 1),
             "rotors": [{k: (v if k != "centre" else [round(float(c), 1) for c in v]) for k, v in x.items()
                         if k != "poussee_max_n"} | {"poussee_max_g": round(x["poussee_max_n"] / G * 1000)} for x in rotors],
-            "seuils": {"poussee_poids_min": POUSSEE_POIDS_MIN, "ecart_cg_relatif_max": ECART_CG_RELATIF_MAX}}
+            "seuils": {"poussee_poids_min": seuil, "usage": usage, "ecart_cg_relatif_max": ECART_CG_RELATIF_MAX}}
 
 
 # --------------------------------------------------------------------------- éléments finis de l'assemblage
@@ -1357,7 +1387,8 @@ def analyser(calcul: dict[str, Any]) -> dict[str, Any]:
     pieces, graphe, resultats = calcul["pieces"], calcul["graphe"], calcul["resultats"]
     mass = masses(pieces, graphe)
     contexte = contexte_de_service(pieces, graphe)
-    vol = bilan_de_vol(pieces, resultats, mass) if contexte["type"] == "vol" else {"ok": True, "applicable": False}
+    vol = (bilan_de_vol(pieces, resultats, mass, calcul.get("demande") or "") if contexte["type"] == "vol"
+           else {"ok": True, "applicable": False})
     try:
         struct = resistance(pieces, graphe, resultats, contexte, mass, vol)
     except Exception as exc:  # noqa: BLE001 — la validation ne fait jamais tomber la conception : panne dite telle quelle
@@ -1475,8 +1506,9 @@ def ecarts_physiques(calcul: dict[str, Any], nom) -> tuple[list[str], list[str]]
     vol = controles.get("vol") or {}
     if vol.get("applicable") and not vol["ok"]:
         if "poussee_poids" in vol["defauts"]:
-            ratio = POUSSEE_POIDS_MIN / max(vol["poussee_poids"], 1e-6)
-            m_max = vol["poussee_totale_g"] / POUSSEE_POIDS_MIN
+            seuil = vol["seuils"]["poussee_poids_min"]
+            ratio = seuil / max(vol["poussee_poids"], 1e-6)
+            m_max = vol["poussee_totale_g"] / seuil
             r0 = vol["rotors"][0]
             hyp = r0["hypotheses"]
             limite_helice = hyp.get("poussee_limite_helice_g", 1e9) <= hyp.get("poussee_limite_moteur_g", 1e9)
@@ -1484,7 +1516,8 @@ def ecarts_physiques(calcul: dict[str, Any], nom) -> tuple[list[str], list[str]]
             D_req = D * (ratio ** (0.5 if limite_helice else 1.5))
             ecarts.append(f"l'engin ne volera pas correctement : poussée maximale {vol['poussee_totale_g']} g pour "
                           f"{vol['masse_totale_g']:.0f} g, rapport poussée/poids {vol['poussee_poids']:.2f} au lieu de "
-                          f"{POUSSEE_POIDS_MIN:g} au moins (gaz au stationnaire {vol['gaz_stationnaire'] * 100:.0f} %)")
+                          f"{seuil:g} au moins pour {vol['seuils'].get('usage', 'un multirotor')} (gaz au stationnaire "
+                          f"{vol['gaz_stationnaire'] * 100:.0f} %)")
             lourdes = sorted(((m, k) for k, m in calcul["physique"]["masses_g"].items()
                               if pieces.get(k) is not None and pieces[k].origine == "fabrique"), reverse=True)[:2]
             remedes.append(f"allège l'engin d'au moins {vol['masse_totale_g'] - m_max:.0f} g (≤ {m_max:.0f} g au total"
