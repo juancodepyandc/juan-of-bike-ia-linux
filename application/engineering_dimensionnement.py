@@ -656,6 +656,17 @@ def dimensionner_articulation(p: dict[str, Any]) -> dict[str, Any]:
     return ss
 
 
+# Main humaine (Winter : longueur 0,108 H ; ANSUR II : largeur 8,9 cm pour 1,76 m, soit 0,051 H). Doigt ≈ la moitié de
+# la longueur de la main ; la pulpe qui serre est au milieu du doigt.
+LONGUEUR_MAIN = 0.108
+LARGEUR_MAIN = 0.051
+
+
+def bras_levier_main_humaine(hauteur_mm: float) -> float:
+    """Distance de l'articulation des doigts au point de serrage d'une main à l'échelle d'une stature (mm)."""
+    return 0.5 * LONGUEUR_MAIN * hauteur_mm
+
+
 def dimensionner_prehension(p: dict[str, Any]) -> dict[str, Any]:
     """Pince : couple = F r / η × 1,5 (η 0,7 pour une transmission à biellette). Servo d'abord (tenu à 50 % du blocage) ;
     au-delà, l'actionneur le plus léger de la liste commune (pas à pas réduit ou robotique) qui tient ce couple."""
@@ -678,6 +689,7 @@ def dimensionner_prehension(p: dict[str, Any]) -> dict[str, Any]:
                                       {"servo": "servomoteur", "pas_a_pas": "moteur_pas_a_pas"}.get(a["famille"], "moteur_brushless")))
     ss["calculs"].append(calcul("couple de serrage requis", tau, "N·m", "F r / η × 1,5"))
     ss["verifications"].append(verif("couple de crête disponible ≥ couple requis (N·m)", a["couple_crete_Nm"], tau))
+    ss["geometrie"] = {"bras_levier_mm": r * 1000.0, "force_N": f, "ouverture_mm": p.get("ouverture_mm")}
     ss["consommateurs"].append(consommateur_actionneur("actionneur de pince", a, q, tau, 1.0))
     return ss
 

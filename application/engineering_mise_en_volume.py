@@ -32,6 +32,9 @@ from typing import Any
 
 import numpy as np
 
+# Main : longueur 0,108 H (Winter), largeur 0,051 H (ANSUR II) ; mêmes valeurs que le dimensionnement de la pince
+from application.engineering_dimensionnement import LARGEUR_MAIN, LONGUEUR_MAIN, bras_levier_main_humaine
+
 # Masses volumiques (g/mm³) des matières fabriquées
 MASSE_VOLUMIQUE = {"aluminium 6061-T6": 2.70e-3, "PETG": 1.27e-3, "caoutchouc": 1.15e-3, "acier": 7.85e-3}
 
@@ -230,6 +233,36 @@ def actionneur(nom: str, c: dict[str, Any], centre, axe, sortie: int, corps: str
 
 
 # --------------------------------------------------------------------------- jambes
+
+# Acier S355 des biellettes : module d'Young 200 GPa, limite élastique 355 MPa
+E_ACIER_MPA, RE_ACIER_MPA = 200e3, 355.0
+PAROI_BIELLETTE = 0.15          # paroi du tube de biellette, en fraction du diamètre
+
+
+def dimensionner_biellette(effort_N: float, longueur_mm: float) -> tuple[float, float]:
+    """Diamètre d'un tube de biellette bi-articulée (paroi 0,15 Ø) et rayon de ses axes : flambage d'Euler (coefficient 3),
+    traction (2), axes en double cisaillement (2, τ = 0,577 Re) ; l'alésage des œils (Ø 2 d) laisse au moins 0,6 d."""
+    F, L = max(effort_N, 1.0), max(longueur_mm, 1.0)
+    k_i = math.pi / 64 * (1 - (1 - 2 * PAROI_BIELLETTE) ** 4)        # I = k_i d⁴
+    k_a = math.pi / 4 * (1 - (1 - 2 * PAROI_BIELLETTE) ** 2)         # A = k_a d²
+    d_flambage = (3.0 * F * L ** 2 / (math.pi ** 2 * E_ACIER_MPA * k_i)) ** 0.25
+    d_traction = math.sqrt(2.0 * F / (RE_ACIER_MPA * k_a))
+    d_axe = math.sqrt(2.0 * 2.0 * F / (math.pi * 0.577 * RE_ACIER_MPA))   # deux sections cisaillées, coefficient 2
+    d = max(d_flambage, d_traction, d_axe / 0.8, 6.0)
+    return d, max(0.3 * d, d_axe / 2.0)
+
+
+_FICHES: dict[str, dict[str, Any]] = {}
+
+
+def _couple_crete(c: dict[str, Any]) -> float:
+    """Couple de crête que l'actionneur peut donner (fiche du catalogue), à défaut celui que le calcul lui demande."""
+    if not _FICHES:
+        from application.engineering_dimensionnement import candidats_actionneurs
+        _FICHES.update({a.get("ref"): a for a in candidats_actionneurs()})
+    fiche = _FICHES.get(c.get("ref"))
+    return float((fiche or {}).get("couple_crete_Nm") or c.get("couple_crete_requis_Nm") or 0.0)
+
 
 def _carter_roulis(nom: str, c_r, d_r, Dr: float, Lr: float, contenu: list[Piece], corps: str) -> Piece:
     """Coque du roulis de hanche, portée par le lacet : elle coiffe le carter du roulis et l'équerre qui le tient (dos,
@@ -430,20 +463,29 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
                 cm = np.array([cm[0], y_fl + s * (e / 2.0 + La / 2.0), cm[2]])
                 pos += Da / 2.0 + JEU_MM
                 mq.ajouter(*actionneur(f"{nom_a}_{cote}", acts[nom_a], cm, lat, 1, tib))
-                d_rod = 0.6 * D_tb
-                r_ax = 0.3 * d_rod                       # axe de chape des œils de biellette
                 y_man = cm[1] + s * (La / 2.0 + e / 2.0)
-                y_rod = y_man + s * (e / 2.0 + JEU_MM + d_rod / 2.0)
-                if levier == "arriere":
-                    r_c = 0.5 * Da
-                    y_rod = s * max(s * y_rod, s * (y_rod_min + s * d_rod / 2.0))
-                    haut_b = np.array([cm[0] - r_c, y_rod, cm[2]])
-                    bas_b = np.array([A[0] - r_c, y_rod, A[2]])
-                else:
-                    y_rod = s * max(s * y_rod, s * (y_rod_min + s * d_rod / 2.0), s * (y_rod_prec + s * (d_rod + JEU_MM)))
-                    r_c = abs(y_rod - A[1])
-                    haut_b = np.array([cm[0] + r_c, y_rod, cm[2]])
-                    bas_b = np.array([haut_b[0], y_rod, A[2]])
+                # biellette dimensionnée (flambage, traction, axes en double cisaillement) sous l'effort de crête de
+                # l'actionneur ramené au rayon de manivelle ; deux passes, le rayon latéral dépendant du diamètre
+                d_rod = 0.6 * D_tb
+                for _ in range(2):
+                    r_ax = 0.3 * d_rod
+                    y_rod = y_man + s * (e / 2.0 + JEU_MM + d_rod / 2.0)
+                    if levier == "arriere":
+                        r_c = 0.5 * Da
+                        y_rod = s * max(s * y_rod, s * (y_rod_min + s * d_rod / 2.0))
+                        haut_b = np.array([cm[0] - r_c, y_rod, cm[2]])
+                        bas_b = np.array([A[0] - r_c, y_rod, A[2]])
+                    else:
+                        y_rod = s * max(s * y_rod, s * (y_rod_min + s * d_rod / 2.0), s * (y_rod_prec + s * (d_rod + JEU_MM)))
+                        r_c = abs(y_rod - A[1])
+                        haut_b = np.array([cm[0] + r_c, y_rod, cm[2]])
+                        bas_b = np.array([haut_b[0], y_rod, A[2]])
+                    effort = _couple_crete(acts[nom_a]) * 1000.0 / r_c
+                    d_rod, r_ax = dimensionner_biellette(effort, float(np.linalg.norm(bas_b - haut_b)))
+                if k == 0:
+                    mq.hypotheses.append(f"biellette de {nom_a} : tube d'acier Ø{d_rod:.1f} mm (paroi 0,15 Ø), axes Ø{2 * r_ax:.1f} mm, "
+                                         f"pour {effort:.0f} N (crête de l'actionneur au rayon de manivelle {r_c:.0f} mm) ; "
+                                         "flambage d'Euler × 3, traction et cisaillement des axes × 2, acier S355")
                 y_rod_prec = y_rod
                 man = flasque(np.array([cm[0], y_man, cm[2]]), np.array([haut_b[0], y_man, haut_b[2]]), 0.5 * D_tb + 6.0, e, lat)
                 # axe de la manivelle jusqu'à l'œil de la biellette
@@ -453,7 +495,7 @@ def _poser_jambes(mq: Maquette, ss: dict[str, Any], corps_racine: str, hanches: 
                 # biellette : tube entre deux œils (bague d'épaisseur d_rod alésée au diamètre de l'axe)
                 bl = f"biellette_{nom_a}_{cote}"
                 v_b = (bas_b - haut_b) / np.linalg.norm(bas_b - haut_b)
-                corps_b = tube(d_rod, 0.25 * d_rod, haut_b + v_b * 0.9 * d_rod, bas_b - v_b * 0.9 * d_rod)
+                corps_b = tube(d_rod, PAROI_BIELLETTE * d_rod, haut_b + v_b * 0.9 * d_rod, bas_b - v_b * 0.9 * d_rod)
                 for pt in (haut_b, bas_b):
                     corps_b = corps_b.fuse(cylindre(2.0 * d_rod, d_rod, pt, y_ax) - cylindre(2 * r_ax, d_rod + 2, pt, y_ax))
                 mq.ajouter(Piece(f"biellette_{nom_a}_{cote}", corps_b.clean(), bl, "acier", "sortie"))
@@ -561,33 +603,90 @@ def _poser_bras(mq: Maquette, bras: dict[str, Any], mains: dict[str, Any] | None
             corps_prec = enf
             cote_carter = sortie
             P = Q
-        # pince au bout : carter tenu par le dernier segment, deux doigts sur sa sortie au rayon de serrage
+        # main au bout du dernier segment
         if pince is not None:
-            Dg, Lg = _env_cyl(pince)
-            main = f"main_{cote}"
-            sortie = -cote_carter
-            pcs = actionneur(f"pince_{cote}", pince, P, lat, int(sortie), corps_prec)
-            pcs[1].corps = main
-            mq.ajouter(*pcs)
-            mq.liaisons.append(Liaison("pince", corps_prec, main, P.copy(), lat))
-            r_s = float(mains.get("bras_levier_mm") or 30.0) if mains else 30.0
-            y_p = P + lat * sortie * (Lg / 2 + e / 2)
-            base_d = P + u * (Dg / 2 + JEU_MM + e)
-            paume = flasque(y_p, np.array([base_d[0], y_p[1], base_d[2]]), 0.5 * Dg, e, lat)
-            mq.ajouter(Piece(f"paume_{cote}", paume, main, alu, "structure"))
-            for sg in (-1, 1):
-                b0 = np.array([base_d[0], P[1], base_d[2]]) + avant * sg * 0.25 * Dg
-                b1 = b0 + u * (1.6 * r_s)
-                ep_d = 6.0
-                doigt = pave((float(np.linalg.norm(b1 - b0)) + ep_d, Lg, ep_d), (b0 + b1) / 2, x_dir=u, z_dir=avant, rayon=1.5)
-                mq.ajouter(Piece(f"doigt_{cote}{'ab'[sg > 0]}", doigt, main, alu, "structure"))
-                cous = pave((1.0 * r_s, 0.8 * Lg, 3.0), b1 - u * 0.5 * r_s - avant * sg * (ep_d / 2 + 1.5), x_dir=u, z_dir=avant,
-                            rayon=1.0)
-                mq.ajouter(Piece(f"coussin_{cote}{'ab'[sg > 0]}", cous, main, "caoutchouc", "semelle"))
-            # la paume joint les doigts au flasque de sortie
-            pont = pave((e, abs(y_p[1] - P[1]) + Lg / 2, 0.5 * Dg + 12.0),
-                        np.array([base_d[0], (y_p[1] + P[1]) / 2, base_d[2]]) - u * 0.0, x_dir=u, z_dir=avant, rayon=1.0)
-            mq.ajouter(Piece(f"pont_main_{cote}", pont, main, alu, "structure"))
+            _poser_main(mq, pince, mains, P, lat, u, avant, corps_prec, cote, cote_carter, c_prof, e)
+
+
+def _poser_main(mq: Maquette, pince: dict[str, Any], mains: dict[str, Any] | None, P: np.ndarray, lat: np.ndarray,
+                u: np.ndarray, avant: np.ndarray, corps_prec: str, cote: str, sigma: float, c_prof: float, e: float) -> None:
+    """Main à l'échelle de la stature, au point de serrage du dimensionnement.
+
+    L'actionneur de pince est l'articulation des doigts (axe latéral). La paume est une coque portée par l'avant-bras :
+    coaxiale à l'actionneur en bas (les doigts tournent autour sans jamais la toucher), ouverte en haut où entre
+    l'avant-bras, large au moins comme une main humaine (0,051 H) ; le pouce, fixe, en fait partie. Les doigts (une
+    palette) sont tenus par un moyeu sur la sortie de l'actionneur, qui traverse la joue de la paume ; leur pulpe est
+    au bras de levier du dimensionnement. Fermeture balayée jusqu'à un jeu du pouce."""
+    H = float(mq.hauteur_attendue_mm or 0.0)
+    Dg, Lg = _env_cyl(pince)
+    geo = (mains or {}).get("geometrie") or {}
+    r = float(geo.get("bras_levier_mm") or (bras_levier_main_humaine(H) if H else 30.0))
+    e_c = EPAISSEUR_CARTER_MM
+    alu = "aluminium 6061-T6"
+    main = f"main_{cote}"
+    sortie = -sigma
+    pcs = actionneur(f"pince_{cote}", pince, P, lat, int(sortie), corps_prec)
+    pcs[1].corps = main
+    mq.ajouter(*pcs)
+    R_i = Dg / 2.0 + JEU_MM
+    R_o = R_i + e_c
+    # creux : côté carter, la flasque et le profilé de l'avant-bras entrent par le haut ; côté sortie, l'actionneur
+    t_a = -sigma * (Lg / 2.0 + JEU_MM)
+    t_b = sigma * (Lg / 2.0 + e + c_prof + JEU_MM)
+    larg_main = max(abs(t_b - t_a) + 2 * e_c, LARGEUR_MAIN * H)
+    t_c = (t_a + t_b) / 2.0
+    t_a, t_b = t_c - sigma * (larg_main / 2.0 - e_c), t_c + sigma * (larg_main / 2.0 - e_c)
+    r_doigt = R_o + JEU_MM                                   # rayon de la racine des doigts
+    L_doigt = max(2.0 * (r - r_doigt), 0.25 * LONGUEUR_MAIN * H, 20.0)   # pulpe au milieu du doigt
+    h_haut = max(R_o, LONGUEUR_MAIN * H - (r_doigt + L_doigt))
+    C = P + lat * t_c
+    ext = cylindre(2 * R_o, larg_main, C, lat).fuse(pave((h_haut, 2 * R_o, larg_main), C - u * h_haut / 2.0, x_dir=u, z_dir=lat))
+    intr = cylindre(2 * R_i, larg_main - 2 * e_c, C, lat).fuse(
+        pave((h_haut + 2.0, 2 * R_i, larg_main - 2 * e_c), C - u * (h_haut + 2.0) / 2.0, x_dir=u, z_dir=lat))
+    paume = ext - intr
+    # passage du moyeu dans la joue côté sortie
+    d_moyeu = 0.62 * Dg
+    t_joue = t_a - sigma * e_c / 2.0
+    paume = paume - cylindre(d_moyeu + 2 * JEU_MM, 3 * e_c, P + lat * t_joue, lat)
+    # pouce fixe en face de la pulpe, au jeu d'ouverture ; pont depuis la face avant de la paume
+    e_f = max(e, 0.12 * LARGEUR_MAIN * H)
+    e_p = 3.0                                                # pulpe en caoutchouc
+    ouv = float(geo.get("ouverture_mm") or 0.5 * LARGEUR_MAIN * H)
+    x_pouce = e_f / 2.0 + e_p + ouv                          # face arrière du pouce (le long de avant)
+    l_pouce = 0.4 * larg_main
+    bas_pouce = r + 0.25 * L_doigt
+    pouce = pave((bas_pouce + h_haut / 2.0, e_f, l_pouce), C + u * (bas_pouce - h_haut / 2.0) / 2.0 + avant * (x_pouce + e_f / 2.0),
+                 x_dir=u, z_dir=lat, rayon=2.0)
+    x0 = R_o - 1.0
+    pont = pave((h_haut / 2.0, x_pouce + e_f - x0, l_pouce), C - u * h_haut / 4.0 + avant * (x0 + x_pouce + e_f) / 2.0,
+                x_dir=u, z_dir=lat, rayon=2.0)
+    mq.ajouter(Piece(f"carter_main_{cote}", paume.fuse(pouce).fuse(pont).clean(), corps_prec, "PETG", "carter"))
+    mq.ajouter(Piece(f"pulpe_pouce_{cote}", pave((0.6 * L_doigt, e_p, 0.9 * l_pouce), C + u * r + avant * (x_pouce - e_p / 2.0),
+                                                 x_dir=u, z_dir=lat, rayon=1.0), corps_prec, "caoutchouc", "semelle"))
+    # doigts : moyeu sur la sortie, joue extérieure, palette sous la paume
+    t_s = sigma * -1.0
+    t_moy0, t_moy1 = t_s * Lg / 2.0, t_a + t_s * (e_c + JEU_MM)
+    moyeu = cylindre(d_moyeu, abs(t_moy1 - t_moy0), P + lat * (t_moy0 + t_moy1) / 2.0, lat)
+    t_j = t_moy1 + t_s * e / 2.0
+    joue = flasque(P + lat * t_j, P + lat * t_j + u * (r_doigt + e_f), d_moyeu, e, lat)
+    t_lo, t_hi = sorted([t_b + sigma * e_c, t_j + t_s * e / 2.0])
+    palette = pave((L_doigt, e_f, t_hi - t_lo), P + u * (r_doigt + L_doigt / 2.0) + lat * (t_lo + t_hi) / 2.0,
+                   x_dir=u, z_dir=lat, rayon=2.0)
+    # moyeu et joue usinés (ils transmettent le couple) ; doigts imprimés, comme les coques (la masse au bout du bras
+    # se paie dans tous les actionneurs en amont, jusqu'aux genoux)
+    mq.ajouter(Piece(f"moyeu_doigts_{cote}", moyeu.fuse(joue).clean(), main, alu, "structure"))
+    mq.ajouter(Piece(f"doigts_{cote}", palette, main, "PETG", "structure"))
+    mq.ajouter(Piece(f"pulpe_doigts_{cote}", pave((0.6 * L_doigt, e_p, 0.9 * (t_hi - t_lo)),
+                                                  P + u * r + lat * (t_lo + t_hi) / 2.0 + avant * (e_f / 2.0 + e_p / 2.0),
+                                                  x_dir=u, z_dir=lat, rayon=1.0), main, "caoutchouc", "semelle"))
+    # fermeture : le bout des doigts avance jusqu'à un jeu du pouce
+    rho = math.hypot(r_doigt + L_doigt, e_f / 2.0 + e_p)
+    theta = math.degrees(math.asin(min(1.0, max(0.0, ouv - JEU_MM) / rho)))
+    sens = float(np.sign(np.dot(np.cross(lat, u), avant))) or 1.0
+    mq.liaisons.append(Liaison("pince", corps_prec, main, P.copy(), lat, tuple(sorted([0.0, sens * theta])),
+                               "fermeture des doigts jusqu'au pouce (ouverture du cahier ou ½ largeur de main)"))
+    mq.hypotheses.append(f"main {cote} : {LONGUEUR_MAIN * H:.0f} × {larg_main:.0f} mm, doigts de {L_doigt:.0f} mm, serrage à "
+                         f"{r:.0f} mm de leur articulation, ouverture {ouv:.0f} mm")
 
 
 # --------------------------------------------------------------------------- rangement de l'électronique
@@ -725,7 +824,21 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         intr = pave((prof_ext - 2 * e_c, larg_ext - 2 * e_c, h_tronc - 2 * e_c), c_tronc, rayon=r_t - e_c)
         coque = ext - intr
         # plaque de bassin (6 mm) : reçoit les étages de hanche ; le tronc pose dessus
-        bassin = pave((max(prof_ext, Dp + 20), 2 * larg_hanches + 20, 6.0), np.array([0, 0, z_bassin + 3.0]), rayon=2.0)
+        # (dans la ceinture de bassin, qui la cache et rejoint le tronc)
+        dims_b = (max(prof_ext - 2 * (e_c + JEU_MM), Dp + 20), 2 * larg_hanches + 20, 6.0)
+        bassin = pave(dims_b, np.array([0, 0, z_bassin + 3.0]), rayon=2.0)
+        # allégée : un cadre de 20 mm (appui du tronc), une semelle autour de chaque lacet (vissée sur son carter) et
+        # une traverse au milieu ; le reste est évidé
+        lacets_b = [p for p in mq.pieces if p.nom.startswith("hanche_lacet_") and p.nom.endswith("_carter")]
+        if lacets_b:
+            cadre = 20.0
+            poche = pave((dims_b[0] - 2 * cadre, dims_b[1] - 2 * cadre, 10.0), np.array([0, 0, z_bassin + 3.0]), rayon=8.0)
+            for pl in lacets_b:
+                bb = pl.forme.bounding_box()
+                c_l = np.array([(bb.min.X + bb.max.X) / 2, (bb.min.Y + bb.max.Y) / 2, z_bassin + 3.0])
+                poche = poche - cylindre(max(bb.max.X - bb.min.X, bb.max.Y - bb.min.Y) + 2 * cadre, 12.0, c_l, z_)
+            poche = poche - pave((dims_b[0], cadre, 12.0), np.array([0, 0, z_bassin + 3.0]))
+            bassin = bassin - poche
         mq.ajouter(Piece("plaque_bassin", bassin, "tronc", "aluminium 6061-T6", "structure"))
         # ceinture de bassin : coque fixe autour des lacets de hanche, de la plaque jusqu'au-dessus des coques de roulis
         # (qui tournent avec le lacet) ; largeur au moins celle d'un bassin humain (0,191 H), profondeur du tronc
@@ -734,13 +847,13 @@ def maquette_depuis_dossier(d: dict[str, Any]) -> Maquette:
         if lacets:
             z_bas_b = max(min(p.forme.bounding_box().min.Z for p in lacets),
                           max((p.forme.bounding_box().max.Z for p in coques_r), default=-1e9) + JEU_MM)
-            if z_bassin - z_bas_b > 2 * e_c:
-                larg_b = max(2 * (larg_hanches + JEU_MM + e_c), WINTER["largeur_hanches"] * H)
-                cen_b = np.array([0.0, 0.0, (z_bas_b + z_bassin) / 2.0])
-                r_b = min(r_t, 0.45 * (z_bassin - z_bas_b))
-                ceinture = (pave((prof_ext, larg_b, z_bassin - z_bas_b), cen_b, rayon=r_b)
-                            - pave((prof_ext - 2 * e_c, larg_b - 2 * e_c, z_bassin - z_bas_b + 2.0), cen_b,
-                                   rayon=max(0.5, r_b - e_c)))
+            if z_bas_tronc - z_bas_b > 2 * e_c:
+                larg_b = max(2 * (larg_hanches + 10 + JEU_MM + e_c), WINTER["largeur_hanches"] * H)
+                h_b = z_bas_tronc - z_bas_b
+                cen_b = np.array([0.0, 0.0, (z_bas_b + z_bas_tronc) / 2.0])
+                r_b = min(r_t, 0.45 * h_b)
+                ceinture = (pave((prof_ext, larg_b, h_b), cen_b, rayon=r_b)
+                            - pave((prof_ext - 2 * e_c, larg_b - 2 * e_c, h_b + 2.0), cen_b, rayon=max(0.5, r_b - e_c)))
                 mq.ajouter(Piece("carter_bassin", ceinture, "tronc", "PETG", "carter"))
         # électronique rangée dans le tronc, batterie la plus basse (centre de gravité bas)
         z0 = z_bas_tronc + e_c + retrait
