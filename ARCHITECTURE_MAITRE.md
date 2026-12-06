@@ -1583,6 +1583,24 @@ appliquée par `calculer` **avant** les contrôles : tout ce qu'elle ajoute ou r
   ou collé bout à bout quand la section est une paroi trop mince. Le contrôle d'imprimabilité juge chaque tronçon
   (`parametres["troncons"]`). Le bord de fuite d'un profil est tronqué à 1,3 fois la paroi minimale du procédé, et la
   peau intérieure d'une carène ou d'un fuseau est décalée d'une épaisseur constante (paroi uniforme jusqu'à la queue).
+- **Propulsion réelle** (`engineering_style.controle_propulsion`, contrôle `propulsion`) : un véhicule motorisé
+  (milieu lu dans la demande : eau, air, sol ; pas « un châssis/cadre de … ») doit avoir l'organe qui transforme la
+  puissance du moteur en déplacement (hélice, roues), sinon refus avec remède. Sur l'eau, la ligne de flottaison est
+  calculée par Archimède (`flottaison` : enveloppe convexe carène + pont, eau douce, dichotomie, masses de la
+  validation physique) : l'engin ne doit pas couler et l'hélice doit être entièrement sous l'eau au repos. Montage
+  (`engineering_mates`) : une hélice achetée au bout d'un arbre fabriqué coaxial est serrée par un tenon fileté M(d)
+  plus fin que l'arbre (épaulement = butée qui transmet la poussée), rondelle ISO 7089 et écrou autofreiné ISO 10511
+  (`liaison_ecrou_arbre`, alésage existant du moyeu seul modélisé) ; un moteur acheté entraîne un arbre fabriqué dans
+  son prolongement par un accouplement rigide du commerce (`liaison_accouplement`, rien d'usiné sur le moteur). Un
+  arbre élancé qui traverse une carène passe dans un **tube d'étambot** venu de la coque (alésage Ø + 0,3, paroi 2,5,
+  ≥ 12 mm vers l'intérieur, graisse marine) et non dans une lumière ouverte. Bateau de référence
+  (`lecture_bateau_rc.json`) : flasque moteur, chaise-palier (pivot sans arrêt axial : tenu par l'accouplement et
+  l'hélice), arbre inox Ø4 par le tableau arrière, hélice Ø27 ; la gamme pose la carène puis l'arbre par l'arrière.
+- **Carène en V à relevé constant** : le fond monte de 20° (V profond de vedette) de la quille au bouchain, quel
+  que soit le creux (`bouchain_relatif`, bouchain borné à 45–90 % du creux) ; auparavant le bouchain à hauteur
+  relative fixe raidissait le V à 45°+ quand la coque devait s'approfondir. La hauteur requise d'une carène ou d'un
+  fuseau se calcule sur l'enveloppe convexe de chaque pièce élargie du jeu (`_sommets_locaux`), plus sur les coins de
+  sa boîte (qui logeaient du vide sous un moteur rond).
 - **Galbe des surfaces portantes** (`galber`, avant le détourage) : une pièce fabriquée dont le nom ou l'identifiant
   la désigne comme aile, empennage, stabilisateur, dérive, gouverne, safran, quille ou foil (la fonction ne compte que
   si elle est la portance elle-même) et dont l'épaisseur est au plus 25 % de la corde prend une section profilée (loi

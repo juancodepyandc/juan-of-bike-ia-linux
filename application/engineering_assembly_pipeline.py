@@ -258,6 +258,7 @@ def calculer(exigences: dict[str, Any], demande: str = "") -> dict[str, Any]:
         "montage": {"ok": gamme["ok"], "blocages": gamme["blocages"], "etapes": len(gamme["etapes"])},
         "stabilite": {"ok": True, **{k: v for k, v in masse.items() if k != "masses_g"}},
         "volumes_balayes": controle_volumes_balayes(pieces, resultats),
+        "propulsion": habillage.controle_propulsion(pieces, demande, exigences, masse.get("masse_totale_g")),
     }
     calcul = {"graphe": graphe, "pieces": pieces, "resultats": resultats, "erreurs": erreurs, "racine": racine,
               "style": {k: v for k, v in style.items() if k != "mots"}, "allegement": allegement, "detourage": detourage, "galbe": galbe,
@@ -316,6 +317,11 @@ def valider_physique(calcul: dict[str, Any]) -> None:
     # volant ou un objet fixé ne pose pas ; un appareil actif (télécommande, robot) relève de son équilibre dynamique
     reelle = masse_et_stabilite(calcul["pieces"], phys["masses_g"], pieces_mobiles(calcul))
     controles["stabilite"].update({k: v for k, v in reelle.items() if k != "masses_g"})
+    if (controles.get("propulsion") or {}).get("flottaison") is not None:
+        # flottaison refaite avec les masses de la validation physique (composants du commerce, matières réelles)
+        from application import engineering_style as habillage
+        controles["propulsion"] = habillage.controle_propulsion(calcul["pieces"], calcul.get("demande") or "",
+                                                                calcul["graphe"], reelle["masse_totale_g"])
     if phys["contexte"]["type"] == "sol" and not phys["contexte"].get("actif"):
         stab = controles["stabilite"]
         stab["exigee"] = True
@@ -770,6 +776,9 @@ def ecarts_de_conception(calcul: dict[str, Any]) -> list[str]:
             ajouter(f"la taille « {fixee} » de {d['id']} annonce un diamètre de "
                     f"{' ou '.join(f'{x:.0f}' for x in annonces)} mm mais dimensions_mm en donne {p.dims[0]:g} : accorde "
                     "le diamètre à la taille (ou la taille au diamètre), puis place les supports en conséquence")
+    propulsion = controles.get("propulsion") or {}
+    if not propulsion.get("ok", True):
+        ajouter(propulsion["remede"])
     balayes = controles.get("volumes_balayes") or {}
     for c in balayes.get("paires", []):
         a, b = c["pieces"]
