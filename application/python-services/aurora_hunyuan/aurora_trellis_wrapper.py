@@ -231,80 +231,99 @@ def _recharger_les_flux(pipe) -> list:
     return manquants
 
 
-class FluxALaDemande(torch.nn.Module):
-    """Modèle de flux TRELLIS.2 chargé juste avant son étage et rendu juste après.
+_CLASSE_FLUX = None
 
-    En mode low_vram, le pipeline appelle `flux.to(carte)` avant chaque étage et `flux.cpu()` après. Ici `to(carte)`
-    reconstruit le modèle par le MÊME `trellis2.models.from_pretrained` que le chargement d'origine (même construction,
-    même conversion de dtype, mêmes poids) puis le pose sur la carte ; `cpu()` le rend au système au lieu de le garder en
-    mémoire vive. Le 06/12/2026, les 5 flux résidents (12,5 Go en bf16) faisaient dépasser 19 Go à la génération 1536
-    dès l'échantillonnage de la structure. Avant `to`, seuls les attributs de la configuration (`resolution`,
-    `in_channels`…) sont lisibles, ce que le pipeline lit avant de charger le modèle."""
 
-    _aurora_a_la_demande = True
+def _classe_flux_a_la_demande():
+    """La classe `FluxALaDemande`, construite au premier usage : elle hérite de `torch.nn.Module`, et l'import du
+    wrapper ne doit pas exiger `torch.nn` (les sondes de disponibilité l'importent avec un torch réduit ; mesuré le
+    06/12/2026 : 4 tests de test_3d_neural_readiness tombaient sur « module 'torch' has no attribute 'nn' »)."""
+    global _CLASSE_FLUX
+    if _CLASSE_FLUX is not None:
+        return _CLASSE_FLUX
 
-    def __init__(self, cle: str, chemin: str, repli: str, args: dict):
-        super().__init__()
-        self.__dict__.update(_reel=None, _cle=cle, _chemin=chemin, _repli=repli, _args=dict(args), _chargements=0)
+    class FluxALaDemande(torch.nn.Module):
+        """Modèle de flux TRELLIS.2 chargé juste avant son étage et rendu juste après.
 
-    def _charger(self):
-        from trellis2 import models as _tm
+        En mode low_vram, le pipeline appelle `flux.to(carte)` avant chaque étage et `flux.cpu()` après. Ici `to(carte)`
+        reconstruit le modèle par le MÊME `trellis2.models.from_pretrained` que le chargement d'origine (même construction,
+        même conversion de dtype, mêmes poids) puis le pose sur la carte ; `cpu()` le rend au système au lieu de le garder en
+        mémoire vive. Le 06/12/2026, les 5 flux résidents (12,5 Go en bf16) faisaient dépasser 19 Go à la génération 1536
+        dès l'échantillonnage de la structure. Avant `to`, seuls les attributs de la configuration (`resolution`,
+        `in_channels`…) sont lisibles, ce que le pipeline lit avant de charger le modèle."""
 
-        # La construction initialise des poids au hasard (écrasés ensuite par les vrais) et consomme donc le générateur
-        # aléatoire global : reconstruire après la graine décalerait les tirages du bruit. Les états (processeur et
-        # cartes) sont rendus tels quels après le chargement.
-        cartes = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
-        with torch.random.fork_rng(devices=cartes):
-            try:
-                reel = _tm.from_pretrained(self._chemin)
-            except Exception:  # noqa: BLE001 - même repli que Pipeline.from_pretrained
-                reel = _tm.from_pretrained(self._repli)
-        reel.eval()
-        self.__dict__["_chargements"] += 1
-        return reel
+        _aurora_a_la_demande = True
 
-    def __getattr__(self, nom):
-        d = self.__dict__
-        if d.get("_reel") is not None:
-            return getattr(d["_reel"], nom)
-        if nom in d.get("_args", {}):
-            return d["_args"][nom]
-        return super().__getattr__(nom)
+        def __init__(self, cle: str, chemin: str, repli: str, args: dict):
+            super().__init__()
+            self.__dict__.update(_reel=None, _cle=cle, _chemin=chemin, _repli=repli, _args=dict(args), _chargements=0)
 
-    def to(self, *args, **kwargs):
-        appareil = args[0] if args else kwargs.get("device")
-        if appareil is not None and torch.device(appareil).type == "cpu":
-            return self.cpu()
-        if self._reel is None:
-            self.__dict__["_reel"] = self._charger()
-        self._reel.to(*args, **kwargs)
-        return self
+        def _charger(self):
+            from trellis2 import models as _tm
 
-    def cpu(self):
-        if self.__dict__.get("_reel") is not None:
-            self.__dict__["_reel"] = None
-            import gc as _gc
+            # La construction initialise des poids au hasard (écrasés ensuite par les vrais) et consomme donc le générateur
+            # aléatoire global : reconstruire après la graine décalerait les tirages du bruit. Les états (processeur et
+            # cartes) sont rendus tels quels après le chargement.
+            cartes = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+            with torch.random.fork_rng(devices=cartes):
+                try:
+                    reel = _tm.from_pretrained(self._chemin)
+                except Exception:  # noqa: BLE001 - même repli que Pipeline.from_pretrained
+                    reel = _tm.from_pretrained(self._repli)
+            reel.eval()
+            self.__dict__["_chargements"] += 1
+            return reel
 
-            _gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        return self
+        def __getattr__(self, nom):
+            d = self.__dict__
+            if d.get("_reel") is not None:
+                return getattr(d["_reel"], nom)
+            if nom in d.get("_args", {}):
+                return d["_args"][nom]
+            return super().__getattr__(nom)
 
-    def eval(self):
-        if self._reel is not None:
-            self._reel.eval()
-        return self
+        def to(self, *args, **kwargs):
+            appareil = args[0] if args else kwargs.get("device")
+            if appareil is not None and torch.device(appareil).type == "cpu":
+                return self.cpu()
+            if self._reel is None:
+                self.__dict__["_reel"] = self._charger()
+            self._reel.to(*args, **kwargs)
+            return self
 
-    def materialiser(self):
-        """Le modèle réel, gardé résident (pour un adaptateur renforcé qui doit s'y attacher)."""
-        if self._reel is None:
-            self.__dict__["_reel"] = self._charger()
-        return self._reel
+        def cpu(self):
+            if self.__dict__.get("_reel") is not None:
+                self.__dict__["_reel"] = None
+                import gc as _gc
 
-    def __call__(self, *args, **kwargs):
-        if self._reel is None:
-            raise RuntimeError("flux %s appelé avant d'être chargé (to(carte) attendu)" % self._cle)
-        return self._reel(*args, **kwargs)
+                _gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            return self
+
+        def eval(self):
+            if self._reel is not None:
+                self._reel.eval()
+            return self
+
+        def materialiser(self):
+            """Le modèle réel, gardé résident (pour un adaptateur renforcé qui doit s'y attacher)."""
+            if self._reel is None:
+                self.__dict__["_reel"] = self._charger()
+            return self._reel
+
+        def __call__(self, *args, **kwargs):
+            if self._reel is None:
+                raise RuntimeError("flux %s appelé avant d'être chargé (to(carte) attendu)" % self._cle)
+            return self._reel(*args, **kwargs)
+
+    _CLASSE_FLUX = FluxALaDemande
+    return _CLASSE_FLUX
+
+
+def FluxALaDemande(cle: str, chemin: str, repli: str, args: dict):  # noqa: N802 - nom de la classe qu'elle construit
+    """Un flux à la demande (voir `_classe_flux_a_la_demande`)."""
+    return _classe_flux_a_la_demande()(cle, chemin, repli, args)
 
 
 def _flux_a_la_demande(pipe) -> list:
