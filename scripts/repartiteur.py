@@ -219,9 +219,16 @@ def deposer(job, fil, cibles=None, priorite=50, repetition=False):
     # qui la tuait lui-même (SIGKILL, 06/12/2026 2 h 46) laissait un échec muet et pouvait laisser une VM allouée.
     for d, meta in demandes(EN_COURS):
         if (meta.get("job") or {}).get("nom") == conf["nom"]:
-            pid = (lire_json(d / "machine.json") or {}).get("pid")
+            machine = lire_json(d / "machine.json") or {}
+            pid = machine.get("pid")
             meta["remplace_par"] = fil
             ecrire_json(d / "demande.json", meta)
+            if machine.get("cible") == "kaggle":
+                # Arrêter le suivi ne libère rien chez Kaggle (un noyau en file ne s'annule pas par l'API) et laissait
+                # des noyaux orphelins qui occupaient les deux places GPU (06/12/2026 : 7 h en file). Le suivi
+                # continue jusqu'à la fin du noyau ; son résultat est rangé, noté « remplacé ».
+                journaliser(f"REMPLACE {d.name} (Kaggle : suivi gardé jusqu'à sa fin) par une nouvelle version ({fil})")
+                continue
             if pid and vivant(pid):
                 try:
                     os.kill(pid, signal.SIGINT)
