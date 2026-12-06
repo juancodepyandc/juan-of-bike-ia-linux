@@ -120,12 +120,21 @@ def lire_job(dossier):
     return dossier, job
 
 
-def slug(texte):
+def slug(texte, longueur=36):
     texte = unicodedata.normalize("NFKD", str(texte)).encode("ascii", "ignore").decode().lower()
     texte = re.sub(r"[^a-z0-9]+", "-", texte).strip("-")
     if not texte:
         raise SystemExit("kaggle_lourd: nom de job vide")
-    return texte[:36].strip("-")
+    return texte[:longueur].strip("-")
+
+
+def slug_borne(base, longueur=50):
+    """Slug Kaggle d'au plus `longueur` caractères ; trop long, il garde son début et une empreinte de l'ensemble
+    pour rester unique (deux noms qui ne diffèrent qu'à la fin ne se heurtent pas)."""
+    complet = slug(base, longueur=10_000)
+    if len(complet) <= longueur:
+        return complet
+    return complet[:longueur - 9].strip("-") + "-" + hashlib.sha256(complet.encode()).hexdigest()[:8]
 
 
 def paquet_code(dossier):
@@ -326,7 +335,9 @@ if code:
 
 def construire_noyau(dossier_noyau, proprietaire, job, code, empreinte, dataset, entrees_sha=None):
     titre = "Aurora Lourd " + job["nom"].replace("-", " ").title()
-    slug_noyau = slug(titre)
+    # Kaggle dérive l'identifiant du noyau de son TITRE entier : un slug tronqué ne désigne pas le noyau créé
+    # (mesuré le 06/12/2026 : « …-flexion-f4f » suivi pendant que Kaggle exécutait « …-flexion-f4f6f8 »).
+    slug_noyau = slug(titre, longueur=10_000)
     entete = {k: job[k] for k in ("nom", "entree", "arguments", "pip", "hf")}
     entete["dataset"] = dataset
     entete["entrees_sha"] = entrees_sha
@@ -542,7 +553,7 @@ def envoyer(dossier_job, *, sorties=None, verbeux=print):
     entrees = dossier / "entrees"
     if entrees.is_dir() and any(p.is_file() for p in entrees.rglob("*")):
         verbeux(f"kaggle_lourd: publication des entrées en dataset privé…")
-        dataset, entrees_sha = publier_entrees(entrees, f"{proprio}/aurora-lourd-{job['nom']}-entrees")
+        dataset, entrees_sha = publier_entrees(entrees, f"{proprio}/" + slug_borne(f"aurora-lourd-{job['nom']}-entrees"))
     meta = construire_noyau(execution / "noyau", proprio, job, code, empreinte, dataset, entrees_sha)
     reponse = api().kernels_push(str(execution / "noyau"), timeout=str(job["duree_max_s"]), acc=job["machine_shape"] or None)
     erreur = getattr(reponse, "error", None)
@@ -553,6 +564,11 @@ def envoyer(dossier_job, *, sorties=None, verbeux=print):
              "dataset": dataset, "code_sha256": empreinte, "envoye": dt.datetime.now().isoformat(timespec="seconds")}
     # La référence utilisée ensuite est « proprio/slug » : la version courante est celle qui vient d'être poussée.
     envoi["reference"] = meta["id"]
+    trouve = re.search(r"/code/([^/?#]+/[^/?#]+)", str(reponse.url or ""))
+    if trouve and trouve.group(1).lower() != meta["id"].lower():
+        # L'URL rendue par Kaggle fait foi sur l'identifiant réellement créé.
+        verbeux(f"kaggle_lourd: Kaggle a créé {trouve.group(1)} et non {meta['id']} : suivi de {trouve.group(1)}")
+        envoi["reference"] = trouve.group(1)
     (execution / "envoi.json").write_text(json.dumps(envoi, indent=1, ensure_ascii=False), encoding="utf-8")
     verbeux(f"kaggle_lourd: envoyé {envoi['reference']} v{envoi['version']} ({job['machine_shape'] or 'CPU'}) → {envoi['url']}")
     return execution

@@ -537,7 +537,10 @@ def ronde():
                     places["kaggle-quota-s"] -= float(meta["job"].get("duree_max_min") or 120) * 60
             else:
                 places[f"{cible}-{'gpu' if gpu else 'cpu'}"] -= 1
-        if not demandes(FILE):
+        # Une place qu'aucune demande en file ne peut prendre (cibles, taille de carte) reste vide sinon : un banc de
+        # la réserve la remplit même si la file n'est pas vide (06/12/2026 : Colab T4 vide pendant que trois demandes
+        # attendaient Kaggle ou la G4). puiser_reserve ne retient qu'un banc qu'une place restante accepte.
+        if any(v > 0 for k, v in places.items() if not k.endswith("-s")):
             puise = puiser_reserve(places)
             if puise and puise.get("ok"):
                 d = FILE / puise["id"]
