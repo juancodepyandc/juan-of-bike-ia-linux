@@ -73,3 +73,35 @@ def test_forme_libre_reste_un_solide_a_facettes_honnete(tmp_path):
     assert not r["exacte"] and r["reconstruction"]["strategie"] == "facettes"
     relu = fmt.importer(r["step"])[0]["maillage"]
     assert abs(relu.volume - m.volume) / m.volume < 0.01
+
+
+@pytest.fixture(scope="module")
+def arbre(tmp_path_factory):
+    """Pièce tournée : collerette Ø40 × 6, arbre Ø16 × 30, congé R2 au raccord, chanfrein 1 mm en bout."""
+    with b3d.BuildPart() as bp:
+        b3d.Cylinder(20, 6, align=(b3d.Align.CENTER, b3d.Align.CENTER, b3d.Align.MIN))
+        with b3d.Locations((0, 0, 6)):
+            b3d.Cylinder(8, 30, align=(b3d.Align.CENTER, b3d.Align.CENTER, b3d.Align.MIN))
+        raccord = bp.edges().filter_by(b3d.GeomType.CIRCLE).group_by(b3d.Axis.Z)[1].sort_by(b3d.SortBy.RADIUS)[0:1]
+        b3d.fillet(raccord, 2)
+        b3d.chamfer(bp.edges().group_by(b3d.Axis.Z)[-1], 1)
+    d = tmp_path_factory.mktemp("arbre")
+    stl = d / "arbre.stl"
+    b3d.export_stl(bp.part, str(stl), tolerance=0.01, angular_tolerance=0.1)
+    return trimesh.load(stl), stl
+
+
+@pytest.mark.parametrize("source", ["maillage", "scan"])
+def test_piece_tournee_redevient_une_revolution_exacte(arbre, tmp_path, source):
+    ref, stl = arbre
+    entree = stl
+    if source == "scan":
+        pts, _ = trimesh.sample.sample_surface_even(ref, 40000, seed=3)
+        entree = tmp_path / "scan.xyz"
+        np.savetxt(entree, pts + np.random.default_rng(0).normal(0, 0.02, pts.shape))
+    r = rc.retro_concevoir(entree, sortie=tmp_path)
+    assert r["exacte"] and r["reconstruction"]["strategie"] == "revolution", r["essais"]
+    # 3 plans, 2 cylindres, le tore du congé et le cône du chanfrein
+    assert r["faces"]["faces"] == 7 and r["faces"]["planes"] == 3 and r["faces"]["cylindres"] == 2
+    e = rc.ecart(ref, fmt.importer(r["step"])[0]["maillage"])
+    assert e["max_mm"] < (0.05 if source == "maillage" else 0.2) and e["volume_pct"] < 0.3
