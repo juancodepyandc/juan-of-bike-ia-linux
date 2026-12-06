@@ -409,3 +409,29 @@ def test_patinage_absent_quand_le_pied_s_arrete_a_chaque_pas():
 def test_portee_d_appui_du_juge_egale_celle_des_appuis():
     import appuis_mouvement as am
     assert abs(sm.PORTEE_APPUI_SOURCE - am.PORTEE_APPUI) < 1e-12
+
+
+def _rz(deg):
+    a = np.radians(deg)
+    return np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
+
+
+def _rx(deg):
+    a = np.radians(deg)
+    return np.array([[1.0, 0.0, 0.0], [0.0, np.cos(a), -np.sin(a)], [0.0, np.sin(a), np.cos(a)]])
+
+
+def test_une_rotation_soutenue_n_est_pas_un_saut():
+    """Salto GVHMR du 06/12/2026 : bassin 34,7° → 60,8° → 35,0° par image autour d'un même axe : soutenue. Une pointe
+    isolée, un aller-retour ou un changement d'axe restent des sauts."""
+    from juge_3d import source_mouvement as sm
+
+    def cas(pas_deg, rotations=None):
+        marche = np.stack(rotations if rotations is not None else [_rz(a) for a in pas_deg])
+        return sm._rotation_soutenue(marche, np.asarray(pas_deg, float), len(pas_deg) // 2)
+
+    assert cas([2.0, 34.7, 60.8, 35.0, 3.0])                                      # salto
+    assert not cas([2.0, 3.0, 60.8, 2.5, 3.0])                                    # pointe isolée
+    assert not cas([2.0, 40.0, 60.8, 40.0, 3.0], [_rz(2), _rz(40), _rz(-60.8), _rz(40), _rz(3)])   # aller-retour
+    assert not cas([2.0, 40.0, 60.8, 40.0, 3.0], [_rz(2), _rx(40), _rz(60.8), _rx(-40), _rz(3)])   # axe qui change
+    assert not cas([60.8, 35.0])                                                  # pas de voisin avant

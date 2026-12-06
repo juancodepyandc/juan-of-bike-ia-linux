@@ -78,6 +78,14 @@ PALIER_VITESSE_ANGULAIRE = 1200.0       # °/s : étalonnage du 28/11/2026 sur l
 #                                         MotionStreamer) : les pas réels les plus rapides d'une articulation valent
 #                                         1 120 °/s (56° par image à 20 images/s), les bascules de cinématique
 #                                         inverse 1 580 à 3 440 °/s. Le palier est entre les deux.
+SOUTIEN_VOISINS = 0.5                   # un pas rapide est SOUTENU si ses deux voisins valent au moins la moitié de lui
+COHERENCE_ROTATION = 0.95               # … et si les trois pas composés gardent leur axe : angle composé ≥ 95 % de la somme.
+#                                         Une rotation soutenue (salto : bassin 34,7° → 60,8° → 35,0° par image, axe
+#                                         gardé à 99,5 %) n'est pas un saut, quelle que soit sa vitesse sous la borne
+#                                         physique ; une bascule de cinématique inverse est une pointe isolée ou un
+#                                         aller-retour. Étalonnage du 06/12/2026 sur les 1 264 BVH du disque (1 093 pas
+#                                         aberrants, 81 fichiers) : de 0,9 à 0,98 et de 0,4 à 0,5, seuls les deux
+#                                         saltos GVHMR « rotations » changent de verdict ; le reste est inchangé.
 TUKEY_LOINTAIN = 3.0                    # barrière lointaine de Tukey (Exploratory Data Analysis, 1977) : Q3 + 3·IQR
 VITESSE_RACINE_MAX = 12.34 / 1.95       # tailles/s : vitesse de pointe d'Usain Bolt (12,34 m/s, Graubner & Nixdorf,
 #                                         New Studies in Athletics 26:19, 2011) rapportée à sa taille (1,95 m)
@@ -260,6 +268,20 @@ def jumeaux(parents: list[int]) -> list[tuple[int, list[int], list[int]]]:
 
 # --------------------------------------------------------------------------- mesures
 
+def _rotation_soutenue(marche: np.ndarray, angle: np.ndarray, t: int) -> bool:
+    """Le pas `t` (rotation locale `marche[t]`, d'angle `angle[t]`) continue une rotation soutenue : ses deux pas
+    voisins existent et valent au moins `SOUTIEN_VOISINS` fois lui, et la composée des trois pas garde leur axe
+    (angle composé ≥ `COHERENCE_ROTATION` × somme des angles)."""
+    if t < 1 or t + 1 >= len(angle) or angle[t] <= 0:
+        return False
+    if min(angle[t - 1], angle[t + 1]) < SOUTIEN_VOISINS * angle[t]:
+        return False
+    composee = marche[t - 1] @ marche[t] @ marche[t + 1]
+    tm = _tm()
+    total = float(np.degrees(tm.angle_de_rotation(composee[None]))[0])
+    return total >= COHERENCE_ROTATION * float(angle[t - 1:t + 2].sum())
+
+
 def _sauts(source: dict[str, Any], pas: float) -> dict[str, Any]:
     tm = _tm()
     noms, parents = source["noms"], source["parents"]
@@ -278,6 +300,12 @@ def _sauts(source: dict[str, Any], pas: float) -> dict[str, Any]:
     barriere = q3 + TUKEY_LOINTAIN * (q3 - q1)
     physique = vitesse > VITESSE_ANGULAIRE_MAX
     aberrant = (angle > barriere[None]) & (vitesse > PALIER_VITESSE_ANGULAIRE)
+    soutenus = []
+    for t, j in zip(*np.nonzero(aberrant)):
+        if _rotation_soutenue(marche[:, j], angle[:, j], int(t)):
+            aberrant[t, j] = False
+            soutenus.append({"image": int(t + 1), "articulation": noms[j], "angle_deg": round(float(angle[t, j]), 2),
+                             "vitesse_deg_s": round(float(vitesse[t, j]), 1)})
     fautif = physique | aberrant
     enfants = [[k for k, q in enumerate(parents) if q == j] for j in range(len(parents))]
     # Ce que les positions des articulations montrent : la direction, dans le monde, de chaque segment (d'un os vers
@@ -337,7 +365,7 @@ def _sauts(source: dict[str, Any], pas: float) -> dict[str, Any]:
             "angle_max_deg": round(float(angle.max()), 2) if angle.size else 0.0,
             "image_du_max": int(np.unravel_index(np.argmax(angle), angle.shape)[0] + 1) if angle.size else None,
             "articulation_du_max": noms[int(np.unravel_index(np.argmax(angle), angle.shape)[1])] if angle.size else None,
-            "nombre": len(liste), "sauts": liste[:200], "evenements": evenements, "par_os": par_os}
+            "nombre": len(liste), "sauts": liste[:200], "rotations_soutenues": soutenus[:200], "evenements": evenements, "par_os": par_os}
 
 
 def _figees(source: dict[str, Any], h: float) -> dict[str, Any]:
