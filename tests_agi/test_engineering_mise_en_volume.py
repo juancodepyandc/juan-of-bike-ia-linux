@@ -192,3 +192,13 @@ def test_faisceau_longueurs_mesurees_sur_la_maquette(humanoide):
     fils = {x["vers"]: x for x in d["architecture_electrique"]["fils"]}
     assert all(fils[b["vers"]]["longueur_mesuree"] for b in f["branches"])
     assert any(v["sous_systeme"] == "faisceau" for v in d["verifications"])
+    # masse des fils recalculée sur les longueurs mesurées, et la masse totale suit
+    assert f["masse_fils"]["mesuree_g"] > 0 and d["masse_totale_g"] != humanoide[0]["masse_totale_g"]
+    # bus CAN : chaque actionneur CAN sur un bus, chaînes de la racine vers le bout, longueur ≤ 40 m à 1 Mbit/s
+    can = f["bus_can"]
+    assert can["bus"] and not can["non_places"] and all(b["ok"] for b in can["bus"])
+    assert sum(b["noeuds"] for b in can["bus"]) == sum(c["quantite"] for ss in d["sous_systemes"]
+                                                         for c in ss.get("consommateurs") or [] if "can" in (c.get("signaux") or {}))
+    jambe = next(b for b in can["bus"] if any("genou" in n for n in b["ordre"]))
+    assert jambe["ordre"].index(next(n for n in jambe["ordre"] if "genou" in n)) < \
+        jambe["ordre"].index(next(n for n in jambe["ordre"] if "cheville_roulis" in n))
